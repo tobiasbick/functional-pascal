@@ -465,6 +465,8 @@ public function Start(
 ): result of (ActiveSpan, TraceError);
 ensures (Result: result of (ActiveSpan, TraceError)): (Name.ToUtf8Bytes().Length() > 0)
   or (Result is Error(TraceError.InvalidConfig(_)));
+ensures (Result: result of (ActiveSpan, TraceError)): not Result.IsOk() or (Result.Unwrap().Name =
+  Name);
 begin
   if Name.ToUtf8Bytes().Length() = 0 then
     return Error(TraceError.InvalidConfig('Span name must not be empty'));

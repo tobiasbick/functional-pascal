@@ -33,7 +33,7 @@ uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.Store as Workspace;
 
 // Payload format version for checked unit cache entries.
-const PayloadVersion: string := '28';
+const PayloadVersion: string := '30';
 
 type UnitMeta = record
   public Cache: Session := Session();

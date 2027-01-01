@@ -15,6 +15,7 @@ This unit creates and opens bounded, user-scoped shared memory regions for singl
 | `Region.WriteMessage(Payload, TimeoutMs)` | Claim the writer turn, publish `Payload`, and return its sequence number |
 | `Region.ReadMessage(TimeoutMs)` | Claim the reader turn, copy the published bytes, and release the turn |
 | `Region.CloseChannel()` | Store the closed state with release ordering so waiting peers observe `SharedError.Closed` |
+| `Region.Retire()` | Close the generation atomically and return the previous turn to the winning peer |
 
 Bind each `Region` with `using const`.
 All native addresses and OS handles stay private.
@@ -68,6 +69,30 @@ This protocol targets one writer and one reader per region.
 For bidirectional request-response messaging, open two regions: one for requests and one for responses.
 A peer that crashes while holding state `1` or `3` leaves the turn occupied; the other peer observes `SharedError.TimedOut` after its deadline.
 
+## Replace a generation
+
+A timeout cannot prove process exit. Neither host verifies peer death. A slow peer keeps its turn until completion or explicit closure.
+Use `CloseChannel` for ordinary shutdown. For recovery, use a unique region name for each generation.
+
+1. After confirmed exit or an explicit decision to abandon the session, either peer can call `Retire()`.
+   Only the caller that changes the turn to closed can initiate replacement. Other callers get `SharedError.Closed`.
+2. Interpret the returned `Retirement` before deciding whether to resend a message.
+3. Call `CreateExclusive` with a fresh name. Tell the peer the name and capacity through the application control channel.
+4. The peer calls `OpenExisting`, checks the capacity and acknowledges the exact name before application traffic resumes.
+   The acknowledgement can be the first message when the peer is the writer.
+5. After local operations finish, release the old views. Remove the old name with `Unlink` on POSIX hosts.
+   If the replacement fails, retire that generation too. If the coordinator exits before announcing a replacement, use an external supervisor to agree on a fresh name.
+
+| Retirement | Meaning |
+| --- | --- |
+| `Empty` | No message was in flight at closure. |
+| `Unpublished` | The writer held the turn. Discard its bytes. |
+| `Unread` | The writer published a message that no reader claimed. |
+| `DeliveryUncertain` | The reader held the turn and may have copied the message. Reconcile delivery before replay. |
+
+Closure is permanent. A late writer cannot publish into the old channel or change the new one.
+Reuse of the old name can confuse a delayed opener. A sequence number identifies a message only within its generation.
+
 ## Platform lifecycle
 
 | Aspect | Windows | Linux |
@@ -113,3 +138,4 @@ end program;
 - Layout and validation: [shared/layout.fpas](../../../../src/fpas/std/memory/shared/layout.fpas)
 - Host implementation: [shared/host.fpas](../../../../src/fpas/std/memory/shared/host.fpas)
 - Native tests: [shared.fpas](../../../../tests/native/memory/shared.fpas)
+- [Recovery tests](../../../../tests/native/memory/recovery.fpas) and [peer process](../../../../tests/native/memory/recoveryprobe.fpas)

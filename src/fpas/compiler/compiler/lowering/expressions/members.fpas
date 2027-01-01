@@ -17,6 +17,7 @@ uses Compiler.Lowering.Expressions.Reflection as Reflection;
 uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
 uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Symbols.Types as TypeSymbols;
+uses Compiler.Lowering.Targets.Context as Checked;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Syntax.Nodes as Nodes;
@@ -143,9 +144,6 @@ begin
     Origin.FailAt(Position, 'Unwrap needs an option or result');
   end if;
   const Element: int64 := ImageTypes.TypePart(Described, 1);
-  if ImageTypes.TypeOwns(Element) and Borrowed then
-    Origin.FailAt(Position, 'Cannot move a scoped or borrowed resource');
-  end if;
 
   const Tag: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
   discard ImageRoutines.Emit(ImageWire.OpGetTag, Tag, Value, 0, 0);
@@ -174,6 +172,13 @@ begin
 
   discard ImageRoutines.Emit(ImageWire.OpRaise, Failure, ImageWire.PanicCode, 0, 0);
   ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
+  if Borrowed and ImageTypes.TypeOwns(Element) then
+    // The checker permits inspection of the pending result in a postcondition.
+    const View: int64 := ImageRoutines.AddRegisterRole(Element, ImageWire.RoleBorrow);
+    discard ImageRoutines.Emit(ImageWire.OpGetField, View, Value, 0, 0);
+    Val.LoadResource(View, Element);
+    return;
+  end if;
   const Register: int64 := ImageRoutines.AddValueOrOwner(Element);
   if ImageTypes.TypeOwns(Element) then
     discard ImageRoutines.Emit(ImageWire.OpTakeField, Register, Value, 0, 0);
@@ -214,6 +219,12 @@ begin
       discard ImageRoutines.Emit(ImageWire.OpLength, Register, Value, 0, 0);
       Val.SetResult(Register, ImageWire.Int64Type);
     when 'Unwrap':
+      if Borrowed and ImageTypes.TypeOwns(ImageTypes.TypePart(Described, 1))
+        and (Checked.Expression(CallId).BuiltinName <> 'BorrowOk')
+      then
+        Origin.FailAt(MemberStart, 'Missing checked result borrow');
+      end if;
+
       Unwrap(Value, Described, Kind, Borrowed, MemberStart);
     when 'IsOk':
       if Kind <> ImageWire.KindResult then

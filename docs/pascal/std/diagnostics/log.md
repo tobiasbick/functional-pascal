@@ -74,7 +74,10 @@ Join all writer tasks before the `FileSession` scope exits.
 
 `OpenFile` uses `WriteMode.Update` (falling back to `WriteMode.CreateNew`) when `Append` is true,
 and `WriteMode.Truncate` when `Append` is false.
-It shares the handle with `File.Share` and tracks the write offset under the destination lock.
+Only `NotFound` permits a creation attempt. The first successful open supplies the session's writer.
+Before returning, `OpenFile` reads the existing size for append and obtains a positional channel with `File.Share`.
+If either step fails, it releases the writer and returns `LogError.Io`.
+Replacing the path does not redirect writes. The destination lock protects the write offset and serializes closure with active writers.
 
 ## Logging operations
 
@@ -92,3 +95,4 @@ It shares the handle with `File.Share` and tracks the write offset under the des
 - [Event encoder](../../../../src/fpas/std/diagnostics/log/format.fpas)
 - [Destination sink](../../../../src/fpas/std/diagnostics/log/sink.fpas)
 - [Unit tests](../../../../tests/fpas/std/diagnostics/log.fpas)
+- [Open count and path replacement](../../../../tests/native/io/logopen.fpas) and [file opener probe](../../../../tests/native/io/logopenprobe.fpas)

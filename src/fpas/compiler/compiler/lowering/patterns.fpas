@@ -13,6 +13,7 @@ uses Compiler.Lowering.Patterns.Tests as Patterns;
 uses Compiler.Lowering.Patterns.Variants as VariantPatterns;
 uses Compiler.Lowering.Symbols.Scope as Sym;
 uses Compiler.Lowering.Symbols.Scope.Bindings as ScopeBindings;
+uses Compiler.Lowering.Targets.Context as Checked;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
@@ -33,6 +34,8 @@ public type CaseArm = record
   public Miss: int64 := -1;
   // Optional guard expression node ID, or -1 when the arm is unguarded.
   public GuardId: int64 := -1;
+  // The checked arm ends by transferring the success payload to the caller.
+  public ForwardOk: boolean := false;
 end record;
 
 type PatternBinding = record
@@ -277,7 +280,31 @@ public function MatchArm(Tree: Syntax.Pool; Arm: Nodes.Node; Header: CaseHeader)
 begin
   const GuardId: int64 := FindGuard(Tree, Arm);
   const First: Nodes.Node := Syntax.Read(Tree, Arm.FirstChild);
-  if First.Tag = Nodes.Kind.BindPattern then
+  if (First.Tag = Nodes.Kind.NamePattern) and (First.FirstChild >= 0)
+    and (Checked.Expression(First.FirstChild).BuiltinName = 'TakeOk')
+  then
+    const Binding: Nodes.Node := Syntax.Read(Tree, First.FirstChild);
+    const Element: int64 := ImageTypes.TypePart(Header.Described, 1);
+    const Branch: int64 := EmitPatternCheck(
+      Header.RootTag,
+      Compound.IntegerRegister(0, ImageWire.Int64Type)
+    );
+    if Syntax.Read(
+      Tree,
+      Arm.LastChild
+    ).FirstChild <> Syntax.Read(Tree, Arm.LastChild).LastChild
+    then
+      const Slot: int64 := ImageRoutines.AddRegisterRole(Element, ImageWire.RoleBorrow);
+      discard ImageRoutines.Emit(ImageWire.OpGetField, Slot, Header.Scrutinee, 0, 0);
+      ScopeBindings.Declare(
+        Binding.Name,
+        Binding.NameStart,
+        Sym.Symbol.ResourceBorrow(Slot, Element)
+      );
+    end if;
+
+    return CaseArm(Miss := Branch, ForwardOk := true);
+  elsif First.Tag = Nodes.Kind.BindPattern then
     var Entry: Sym.Symbol := Sym.Symbol.Binding(Header.Scrutinee, Header.Described, false, false);
     if ImageTypes.TypeOwns(Header.Described) then
       Entry := Sym.Symbol.ResourceBorrow(Header.Scrutinee, Header.Described);

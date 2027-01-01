@@ -55,6 +55,21 @@ end function;
   Bind it with `using const`. If `Item` fails, the runtime releases completed elements
   in reverse creation order. `array.GenerateParallel` requires non-owning elements.
 
+## Transfer a successful result
+
+To change the error type, match a call that returns a fresh `result` in a `case` statement.
+Use one unguarded `Ok(const H: Handle)` pattern and end that arm with `return Ok(H);`.
+The error arm receives only the error and can convert it to the caller's error type.
+
+The original result owns the handle while the success arm borrows it for validation.
+An early exit releases the handle. The final return removes it from the original result and transfers it to the new result.
+You cannot transfer a named result, capture the handle in an escaping closure, or move it a second time.
+Use `Ok(_)` when you only need the tag.
+
+In an `ensures` clause, guard a field read with `not R.IsOk() or (R.Unwrap().Id = Expected)`.
+Here `R` names the pending result. The read borrows the payload and leaves cleanup with the owner.
+The [compiler tests](../../../../tests/fpas/compiler/conformance/language/ownedresults.fpas) check the transfer and cleanup paths.
+
 ## Scope-exit cleanup
 
 - Successfully acquired `using const` bindings release in **reverse acquisition

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "callback-benchmarks",
+  "kind": "program",
+  "entry": "callbacks.fpas",
+  "output": "../../../build/benchmarks/callback-benchmarks",
+  "root": "../../.."
+}

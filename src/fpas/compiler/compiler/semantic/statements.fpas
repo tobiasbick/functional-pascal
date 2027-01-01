@@ -5,6 +5,7 @@ unit Compiler.Semantic.Statements;
 uses Compiler.Semantic.Declarations.Annotations as Annotations;
 uses Compiler.Semantic.Declarations.Interfaces as Interfaces;
 uses Compiler.Semantic.Expressions as Expressions;
+uses Compiler.Semantic.Expressions.OwnedResults as OwnedResults;
 uses Compiler.Semantic.Expressions.Patterns as Patterns;
 uses Compiler.Semantic.Interop.Foreign as Foreign;
 uses Compiler.Semantic.Interop.Validation as Interop;
@@ -181,6 +182,10 @@ begin
     end while;
 
     Block(var State, var UnitData, Inner, Arm.LastChild);
+    if Node.Tag = Nodes.Kind.CaseStmt then
+      OwnedResults.CheckTransfer(State, var UnitData, Node.FirstChild, Arm);
+    end if;
+
     Child := Arm.NextSibling;
   end while;
 

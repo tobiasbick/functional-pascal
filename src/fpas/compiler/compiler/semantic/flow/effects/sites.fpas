@@ -244,7 +244,11 @@ procedure AddCall(
   var Found: Bodies
 );
 begin
-  if (At.Root >= 0) or Ownership.Owns(State, Info.TypeId) then
+  if (Info.BuiltinName <> 'BorrowOk') and ((At.Root >= 0) or Ownership.Owns(
+    State,
+    Info.TypeId
+  ))
+  then
     Add(var Found, At, UnitData.UnitId, GenericOnly, Action.Own(Info.TypeId));
   end if;
 

@@ -55,9 +55,7 @@ type DestState = record
   MaxEntries: int64 := 0;
   UsedBytes: int64 := 0;
   Entries: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
-  AppendOnInit: boolean := false;
   Channel: option of File.FileChannel := None;
-  InitError: option of Fs.IoError := None;
   Offset: uint64 := 0;
   CustomWrite: option of function(Data: array of uint8): result of (uint64, Fs.IoError) := None;
   CustomFlush: option of function(): result of (boolean, Fs.IoError) := None;
@@ -204,94 +202,82 @@ begin
   );
 end function;
 
-function OpenWritable(Path: string; Append: boolean): result of (File.Writer, Fs.IoError);
-begin
-  if not Append then
-    return File.OpenWrite(Path, File.WriteMode.Truncate, File.LinkPolicy.Reject);
-  end if;
-
-  case File.OpenWrite(Path, File.WriteMode.Update, File.LinkPolicy.Reject) of
-    when Error(Fs.IoError.NotFound):
-      return File.OpenWrite(Path, File.WriteMode.CreateNew, File.LinkPolicy.Reject);
-    when Error(const Cause: Fs.IoError):
-      return Error(Cause);
-    when Ok(_):
-      return File.OpenWrite(Path, File.WriteMode.Update, File.LinkPolicy.Reject);
-  end case;
-end function;
-
-// Open a scoped JSON Lines file session at Path. Rejects final symbolic links.
-public function OpenFile(
+function OpenWritable(
+  var State: DestState;
   Path: string;
-  Options: FileOptions
-): result of (FileSession, LogFormat.LogError);
+  Mode: File.WriteMode;
+  Open: function(
+    Path: string;
+    Mode: File.WriteMode;
+    Links: File.LinkPolicy
+  ): result of (File.Writer, Fs.IoError)
+): result of (File.Writer, LogFormat.LogError);
 begin
-  const MaxBytes: int64 := try LogFormat.ValidateMaxEventBytes(Options.MaxEventBytes);
-  case OpenWritable(Path, Options.Append) of
+  case Open(Path, Mode, File.LinkPolicy.Reject) of
+    when Ok(const Output: File.Writer):
+      if Mode = File.WriteMode.Update then
+        case File.Size(Output) of
+          when Ok(const Size: uint64):
+            State.Offset := Size;
+          when Error(const Failure: Fs.IoError):
+            return Error(LogFormat.LogError.Io(Failure));
+        end case;
+      end if;
+
+      case File.Share(Output) of
+        when Ok(const Channel: File.FileChannel):
+          State.Channel := Some(Channel);
+        when Error(const Failure: Fs.IoError):
+          return Error(LogFormat.LogError.Io(Failure));
+      end case;
+
+      return Ok(Output);
+    when Error(Fs.IoError.NotFound) if Mode = File.WriteMode.Update:
+      return OpenWritable(var State, Path, File.WriteMode.CreateNew, Open);
     when Error(const Cause: Fs.IoError):
       return Error(LogFormat.LogError.Io(Cause));
-    when Ok(_):
-      null;
   end case;
+end function;
 
-  const Box: Mailboxes.Mailbox of DestState := Mailboxes.Open(1);
-  Release(
-    Box,
-    DestState(
-      Kind := DestKind.File,
-      Style := LogFormat.FormatKind.JsonLines,
-      MaxEventBytes := MaxBytes,
-      AutoFlush := Options.AutoFlush,
-      AppendOnInit := Options.Append
-    )
+// Validate Options before calling Open for Path. Return the scoped JSON Lines
+// session with the acquired writer or the validation or file error.
+public function OpenFile(
+  Path: string;
+  Options: FileOptions;
+  Open: function(
+    Path: string;
+    Mode: File.WriteMode;
+    Links: File.LinkPolicy
+  ): result of (File.Writer, Fs.IoError)
+): result of (FileSession, LogFormat.LogError);
+ensures (Session: result of (FileSession, LogFormat.LogError)): not Session.IsOk()
+  or (Session.Unwrap().MaxEventBytes = Options.MaxEventBytes);
+begin
+  const MaxBytes: int64 := try LogFormat.ValidateMaxEventBytes(Options.MaxEventBytes);
+  const Mode: File.WriteMode := if Options.Append then
+    File.WriteMode.Update
+  else
+    File.WriteMode.Truncate
+  end if;
+
+  var State: DestState := DestState(
+    Kind := DestKind.File,
+    Style := LogFormat.FormatKind.JsonLines,
+    MaxEventBytes := MaxBytes
   );
-  // FPAS does not currently allow moving an owned Ok payload out of a case pattern or
-  // returning a using const binding, so the verified path is reopened once to construct FileSession.
   return Ok(
     FileSession(
-      Output := OpenWritable(Path, Options.Append).Unwrap(),
-      Style := LogFormat.FormatKind.JsonLines,
+      Output := try OpenWritable(var State, Path, Mode, Open),
+      Style := State.Style,
       MaxEventBytes := MaxBytes,
-      Lock := Box
+      Lock := MakeDestination(State).Lock
     )
   );
 end function;
-
-procedure EnsureFileChannel(Session: FileSession);
-begin
-  var State: DestState := Acquire(Session.Lock);
-  if (not State.Closed) and (State.Channel is None) and (State.InitError is None) then
-    var Offset: uint64 := 0;
-    var Failed: option of Fs.IoError := None;
-    if State.AppendOnInit then
-      case File.Size(Session.Output) of
-        when Ok(const Size: uint64):
-          Offset := Size;
-        when Error(const Cause: Fs.IoError):
-          Failed := Some(Cause);
-      end case;
-    end if;
-
-    if Failed is None then
-      case File.Share(Session.Output) of
-        when Ok(const Shared: File.FileChannel):
-          State.Offset := Offset;
-          State.Channel := Some(Shared);
-        when Error(const Cause: Fs.IoError):
-          Failed := Some(Cause);
-      end case;
-    end if;
-
-    State.InitError := Failed;
-  end if;
-
-  Release(Session.Lock, State);
-end procedure;
 
 // Return a copyable destination referencing Session's serialized file channel.
 public function FileDestination(Session: FileSession): Destination;
 begin
-  EnsureFileChannel(Session);
   return Destination(
     Style := Session.Style,
     MaxEventBytes := Session.MaxEventBytes,
@@ -400,13 +386,6 @@ begin
     when DestKind.Stderr:
       return WriteStderrPayload(Payload);
     when DestKind.File:
-      case State.InitError of
-        when Some(const Cause: Fs.IoError):
-          return Error(LogFormat.LogError.Io(Cause));
-        when None:
-          null;
-      end case;
-
       case State.Channel of
         when None:
           return Error(LogFormat.LogError.Closed);

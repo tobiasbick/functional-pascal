@@ -1,0 +1,94 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program CallbackBenchmarks;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+type Payload = array of int64;
+
+function ReadItem(State: int64; Item: Payload): int64;
+begin
+  return State + Item[State mod Item.Length()];
+end function;
+
+function CopyItem(State: int64; Item: Payload): int64;
+begin
+  var Snapshot: Payload := Item;
+  const Index: int64 := State mod Item.Length();
+  Snapshot[Index] := Item[Index] + 1;
+  return State + Snapshot[Index] - 1;
+end function;
+
+function LocalFold of (T, A)(
+  Items: array of T;
+  Initial: A;
+  Combine: function(State: A; Item: T): A
+): A;
+begin
+  var State: A := Initial;
+  for Item: T in Items do
+    State := Combine(State, Item);
+  end for;
+
+  return State;
+end function;
+
+function RunCase(Name: string; Items: array of Payload): int64;
+begin
+  if Name = 'fold-local' then
+    return LocalFold(Items, 0, ReadItem);
+  elsif Name = 'fold-imported' then
+    return Arrays.Fold(Items, 0, ReadItem);
+  elsif Name = 'fold-copy' then
+    return Arrays.Fold(Items, 0, CopyItem);
+  elsif Name <> 'fold-direct' then
+    panic('Unknown callback case ' + Name);
+  end if;
+
+  var State: int64 := 0;
+  for Item: Payload in Items do
+    State := State + Item[State mod Item.Length()];
+  end for;
+
+  return State;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Count: int64 := if '--quick' in Args then
+    128
+  else
+    4096
+  end if;
+  const Original: Payload := array.CreateFilled(1024, cast 3 as int64);
+  const Items: array of Payload := array.CreateFilled(Count, Original);
+  var Selected: string := 'all';
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      Selected := Arg;
+    end if;
+  end for;
+
+  var Sum: int64 := 0;
+  for Name: string in ['fold-direct', 'fold-local', 'fold-imported', 'fold-copy'] do
+    if (Name = Selected) or (Selected = 'all') then
+      const Value: int64 := RunCase(Name, Items);
+      if Value <> Count * 3 then
+        panic('Unexpected callback result');
+      end if;
+
+      Sum := Sum + Value;
+    end if;
+  end for;
+
+  if Sum = 0 then
+    panic('Expected a callback case');
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

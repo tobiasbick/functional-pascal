@@ -1,0 +1,106 @@
+// [Documentation](../../../docs/pascal/std/diagnostics/log.md)
+
+program LogOpenProbe;
+
+uses Std.Console as Console;
+uses Std.Diagnostics.Log as Log;
+uses Std.Diagnostics.Log.Sink as Sink;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Test.Assert as Assert;
+
+var Attempts: int64 := 0;
+var Acquired: int64 := 0;
+
+function Open(
+  Path: string;
+  Mode: File.WriteMode;
+  Links: File.LinkPolicy
+): result of (File.Writer, Fs.IoError);
+begin
+  Attempts := Attempts + 1;
+  Assert.Equal(File.LinkPolicy.Reject, Links);
+  if Path = 'denied' then
+    return Error(Fs.IoError.AccessDenied);
+  end if;
+
+  if Path = 'directory' then
+    return File.OpenRoot('.');
+  end if;
+
+  case File.OpenWrite(Path, Mode, Links) of
+    when Error(const Cause: Fs.IoError):
+      return Error(Cause);
+    when Ok(const Writer: File.Writer):
+      Acquired := Acquired + 1;
+      discard File.Move(Path, Path + '.acquired').Unwrap();
+      discard File.WriteText(Path, 'replacement').Unwrap();
+      return Ok(Writer);
+  end case;
+end function;
+
+procedure Exercise(Path: string; Append: boolean; Exists: boolean);
+begin
+  Attempts := 0;
+  Acquired := 0;
+  if Exists then
+    discard File.WriteText(Path, 'prefix').Unwrap();
+  end if;
+
+  begin
+    using const Session: Log.FileSession := Sink.OpenFile(
+      Path,
+      Log.FileOptions(Append := Append),
+      Open
+    ).Unwrap();
+    Assert.Equal(
+      if Exists then
+        1
+      else
+        2
+      end if, Attempts
+    );
+    Assert.Equal(1, Acquired);
+    Assert.IsTrue(Log.WriteRaw(Log.FileDestination(Session), 'entry'#10.ToUtf8Bytes()).Unwrap());
+    Assert.IsTrue(Log.FlushFile(Session).Unwrap());
+  end;
+  const Prefix: string := if Exists and Append then
+    'prefix'
+  else
+    ''
+  end if;
+  Assert.Equal(Prefix + 'entry'#10, File.ReadText(Path + '.acquired').Unwrap());
+  Assert.Equal('replacement', File.ReadText(Path).Unwrap());
+end procedure;
+
+begin
+  Assert.IsTrue(
+    Sink.OpenFile(
+      'invalid',
+      Log.FileOptions(MaxEventBytes := 0),
+      Open
+    ) is Error(Log.LogError.InvalidConfig(_))
+  );
+  Assert.Equal(0, Attempts);
+  Assert.IsTrue(
+    Sink.OpenFile(
+      'denied',
+      Log.FileOptions(),
+      Open
+    ) is Error(Log.LogError.Io(Fs.IoError.AccessDenied))
+  );
+  Assert.Equal(1, Attempts);
+  Assert.Equal(0, Acquired);
+  Assert.IsTrue(
+    Sink.OpenFile('directory', Log.FileOptions(Append := false), Open) is
+    Error(Log.LogError.Io(Fs.IoError.WrongType))
+  );
+
+  Exercise('append', true, true);
+  Exercise('truncate', false, true);
+  Exercise('create', true, false);
+  Console.WriteLn('single open passed');
+end;
+
+end program;
+

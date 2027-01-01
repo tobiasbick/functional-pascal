@@ -1,0 +1,118 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Expressions.OwnedResults;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Ownership as Ownership;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Check Arm against the resolved SubjectId in State and mark both transfer sites in UnitData.
+// The unguarded arm borrows the payload until its final return Ok(Binding).
+// All other references retain the normal copy and escape checks.
+public procedure CheckTransfer(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  SubjectId: int64;
+  Arm: Nodes.Node
+);
+begin
+  const Subject: Nodes.Node := Model.NodeAt(UnitData, SubjectId);
+  if (Subject.Tag <> Nodes.Kind.Call) or (Arm.Name <> 'when') then
+    return;
+  end if;
+  const Pattern: Nodes.Node := Model.NodeAt(UnitData, Arm.FirstChild);
+  if (Pattern.Tag <> Nodes.Kind.NamePattern) or (Pattern.Name <> 'Ok')
+    or (Pattern.NextSibling <> Arm.LastChild) or (Pattern.FirstChild < 0)
+    or (Pattern.FirstChild <> Pattern.LastChild)
+  then
+    return;
+  end if;
+
+  const Shape: Types.TypeInfo := Types.Read(
+    State.TypeTable,
+    Model.ExpressionAt(UnitData, SubjectId).TypeId
+  );
+  if (Shape.Tag <> Types.Kind.ResultValue) or not Ownership.Owns(State, Shape.Parts[0])
+    or (Model.NodeAt(UnitData, Pattern.FirstChild).Tag <> Nodes.Kind.BindPattern)
+  then
+    return;
+  end if;
+  const Body: Nodes.Node := Model.NodeAt(UnitData, Arm.LastChild);
+  if Body.LastChild < 0 then
+    return;
+  end if;
+  const Returned: Nodes.Node := Model.NodeAt(UnitData, Body.LastChild);
+  if (Returned.Tag <> Nodes.Kind.ReturnStmt) or (Returned.FirstChild < 0) then
+    return;
+  end if;
+  const Wrap: Nodes.Node := Model.NodeAt(UnitData, Returned.FirstChild);
+  if (Wrap.Tag <> Nodes.Kind.Call) or (Model.ExpressionAt(
+    UnitData,
+    Wrap.FirstChild
+  ).BuiltinName <> 'Ok')
+    or (Model.NodeAt(UnitData, Wrap.FirstChild).NextSibling <> Wrap.LastChild)
+    or (Model.NodeAt(UnitData, Wrap.LastChild).Tag <> Nodes.Kind.Name)
+  then
+    return;
+  end if;
+
+  const Binding: Model.Expression := Model.ExpressionAt(UnitData, Pattern.FirstChild);
+  const Argument: Model.Expression := Model.ExpressionAt(UnitData, Wrap.LastChild);
+  if (Binding.SymbolId >= 0) and (Binding.SymbolId = Argument.SymbolId) then
+    Model.SetExpression(
+      var UnitData, Pattern.FirstChild, Binding with
+        BuiltinName := 'TakeOk';
+      end with
+    );
+    Model.SetExpression(
+      var UnitData, Wrap.LastChild, Argument with
+        BuiltinName := 'TakeOk';
+      end with
+    );
+  end if;
+end procedure;
+
+// Use State to check the resolved Base at Id in UnitData.
+// Mark a direct field read through the pending result as a borrow. The
+// postcondition neither acquires the payload nor runs its release procedure.
+public procedure InspectResult(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Id: int64;
+  Base: Model.Expression
+);
+begin
+  const Call: Nodes.Node := Model.NodeAt(UnitData, Id);
+  if Call.Tag <> Nodes.Kind.Call then
+    return;
+  end if;
+  const Callee: Model.Expression := Model.ExpressionAt(UnitData, Call.FirstChild);
+  if (Callee.BuiltinUnit <> 'value') or (Callee.BuiltinName <> 'Unwrap') then
+    return;
+  end if;
+  const ReceiverId: int64 := Model.NodeAt(UnitData, Call.FirstChild).FirstChild;
+  const Receiver: Model.Expression := Model.ExpressionAt(UnitData, ReceiverId);
+  if (Receiver.SymbolId < 0) or (Model.NodeAt(UnitData, ReceiverId).Tag <> Nodes.Kind.Name)
+    or (Types.Read(State.TypeTable, Receiver.TypeId).Tag <> Types.Kind.ResultValue)
+  then
+    return;
+  end if;
+
+  const Entry: Model.Symbol := Model.SymbolAt(State, Receiver.SymbolId);
+  if (Entry.Kind = Model.SymbolKind.LocalBinding) and (Entry.OwnerUnit = UnitData.UnitId)
+    and (Entry.NodeId >= 0) and (Model.NodeAt(
+    UnitData,
+    Entry.NodeId
+  ).Tag = Nodes.Kind.Postcondition)
+  then
+    Model.SetExpression(
+      var UnitData, Id, Base with
+        BuiltinName := 'BorrowOk';
+      end with
+    );
+  end if;
+end procedure;
+
+end unit;
+

@@ -360,7 +360,7 @@ The semantic driver reads syntax trees from the workspace store, assigns stable 
 - [members/intrinsics.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/members/intrinsics.fpas) Resolves intrinsic members of built-in types.
 - [generics.fpas](../../../../src/fpas/compiler/compiler/semantic/types/generics.fpas) Infers and substitutes type arguments.
 - [constraints.fpas](../../../../src/fpas/compiler/compiler/semantic/types/constraints.fpas) Checks user-defined constraints, record `is` clauses, and calls through a constraint.
-- [expressions.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions.fpas) Dispatches expression checks and records their types. It checks branches, closures, and record updates.
+- [expressions.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions.fpas) dispatches expression checks. [ownedresults.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/ownedresults.fpas) marks transfers of fresh success values and field reads in postconditions.
 - [expressions/visitor.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/visitor.fpas) Passes the nested expression check to the expression units.
 - [expressions/literals.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/literals.fpas) Types literals from their text and the expected type.
 - [expressions/calls.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/calls.fpas) Checks call arguments, annotation bindings, and runtime memory intrinsics.

@@ -1,0 +1,17 @@
+// [Documentation](../../../docs/pascal/std/diagnostics/log.md)
+
+unit Tests.Native.Io.LogOpen;
+
+uses Std.Test as Test;
+
+uses Tests.Native.Fixtures.StdUnits as Fixtures;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure KeepsOneWriterAcrossPathReplacement();
+begin
+  Fixtures.RunProbe('io/logopenprobe', ['Std.Diagnostics.Log.Sink'], 'single open passed');
+end procedure;
+
+end unit;
+

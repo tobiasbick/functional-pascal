@@ -70,6 +70,27 @@ begin
   Compound.PatchJumps(Ends);
 end procedure;
 
+// Keep the subject on the cleanup stack during validation. An early exit
+// releases its payload. Only the checked final return detaches that payload.
+procedure ForwardOk(Tree: Syntax.Pool; Block: Nodes.Node; Header: Match.CaseHeader);
+begin
+  const Mark: int64 := Ownership.CleanupCount();
+  var Child: int64 := Block.FirstChild;
+  while Child <> Block.LastChild do
+    const Item: Nodes.Node := Syntax.Read(Tree, Child);
+    Statement(Tree, Item);
+    Child := Item.NextSibling;
+  end while;
+
+  Origin.At(Syntax.Read(Tree, Child).StartByte);
+  const Element: int64 := ImageRoutines.AddValueOrOwner(ImageTypes.TypePart(Header.Described, 1));
+  const Output: int64 := ImageRoutines.AddValueOrOwner(ImageRoutines.CurrentResult);
+  discard ImageRoutines.Emit(ImageWire.OpTakeField, Element, Header.Scrutinee, 0, 0);
+  discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Output, 0, Element, 1);
+  Payload.EmitReturnValue(Output, ImageRoutines.CurrentResult);
+  Ownership.PopCleanupsTo(Mark);
+end procedure;
+
 procedure CaseStatement(Tree: Syntax.Pool; Item: Nodes.Node);
 begin
   const SubjectId: int64 := Item.FirstChild;
@@ -98,10 +119,21 @@ begin
       ImageRoutines.Patch(Branch, 1, ImageRoutines.CurrentCodeCount);
     end if;
 
-    Body(Tree, ArmNode.LastChild);
+    if Arm.ForwardOk then
+      ForwardOk(Tree, Syntax.Read(Tree, ArmNode.LastChild), Header);
+    else
+      Body(Tree, ArmNode.LastChild);
+    end if;
+
     Ends := Ends + [ImageRoutines.Emit(ImageWire.OpJump, 0, 0, 0, 0)];
     if Arm.Miss <> -1 then
-      ImageRoutines.Patch(Arm.Miss, 0, ImageRoutines.CurrentCodeCount);
+      ImageRoutines.Patch(
+        Arm.Miss, if Arm.ForwardOk then
+          2
+        else
+          0
+        end if, ImageRoutines.CurrentCodeCount
+      );
     end if;
 
     case Guard of

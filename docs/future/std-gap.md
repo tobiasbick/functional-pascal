@@ -3,15 +3,6 @@
 The [standard library handbook](../pascal/std/README.md) defines the supported APIs and format profiles.
 The [language and compiler gaps](language-gaps.md) cover the compiler changes that could help these units.
 
-## Resource ownership and recovery
-
-- [File logging](../pascal/std/diagnostics/log.md) checks write access before it opens the session handle.
-  The path can change between the two opens.
-  With [owned error conversion](language-gaps.md#owned-resource-error-mapping), open the file once and transfer the handle to the session.
-- [Shared memory](../pascal/std/memory/shared.md#memory-ordering-and-turn-ownership) leaves a turn occupied if a reader or writer exits during a transfer.
-  The surviving peer times out. Decide how to recover without publishing partial data or taking a turn from a slow peer.
-  Test both exits with separate processes.
-
 ## Performance and maintenance
 
 | Area | Open work | How to check it |
@@ -19,9 +10,10 @@ The [language and compiler gaps](language-gaps.md) cover the compiler changes th
 | [Large integers](../pascal/std/math/biginteger.md) | Evaluate a faster algorithm for large products. The current implementation uses schoolbook multiplication. | Compare different operand sizes and scratch limits. Keep the existing overflow and budget checks. |
 | [SQLite row streaming](../pascal/std/db/sqlite.md) | Reduce allocations for owned rows and typed getters. Evaluate a cursor that limits the lifetime of borrowed values. | Compare `sqlite-stream-read` allocations. Check retained rows, early return and cancellation. |
 | Math units | The `src/fpas/std/math` directory exceeds the [directory size warning threshold](../pascal/program-structure/cli/lint.md). | Review the grouping of public units and private helpers against the [namespace policy](../specs/std-namespaces.md). |
+| Namespace dependencies | Syntax and semantic lint report a group of nine namespaces that includes `Std.Bytes` and `Std.Math`, and a cycle between `Std.Graphics` and `Std.Ui`. | Review the uses of `WordBits.ReverseBytes` and `Window.Handle`. Run [semantic lint](../pascal/program-structure/cli/lint.md) on `src/fpas/std/core.fpasproj` after changing dependencies. |
 
 Use the [benchmark runner](../pascal/program-structure/cli/benchmarks.md) to compare the same inputs and Release settings.
-Record elapsed time and allocation counts separately.
+Compare elapsed time and allocation counts with the [phase 1 measurements](std/01-baselines.md).
 
 ## Deferred decisions
 
@@ -34,8 +26,8 @@ Record elapsed time and allocation counts separately.
 
 ## Verification scope
 
-The focused checks passed on Windows x86-64 and Linux x86-64 under WSL2, with 175 tests on each target.
-These checks include the [compiler publication test](../../tests/native/toolchain/publication.fpas).
-The [full workspace suite](../pascal/program-structure/build/sdk-driver.md#test-selection) remains unverified on both targets.
+The [phase 1 SDK runs](std/01-resources.md#sdk-verification) passed on Windows x86-64 and Linux x86-64 under WSL2.
+The [full workspace suite](../pascal/program-structure/build/sdk-driver.md#test-selection) includes
+the [compiler publication test](../../tests/native/toolchain/publication.fpas).
 
 [Future work](README.md)

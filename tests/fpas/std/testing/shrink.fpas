@@ -298,5 +298,50 @@ begin
   Assert.IsTrue(ChoiceSeqEqual(Snapshot, OrigRec.Choices));
 end procedure;
 
+function EqualPair(var Src: Property.Source): Property.Verdict;
+begin
+  const A: uint64 := Property.NextUInt64(var Src, 0, 1).Unwrap();
+  const B: uint64 := Property.NextUInt64(var Src, 0, 1).Unwrap();
+  if A = B then
+    return Property.Verdict.Fail('equal-pair', 'Both choices are equal');
+  end if;
+
+  return Property.Verdict.Pass;
+end function;
+
+function ReplayPair(A: uint64; B: uint64): Property.RunReport;
+begin
+  const Saved: Property.Recording := Property.Recording(
+    FormatVersion := 1,
+    GeneratorId := 'fpas.property',
+    GeneratorVersion := 1,
+    TestName := 'paired-reduction',
+    RootSeed := 1,
+    CaseIndex := 0,
+    CaseSeed := 2,
+    FailureLabel := 'equal-pair',
+    Choices := [
+      Property.Choice(Low := 0, High := 1, Value := A, GroupId := 0),
+      Property.Choice(Low := 0, High := 1, Value := B, GroupId := 1)
+    ],
+    Schedule := []
+  );
+  return Property.Replay(Saved, EqualPair);
+end function;
+
+@Test.Fact
+procedure OnlyPairedReductionPreservesTheEqualityFailure();
+begin
+  const Original: Property.RunReport := ReplayPair(1, 1);
+  const Smaller: Property.RunReport := ReplayPair(0, 0);
+
+  Assert.Equal(Property.RunStatus.Failed, Original.Status);
+  Assert.Equal('equal-pair', Original.FailureLabel);
+  Assert.Equal(Property.RunStatus.Passed, ReplayPair(0, 1).Status);
+  Assert.Equal(Property.RunStatus.Passed, ReplayPair(1, 0).Status);
+  Assert.Equal(Property.RunStatus.Failed, Smaller.Status);
+  Assert.Equal(Original.FailureLabel, Smaller.FailureLabel);
+end procedure;
+
 end unit;
 

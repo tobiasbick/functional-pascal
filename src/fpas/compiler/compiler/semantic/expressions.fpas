@@ -10,6 +10,7 @@ uses Compiler.Semantic.Expressions.Constructors as Constructors;
 uses Compiler.Semantic.Expressions.Literals as Literals;
 uses Compiler.Semantic.Expressions.Members as Members;
 uses Compiler.Semantic.Expressions.Operators as OperatorExpressions;
+uses Compiler.Semantic.Expressions.OwnedResults as OwnedResults;
 uses Compiler.Semantic.Expressions.Patterns as Patterns;
 uses Compiler.Semantic.Expressions.Visitor as Visitor;
 uses Compiler.Semantic.Model as Model;
@@ -258,7 +259,21 @@ begin
         Types.Pending,
         Body
       );
-      return Members.SelectMember(var State, var UnitData, Scope, Base, Node, Invoked);
+      const Selected: Model.Expression := Members.SelectMember(
+        var State,
+        var UnitData,
+        Scope,
+        Base,
+        Node,
+        Invoked
+      );
+      if (Scope.ContractAt >= 0) and (Selected.SymbolId >= 0)
+        and (Model.SymbolAt(State, Selected.SymbolId).Kind = Model.SymbolKind.RecordField)
+      then
+        OwnedResults.InspectResult(State, var UnitData, Node.FirstChild, Base);
+      end if;
+
+      return Selected;
     when Nodes.Kind.Literal:
       return Model.Expression(TypeId := Literals.Literal(var State, var UnitData, Node, Expected));
     when Nodes.Kind.Group, Nodes.Kind.NamedArg, Nodes.Kind.VarArg:

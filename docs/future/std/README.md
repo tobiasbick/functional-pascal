@@ -4,7 +4,10 @@ The goal is to let FPAS programs combine standard units without writing adapters
 The first four phases address problems shared by command-line tools, desktop applications and services.
 Later phases use these foundations for specific workloads.
 
-This is a proposal. All phases are open. Names for new units and routines describe design candidates.
+Phase 1 is complete on Windows and Linux under WSL2. See the [SDK results](01-resources.md#sdk-verification)
+and [baseline measurements](01-baselines.md).
+Phases 2 through 11 remain open.
+Names for proposed units and routines describe design candidates.
 Use the [handbook](../../pascal/std/README.md) for supported behavior and the [gap list](../std-gap.md) for known issues.
 The [export manifest](../../../src/fpas/std/core.fpasproj) lists source units.
 The compiler also provides [process operations](../../pascal/std/process.md) and [atomic cells](../../pascal/std/execution/atomics.md).

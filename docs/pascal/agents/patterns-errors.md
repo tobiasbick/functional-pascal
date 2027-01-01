@@ -51,6 +51,11 @@ return newly constructed unborrowed resources directly (including through `Ok`, 
 or `array.Generate`). Active `using` bindings release in reverse acquisition
 order on normal exit, `return`, `try`, `break`, `continue`, or runtime failure.
 
+To convert an error and keep an owned success value, match the factory call directly in a `case` statement.
+Use one unguarded `when Ok(const H: Handle):` arm that ends with `return Ok(H);`.
+Earlier calls in that arm can borrow `H`. An early return releases it.
+In `ensures`, use `not R.IsOk() or (R.Unwrap().Id = Expected)` to check a field without taking ownership.
+
 <!-- repository-only -->
 The [option program](../../../tests/fpas/compiler/option_cases.fpas) matches nested payloads.
 The [resource cleanup program](../../../tests/fpas/runtime/resource-cleanup.fpas) observes release order.

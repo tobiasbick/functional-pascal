@@ -5,6 +5,7 @@ unit Std.Diagnostics.Log;
 uses Std.Diagnostics.Log.Format as LogFormat;
 uses Std.Diagnostics.Log.Sink as LogSink;
 uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
 uses Std.Time as Time;
 
 // Ordered log severity levels from Trace through Fatal.
@@ -148,7 +149,7 @@ end function;
 // Open a scoped JSON Lines file session at Path. Rejects final symbolic links.
 public function OpenFile(Path: string; Options: FileOptions): result of (FileSession, LogError);
 begin
-  return LogSink.OpenFile(Path, Options);
+  return LogSink.OpenFile(Path, Options, File.OpenWrite);
 end function;
 
 // Return a copyable destination referencing Session's serialized file channel.

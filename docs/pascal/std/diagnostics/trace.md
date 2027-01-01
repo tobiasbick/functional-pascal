@@ -71,6 +71,7 @@ Use `AttachToLogger(Ctx, Output)` or `LoggerFor(Span, Output)` to attach the sam
   It retains `Parent.Trace` and sets `ParentSpan` for child spans, or generates a fresh nonzero `TraceId` for root spans.
   It retries random byte generation up to four times when the supplier returns all zeros, returning `TraceError.InvalidId` if all attempts are zero.
   It reads the wall clock and monotonic clock, emits `Started`, and returns an owned `ActiveSpan` only after every fallible step succeeds.
+  The postcondition checks that the returned span retains `Name` without taking ownership of the span.
 
 Bind `ActiveSpan` with `using const` so one scope owns it:
 

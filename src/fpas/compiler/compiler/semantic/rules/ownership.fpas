@@ -41,6 +41,8 @@ begin
       and Retained(State, UnitData, Scope, Node.FirstChild);
   elsif Node.Tag <> Nodes.Kind.Name then
     return false;
+  elsif Model.ExpressionAt(UnitData, Id).BuiltinName = 'TakeOk' then
+    return false;
   end if;
 
   return Rules.OwnsValue(State, UnitData, Scope, Id);
@@ -157,6 +159,7 @@ begin
   if (Callee.BuiltinUnit = 'value') and (Callee.BuiltinName = 'Unwrap')
     and Rules.OwnsValue(State, UnitData, Scope, Id)
     and Retained(State, UnitData, Scope, Called.FirstChild)
+    and (Model.ExpressionAt(UnitData, Id).BuiltinName <> 'BorrowOk')
   then
     return Rules.AtName(Called, MoveMessage);
   end if;
@@ -401,6 +404,7 @@ public function CheckPayload(
 ): option of Rules.Finding;
 begin
   if (Node.Tag in [Nodes.Kind.IgnorePattern, Nodes.Kind.FieldPattern])
+    or (Model.ExpressionAt(UnitData, Id).BuiltinName = 'TakeOk')
     or not Rules.OwnsValue(State, UnitData, Scope, Id)
   then
     return None;

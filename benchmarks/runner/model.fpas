@@ -14,6 +14,7 @@ public const Groups: array of string := [
   'wire',
   'pure',
   'collections',
+  'callbacks',
   'strings',
   'values',
   'unicode',
@@ -335,6 +336,8 @@ begin
     return ['tui', 'tui-clip', 'tui-encode', 'tui-layout', 'tui-diff', 'tui-editor'];
   elsif Name = 'collections' then
     return ['collections', 'tree-map', 'list-set', 'list-history', 'priority-queue', 'list-large'];
+  elsif Name = 'callbacks' then
+    return ['fold-direct', 'fold-local', 'fold-imported', 'fold-copy'];
   elsif Name = 'schema' then
     return ['schema', 'schema-unique'];
   elsif Name = 'json' then

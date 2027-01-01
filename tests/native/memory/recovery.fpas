@@ -1,0 +1,117 @@
+// [Documentation](../../../docs/pascal/std/memory/shared.md)
+
+unit Tests.Native.Memory.Recovery;
+
+uses Std.Memory.Shared as Shared;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Fixtures.StdUnits as Fixtures;
+
+procedure WaitForExit(Peer: Child.Handle);
+begin
+  while true do
+    case Child.WaitNext(Peer, 10000).Unwrap() of
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        Assert.Equal(Child.ExitStatus.Exited(0), Status);
+        return;
+      when Some(Child.Event.Stderr(_)), None:
+        Assert.Fail('The peer failed or timed out');
+      when Some(_):
+        null;
+    end case;
+  end while;
+end procedure;
+
+procedure CheckExits(Directory: string; Prefix: string);
+begin
+  using const First: Shared.Region := Shared.CreateExclusive(Prefix + 'first', 64).Unwrap();
+  using const Stale: Shared.Region := Shared.OpenExisting(First.Name()).Unwrap();
+  Harness.Run(Directory, 'probe.exe', ['write', First.Name()], 0, '', []);
+  Assert.IsTrue(First.ReadMessage(10) is Error(Shared.SharedError.TimedOut));
+  Assert.Equal(Shared.Retirement.Unpublished, First.Retire().Unwrap());
+  Assert.IsTrue(Stale.Retire() is Error(Shared.SharedError.Closed));
+
+  using const Second: Shared.Region := Shared.CreateExclusive(Prefix + 'second', 64).Unwrap();
+  Assert.IsTrue(Stale.WriteMessage([9], 0) is Error(Shared.SharedError.Closed));
+  Assert.IsTrue(Second.ReadMessage(0) is Error(Shared.SharedError.TimedOut));
+  Assert.Equal(cast 1 as uint64, Second.WriteMessage([42], 0).Unwrap());
+  Harness.Run(Directory, 'probe.exe', ['read', Second.Name()], 0, '', []);
+  Assert.IsTrue(Second.WriteMessage([8], 10) is Error(Shared.SharedError.TimedOut));
+  Assert.Equal(Shared.Retirement.DeliveryUncertain, Second.Retire().Unwrap());
+
+  using const Third: Shared.Region := Shared.CreateExclusive(Prefix + 'third', 64).Unwrap();
+  Harness.Run(Directory, 'probe.exe', ['ack', Third.Name()], 0, '', []);
+  Assert.Equal(Third.Name().ToUtf8Bytes(), Third.ReadMessage(0).Unwrap());
+  using const Peer: Shared.Region := Shared.OpenExisting(Third.Name()).Unwrap();
+  Assert.Equal(cast 2 as uint64, Peer.WriteMessage([3], 0).Unwrap());
+  Assert.Equal([cast 3 as uint8], Third.ReadMessage(0).Unwrap());
+  Third.CloseChannel();
+  Assert.IsTrue(Peer.Retire() is Error(Shared.SharedError.Closed));
+end procedure;
+
+procedure CheckLivePeers(Exe: string; Prefix: string);
+begin
+  using const Ready: Shared.Region := Shared.CreateExclusive(Prefix + 'ready', 8).Unwrap();
+  using const Gate: Shared.Region := Shared.CreateExclusive(Prefix + 'gate', 8).Unwrap();
+  for Mode: string in ['slow', 'stale', 'retire'] do
+    using const Region: Shared.Region := Shared.CreateExclusive(Prefix + Mode, 64).Unwrap();
+    using const Peer: Child.Handle := Child.Start(
+      Exe,
+      [Mode, Region.Name(), Ready.Name(), Gate.Name()]
+    ).Unwrap();
+    discard Ready.ReadMessage(5000).Unwrap();
+    if Mode = 'retire' then
+      discard Gate.WriteMessage([1], 0).Unwrap();
+      const Won: boolean := Region.Retire().IsOk();
+      const Other: array of uint8 := Ready.ReadMessage(5000).Unwrap();
+      Assert.Equal(
+        if Won then
+          [cast 0 as uint8]
+        else
+          [cast 1 as uint8]
+        end if, Other
+      );
+    else
+      Assert.IsTrue(Region.ReadMessage(10) is Error(Shared.SharedError.TimedOut));
+      if Mode = 'stale' then
+        Assert.Equal(Shared.Retirement.Unpublished, Region.Retire().Unwrap());
+      end if;
+
+      discard Gate.WriteMessage([1], 0).Unwrap();
+    end if;
+
+    WaitForExit(Peer);
+    if Mode = 'slow' then
+      Assert.Equal([cast 7 as uint8], Region.ReadMessage(0).Unwrap());
+      discard Region.WriteMessage([8], 0).Unwrap();
+      Assert.Equal(Shared.Retirement.Unread, Region.Retire().Unwrap());
+    end if;
+
+    Assert.IsTrue(Region.ReadMessage(0) is Error(Shared.SharedError.Closed));
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure ReplaceAfterPeerExit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Fixtures.BuildProbe(
+    Work.Directory,
+    'memory/recoveryprobe.fpas',
+    ['Std.Memory.Shared.Host', 'Std.Memory.Shared.Layout']
+  );
+  const Prefix: string := $"recover-{Time.MonotonicNanoseconds().Unwrap()}-";
+  CheckExits(Work.Directory, Prefix);
+  CheckLivePeers(Harness.Join(Work.Directory, 'probe.exe'), Prefix);
+  for Suffix: string in ['first', 'second', 'third', 'ready', 'gate', 'slow', 'stale', 'retire'] do
+    Assert.IsTrue(Shared.Unlink(Prefix + Suffix).IsOk());
+  end for;
+end procedure;
+
+end unit;
+

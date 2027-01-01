@@ -55,6 +55,7 @@
     "benchmarks/fpasm/fib.fpasproj",
     "benchmarks/fpasm/search.fpasproj",
     "benchmarks/std/collections/collections.fpasproj",
+    "benchmarks/std/callbacks/callbacks.fpasproj",
     "benchmarks/std/text/strings.fpasproj",
     "benchmarks/runtime/values.fpasproj",
     "benchmarks/std/text/unicode.fpasproj",

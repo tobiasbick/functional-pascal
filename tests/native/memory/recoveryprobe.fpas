@@ -1,0 +1,85 @@
+// [Documentation](../../../docs/pascal/std/memory/shared.md)
+
+program RecoveryPeer;
+
+uses Std.Memory.Shared as Shared;
+uses Std.Memory.Shared.Host as Host;
+uses Std.Memory.Shared.Layout as Layout;
+uses Std.Process as Process;
+uses Std.Test.Assert as Assert;
+
+uses Runtime.Memory as Mem;
+
+// Hold the actual mapped turn until the parent permits completion.
+procedure WaitForParent(Args: array of string);
+begin
+  using const Ready: Shared.Region := Shared.OpenExisting(Args[2]).Unwrap();
+  using const Gate: Shared.Region := Shared.OpenExisting(Args[3]).Unwrap();
+  discard Ready.WriteMessage([1], 5000).Unwrap();
+  discard Gate.ReadMessage(5000).Unwrap();
+end procedure;
+
+procedure LeaveDuringTransfer(Args: array of string; Base: Mem.Address);
+begin
+  if Args[0] = 'read' then
+    Assert.Equal(
+      Layout.TurnReady,
+      Mem.AtomicCompareExchangeU32(
+        Base,
+        Layout.OffsetTurnState,
+        Layout.TurnReady,
+        Layout.TurnReading
+      )
+    );
+    Assert.Equal([cast 42 as uint8], Layout.ReadPayload(Base, 1));
+    return;
+  end if;
+
+  Assert.Equal(
+    Layout.TurnEmpty,
+    Mem.AtomicCompareExchangeU32(Base, Layout.OffsetTurnState, Layout.TurnEmpty, Layout.TurnWriting)
+  );
+  Layout.WritePayload(Base, [7]);
+  if Args[0] = 'write' then
+    return;
+  end if;
+
+  WaitForParent(Args);
+  Mem.AtomicStoreU64(Base, Layout.OffsetPayloadLength, 1);
+  const Expected: uint32 := if Args[0] = 'slow' then
+    Layout.TurnWriting
+  else
+    Layout.TurnClosed
+  end if;
+  Assert.Equal(
+    Expected,
+    Mem.AtomicCompareExchangeU32(Base, Layout.OffsetTurnState, Layout.TurnWriting, Layout.TurnReady)
+  );
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args[0] = 'ack' then
+    using const Peer: Shared.Region := Shared.OpenExisting(Args[1]).Unwrap();
+    Assert.Equal(cast 1 as uint64, Peer.WriteMessage(Peer.Name().ToUtf8Bytes(), 0).Unwrap());
+  elsif Args[0] = 'retire' then
+    using const Peer: Shared.Region := Shared.OpenExisting(Args[1]).Unwrap();
+    WaitForParent(Args);
+    using const Ready: Shared.Region := Shared.OpenExisting(Args[2]).Unwrap();
+    case Peer.Retire() of
+      when Ok(Shared.Retirement.Empty):
+        discard Ready.WriteMessage([1], 5000).Unwrap();
+      when Error(Shared.SharedError.Closed):
+        discard Ready.WriteMessage([0], 5000).Unwrap();
+      when Ok(_), Error(_):
+        Assert.Fail('Unexpected retirement state');
+    end case;
+  else
+    const Raw: Host.RawRegion := Host.OpenExisting(Args[1]).Unwrap();
+    LeaveDuringTransfer(Args, Mem.AddressFromBits(Raw.ViewBits));
+    Host.Release(Raw.ViewBits, Raw.MappedBytes, Raw.Handle);
+  end if;
+end;
+
+end program;
+

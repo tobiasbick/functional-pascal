@@ -21,7 +21,7 @@ public function InputFor(
   S: Local.State;
   Focus: string;
   Input: Console.Event
-): option of Local.Message;
+): option of [Local.Message];
 begin
   if (S.Editing = 'seats') or ((Focus = 'seats') and not IsEditing(S)) then
     case Input of
@@ -52,10 +52,7 @@ end function;
 
 function Finish(S: Local.State; Save: boolean): Local.State;
 begin
-  var N: Local.State := S with
-    Editing := '';
-    Draft := Editor.State();
-  end with;
+  var N: Local.State := S with (Editing := '', Draft := Editor.State());
   if Save then
     case S.Editing of
       when 'first':
@@ -90,14 +87,10 @@ begin
         null;
     end case;
     const Next: int64 := Int.Clamp(Value + Delta, 0, 99);
-    return S with
-      Draft := Editor.Start(Format.Int64(Next, Format.Radix.Decimal));
-    end with;
+    return S with (Draft := Editor.Start(Format.Int64(Next, Format.Radix.Decimal)));
   end if;
 
-  return S with
-    Seats := Int.Clamp(S.Seats + Delta, 0, 99);
-  end with;
+  return S with (Seats := Int.Clamp(S.Seats + Delta, 0, 99));
 end function;
 
 // Apply Input to S and return the new page. Save on Enter or F2 and discard on Escape.
@@ -107,10 +100,7 @@ ensures (Next: Local.State): (Next.Seats >= 0) and (Next.Seats <= 99);
 begin
   case Input of
     when Local.Message.Edit(const Id: string):
-      return S with
-        Editing := Id;
-        Draft := Local.Field(S, Id);
-      end with;
+      return S with (Editing := Id, Draft := Local.Field(S, Id));
     when Local.Message.Step(const Delta: int64):
       return Adjust(S, Int.Clamp(Delta, -10, 10));
     when Local.Message.Change(const Event: Console.Event):
@@ -122,9 +112,7 @@ begin
         return Finish(S, true);
       end if;
 
-      return S with
-        Draft := Editor.Apply(S.Draft, Event);
-      end with;
+      return S with (Draft := Editor.Apply(S.Draft, Event));
   end case;
 end function;
 

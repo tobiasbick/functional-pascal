@@ -31,7 +31,7 @@ descriptor indices so the runtime can follow the type of each stored value.
 | 80 | `DICT_REMOVE destination dictionary key` | Return the same dictionary type with the key removed |
 | 81 | `ARRAY_SLICE destination array start count` | Copy a bounded range into an array of the same type |
 | 126 | `STRING_HASH destination string` | Compute the FNV-1a UTF-8 hash of a string into `uint64` without allocating |
-| 127 | `STRING_FROM_UTF8 destination bytes start count` | Validate and copy a UTF-8 byte slice into `string` or `option of string` |
+| 127 | `STRING_FROM_UTF8 destination bytes start count` | Validate and copy a UTF-8 byte slice into `string` or `option of [string]` |
 
 The operations in the table require non-owning collections. Dictionary keys use the
 declared key type. `ARRAY_SLICE` uses `int64` bounds. The runtime validates
@@ -346,8 +346,8 @@ The version 1 host catalog defines these value-mode signatures.
 
 | Import | Argument | Result |
 | --- | --- | --- |
-| `fs.digest` | `string` path | `result of (array of uint8, IoError)` |
-| `bytes.digest` | `array of uint8` | `result of (array of uint8, IoError)` |
+| `fs.digest` | `string` path | `result of [array of uint8, IoError]` |
+| `bytes.digest` | `array of uint8` | `result of [array of uint8, IoError]` |
 
 `bytes.digest_step` takes bytes, a snapshot and a final flag. It returns a 104-byte snapshot or a final digest.
 Final digests include 40 bytes. The first eight bytes contain the
@@ -423,7 +423,7 @@ for dispatcher behavior and provider bindings.
 ## DNS import
 
 `dns.resolve` takes a host string and a `uint64` timeout in milliseconds.
-Zero selects the system timeout. The result is `result of (array of string, IoError)`.
+Zero selects the system timeout. The result is `result of [array of string, IoError]`.
 Deadline expiry returns `IoError.Timeout`.
 The native reply contains consecutive NUL-terminated numeric address strings.
 The adapter validates the strings before constructing the array. The compiler
@@ -432,7 +432,7 @@ treats the operation as an effect.
 ## Secure random import
 
 `crypto.random` takes a `uint64` count and returns
-`result of (array of uint8, IoError)`. Success returns exactly the requested
+`result of [array of uint8, IoError]`. Success returns exactly the requested
 byte count. The import reports `IoError.Limit` for an invalid buffer size or
 a buffer reservation failure and `IoError.Other` for a generator failure.
 The compiler treats the operation as an effect.
@@ -440,7 +440,7 @@ The compiler treats the operation as an effect.
 ## Monotonic clock import
 
 The version 1 host catalog provides `process.clock_ns` with no arguments
-and result type `result of (uint64, IoError)`. On success, the value is a
+and result type `result of [uint64, IoError]`. On success, the value is a
 timestamp in nanoseconds from an unspecified origin. An unavailable clock
 or an out-of-range timestamp returns `IoError.Other`.
 

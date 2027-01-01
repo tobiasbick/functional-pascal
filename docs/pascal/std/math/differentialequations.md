@@ -11,7 +11,7 @@ uses Std.Console as Console;
 uses Std.Math as Math;
 uses Std.Math.DifferentialEquations as Ode;
 
-function Decay(T: float64; State: array of float64): result of (array of float64, string);
+function Decay(T: float64; State: array of float64): result of [array of float64, string];
 begin
   return Ok([-State[0]]);
 end function;
@@ -54,8 +54,6 @@ begin
   Console.WriteLn(
     $'rk45={Rk45.FinalState[0]:F6} accepted={Rk45.AcceptedSteps} rejected={Rk45.RejectedSteps}'
   );
-end;
-
 end program;
 
 ```
@@ -69,8 +67,8 @@ rk45=0.367879 accepted=11 rejected=0
 
 ## Solvers
 
-All solvers return `result of (OdeResult, OdeError)`.
-The explicit methods accept a callback `function(T: float64; Y: array of float64): result of (array of float64, string)`.
+All solvers return `result of [OdeResult, OdeError]`.
+The explicit methods accept a callback `function(T: float64; Y: array of float64): result of [array of float64, string]`.
 
 | Routine | Method | Evaluations per accepted step |
 | --- | --- | --- |
@@ -109,8 +107,6 @@ begin
   Console.WriteLn(
     $'slow={Solution.FinalState[0]:F6} fast={Solution.FinalState[1]:E3} steps={Solution.AcceptedSteps}'
   );
-end;
-
 end program;
 
 ```

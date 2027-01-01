@@ -11,7 +11,7 @@ type Status = enum
 end enum;
 
 begin
-  const State: option of Status := Some(Status.Ready([1.25, -2.5]));
+  const State: option of [Status] := Some(Status.Ready([1.25, -2.5]));
   if $'{State}' <> 'Some(Ready(Samples: [1.25, -2.5]))' then
     panic('unexpected Printable output');
   end if;
@@ -22,7 +22,5 @@ begin
   if Process.Arguments().Length() > 0 then
     panic('failure after exit request');
   end if;
-end;
-
 end program;
 

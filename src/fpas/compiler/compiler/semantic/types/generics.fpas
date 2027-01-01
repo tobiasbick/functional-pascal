@@ -182,7 +182,7 @@ end procedure;
 // Return Bound's substitutions as workspace type ID pairs.
 public function Substitutions(Bound: Arguments): array of Model.TypeSubstitution;
 begin
-  var Items: ArrayList.Buffer of Model.TypeSubstitution := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [Model.TypeSubstitution] := ArrayList.Empty();
   for Id: int64 in Bound.TypesByParameter do
     ArrayList.Append(
       var Items,
@@ -230,10 +230,7 @@ begin
     return Value;
   end if;
   const Described: int64 := Substitute(var State, Value.TypeId, Bound);
-  return Value with
-    TypeId := Described;
-    Substitutions := Substitutions(Bound);
-  end with;
+  return Value with (TypeId := Described, Substitutions := Substitutions(Bound));
 end function;
 
 // Return the first type parameter of TargetId and its owner that Items leaves unresolved, or an
@@ -352,10 +349,7 @@ begin
     return Value;
   end if;
 
-  return Value with
-    TypeId := Expected;
-    Substitutions := Substitutions(Receiver(State, Expected));
-  end with;
+  return Value with (TypeId := Expected, Substitutions := Substitutions(Receiver(State, Expected)));
 end function;
 
 end unit;

@@ -6,7 +6,9 @@ uses Std.Interop.C as C;
 uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Data.Native as Data;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI grid field layout.
 @C.Layout
@@ -14,7 +16,7 @@ public type Field = record
   // Native Name field.
   public Name: cpointer of C.Char;
   // Native Icon field.
-  public Icon: option of cpointer of C.Char;
+  public Icon: option of [cpointer of C.Char];
   // Native Values field.
   public Values: cpointer of cpointer of C.Char;
   // Native Count field.
@@ -52,17 +54,17 @@ public type Settings = record
   // Native RowHeight field.
   public RowHeight: float32;
   // Native Selected field.
-  public Selected: option of cpointer of boolean;
+  public Selected: option of [cpointer of boolean];
   // Native Sort field.
   public Sort: cpointer of Data.Sort;
   // Native Striped field.
   public Striped: boolean := false;
   // Native Cursor field.
-  public Cursor: option of cpointer of int32 := None;
+  public Cursor: option of [cpointer of int32] := None;
   // Native HideChecks field.
   public HideChecks: boolean := false;
   // Native Anchor field.
-  public Anchor: option of cpointer of int32 := None;
+  public Anchor: option of [cpointer of int32] := None;
 end record;
 
 // Update Masks and Search for Fields under Id in Ui. Count and Capacity bound both arrays.
@@ -72,7 +74,7 @@ public function Filter(
   Fields: cpointer of Field;
   Count: int32;
   Masks: cpointer of uint32;
-  Search: option of cpointer of C.Char;
+  Search: option of [cpointer of C.Char];
   Capacity: C.Size
 ): boolean external Cui name 'cui_filter_bar';
 
@@ -121,8 +123,8 @@ public function Tree(
   Label: cpointer of C.Char;
   Depth: int32;
   Branch: boolean;
-  Open: option of cpointer of boolean;
-  Icon: option of cpointer of C.Char
+  Open: option of [cpointer of boolean];
+  Icon: option of [cpointer of C.Char]
 ): boolean external Cui name 'cui_tree_cell';
 
 end unit;

@@ -14,15 +14,15 @@ type Weighed = constraint
 end constraint;
 
 // Values that convert to a value of type T.
-type Convertible of T = constraint
-  function Convert(Self: Convertible of T): T;
+type Convertible of [T] = constraint
+  function Convert(Self: Convertible of [T]): T;
 end constraint;
 
-type Factory of T = constraint
-  static function Create(Amount: T): Factory of T;
+type Factory of [T] = constraint
+  static function Create(Amount: T): Factory of [T];
 end constraint;
 
-type Parcel = record is Weighed, Convertible of int64, Factory of int64
+type Parcel = record is Weighed, Convertible of [int64], Factory of [int64]
   public Name: string;
   public Grams: int64;
 
@@ -47,20 +47,23 @@ type Parcel = record is Weighed, Convertible of int64, Factory of int64
   end function;
 end record;
 
-type Countdown = record is Iterators.Iterable of int64
+type Countdown = record is Iterators.Iterable of [int64]
   public From: int64;
 
-  public function Iterate(Self: Countdown): Iterators.Cursor of int64;
+  public function Iterate(Self: Countdown): Iterators.Cursor of [int64];
   begin
     return Iterators.Indexed(
-      Self.From, function(Index: int64): int64 begin
+      Self.From, function(Index: int64): int64;
+      begin
         return Self.From - Index;
       end function
     );
   end function;
 end record;
 
-type Labeled of Item where Item: Weighed = record
+type Labeled of [Item] = record
+  where Item: Weighed;
+
   public Value: Item;
 end record;
 
@@ -71,34 +74,34 @@ begin
   end if;
 end procedure;
 
-function Reweigh of (Item, T)(Value: Item): int64;
-where Item: Weighed, Factory of T, Convertible of T;
-where T: operator +;
+function Reweigh of [Item, T](Value: Item): int64;
+where Item: Weighed, Factory of [T], Convertible of [T];
+where T: Numeric;
 begin
   const Copy: Item := Item.Create(Value.Convert() + Value.Convert());
   return Copy.Weight(1);
 end function;
 
-function Add of T(A: T; B: T): T;
-where T: operator +, Comparable;
+function Add of [T](A: T; B: T): T;
+where T: Numeric;
 begin
   return A + B;
 end function;
 
-function Remainder of T(A: T; B: T): T;
-where T: operator mod;
+function Remainder of [T](A: T; B: T): T;
+where T: Integral;
 begin
   return A mod B;
 end function;
 
-function Smaller of T(A: T; B: T): boolean;
-where T: operator <, operator <>;
+function Smaller of [T](A: T; B: T): boolean;
+where T: Comparable, Equatable;
 begin
   return (A <> B) and (A < B);
 end function;
 
-function Describe of Item(Value: Item): string;
-where Item: Weighed, Convertible of int64;
+function Describe of [Item](Value: Item): string;
+where Item: Weighed, Convertible of [int64];
 begin
   return Value.Label() + ':' + (if Value.Convert() * 2 > 10 then
     'heavy'
@@ -107,8 +110,8 @@ begin
   end if);
 end function;
 
-function Total of Items(Source: Items): int64;
-where Items: Iterators.Iterable of int64;
+function Total of [Items](Source: Items): int64;
+where Items: Iterators.Iterable of [int64];
 begin
   var Sum: int64 := 0;
   for Item: int64 in Source do
@@ -118,10 +121,10 @@ begin
   return Sum;
 end function;
 
-function Collect of (Items, T)(Source: Items): array of T;
-where Items: Iterators.Iterable of T;
+function Collect of [Items, T](Source: Items): array of T;
+where Items: Iterators.Iterable of [T];
 begin
-  var Output: ArrayList.Buffer of T := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [T] := ArrayList.Empty();
   for Item: T in Source do
     ArrayList.Append(var Output, Item);
   end for;
@@ -129,21 +132,21 @@ begin
   return ArrayList.Finish(Output);
 end function;
 
-function FirstOf of (Items, T)(Source: Items): option of T;
-where Items: Iterators.Iterable of T;
+function FirstOf of [Items, T](Source: Items): option of [T];
+where Items: Iterators.Iterable of [T];
 begin
-  var Cursor: Iterators.Cursor of T := Source.Iterate();
+  var Cursor: Iterators.Cursor of [T] := Source.Iterate();
   return Iterators.Cursor.Next(var Cursor);
 end function;
 
-function CollectTwice of (Items, T)(Source: Items): array of T;
-where Items: Iterators.Iterable of T;
+function CollectTwice of [Items, T](Source: Items): array of T;
+where Items: Iterators.Iterable of [T];
 begin
   return Collect(Source) + Collect(Source);
 end function;
 
-function ConvertAll of (Item, T)(Values: array of Item): array of T;
-where Item: Convertible of T;
+function ConvertAll of [Item, T](Values: array of Item): array of T;
+where Item: Convertible of [T];
 begin
   var Output: array of T := [];
   for Value: Item in Values do
@@ -155,14 +158,15 @@ end function;
 
 begin
   const Heavy: Parcel := Parcel(Name := 'box', Grams := 6);
-  Require(Reweigh(Heavy) = Add(5, 7), 'static factory and operator constraints');
-  Require(Smaller('a', 'b') and (Remainder(7, 3) = 1), 'operator families');
+  Require(Reweigh(Heavy) = Add(5, 7), 'static factory and Numeric');
+  Require(Smaller('a', 'b'), 'Comparable and Equatable');
+  Require(Remainder(7, 3) = 1, 'Integral');
   Require(Describe(Heavy) = 'box:heavy', 'constraint method calls');
   Require(
     Describe(Parcel(Name := 'card', Grams := 1)) = 'card:light',
     'constraint with a light value'
   );
-  const Wrapped: Labeled of Parcel := Labeled(Value := Heavy);
+  const Wrapped: Labeled of [Parcel] := Labeled(Value := Heavy);
   Require(Describe(Wrapped.Value) = 'box:heavy', 'record type parameter with a user constraint');
   Require(
     ConvertAll([Heavy, Parcel(Name := 'bag', Grams := 2)]) = [6, 2],
@@ -180,12 +184,10 @@ begin
   Require(FirstOf(Countdown(From := 2)) = Some(2), 'constraint method in a generic body');
   Require(CollectTwice(Countdown(From := 2)) = [2, 1, 2, 1], 'nested generic constraint call');
 
-  var Sorted: TreeSet.Set of int64 := TreeSet.Empty();
+  var Sorted: TreeSet.Set of [int64] := TreeSet.Empty();
   TreeSet.Add(var Sorted, 5);
   TreeSet.Add(var Sorted, 1);
   Require(Collect(Sorted) = [1, 5], 'standard collection satisfies Iterable');
   Require(Total(Iterators.FromArray([1, 2, 3])) = 6, 'cursor satisfies Iterable');
-end;
-
 end program;
 

@@ -23,15 +23,15 @@ type Pair = record
 end record;
 
 type Consumer = record
-  public Exports: Maps.Table of (string, boolean);
-  public Notes: ArrayList.Buffer of Lint.Note;
+  public Exports: Maps.Table of [string, boolean];
+  public Notes: ArrayList.Buffer of [Lint.Note];
   public HasNonConstant: boolean := false;
 end record;
 
 type Dependencies = record
   public Tangles: Graph.Edges;
-  public Owners: Maps.Table of (string, int64);
-  public Consumers: Maps.Table of (Pair, Consumer);
+  public Owners: Maps.Table of [string, int64];
+  public Consumers: Maps.Table of [Pair, Consumer];
 end record;
 
 function HashPair(Key: Pair): uint64;
@@ -81,7 +81,7 @@ function CycleFinding(
   Sources: dict of string to Lint.Source
 ): Lint.Finding;
 begin
-  var Members: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  var Members: Maps.Table of [string, boolean] := Maps.Empty(Maps.HashText);
   var LabelText: Builder.Buffer := Builder.Empty();
   for At: int64 := 0 to Names.Length() - 1 do
     if At > 0 then
@@ -92,11 +92,12 @@ begin
     Maps.Set(var Members, Names[At], true);
   end for;
   const Labels: string := Builder.Finish(LabelText);
-  var Notes: ArrayList.Buffer of Lint.Note := ArrayList.Empty();
-  var Ids: ArrayList.Buffer of string := ArrayList.Empty();
+  var Notes: ArrayList.Buffer of [Lint.Note] := ArrayList.Empty();
+  var Ids: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Name: string in Names do
     const Outgoing: array of Graph.Edge := Arrays.SortBy(
-      Graph.Outgoing(Dependency, Name), function(Left: Graph.Edge; Right: Graph.Edge): boolean begin
+      Graph.Outgoing(Dependency, Name), function(Left: Graph.Edge; Right: Graph.Edge): boolean;
+      begin
         return Left.Name < Right.Name;
       end function
     );
@@ -182,7 +183,7 @@ end procedure;
 // Find namespace cycles using the aliases observed in the source syntax.
 public function NamespaceCycles(Sources: dict of string to Lint.Source): array of Lint.Finding;
 begin
-  var Known: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  var Known: Maps.Table of [string, boolean] := Maps.Empty(Maps.HashText);
   for Path: string in Sources do
     Inputs.OnPulse();
     const Name: string := Sources[Path].UnitName;
@@ -205,7 +206,7 @@ begin
       end if;
     end for;
   end for;
-  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  var Findings: ArrayList.Buffer of [Lint.Finding] := ArrayList.Empty();
   for Names: array of string in Graph.Cycles(Dependency) do
     ArrayList.Append(var Findings, CycleFinding('namespace-cycle', Names, Dependency, Sources));
   end for;
@@ -214,7 +215,7 @@ begin
 end function;
 
 procedure ObserveConsumer(
-  var Consumers: Maps.Table of (Pair, Consumer);
+  var Consumers: Maps.Table of [Pair, Consumer];
   ConsumerKey: Pair;
   Name: string;
   IsConstant: boolean;
@@ -274,7 +275,7 @@ procedure ObserveReferences(
   var Edges: Dependencies
 );
 begin
-  var Groups: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Groups: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Reserve(var Groups, World.SymbolCount);
   for Id: int64 := 0 to World.SymbolCount - 1 do
     if (Id mod 64) = 0 then
@@ -344,7 +345,7 @@ end procedure;
 procedure UnitSurfaces(
   Data: Catalogs.Catalog;
   Limits: Lint.Limits;
-  var Findings: ArrayList.Buffer of Lint.Finding
+  var Findings: ArrayList.Buffer of [Lint.Finding]
 );
 begin
   for Id: int64 := 0 to ArrayList.Length(Data.Files) - 1 do
@@ -393,10 +394,10 @@ begin
   );
   ObserveReferences(World, Data, var Edges);
 
-  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  var Findings: ArrayList.Buffer of [Lint.Finding] := ArrayList.Empty();
   UnitSurfaces(Data, Limits, var Findings);
   for Names: array of string in Graph.Cycles(Edges.Tangles) do
-    const Owner: option of int64 := Maps.TryGet(Edges.Owners, Names[0]);
+    const Owner: option of [int64] := Maps.TryGet(Edges.Owners, Names[0]);
     var CrossUnit: boolean := false;
     for Name: string in Names do
       if Maps.TryGet(Edges.Owners, Name) <> Owner then
@@ -412,7 +413,7 @@ begin
     end if;
   end for;
 
-  for Row: Maps.Entry of (Pair, Consumer) in Maps.Entries(Edges.Consumers) do
+  for Row: Maps.Entry of [Pair, Consumer] in Maps.Entries(Edges.Consumers) do
     const Usage: Consumer := Row.Value;
     const Count: int64 := ArrayList.Length(Usage.Notes);
     if not Usage.HasNonConstant or (Count <= Limits.HeldInMind) then

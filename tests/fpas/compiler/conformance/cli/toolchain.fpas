@@ -102,7 +102,7 @@ end procedure;
 
 procedure WriteProgram(Directory: string);
 begin
-  Harness.Write(Directory, 'main.fpas', 'program Main;'#10'begin null; end; end program;'#10);
+  Harness.Write(Directory, 'main.fpas', 'program Main;' + #10 + 'begin null; end program;' + #10);
   Harness.Write(
     Directory, 'main.fpasproj',
     '{"version":1,"kind":"program","name":"app","entry":"main.fpas"}'
@@ -158,7 +158,7 @@ begin
   );
   const UsageReport: Json.JsonDocument := CheckedDocument(Usage, 1);
   Assert.Equal(
-    'Missing argument INPUT'#10'See fpas check --help.',
+    'Missing argument INPUT' + #10 + 'See fpas check --help.',
     TextField(UsageReport, FirstDiagnostic(UsageReport), 'message')
   );
 
@@ -322,7 +322,7 @@ begin
   Harness.Write(
     Work.Directory,
     'missing-workspace-entry.fpas',
-    'program Later; begin null; end; end program;'
+    'program Later; begin null; end program;'
   );
   const Repaired: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -347,8 +347,10 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'check-global.fpas',
-    'program CheckGlobal;'#10'const Early: int64 := ReadLater();'#10'const Later: int64 := 1;'#10 +
-    'function ReadLater(): int64;'#10'begin return Later; end function;'#10'begin end; end program;'#10
+    'program CheckGlobal;' + #10 + 'const Early: int64 := ReadLater();' + #10 +
+    'const Later: int64 := 1;' + #10 +
+    'function ReadLater(): int64;' + #10 + 'begin return Later; end function;' + #10 +
+    'begin end program;' + #10
   );
   const Document: Json.JsonDocument := CheckedDocument(
     Harness.Compiler(
@@ -370,7 +372,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'check-location.fpas',
-    'program CheckLocation;'#10'begin'#10'  const Name: string := ''ä''; @'#10'end; end program;'#10
+    'program CheckLocation;' + #10 + 'begin' + #10 + '  const Name: string := ''ä''; @' + #10 +
+    'end program;' + #10
   );
   const Document: Json.JsonDocument := CheckedDocument(
     Harness.Compiler(
@@ -398,7 +401,7 @@ begin
     ), 1
   );
   Assert.Equal(
-    'Unknown project field quote"slash\newline'#10,
+    'Unknown project field quote"slash\newline' + #10,
     TextField(Document, FirstDiagnostic(Document), 'message')
   );
 end procedure;
@@ -506,7 +509,7 @@ begin
     const Failed: int64 := FailedCase(Document);
     Assert.Equal(Harness.Join(Work.Directory, 'suite.fpas'), TextField(Document, Failed, 'file'));
     Assert.Equal(1, IntField(Document, Failed, 'exitCode'));
-    Assert.Equal('calculating sum'#10, TextField(Document, Failed, 'stdout'));
+    Assert.Equal('calculating sum' + #10, TextField(Document, Failed, 'stdout'));
     const Assertion: int64 := Field(Document, Failed, 'assertion');
     Assert.Equal(
       Harness.Join(Work.Directory, 'suite.fpas'),
@@ -521,10 +524,10 @@ begin
     Assert.Equal('-1', TextField(Document, Assertion, 'actual'));
     const Captured: string := TextField(Document, Failed, 'stderr');
     if '--verbose' in Arguments then
-      Assert.StartsWith('guest diagnostic'#10'FPAS stack trace:'#10, Captured);
+      Assert.StartsWith('guest diagnostic' + #10 + 'FPAS stack trace:' + #10, Captured);
       Assert.ContainsText('at Suite.AddReturnsExpected (suite.fpas:74)', Captured);
     else
-      Assert.Equal('guest diagnostic'#10, Captured);
+      Assert.Equal('guest diagnostic' + #10, Captured);
     end if;
   end for;
 end procedure;
@@ -586,8 +589,10 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'baddata.fpas',
-    'unit BadData;'#10'uses Std.Test as Test;'#10'@Test.Theory'#10'@Test.InlineData(''wrong'')'#10 +
-    'procedure TakesInteger(Value: int64);'#10'begin null; end procedure;'#10'end unit;'#10
+    'unit BadData;' + #10 + 'uses Std.Test as Test;' + #10 + '@Test.Theory' + #10 +
+    '@Test.InlineData(''wrong'')' + #10 +
+    'procedure TakesInteger(Value: int64);' + #10 + 'begin null; end procedure;' + #10 +
+    'end unit;' + #10
   );
   Harness.Write(
     Work.Directory,
@@ -624,7 +629,7 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Main; begin panic(''changed''); end; end program;'#10
+    'program Main; begin panic(''changed''); end program;' + #10
   );
   const Changed: Json.JsonDocument := CheckedDocument(
     Harness.Compiler(
@@ -710,7 +715,11 @@ end procedure;
 procedure FractionalProjectVersionIsRejected();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'fractional-version.fpasproj', '{'#10'  "version": 1e0'#10'}');
+  Harness.Write(
+    Work.Directory,
+    'fractional-version.fpasproj',
+    '{' + #10 + '  "version": 1e0' + #10 + '}'
+  );
   const ResultRow: Harness.Execution := Harness.Compiler(
     Work.Directory,
     ['build', 'fractional-version.fpasproj'],
@@ -729,14 +738,17 @@ begin
   discard Dir.CreateAll(Harness.Join(Work.Directory, 'std/process')).Unwrap();
   Harness.Write(
     Work.Directory, 'std/process/commandline.fpas',
-    'This project-local file must never resolve as Std.Process.CommandLine.'#10
+    'This project-local file must never resolve as Std.Process.CommandLine.' + #10
   );
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program UsesCommandLine;'#10'uses Std.Process.CommandLine as Cli;'#10 +
-    'begin'#10'  const App: Cli.Application := Cli.Application(Root := Cli.Command(Name := ''usescommandline''));'#10 +
-    '  case Cli.Parse(App, []) of'#10'    when Ok(_): null;'#10'    when Error(_): panic(''parse failed'');'#10 +
-    '  end case;'#10'end;'#10'end program;'#10
+    'program UsesCommandLine;' + #10 + 'uses Std.Process.CommandLine as Cli;' + #10 +
+    'begin' + #10 +
+    '  const App: Cli.Application := Cli.Application(Root := Cli.Command(Name := ''usescommandline''));' +
+    #10 +
+    '  case Cli.Parse(App, []) of' + #10 + '    when Ok(_): null;' + #10 +
+    '    when Error(_): panic(''parse failed'');' + #10 +
+    '  end case;' + #10 + 'end program;' + #10
   );
   const ResultRow: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 0);
   Assert.Equal('', ResultRow.Output);

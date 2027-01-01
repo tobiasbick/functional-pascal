@@ -134,7 +134,7 @@ public type Mailbox = record
   // Total get_clipboard callbacks recorded.
   public GetClipboardCount: int32 := 0;
   // Kept-alive NUL-terminated buffer returned by get_clipboard.
-  public ActiveClipboardPtr: option of cpointer of C.Char := None;
+  public ActiveClipboardPtr: option of [cpointer of C.Char] := None;
   // Total window_frame callbacks recorded.
   public WindowFrameCount: int32 := 0;
   // Whether window_frame reports a custom title bar.
@@ -164,7 +164,7 @@ public type State = record
   // Last successfully presented frame visible to the user.
   public Displayed: DisplayedFrame := DisplayedFrame();
   // Completed but unpresented frame awaiting RetryPresent.
-  public Pending: option of DisplayedFrame := None;
+  public Pending: option of [DisplayedFrame] := None;
   // Platform commands applied strictly after cui_end_frame across all frames.
   public AppliedPlatformCommands: array of PlatformCommand := [];
   // Frame number recorded alongside each applied platform command.
@@ -188,7 +188,7 @@ function OnTextureCreate(
   Width: int32;
   Height: int32;
   Format: Cui.TextureFormat;
-  Pixels: option of cpointer of C.Untyped
+  Pixels: option of [cpointer of C.Untyped]
 ): uint64;
 begin
   discard Format;
@@ -209,7 +209,7 @@ procedure OnTextureUpdate(
   Y: int32;
   Width: int32;
   Height: int32;
-  Pixels: option of cpointer of C.Untyped;
+  Pixels: option of [cpointer of C.Untyped];
   Stride: int32
 );
 begin
@@ -250,7 +250,7 @@ begin
   C.Store(Box.SetClipboardCount, C.Load(Box.SetClipboardCount) + 1);
 end procedure;
 
-function OnGetClipboard(User: cpointer of C.Untyped): option of cpointer of C.Char;
+function OnGetClipboard(User: cpointer of C.Untyped): option of [cpointer of C.Char];
 begin
   const Box: cpointer of Mailbox := C.Assume(User);
   C.Store(Box.GetClipboardCount, C.Load(Box.GetClipboardCount) + 1);
@@ -307,7 +307,7 @@ begin
   C.Store(Box.WindowResizable, true);
   C.Store(Box.ActiveClipboardPtr, Some(EmptyClip));
 
-  using const Renderer: C.Block of Cui.RendererIface := C.Allocate(1);
+  using const Renderer: C.Block of [Cui.RendererIface] := C.Allocate(1);
   Renderer.Store(
     0,
     Cui.RendererIface(
@@ -319,7 +319,7 @@ begin
   );
   Cui.SetRenderer(Ui, Some(Renderer.Address()));
 
-  using const Platform: C.Block of Cui.PlatformIface := C.Allocate(1);
+  using const Platform: C.Block of [Cui.PlatformIface] := C.Allocate(1);
   Platform.Store(
     0,
     Cui.PlatformIface(
@@ -542,7 +542,7 @@ begin
 end function;
 
 // Look up the saved bounds of local widget Name in Frame.
-public function FindControl(Frame: DisplayedFrame; Name: string): option of ControlBound;
+public function FindControl(Frame: DisplayedFrame; Name: string): option of [ControlBound];
 requires Name <> '';
 begin
   for Item: ControlBound in Frame.Controls do
@@ -559,7 +559,7 @@ public function FindCaption(
   Frame: DisplayedFrame;
   X: float32;
   Y: float32
-): option of Cui.TitleBarHit;
+): option of [Cui.TitleBarHit];
 begin
   for Sample: CaptionSample in Frame.Captions do
     if (Sample.X = X) and (Sample.Y = Y) then

@@ -18,7 +18,7 @@ begin
   return true;
 end function;
 
-function Run(Args: array of string): result of (boolean, OpenAi.ApiError);
+function Run(Args: array of string): result of [boolean, OpenAi.ApiError];
 requires (Args.Length() = 1) or (Args.Length() = 3);
 begin
   const Endpoint: OpenAi.Client := OpenAi.Client(BaseUrl := Args[0]);
@@ -64,7 +64,5 @@ begin
         Process.SetExitCode(1);
     end case;
   end if;
-end;
-
 end program;
 

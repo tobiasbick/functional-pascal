@@ -44,7 +44,7 @@ public type BuiltIndex = record
   public Paths: dict of string to string;
 end record;
 
-function RelativeKey(Root: string; Path: string): result of (string, string);
+function RelativeKey(Root: string; Path: string): result of [string, string];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   return case Paths.RelativeTo(Root, Path, Style) of
@@ -59,9 +59,9 @@ begin
   return Paths.Normalize(Paths.Join(Root, Rel, Style), Style);
 end function;
 
-function RelativeList(Root: string; Items: array of string): result of (array of string, string);
+function RelativeList(Root: string; Items: array of string): result of [array of string, string];
 begin
-  var Out: ArrayList.Buffer of string := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Item: string in Items do
     ArrayList.Append(var Out, try RelativeKey(Root, Item));
   end for;
@@ -71,7 +71,7 @@ end function;
 
 function AbsoluteList(Root: string; Items: array of string): array of string;
 begin
-  var Out: ArrayList.Buffer of string := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Item: string in Items do
     ArrayList.Append(var Out, AbsoluteFrom(Root, Item));
   end for;
@@ -81,7 +81,7 @@ end function;
 
 function CanonicalPaths(Declared: array of string; Seen: dict of string to string): array of string;
 begin
-  var Selected: ArrayList.Buffer of string := ArrayList.Empty();
+  var Selected: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Added: dict of string to boolean := [:];
   for Path: string in Declared do
     const Canonical: string := Seen[Identity.Key(Path)];
@@ -95,7 +95,7 @@ begin
 end function;
 
 // Decode a prebuilt SDK index payload relative to StandardRoot.
-public function Decode(StandardRoot: string; Data: array of uint8): option of LoadedSdk;
+public function Decode(StandardRoot: string; Data: array of uint8): option of [LoadedSdk];
 begin
   const Limit: int64 := Data.Length() - 4;
   if (Limit < Magic.Length()) or (Data.Length() > MaxBytes) then
@@ -124,7 +124,7 @@ begin
   if not Inp.Valid or (ProjectCount = 0) or (RelRoots.Length() = 0) then
     return None;
   end if;
-  var Projects: ArrayList.Buffer of Model.ProjectSpec := ArrayList.Empty();
+  var Projects: ArrayList.Buffer of [Model.ProjectSpec] := ArrayList.Empty();
   for P: int64 := 0 to ProjectCount - 1 do
     const RelPath: string := Stream.ReadText(var Inp);
     const Manifest: array of uint8 := Stream.ReadFrame(var Inp);
@@ -228,7 +228,7 @@ function ComputeSdkDigest(
   Projects: array of Model.ProjectSpec;
   var Sources: Files.Cache;
   DigestBytes: function(Data: array of uint8): array of uint8
-): result of (array of uint8, string);
+): result of [array of uint8, string];
 begin
   var PathsMap: dict of string to string := [:];
   PathsMap[ManifestRel] := AbsoluteFrom(StandardRoot, ManifestRel);
@@ -240,7 +240,7 @@ begin
       PathsMap[FileRel] := FilePath;
     end for;
   end for;
-  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  var Keys: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Key: string in PathsMap do
     ArrayList.Append(var Keys, Key);
   end for;
@@ -269,7 +269,7 @@ public function Build(
   ReadProjectManifest: function(Path: string; Bytes: array of uint8): Model.ProjectSpec;
   ReadWorkspaceManifest: function(Path: string; Bytes: array of uint8): Model.WorkspaceSpec;
   DigestBytes: function(Data: array of uint8): array of uint8
-): result of (BuiltIndex, string);
+): result of [BuiltIndex, string];
 requires StandardRoot <> '';
 begin
   const Style: Paths.Style := Paths.NativeStyle();
@@ -307,7 +307,7 @@ begin
     Manifests[Project.Path] := RawProject;
     Seen[Key] := Project.Path;
     Pending := Pending + Project.References;
-    var Contents: array of option of array of uint8 := [];
+    var Contents: array of option of [array of uint8] := [];
     for Listing: string in Members.ListingPaths(Project) do
       Contents := Contents + [Files.Bytes(var Sources, Listing, false)];
     end for;
@@ -365,9 +365,9 @@ begin
     Stream.Texts(var Out, try RelativeList(Root, Project.Files));
     Stream.Texts(var Out, try RelativeList(Root, Project.InternalFiles));
   end for;
-  var UnitNames: ArrayList.Buffer of string := ArrayList.Empty();
+  var UnitNames: ArrayList.Buffer of [string] := ArrayList.Empty();
   var EntryCount: int64 := 0;
-  for Row: Maps.Entry of (string, array of Units.Candidate) in Maps.Entries(Catalog.Units) do
+  for Row: Maps.Entry of [string, array of Units.Candidate] in Maps.Entries(Catalog.Units) do
     ArrayList.Append(var UnitNames, Row.Key);
     EntryCount := EntryCount + Row.Value.Length();
   end for;

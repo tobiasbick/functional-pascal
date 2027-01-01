@@ -8,7 +8,7 @@ uses Std.Process as Process;
 
 uses Kernels.Dispatch as Kernel;
 
-function Total of T(Value: T): uint64;
+function Total of [T](Value: T): uint64;
 where T: Integral;
 begin
   return Bits.CountOnes(Value) + Bits.LeadingZeros(Value) + Bits.TrailingZeros(Value);
@@ -48,7 +48,5 @@ begin
   end if;
 
   Console.WriteLn('dispatch ok');
-end;
-
 end program;
 

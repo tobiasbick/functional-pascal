@@ -23,9 +23,9 @@ end record;
 // Routine-local buffers. The prepass assigns IDs to all definitions, including block parameters.
 public type Builder = record
   // Type IDs, storage roles and root bits indexed by SSA value ID.
-  public Types: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  public Roles: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  public Traced: ArrayList.Buffer of boolean := ArrayList.Empty();
+  public Types: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+  public Roles: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+  public Traced: ArrayList.Buffer of [boolean] := ArrayList.Empty();
   // SSA values and span pairs by source name.
   public Names: dict of string to int64 := [:];
   public Spans: dict of string to Span := [:];
@@ -34,8 +34,8 @@ public type Builder = record
   // Local block names mapped to their SSA block index.
   public Labels: dict of string to int64 := [:];
   // Current block operations and routine-wide source sites.
-  public Steps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
-  public Sites: ArrayList.Buffer of Lower.RawTrace := ArrayList.Empty();
+  public Steps: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
+  public Sites: ArrayList.Buffer of [Lower.RawTrace] := ArrayList.Empty();
   public Pc: int64 := 0;
 end record;
 
@@ -53,9 +53,7 @@ end function;
 // Emit Step at the current source position of Work.
 public procedure Emit(var Work: Builder; Step: Ssa.Instruction);
 begin
-  const Located: Ssa.Instruction := Step with
-    Pc := Work.Pc;
-  end with;
+  const Located: Ssa.Instruction := Step with (Pc := Work.Pc);
   ArrayList.Append(var Work.Steps, Located);
 end procedure;
 

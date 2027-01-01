@@ -43,8 +43,6 @@ begin
   for Key: string in Counts do
     Console.WriteLn($'{Key} {Counts[Key]}');
   end for;
-end;
-
 end program;
 
 ```

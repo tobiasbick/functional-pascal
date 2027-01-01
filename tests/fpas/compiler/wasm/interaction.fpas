@@ -37,9 +37,9 @@ type Message = enum
 #endif
 end enum;
 
-type Screen = Views.View of Message;
+type Screen = Views.View of [Message];
 
-type Change = Mvu.Transition of (Model, Message, boolean);
+type Change = Mvu.Transition of [Model, Message, boolean];
 
 function Update(State: Model; Msg: Message): Change;
 begin
@@ -157,37 +157,38 @@ begin
   );
 end function;
 
-procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   discard State;
   discard Request;
 end procedure;
 
 #if target.os = 'web'
-function Subscribe(State: Model): Events.Subscriptions of Message;
+function Subscribe(State: Model): Events.Subscriptions of [Message];
 begin
   discard State;
   return Events.Subscriptions(
     FilesDropped := Some(
-      function(Paths: array of string): Message begin
+      function(Paths: array of string): Message;
+      begin
         return Message.Dropped(Paths[0]);
       end function
     )
   );
 end function;
 
-var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+var Session: Mvu.Session of [Model, Message, boolean, boolean] := Mvu.Start(
   Model(),
   Update,
   Notify,
   32
 );
-var Input: Gui.BrowserState of Message := Gui.BrowserState();
+var Input: Gui.BrowserState of [Message] := Gui.BrowserState();
 #else
 function Trace(var Host: Driver.Driver): Model;
   procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
   begin
-    const Shot: Driver.Snapshot of Message := Driver.Step(
+    const Shot: Driver.Snapshot of [Message] := Driver.Step(
       var Window,
       Describe(State),
       Inputs,
@@ -253,7 +254,5 @@ begin
     panic('Unexpected palette selection');
   end if;
 #endif
-end;
-
 end program;
 

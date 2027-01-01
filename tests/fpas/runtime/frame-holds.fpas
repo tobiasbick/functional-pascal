@@ -18,7 +18,5 @@ end function;
 begin
   const Pair: array of string := ['li' + 've', 'other'];
   Console.WriteLn(Pick(Pair, 0));
-end;
-
 end program;
 

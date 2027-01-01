@@ -88,19 +88,19 @@ begin
       end if;
     when Local.Action.Edit(D.Event.Edited(const E: D.Change)):
       TreeEdit(var Next, E);
-    when Local.Action.Listed(const Items: option of array of string):
-      Next.Output := S.Output + #27 '[2m> ' #27 '[0mls' #10 + Local.Reply(Items, 'ls');
+    when Local.Action.Listed(const Items: option of [array of string]):
+      Next.Output := S.Output + #27 + '[2m> ' + #27 + '[0mls' + #10 + Local.Reply(Items, 'ls');
     when Local.Action.Edit(D.Event.Submit(const Line: string)):
       if Line = 'clear' then
         Next.Output := '';
       else
-        Next.Output := S.Output + #27 '[2m> ' #27 '[0m' + Line + #10 + Local.Reply(
+        Next.Output := S.Output + #27 + '[2m> ' + #27 + '[0m' + Line + #10 + Local.Reply(
           None,
           Line
         );
       end if;
     when Local.Action.Edit(D.Event.Interrupt):
-      Next.Output := S.Output + '^C' #10;
+      Next.Output := S.Output + '^C' + #10;
     when Local.Action.Edit(D.Event.Clear):
       Next.Output := '';
   end case;

@@ -98,8 +98,6 @@ uses App.Logic as Logic;
 
 begin
   Console.WriteLn(Logic.Greet('Ada'));
-end;
-
 end program;
 
 ```

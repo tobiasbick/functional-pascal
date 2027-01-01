@@ -7,13 +7,14 @@ uses Std.Process as Process;
 
 uses Timer as Timer;
 
-var Report: string := 'bytes,chunks,trial,ns'#10;
+var Report: string := 'bytes,chunks,trial,ns' + #10;
 
 function Part(Offset: int64; Size: int64): array of uint8;
 begin
   return array.Generate(
     Size,
-    function(I: int64): uint8 begin
+    function(I: int64): uint8;
+    begin
       return cast ((I + Offset) mod 251) as uint8;
     end function
   );
@@ -110,7 +111,5 @@ begin
 
     discard Fs.WriteBytes(Args[0], Report.ToUtf8Bytes()).Unwrap();
   end if;
-end;
-
 end program;
 

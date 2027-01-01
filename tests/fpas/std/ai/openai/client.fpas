@@ -15,10 +15,14 @@ procedure ListsModelsWithAnOptionalBearerToken();
 begin
   Server.Execute(
     [
-      Peer.Reply(Peer.Models + #13#10, '{"object":"list","data":[{"id":"local/ä"},{"id":"b"}]}'),
-      Peer.Reply(Peer.Models + 'Authorization: Bearer synthetic'#13#10#13#10, '{"data":[]}')
+      Peer.Reply(Peer.Models + #13 + #10, '{"object":"list","data":[{"id":"local/ä"},{"id":"b"}]}'),
+      Peer.Reply(
+        Peer.Models + 'Authorization: Bearer synthetic' + #13 + #10 + #13 + #10,
+        '{"data":[]}'
+      )
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Anonymous: Api.Client := Peer.Client(Port);
       Assert.Equal(['local/ä', 'b'], Api.ListModels(Anonymous).Unwrap());
       const WithKey: Api.Client := Api.Client(
@@ -36,7 +40,8 @@ begin
   const Reply: string := '{"data":[{"index":1,"embedding":[-0.5,2e0]},{"index":0,"embedding":[0,1]}]}';
   Server.Execute(
     [Peer.Reply(Peer.Post('embeddings', Body, false), Reply)],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Vectors: array of array of float64 := Api.Embeddings(
         Peer.Client(Port),
         'encoder',
@@ -76,7 +81,8 @@ begin
   const Count: int64 := Steps.Length();
   Server.Execute(
     Steps,
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       for Index: int64 := 1 to Count do
         Assert.IsTrue(
           Api.Embeddings(Peer.Client(Port), 'e', ['a', 'b']) is Error(Api.ApiError.InvalidResponse)
@@ -99,7 +105,7 @@ begin
     Assert.IsTrue(Api.ListModels(Api.Client(BaseUrl := Url)) is Error(Api.ApiError.InvalidClient));
   end for;
   const Local: string := 'http://127.0.0.1:1/v1';
-  for Key: string in ['', 'a b', 'a'#13#10'b', 'a'#9'b'] do
+  for Key: string in ['', 'a b', 'a' + #13 + #10 + 'b', 'a' + #9 + 'b'] do
     Assert.IsTrue(
       Api.ListModels(
         Api.Client(BaseUrl := Local, ApiKey := Some(Key))
@@ -127,37 +133,34 @@ end procedure;
 @Test.Fact
 procedure ReportsStatusRedirectAndByteLimit();
 begin
-  const Get: string := Peer.Models + #13#10;
+  const Get: string := Peer.Models + #13 + #10;
   Server.Execute(
     [
       Server.Step(
         Expected := Get,
-        Parts := ['HTTP/1.1 401 Unauthorized'#13#10#13#10'private response']
+        Parts := ['HTTP/1.1 401 Unauthorized' + #13 + #10 + #13 + #10 + 'private response']
       ),
       Server.Step(
         Expected := Get,
-        Parts := ['HTTP/1.1 307 Redirect'#13#10'Location: /other'#13#10#13#10]
+        Parts := ['HTTP/1.1 307 Redirect' + #13 + #10 + 'Location: /other' + #13 + #10 + #13 + #10]
       ),
       Peer.Reply(Get, '{"data":[]}'), Peer.Reply(Get, '{"data":[]}'),
       Peer.Reply(Get, '{"error":{"message":"private response"}}'),
       Peer.Reply(Get, '{"data":[{}]}'), Peer.Reply(Get, '{')
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       Assert.IsTrue(Api.ListModels(Endpoint) is Error(Api.ApiError.Status(401)));
       Assert.IsTrue(Api.ListModels(Endpoint) is Error(Api.ApiError.Status(307)));
       Assert.IsTrue(
         Api.ListModels(
-          Endpoint with
-            MaxResponseBytes := 11;
-          end with
+          Endpoint with (MaxResponseBytes := 11)
         ).IsOk()
       );
       Assert.IsTrue(
         Api.ListModels(
-          Endpoint with
-            MaxResponseBytes := 10;
-          end with
+          Endpoint with (MaxResponseBytes := 10)
         ) is
         Error(Api.ApiError.Transport(Http.HttpError.BodyLimit))
       );

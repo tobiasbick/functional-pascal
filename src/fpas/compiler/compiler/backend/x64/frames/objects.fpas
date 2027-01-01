@@ -270,7 +270,8 @@ begin
 
   const Buffer: Mem.Address := Objects;
   const Result: array of int64 := array.Generate(
-    Values, function(Id: int64): int64 begin
+    Values, function(Id: int64): int64;
+    begin
       return Scratch.GetIdx(Buffer, Id);
     end function
   );
@@ -335,7 +336,7 @@ begin
   end if;
 
   const Pinned: Mem.Address := Aliased(Graph);
-  var Fields: ArrayList.Buffer of StackMaps.FieldRoot := ArrayList.Empty();
+  var Fields: ArrayList.Buffer of [StackMaps.FieldRoot] := ArrayList.Empty();
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
       if (Step.Destination >= 0) and (Objects[Step.Destination] >= 0) then

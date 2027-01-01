@@ -110,7 +110,7 @@ type OpGuard = record
   end procedure;
 end record;
 
-function AcquireOp(ActiveOp: Atomics.I64): result of (OpGuard, Errors.SqliteError);
+function AcquireOp(ActiveOp: Atomics.I64): result of [OpGuard, Errors.SqliteError];
 begin
   if Atomics.CompareExchangeI64(ActiveOp, 0, 1) <> 0 then
     return Error(Errors.MisuseError('Another operation is active on this connection'));
@@ -122,7 +122,7 @@ end function;
 function RequireDb(
   Closed: Atomics.U64;
   DbBits: uint64
-): result of (cpointer of Native.DbHandle, Errors.SqliteError);
+): result of [cpointer of Native.DbHandle, Errors.SqliteError];
 begin
   if Atomics.LoadU64(Closed) <> 0 then
     return Error(Errors.MisuseError('Connection is closed'));
@@ -138,7 +138,7 @@ end function;
 
 function RequireStmt(
   StmtBits: Atomics.U64
-): result of (cpointer of Native.StmtHandle, Errors.SqliteError);
+): result of [cpointer of Native.StmtHandle, Errors.SqliteError];
 begin
   case Native.BitsToStmt(Atomics.LoadU64(StmtBits)) of
     when Some(const StmtPtr: cpointer of Native.StmtHandle):
@@ -165,7 +165,7 @@ function BindOne(
   StmtPtr: cpointer of Native.StmtHandle;
   Index: int32;
   Item: Values.Value
-): result of (boolean, Errors.SqliteError);
+): result of [boolean, Errors.SqliteError];
 begin
   const Rc: int32 := case Item of
     when Values.Value.Null: Native.sqlite3_bind_null(StmtPtr, Index);
@@ -202,7 +202,7 @@ function BindPositionalInternal(
   DbPtr: cpointer of Native.DbHandle;
   StmtPtr: cpointer of Native.StmtHandle;
   Params: array of Values.Value
-): result of (boolean, Errors.SqliteError);
+): result of [boolean, Errors.SqliteError];
 begin
   const Expected: int32 := Native.sqlite3_bind_parameter_count(StmtPtr);
   if Params.Length() <> cast Expected as int64 then
@@ -227,12 +227,13 @@ function BindNamedInternal(
   DbPtr: cpointer of Native.DbHandle;
   StmtPtr: cpointer of Native.StmtHandle;
   Params: array of Values.NamedParam
-): result of (boolean, Errors.SqliteError);
+): result of [boolean, Errors.SqliteError];
 begin
   const Expected: int32 := Native.sqlite3_bind_parameter_count(StmtPtr);
   var Bound: array of boolean := array.Generate(
     cast Expected as int64,
-    function(Index: int64): boolean begin
+    function(Index: int64): boolean;
+    begin
       discard Index;
       return false;
     end function
@@ -286,7 +287,8 @@ begin
 
   return array.Generate(
     cast Count as int64,
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       case Native.CopyOptionalText(Native.sqlite3_column_name(StmtPtr, cast Index as int32)) of
         when Some(const Name: string):
           return Name;
@@ -302,7 +304,7 @@ function ReadCurrentRow(
   Names: array of string;
   Limits: Values.QueryLimits;
   var TotalBytes: int64
-): result of (Values.Row, Errors.SqliteError);
+): result of [Values.Row, Errors.SqliteError];
 begin
   const Count: int64 := Names.Length();
   var Cells: array of Values.Value := [];
@@ -324,7 +326,7 @@ begin
             return Error(Err);
         end case;
       when Native.SQLITE_TEXT:
-        const Ptr: option of cpointer of uint8 := Native.sqlite3_column_text(StmtPtr, Col);
+        const Ptr: option of [cpointer of uint8] := Native.sqlite3_column_text(StmtPtr, Col);
         const ByteCount: int32 := Native.sqlite3_column_bytes(StmtPtr, Col);
         if (ByteCount < 0) or (cast ByteCount as int64 > Limits.MaxFieldBytes) then
           return Error(Errors.LimitError('Text column value exceeds MaxFieldBytes'));
@@ -342,7 +344,7 @@ begin
             return Error(Err);
         end case;
       when Native.SQLITE_BLOB:
-        const Ptr: option of cpointer of uint8 := Native.sqlite3_column_blob(StmtPtr, Col);
+        const Ptr: option of [cpointer of uint8] := Native.sqlite3_column_blob(StmtPtr, Col);
         const ByteCount: int32 := Native.sqlite3_column_bytes(StmtPtr, Col);
         if (ByteCount < 0) or (cast ByteCount as int64 > Limits.MaxFieldBytes) then
           return Error(Errors.LimitError('Blob column value exceeds MaxFieldBytes'));
@@ -367,7 +369,7 @@ end function;
 function ExecPrepared(
   DbPtr: cpointer of Native.DbHandle;
   StmtPtr: cpointer of Native.StmtHandle
-): result of (Values.ExecResult, Errors.SqliteError);
+): result of [Values.ExecResult, Errors.SqliteError];
 begin
   while true do
     const Rc: int32 := Native.sqlite3_step(StmtPtr);
@@ -393,7 +395,7 @@ function QueryAllPrepared(
   StmtPtr: cpointer of Native.StmtHandle;
   Names: array of string;
   Limits: Values.QueryLimits
-): result of (Values.RowSet, Errors.SqliteError);
+): result of [Values.RowSet, Errors.SqliteError];
 begin
   var Rows: array of Values.Row := [];
   var TotalBytes: int64 := 0;
@@ -431,7 +433,7 @@ function QueryOnePrepared(
   StmtPtr: cpointer of Native.StmtHandle;
   Names: array of string;
   Limits: Values.QueryLimits
-): result of (option of Values.Row, Errors.SqliteError);
+): result of [option of [Values.Row], Errors.SqliteError];
 begin
   var TotalBytes: int64 := 0;
   const FirstRc: int32 := Native.sqlite3_step(StmtPtr);
@@ -479,7 +481,7 @@ function QueryEachPrepared(
   Names: array of string;
   Limits: Values.QueryLimits;
   Callback: function(Item: Values.Row): boolean
-): result of (int64, Errors.SqliteError);
+): result of [int64, Errors.SqliteError];
 begin
   var Count: int64 := 0;
   var TotalBytes: int64 := 0;
@@ -522,10 +524,10 @@ end function;
 function ExecSimpleSql(
   DbPtr: cpointer of Native.DbHandle;
   Sql: string
-): result of (Values.ExecResult, Errors.SqliteError);
+): result of [Values.ExecResult, Errors.SqliteError];
 begin
   const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
-  const Outcome: result of (Values.ExecResult, Errors.SqliteError) := ExecPrepared(DbPtr, StmtPtr);
+  const Outcome: result of [Values.ExecResult, Errors.SqliteError] := ExecPrepared(DbPtr, StmtPtr);
   discard Native.sqlite3_finalize(StmtPtr);
   return Outcome;
 end function;
@@ -539,7 +541,7 @@ begin
   end case;
 end function;
 
-function JournalSql(Mode: JournalMode): option of string;
+function JournalSql(Mode: JournalMode): option of [string];
 begin
   return case Mode of
     when JournalMode.Default: None;
@@ -593,7 +595,7 @@ public type Statement = record
   end function;
 
   // Reset this statement back to its initial execution state.
-  public function Reset(Self: Statement): result of (boolean, Errors.SqliteError);
+  public function Reset(Self: Statement): result of [boolean, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -611,7 +613,7 @@ public type Statement = record
   end function;
 
   // Reset this statement and clear all bound parameters to SQL NULL.
-  public function ClearBindings(Self: Statement): result of (boolean, Errors.SqliteError);
+  public function ClearBindings(Self: Statement): result of [boolean, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -632,7 +634,7 @@ public type Statement = record
   public function Execute(
     Self: Statement;
     Params: array of Values.Value
-  ): result of (Values.ExecResult, Errors.SqliteError);
+  ): result of [Values.ExecResult, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -650,7 +652,7 @@ public type Statement = record
   public function ExecuteNamed(
     Self: Statement;
     Params: array of Values.NamedParam
-  ): result of (Values.ExecResult, Errors.SqliteError);
+  ): result of [Values.ExecResult, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -668,7 +670,7 @@ public type Statement = record
   public function QueryAll(
     Self: Statement;
     Params: array of Values.Value
-  ): result of (Values.RowSet, Errors.SqliteError);
+  ): result of [Values.RowSet, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -686,7 +688,7 @@ public type Statement = record
   public function QueryAllNamed(
     Self: Statement;
     Params: array of Values.NamedParam
-  ): result of (Values.RowSet, Errors.SqliteError);
+  ): result of [Values.RowSet, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -704,7 +706,7 @@ public type Statement = record
   public function QueryOne(
     Self: Statement;
     Params: array of Values.Value
-  ): result of (option of Values.Row, Errors.SqliteError);
+  ): result of [option of [Values.Row], Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -722,7 +724,7 @@ public type Statement = record
   public function QueryOneNamed(
     Self: Statement;
     Params: array of Values.NamedParam
-  ): result of (option of Values.Row, Errors.SqliteError);
+  ): result of [option of [Values.Row], Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -741,7 +743,7 @@ public type Statement = record
     Self: Statement;
     Params: array of Values.Value;
     Callback: function(Item: Values.Row): boolean
-  ): result of (int64, Errors.SqliteError);
+  ): result of [int64, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -761,7 +763,7 @@ public type Statement = record
     Self: Statement;
     Params: array of Values.NamedParam;
     Callback: function(Item: Values.Row): boolean
-  ): result of (int64, Errors.SqliteError);
+  ): result of [int64, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -813,14 +815,14 @@ public type Transaction = record
   end function;
 
   // Commit the active transaction. Returns `CommitOutcomeUnknown` on ambiguous commit failures.
-  public function Commit(Self: Transaction): result of (boolean, Errors.SqliteError);
+  public function Commit(Self: Transaction): result of [boolean, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     if Atomics.ExchangeU64(Self.Finished, 1) <> 0 then
       return Error(Errors.MisuseError('Transaction is already finished'));
     end if;
 
-    const MaybeDb: result of (cpointer of Native.DbHandle, Errors.SqliteError) := RequireDb(
+    const MaybeDb: result of [cpointer of Native.DbHandle, Errors.SqliteError] := RequireDb(
       Self.Closed,
       Self.DbBits
     );
@@ -835,7 +837,7 @@ public type Transaction = record
           ActiveOp := Self.ActiveOp,
           Released := Atomics.NewU64(0)
         );
-        const CommitRes: result of (Values.ExecResult, Errors.SqliteError) := ExecSimpleSql(
+        const CommitRes: result of [Values.ExecResult, Errors.SqliteError] := ExecSimpleSql(
           DbPtr,
           'COMMIT'
         );
@@ -874,14 +876,14 @@ public type Transaction = record
   end function;
 
   // Roll back the active transaction if SQLite is still inside a transaction.
-  public function Rollback(Self: Transaction): result of (boolean, Errors.SqliteError);
+  public function Rollback(Self: Transaction): result of [boolean, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     if Atomics.ExchangeU64(Self.Finished, 1) <> 0 then
       return Error(Errors.MisuseError('Transaction is already finished'));
     end if;
 
-    const MaybeDb: result of (cpointer of Native.DbHandle, Errors.SqliteError) := RequireDb(
+    const MaybeDb: result of [cpointer of Native.DbHandle, Errors.SqliteError] := RequireDb(
       Self.Closed,
       Self.DbBits
     );
@@ -896,7 +898,7 @@ public type Transaction = record
           ActiveOp := Self.ActiveOp,
           Released := Atomics.NewU64(0)
         );
-        var Outcome: result of (boolean, Errors.SqliteError) := Ok(true);
+        var Outcome: result of [boolean, Errors.SqliteError] := Ok(true);
         if Native.sqlite3_get_autocommit(DbPtr) = 0 then
           case ExecSimpleSql(DbPtr, 'ROLLBACK') of
             when Ok(_):
@@ -991,7 +993,7 @@ public type Connection = record
   public function SetBusyTimeoutMs(
     Self: Connection;
     TimeoutMs: int32
-  ): result of (boolean, Errors.SqliteError);
+  ): result of [boolean, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     if TimeoutMs < 0 then
@@ -1017,7 +1019,7 @@ public type Connection = record
     Self: Connection;
     Sql: string;
     Params: array of Values.Value
-  ): result of (Values.ExecResult, Errors.SqliteError);
+  ): result of [Values.ExecResult, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1031,7 +1033,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (Values.ExecResult, Errors.SqliteError) := ExecPrepared(
+    const Outcome: result of [Values.ExecResult, Errors.SqliteError] := ExecPrepared(
       DbPtr,
       StmtPtr
     );
@@ -1050,7 +1052,7 @@ public type Connection = record
     Self: Connection;
     Sql: string;
     Params: array of Values.NamedParam
-  ): result of (Values.ExecResult, Errors.SqliteError);
+  ): result of [Values.ExecResult, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1064,7 +1066,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (Values.ExecResult, Errors.SqliteError) := ExecPrepared(
+    const Outcome: result of [Values.ExecResult, Errors.SqliteError] := ExecPrepared(
       DbPtr,
       StmtPtr
     );
@@ -1083,7 +1085,7 @@ public type Connection = record
     Self: Connection;
     Sql: string;
     Params: array of Values.Value
-  ): result of (Values.RowSet, Errors.SqliteError);
+  ): result of [Values.RowSet, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1098,7 +1100,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (Values.RowSet, Errors.SqliteError) := QueryAllPrepared(
+    const Outcome: result of [Values.RowSet, Errors.SqliteError] := QueryAllPrepared(
       DbPtr,
       StmtPtr,
       Names,
@@ -1119,7 +1121,7 @@ public type Connection = record
     Self: Connection;
     Sql: string;
     Params: array of Values.NamedParam
-  ): result of (Values.RowSet, Errors.SqliteError);
+  ): result of [Values.RowSet, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1134,7 +1136,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (Values.RowSet, Errors.SqliteError) := QueryAllPrepared(
+    const Outcome: result of [Values.RowSet, Errors.SqliteError] := QueryAllPrepared(
       DbPtr,
       StmtPtr,
       Names,
@@ -1155,7 +1157,7 @@ public type Connection = record
     Self: Connection;
     Sql: string;
     Params: array of Values.Value
-  ): result of (option of Values.Row, Errors.SqliteError);
+  ): result of [option of [Values.Row], Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1170,7 +1172,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (option of Values.Row, Errors.SqliteError) := QueryOnePrepared(
+    const Outcome: result of [option of [Values.Row], Errors.SqliteError] := QueryOnePrepared(
       DbPtr,
       StmtPtr,
       Names,
@@ -1191,7 +1193,7 @@ public type Connection = record
     Self: Connection;
     Sql: string;
     Params: array of Values.NamedParam
-  ): result of (option of Values.Row, Errors.SqliteError);
+  ): result of [option of [Values.Row], Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1206,7 +1208,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (option of Values.Row, Errors.SqliteError) := QueryOnePrepared(
+    const Outcome: result of [option of [Values.Row], Errors.SqliteError] := QueryOnePrepared(
       DbPtr,
       StmtPtr,
       Names,
@@ -1229,7 +1231,7 @@ public type Connection = record
     Sql: string;
     Params: array of Values.Value;
     Callback: function(Item: Values.Row): boolean
-  ): result of (int64, Errors.SqliteError);
+  ): result of [int64, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1244,7 +1246,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (int64, Errors.SqliteError) := QueryEachPrepared(
+    const Outcome: result of [int64, Errors.SqliteError] := QueryEachPrepared(
       DbPtr,
       StmtPtr,
       Names,
@@ -1269,7 +1271,7 @@ public type Connection = record
     Sql: string;
     Params: array of Values.NamedParam;
     Callback: function(Item: Values.Row): boolean
-  ): result of (int64, Errors.SqliteError);
+  ): result of [int64, Errors.SqliteError];
   begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
@@ -1284,7 +1286,7 @@ public type Connection = record
         return Error(Err);
     end case;
 
-    const Outcome: result of (int64, Errors.SqliteError) := QueryEachPrepared(
+    const Outcome: result of [int64, Errors.SqliteError] := QueryEachPrepared(
       DbPtr,
       StmtPtr,
       Names,
@@ -1334,7 +1336,7 @@ public function OpenWithOptions(
   Path: string;
   Mode: OpenMode;
   Options: OpenOptions
-): result of (Connection, Errors.SqliteError);
+): result of [Connection, Errors.SqliteError];
 begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
   discard try Values.ValidateLimits(Options.DefaultLimits);
@@ -1362,9 +1364,9 @@ begin
       TargetPath := Path;
   end case;
 
-  using const OutDb: C.Block of option of cpointer of Native.DbHandle := C.Allocate(1);
+  using const OutDb: C.Block of [option of [cpointer of Native.DbHandle]] := C.Allocate(1);
   const OpenRc: int32 := Native.sqlite3_open_v2(TargetPath, OutDb.Address(), OpenFlags(Mode), None);
-  const MaybeDb: option of cpointer of Native.DbHandle := OutDb.Load(0);
+  const MaybeDb: option of [cpointer of Native.DbHandle] := OutDb.Load(0);
   if OpenRc <> Native.SQLITE_OK then
     case MaybeDb of
       when Some(const PartialDb: cpointer of Native.DbHandle):
@@ -1376,7 +1378,7 @@ begin
     end case;
   end if;
 
-  var DbPtrOpt: option of cpointer of Native.DbHandle := MaybeDb;
+  var DbPtrOpt: option of [cpointer of Native.DbHandle] := MaybeDb;
   case DbPtrOpt of
     when Some(const DbPtr: cpointer of Native.DbHandle):
       discard Native.sqlite3_extended_result_codes(DbPtr, 1);
@@ -1438,20 +1440,20 @@ begin
 end function;
 
 // Open a SQLite connection using default `OpenOptions`.
-public function Open(Path: string; Mode: OpenMode): result of (Connection, Errors.SqliteError);
+public function Open(Path: string; Mode: OpenMode): result of [Connection, Errors.SqliteError];
 begin
   return OpenWithOptions(Path, Mode, OpenOptions());
 end function;
 
 // Open a private in-memory SQLite connection using default `OpenOptions`.
-public function OpenMemory(): result of (Connection, Errors.SqliteError);
+public function OpenMemory(): result of [Connection, Errors.SqliteError];
 begin
   return OpenWithOptions(':memory:', OpenMode.Memory, OpenOptions());
 end function;
 
 // Prepare one reusable statement bound to `Conn`.
 // Bind the result with `using const` inside the lifetime of `Conn`.
-public function Prepare(Conn: Connection; Sql: string): result of (Statement, Errors.SqliteError);
+public function Prepare(Conn: Connection; Sql: string): result of [Statement, Errors.SqliteError];
 begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
   const DbPtr: cpointer of Native.DbHandle := try RequireDb(Conn.Closed, Conn.DbBits);
@@ -1489,7 +1491,7 @@ end function;
 public function BeginTransactionMode(
   Conn: Connection;
   Mode: TransactionMode
-): result of (Transaction, Errors.SqliteError);
+): result of [Transaction, Errors.SqliteError];
 begin
 #if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
   const DbPtr: cpointer of Native.DbHandle := try RequireDb(Conn.Closed, Conn.DbBits);
@@ -1531,17 +1533,17 @@ begin
 end function;
 
 // Begin an explicit transaction using the connection's `DefaultTransactionMode`.
-public function BeginTransaction(Conn: Connection): result of (Transaction, Errors.SqliteError);
+public function BeginTransaction(Conn: Connection): result of [Transaction, Errors.SqliteError];
 begin
   return BeginTransactionMode(Conn, Conn.TxMode);
 end function;
 
 // Prepare one statement, pass it to `Body`, and finalize it automatically on exit.
-public function WithStatement of T(
+public function WithStatement of [T](
   Conn: Connection;
   Sql: string;
-  Body: function(Stmt: Statement): result of (T, Errors.SqliteError)
-): result of (T, Errors.SqliteError);
+  Body: function(Stmt: Statement): result of [T, Errors.SqliteError]
+): result of [T, Errors.SqliteError];
 begin
   using const Stmt: Statement := try Prepare(Conn, Sql);
   return Body(Stmt);
@@ -1549,14 +1551,14 @@ end function;
 
 // Run `Body` inside a transaction with `Mode`.
 // Auto-commits on `Ok` if `Body` did not finish `Tx`, and auto-rolls back on `Error`.
-public function WithTransactionMode of T(
+public function WithTransactionMode of [T](
   Conn: Connection;
   Mode: TransactionMode;
-  Body: function(Tx: Transaction): result of (T, Errors.SqliteError)
-): result of (T, Errors.SqliteError);
+  Body: function(Tx: Transaction): result of [T, Errors.SqliteError]
+): result of [T, Errors.SqliteError];
 begin
   using const Tx: Transaction := try BeginTransactionMode(Conn, Mode);
-  const BodyRes: result of (T, Errors.SqliteError) := Body(Tx);
+  const BodyRes: result of [T, Errors.SqliteError] := Body(Tx);
   case BodyRes of
     when Ok(const Value: T):
       if not Tx.IsFinished() then
@@ -1571,10 +1573,10 @@ end function;
 
 // Run `Body` inside a transaction using the connection's `DefaultTransactionMode`.
 // Auto-commits on `Ok` if `Body` did not finish `Tx`, and auto-rolls back on `Error`.
-public function WithTransaction of T(
+public function WithTransaction of [T](
   Conn: Connection;
-  Body: function(Tx: Transaction): result of (T, Errors.SqliteError)
-): result of (T, Errors.SqliteError);
+  Body: function(Tx: Transaction): result of [T, Errors.SqliteError]
+): result of [T, Errors.SqliteError];
 begin
   return WithTransactionMode(Conn, Conn.TxMode, Body);
 end function;

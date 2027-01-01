@@ -74,9 +74,7 @@ begin
           Assert.Equal(0, Tile.Elevation);
         end if;
 
-        Island.Tiles[Id] := Tile with
-          Sight := World.Fog.Visible;
-        end with;
+        Island.Tiles[Id] := Tile with (Sight := World.Fog.Visible);
       end for;
 
       Assert.IsTrue(Trees > 0);

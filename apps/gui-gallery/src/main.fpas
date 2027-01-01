@@ -10,14 +10,13 @@ uses App.Host as Host;
 uses App.State as Navigation;
 uses App.View as Gallery;
 
-var Session: Mvu.Session of (Navigation.State, Navigation.Message, boolean, boolean) := Mvu.Start(
+var Session: Mvu.Session of [Navigation.State, Navigation.Message, boolean, boolean] := Mvu.Start(
   Host.InitialState(), Host.Dispatch, Host.Observe, 32
 );
-var Input: Gui.BrowserState of Navigation.Message := Gui.BrowserState();
+var Input: Gui.BrowserState of [Navigation.Message] := Gui.BrowserState();
 
 begin
   Gui.StepWithSubscriptions(var Session, Gallery.Describe, var Input, Gallery.Subscribe);
-end;
 #else
 uses Std.Process as Process;
 uses Std.Text.Format as Format;
@@ -36,14 +35,14 @@ uses Pages.DataGrid.State as GM;
 uses Pages.Layout.View as Scene;
 uses Shared.Screenshot as Screenshot;
 
-type Transition = Mvu.Transition of (boolean, boolean, boolean);
+type Transition = Mvu.Transition of [boolean, boolean, boolean];
 
 function Update(Model: boolean; Message: boolean): Transition;
 begin
   return Transition(Model := Model);
 end function;
 
-function Describe(Empty: boolean): Views.View of boolean;
+function Describe(Empty: boolean): Views.View of [boolean];
 begin
   return if Empty then
     Views.View.Empty
@@ -52,7 +51,7 @@ begin
   end if;
 end function;
 
-procedure Notify(Model: boolean; Request: Mvu.HostRequest of boolean);
+procedure Notify(Model: boolean; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 
@@ -354,8 +353,6 @@ begin
     end if;
     RunNavigation(SceneName, Width, Height);
   end if;
-end;
 #endif
-
 end program;
 

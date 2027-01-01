@@ -19,7 +19,7 @@ library Kernel
 end library;
 
 function FindWindow(
-  ClassName: option of cpointer of uint16;
+  ClassName: option of [cpointer of uint16];
   Title: C.WString
 ): uint64 external User name 'FindWindowW';
 
@@ -82,8 +82,8 @@ begin
   panic('Expected event did not arrive');
 end function;
 
-function Exercise(Within: Threads.Scope): result of (boolean, Window.WindowError);
-ensures (Value: result of (boolean, Window.WindowError)): not (Value is Ok(false));
+function Exercise(Within: Threads.Scope): result of [boolean, Window.WindowError];
+ensures (Value: result of [boolean, Window.WindowError]): not (Value is Ok(false));
 begin
   using const Owner: Window.Handle := try Window.Open(Window.Options(Title := 'FPAS event probe'));
   discard Expect(Owner, Window.Kind.Redraw);
@@ -103,8 +103,9 @@ begin
   discard try Window.Wake(Token);
   discard try Window.Wake(Token);
   discard Expect(Owner, Window.Kind.Wake);
-  const Worker: Threads.Handle of (boolean, Window.WindowError) := Threads.Start(
-    Within, function(): result of (boolean, Window.WindowError) begin
+  const Worker: Threads.Handle of [boolean, Window.WindowError] := Threads.Start(
+    Within, function(): result of [boolean, Window.WindowError];
+    begin
       discard Timers.Sleep(Time.FromMilliseconds(70)).Unwrap();
       return Window.Wake(Token);
     end function, Threads.Options()
@@ -146,8 +147,9 @@ begin
   if FindOwned('FPAS · 窓 · key and click') <> Id then
     panic('Title change replaced the window');
   end if;
-  const Closer: Threads.Handle of (boolean, Window.WindowError) := Threads.Start(
-    Within, function(): result of (boolean, Window.WindowError) begin
+  const Closer: Threads.Handle of [boolean, Window.WindowError] := Threads.Start(
+    Within, function(): result of [boolean, Window.WindowError];
+    begin
       discard Timers.Sleep(Time.FromMilliseconds(70)).Unwrap();
       return Ok(Post(Id, $10, 0, 0) <> 0);
     end function, Threads.Options()
@@ -165,10 +167,8 @@ begin
 end function;
 
 begin
-  const Outcome: result of (boolean, Window.WindowError) := Threads.Run(Exercise, 1);
+  const Outcome: result of [boolean, Window.WindowError] := Threads.Run(Exercise, 1);
   discard Outcome.Unwrap();
   Console.WriteLn('input and close passed');
-end;
-
 end program;
 

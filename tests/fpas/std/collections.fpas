@@ -64,15 +64,15 @@ end procedure;
 @Test.Fact
 procedure CollectionListRegroupsWithoutChangingSnapshots();
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for I: int64 := 0 to 16383 do
     ArrayList.Append(var Items, I);
   end for;
-  const Small: ArrayList.Buffer of int64 := Items;
+  const Small: ArrayList.Buffer of [int64] := Items;
   for I: int64 := 16384 to 65568 do
     ArrayList.Append(var Items, I);
   end for;
-  const Large: ArrayList.Buffer of int64 := Items;
+  const Large: ArrayList.Buffer of [int64] := Items;
   ArrayList.Set(var Items, 1024, -1);
   ArrayList.Set(var Items, 65536, -2);
   Assert.Equal(1024, ArrayList.Get(Small, 1024));
@@ -97,7 +97,8 @@ begin
   Assert.Equal([1, 1, 2, 3], Arrays.Sort([3, 1, 2, 1]));
   Assert.Equal(
     [2, 4], Arrays.Filter(
-      [1, 2, 3, 4], function(Item: int64): boolean begin
+      [1, 2, 3, 4], function(Item: int64): boolean;
+      begin
         return Item mod 2 = 0;
       end function
     )
@@ -105,7 +106,8 @@ begin
   Assert.Equal(['A', 'B'], Arrays.Map([65, 66], string.FromCodePoint));
   Assert.Equal(
     123, Arrays.Fold(
-      [1, 2, 3], 0, function(State: int64; Item: int64): int64 begin
+      [1, 2, 3], 0, function(State: int64; Item: int64): int64;
+      begin
         return State * 10 + Item;
       end function
     )
@@ -126,7 +128,8 @@ procedure StableSortKeepsTiesAcrossUnevenMergeRuns();
 begin
   for Count: int64 := 0 to 65 do
     const Rows: array of Row := array.Generate(
-      Count, function(I: int64): Row begin
+      Count, function(I: int64): Row;
+      begin
         return Row(Rank := (I * 3) mod 5, Label := string.FromCodePoint(65 + I));
       end function
     );
@@ -166,7 +169,7 @@ end procedure;
 @Test.Fact
 procedure CollectionVectorGrowsAcrossBranchesAndPreservesSnapshots();
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Reserve(var Items, 1050);
   Assert.IsTrue(ArrayList.Capacity(Items) >= 1050);
   Assert.Equal(0, ArrayList.Length(Items));
@@ -175,7 +178,7 @@ begin
   for Index: int64 := 0 to 1057 do
     ArrayList.Append(var Items, Index);
   end for;
-  const Saved: ArrayList.Buffer of int64 := Items;
+  const Saved: ArrayList.Buffer of [int64] := Items;
   ArrayList.Set(var Items, 31, -31);
   ArrayList.Set(var Items, 1024, -1024);
   Assert.IsTrue(ArrayList.Pop(var Items) is Some(1057));
@@ -196,11 +199,11 @@ end procedure;
 @Test.Fact
 procedure CollectionVectorPopsAcrossPageAndRootBoundaries();
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Index: int64 := 0 to 4097 do
     ArrayList.Append(var Items, Index);
   end for;
-  const Saved: ArrayList.Buffer of int64 := Items;
+  const Saved: ArrayList.Buffer of [int64] := Items;
   const Capacity: int64 := ArrayList.Capacity(Items);
 
   for Index: int64 := 4097 downto 0 do
@@ -244,11 +247,11 @@ end procedure;
 @Test.Fact
 procedure CollectionListUpdatesAcrossPageGroups();
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for I: int64 := 0 to 1056 do
     ArrayList.Append(var Items, I);
   end for;
-  const Saved: ArrayList.Buffer of int64 := Items;
+  const Saved: ArrayList.Buffer of [int64] := Items;
   for I: int64 in [0, 31, 32, 479, 480, 511, 512, 543, 544, 1023, 1024, 1055, 1056] do
     ArrayList.Set(var Items, I, I + 10000);
   end for;
@@ -461,11 +464,11 @@ end procedure;
 @Test.Fact
 procedure CollectionHashMapHandlesCollisionsDeletionAndGrowth();
 begin
-  var Items: LinkedHashMap.Table of (int64, string) := LinkedHashMap.Empty(GroupHash);
+  var Items: LinkedHashMap.Table of [int64, string] := LinkedHashMap.Empty(GroupHash);
   for Index: int64 := 0 to 75 do
     LinkedHashMap.Set(var Items, Index, 'old');
   end for;
-  const Saved: LinkedHashMap.Table of (int64, string) := Items;
+  const Saved: LinkedHashMap.Table of [int64, string] := Items;
   Assert.IsTrue(LinkedHashMap.Remove(var Items, 1));
   Assert.IsTrue(LinkedHashMap.Remove(var Items, 4));
   Assert.IsTrue(LinkedHashMap.TryGet(Items, 1) is None);
@@ -473,7 +476,7 @@ begin
   LinkedHashMap.Set(var Items, 4, 'new');
   LinkedHashMap.Set(var Items, 13, 'updated');
 
-  const Entries: array of LinkedHashMap.Entry of (int64, string) := LinkedHashMap.Entries(Items);
+  const Entries: array of LinkedHashMap.Entry of [int64, string] := LinkedHashMap.Entries(Items);
   Assert.Equal(75, LinkedHashMap.Length(Items));
   Assert.Equal(2, Entries[1].Key);
   Assert.Equal(4, Entries[74].Key);
@@ -482,7 +485,7 @@ begin
   Assert.IsTrue(LinkedHashMap.TryGet(Saved, 1) is Some('old'));
   Assert.IsTrue(LinkedHashMap.TryGet(Saved, 13) is Some('old'));
 
-  var Signed: LinkedHashMap.Table of (int64, int64) := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
+  var Signed: LinkedHashMap.Table of [int64, int64] := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
   LinkedHashMap.Set(var Signed, -7, 42);
   LinkedHashMap.Set(var Signed, -9223372036854775807 - 1, 1);
   LinkedHashMap.Set(var Signed, 9223372036854775807, 2);
@@ -494,8 +497,8 @@ end procedure;
 @Test.Fact
 procedure CollectionSetsSupportStableSetOperations();
 begin
-  var Left: LinkedHashSet.Set of string := LinkedHashSet.Empty(LinkedHashMap.HashText);
-  var Right: LinkedHashSet.Set of string := LinkedHashSet.Empty(LinkedHashMap.HashText);
+  var Left: LinkedHashSet.Set of [string] := LinkedHashSet.Empty(LinkedHashMap.HashText);
+  var Right: LinkedHashSet.Set of [string] := LinkedHashSet.Empty(LinkedHashMap.HashText);
   for Item: string in ['b', 'a', 'b', 'c'] do
     LinkedHashSet.Add(var Left, Item);
   end for;
@@ -516,14 +519,14 @@ end procedure;
 @Test.Fact
 procedure CollectionDequeWrapsAndGrowsWithoutChangingOrder();
 begin
-  var Items: ArrayDeque.Queue of int64 := ArrayDeque.Empty();
+  var Items: ArrayDeque.Queue of [int64] := ArrayDeque.Empty();
   Assert.IsTrue(ArrayDeque.PopBack(var Items) is None);
   for Index: int64 := 0 to 23 do
     ArrayDeque.PushBack(var Items, Index);
   end for;
 
   for Index: int64 := 0 to 9 do
-    const Expected: option of int64 := Some(Index);
+    const Expected: option of [int64] := Some(Index);
     Assert.Equal(Expected, ArrayDeque.PopFront(var Items));
   end for;
 
@@ -537,7 +540,7 @@ begin
   Assert.IsTrue(ArrayDeque.PopFront(var Items) is Some(-1));
   Assert.IsTrue(ArrayDeque.PopBack(var Items) is Some(60));
   for Index: int64 := 10 to 59 do
-    const Expected: option of int64 := Some(Index);
+    const Expected: option of [int64] := Some(Index);
     Assert.Equal(Expected, ArrayDeque.PopFront(var Items));
   end for;
 
@@ -547,11 +550,11 @@ end procedure;
 @Test.Fact
 procedure CollectionPriorityQueueReusesSlotsAndPreservesCopies();
 begin
-  var Items: PriorityQueue.Queue of int64 := PriorityQueue.Empty(BeforeInt);
+  var Items: PriorityQueue.Queue of [int64] := PriorityQueue.Empty(BeforeInt);
   for I: int64 := 0 to 511 do
     PriorityQueue.Push(var Items, (I * 173) mod 512);
   end for;
-  const Saved: PriorityQueue.Queue of int64 := Items;
+  const Saved: PriorityQueue.Queue of [int64] := Items;
   for I: int64 := 0 to 495 do
     Assert.Equal(Some(I), PriorityQueue.Pop(var Items));
   end for;
@@ -578,7 +581,7 @@ end procedure;
 @Test.Fact
 procedure CollectionPriorityQueuePopsInPriorityOrder();
 begin
-  var Items: PriorityQueue.Queue of int64 := PriorityQueue.Empty(BeforeInt);
+  var Items: PriorityQueue.Queue of [int64] := PriorityQueue.Empty(BeforeInt);
   for Item: int64 in [9, 3, 7, 1, 3, 8, 0] do
     PriorityQueue.Push(var Items, Item);
   end for;
@@ -586,7 +589,7 @@ begin
   Assert.Equal(7, PriorityQueue.Length(Items));
   Assert.IsTrue(PriorityQueue.TryPeek(Items) is Some(0));
   for Item: int64 in [0, 1, 3, 3, 7, 8, 9] do
-    const Expected: option of int64 := Some(Item);
+    const Expected: option of [int64] := Some(Item);
     Assert.Equal(Expected, PriorityQueue.Pop(var Items));
   end for;
 
@@ -596,12 +599,12 @@ end procedure;
 @Test.Fact
 procedure SortedMapKeepsRotatedChildrenWhenHeightStaysConstant();
 begin
-  var Items: TreeMap.Table of (int64, int64) := TreeMap.Empty();
+  var Items: TreeMap.Table of [int64, int64] := TreeMap.Empty();
   for I: int64 := 0 to 510 do
     const Key: int64 := (I * 173) mod 511;
     TreeMap.Set(var Items, Key, I);
   end for;
-  const Snapshot: TreeMap.Table of (int64, int64) := Items;
+  const Snapshot: TreeMap.Table of [int64, int64] := Items;
   for I: int64 := 0 to 510 do
     const Key: int64 := (I * 173) mod 511;
     Assert.Equal(Some(I), TreeMap.TryGet(Snapshot, Key));
@@ -626,11 +629,11 @@ end procedure;
 @Test.Fact
 procedure CollectionSortedMapRebalancesAndReusesDeletedSlots();
 begin
-  var Items: TreeMap.Table of (int64, int64) := TreeMap.Empty();
+  var Items: TreeMap.Table of [int64, int64] := TreeMap.Empty();
   for Key: int64 := 0 to 90 do
     TreeMap.Set(var Items, Key, Key * 2);
   end for;
-  const Saved: TreeMap.Table of (int64, int64) := Items;
+  const Saved: TreeMap.Table of [int64, int64] := Items;
   for Key: int64 := 0 to 90 do
     if Key mod 3 = 0 then
       Assert.IsTrue(TreeMap.Remove(var Items, Key));
@@ -641,7 +644,7 @@ begin
   TreeMap.Set(var Items, 43, -43);
   TreeMap.Set(var Items, 91, 182);
 
-  const Entries: array of TreeMap.Entry of (int64, int64) := TreeMap.Entries(Items);
+  const Entries: array of TreeMap.Entry of [int64, int64] := TreeMap.Entries(Items);
   Assert.Equal(61, TreeMap.Length(Items));
   Assert.Equal(1, Entries[0].Key);
   Assert.Equal(91, Entries[60].Key);
@@ -652,7 +655,7 @@ begin
   Assert.IsTrue(TreeMap.TryGet(Items, 43) is Some(-43));
   Assert.IsTrue(TreeMap.TryGet(Saved, 43) is Some(86));
   Assert.IsTrue(TreeMap.Contains(Saved, 42));
-  for Entry: TreeMap.Entry of (int64, int64) in Entries do
+  for Entry: TreeMap.Entry of [int64, int64] in Entries do
     Assert.IsTrue(TreeMap.Remove(var Items, Entry.Key));
   end for;
 
@@ -662,11 +665,11 @@ end procedure;
 @Test.Fact
 procedure CollectionTreeTraversesChildrenAndRetainsSnapshots();
 begin
-  var Items: Tree.Arena of string := Tree.Empty();
+  var Items: Tree.Arena of [string] := Tree.Empty();
   const Left: Tree.NodeId := Tree.Leaf(var Items, 'left');
   const Right: Tree.NodeId := Tree.Leaf(var Items, 'right');
   const Root: Tree.NodeId := Tree.Append(var Items, 'root', Some(Left), Some(Right));
-  const Saved: Tree.Arena of string := Items;
+  const Saved: Tree.Arena of [string] := Items;
   Tree.Set(var Items, Left, 'changed');
 
   Assert.Equal(3, Tree.Length(Items));
@@ -678,7 +681,7 @@ end procedure;
 @Test.Fact
 procedure CollectionVectorFinishesAcrossRootsWithAnEmptyTail();
 begin
-  var Items: ArrayList.Buffer of string := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [string] := ArrayList.Empty();
   for I: int64 := 0 to 4096 do
     ArrayList.Append(var Items, string.FromCodePoint(65 + I mod 26));
   end for;
@@ -707,7 +710,7 @@ begin
   Assert.Equal([2, 3, 4], Seen);
 
   var Pairs: array of int64 := [];
-  for Pair: Sequences.Pair of (int64, string) in Sequences.Zip(
+  for Pair: Sequences.Pair of [int64, string] in Sequences.Zip(
     Iterators.FromArray([1, 2, 3]), Iterators.FromArray(['a', 'b'])
   ) do
     Pairs := Pairs + [Pair.Left];
@@ -730,7 +733,7 @@ begin
 
   Assert.Equal([0, 63, 128], BitList);
 
-  var Chain: LinkedList.List of int64 := LinkedList.Empty();
+  var Chain: LinkedList.List of [int64] := LinkedList.Empty();
   LinkedList.AddLast(var Chain, 1);
   LinkedList.AddLast(var Chain, 2);
   LinkedList.AddLast(var Chain, 3);
@@ -743,10 +746,10 @@ begin
   Assert.IsTrue(LinkedList.RemoveLast(var Chain) is Some(3));
   Assert.Equal([1, 2], LinkedList.Values(Chain));
 
-  var SmallSet: LinkedHashSet.Set of int64 := LinkedHashSet.Empty(LinkedHashMap.HashInt64);
+  var SmallSet: LinkedHashSet.Set of [int64] := LinkedHashSet.Empty(LinkedHashMap.HashInt64);
   LinkedHashSet.Add(var SmallSet, 1);
   LinkedHashSet.Add(var SmallSet, 50);
-  var LargeSet: LinkedHashSet.Set of int64 := LinkedHashSet.Empty(LinkedHashMap.HashInt64);
+  var LargeSet: LinkedHashSet.Set of [int64] := LinkedHashSet.Empty(LinkedHashMap.HashInt64);
   for I: int64 := 0 to 199 do
     LinkedHashSet.Add(var LargeSet, I);
   end for;
@@ -760,13 +763,13 @@ end procedure;
 @Test.Fact
 procedure PriorityQueueCompactsOnShrinkBitSetClearsAndHashesAreConsistent();
 begin
-  var Heap: PriorityQueue.Queue of int64 := PriorityQueue.Empty(BeforeInt);
+  var Heap: PriorityQueue.Queue of [int64] := PriorityQueue.Empty(BeforeInt);
   for I: int64 := 0 to 127 do
     PriorityQueue.Push(var Heap, 127 - I);
   end for;
   const FullCap: int64 := Heap.Items.Length();
   Assert.IsTrue(FullCap >= 128);
-  const Saved: PriorityQueue.Queue of int64 := Heap;
+  const Saved: PriorityQueue.Queue of [int64] := Heap;
 
   // Pop down to 32 elements so Count * 4 <= Items.Length() triggers shrink compaction.
   for I: int64 := 0 to 95 do

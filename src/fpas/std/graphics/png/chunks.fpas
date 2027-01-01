@@ -15,7 +15,7 @@ const SRGB: uint32 := $73524742;
 const IDAT: uint32 := $49444154;
 const IEND: uint32 := $49454E44;
 
-function U32(Data: array of uint8; At: int64): result of (uint32, M.PngError);
+function U32(Data: array of uint8; At: int64): result of [uint32, M.PngError];
 begin
   case Binary.GetU32(Data, At, Binary.ByteOrder.BigEndian) of
     when Ok(const Value: uint32):
@@ -37,7 +37,7 @@ begin
   return (Data[At + 2] and 32) = 0;
 end function;
 
-function Header(Data: array of uint8; At: int64; MaxBytes: int64): result of (M.Source, M.PngError);
+function Header(Data: array of uint8; At: int64; MaxBytes: int64): result of [M.Source, M.PngError];
 begin
   const W: int64 := cast (try U32(Data, At)) as int64;
   const H: int64 := cast (try U32(Data, At + 4)) as int64;
@@ -109,9 +109,9 @@ begin
 end function;
 
 // Check Data against Limits. Return validated dimensions and one bounded zlib input.
-public function Parse(Data: array of uint8; Limits: M.Limits): result of (M.Source, M.PngError);
+public function Parse(Data: array of uint8; Limits: M.Limits): result of [M.Source, M.PngError];
 requires Limits.IsValid();
-ensures (Result: result of (M.Source, M.PngError)): not Result.IsOk()
+ensures (Result: result of [M.Source, M.PngError]): not Result.IsOk()
   or (Result.Unwrap().Width * Result.Unwrap().Height * 4 <= Limits.MaxBytes);
 begin
   if Data.Length() > Limits.MaxInputBytes then

@@ -11,7 +11,9 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Inputs.Native as Native;
 uses Tests.Reference.Navigation.Native as Nav;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -22,7 +24,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Options);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -44,15 +46,15 @@ begin
   end if;
 
   Raw.EndBox(Ui);
-  using const Card: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Card: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Card.Store(0, Raw.CardOptions(Gap := 16.0));
   discard Raw.Card(Ui, Some(Card.Address()));
 end procedure;
 
-procedure Fill(Target: C.Block of C.Char; Value: string);
+procedure Fill(Target: C.Block of [C.Char]; Value: string);
 requires Value.ToUtf8Bytes().Length() < Target.Elements;
 begin
-  using const Source: C.Block of C.Char := C.TextBlock(Value);
+  using const Source: C.Block of [C.Char] := C.TextBlock(Value);
   for Index: int64 := 0 to Value.ToUtf8Bytes().Length() do
     Target.Store(Index, Source.Load(Index));
   end for;
@@ -62,18 +64,18 @@ procedure TextFields(Ui: Raw.Context; Password: cpointer of C.Char);
 begin
   Section(Ui, 'Text fields', 'Labels above, hints and errors below.');
   Grid(Ui);
-  using const Name: C.Block of C.Char := C.Allocate(64);
-  using const Email: C.Block of C.Char := C.Allocate(96);
-  using const Query: C.Block of C.Char := C.Allocate(64);
-  using const Bio: C.Block of C.Char := C.Allocate(512);
+  using const Name: C.Block of [C.Char] := C.Allocate(64);
+  using const Email: C.Block of [C.Char] := C.Allocate(96);
+  using const Query: C.Block of [C.Char] := C.Allocate(64);
+  using const Bio: C.Block of [C.Char] := C.Allocate(512);
   Fill(Name, 'Maya Okafor');
   Fill(Email, 'maya@example.com');
   Fill(
     Bio,
     'Mathematician and writer. I like engines that compute and interfaces that stay out of the way.'
   );
-  using const F: C.Block of Native.FieldOptions := C.Allocate(1);
-  const Options: option of cpointer of C.Untyped := Some(C.Erase(F.Address()));
+  using const F: C.Block of [Native.FieldOptions] := C.Allocate(1);
+  const Options: option of [cpointer of C.Untyped] := Some(C.Erase(F.Address()));
   F.Store(
     0,
     Native.FieldOptions(
@@ -126,9 +128,9 @@ end procedure;
 procedure Codes(Ui: Raw.Context; Password: cpointer of C.Char);
 begin
   Section(Ui, 'Tags, codes and password strength', '');
-  using const Tags: C.Block of C.Char := C.Allocate(256);
+  using const Tags: C.Block of [C.Char] := C.Allocate(256);
   Fill(Tags, 'design, c99, native');
-  using const Options: C.Block of Native.TagOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.TagOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.TagOptions(
@@ -139,12 +141,12 @@ begin
   discard Native.Tags(Ui, Text(Ui, 'tags'), Tags.Address(), C.ToSize(256), Options.Address());
   Box(Ui, Raw.BoxOptions(Gap := 8.0));
   Raw.Label(Ui, Text(Ui, 'Verification code'));
-  using const Code: C.Block of C.Char := C.Allocate(8);
+  using const Code: C.Block of [C.Char] := C.Allocate(8);
   Fill(Code, '418');
   discard Native.CodeInput(Ui, Text(Ui, 'otp'), Code.Address(), 6);
   Raw.EndBox(Ui);
   Box(Ui, Raw.BoxOptions(Gap := 8.0));
-  using const F: C.Block of Native.FieldOptions := C.Allocate(1);
+  using const F: C.Block of [Native.FieldOptions] := C.Allocate(1);
   F.Store(
     0,
     Native.FieldOptions(
@@ -167,12 +169,12 @@ procedure Choice(
   Style: Native.SelectOptions
 );
 begin
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Items.Length());
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(Items.Length());
   for I: int64 := 0 to Items.Length() - 1 do
     Labels.Store(I, Text(Ui, Items[I]));
   end for;
 
-  using const Data: C.Block of Native.SelectOptions := C.Allocate(1);
+  using const Data: C.Block of [Native.SelectOptions] := C.Allocate(1);
   Data.Store(0, Style);
   var Index: int32 := Initial;
   discard Native.SelectItem(
@@ -218,11 +220,11 @@ begin
     )
   );
   var Due: Fields.Date := Fields.Date(Year := 2026, Month := 11, Day := 14);
-  using const Date: C.Block of Native.DateOptions := C.Allocate(1);
+  using const Date: C.Block of [Native.DateOptions] := C.Allocate(1);
   Date.Store(0, Native.DateOptions(Label := Some(Text(Ui, 'Due date'))));
   discard Native.DatePicker(Ui, Text(Ui, 'due'), var Due, Date.Address());
   var Seats: float64 := 3.0;
-  using const Number: C.Block of Native.NumberOptions := C.Allocate(1);
+  using const Number: C.Block of [Native.NumberOptions] := C.Allocate(1);
   Number.Store(
     0,
     Native.NumberOptions(
@@ -246,7 +248,7 @@ begin
   Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
   Nav.Heading(Ui, Text(Ui, 'Inputs'), 2);
   Raw.EndBox(Ui);
-  using const Password: C.Block of C.Char := C.Allocate(64);
+  using const Password: C.Block of [C.Char] := C.Allocate(64);
   TextFields(Ui, Password.Address());
   Codes(Ui, Password.Address());
   Pickers(Ui);

@@ -60,9 +60,9 @@ end function;
 
 // Walk the routines of one bundle in declaration order. The caller has already
 // registered owned globals for a concrete bundle.
-function Emit(Work: Batch; First: int64; Digest: string): result of (UnitObject.Bundle, string);
+function Emit(Work: Batch; First: int64; Digest: string): result of [UnitObject.Bundle, string];
 begin
-  var Routines: ArrayList.Buffer of UnitObject.RoutineObject := ArrayList.Empty();
+  var Routines: ArrayList.Buffer of [UnitObject.RoutineObject] := ArrayList.Empty();
   var I: int64 := First;
   while I >= 0 do
     case try Capture.Emit(
@@ -92,7 +92,7 @@ function Collect(
   Digests: array of string;
   Split: boolean;
   Parallel: boolean
-): result of (array of UnitBundles, string);
+): result of [array of UnitBundles, string];
 begin
   const Prog: Program.Module := Code.Program();
   const Count: int64 := Prefixes.Length();
@@ -158,12 +158,13 @@ begin
   const Work: Batch := Batch(
     State := State, Next := NextRoutine, Droppable := Droppable, Parallel := Parallel,
     TailOrigins := array.Generate(
-      RCount, function(At: int64): uint64 begin
+      RCount, function(At: int64): uint64;
+      begin
         return cast At as uint64;
       end function
     )
   );
-  var Results: ArrayList.Buffer of UnitBundles := ArrayList.Empty();
+  var Results: ArrayList.Buffer of [UnitBundles] := ArrayList.Empty();
   ArrayList.Reserve(var Results, Count);
   for I: int64 := 0 to Count - 1 do
     var Built: UnitBundles := UnitBundles();
@@ -198,9 +199,9 @@ public function Build(
   Digests: array of string;
   Split: boolean;
   ForceParallel: boolean
-): result of (array of UnitBundles, string);
+): result of [array of UnitBundles, string];
 requires Prefixes.Length() = Digests.Length();
-ensures (Result: result of (array of UnitBundles, string)): case Result of
+ensures (Result: result of [array of UnitBundles, string]): case Result of
   when Ok(const Built: array of UnitBundles): Built.Length() = Prefixes.Length();
   when Error(_): true;
 end case;
@@ -222,7 +223,7 @@ begin
 
   Code.Put(State, Code.ParallelFlag, cast 1 as uint64);
   Code.Put(State, Code.GlobalPlaces, cast 1 as uint64);
-  const Outcome: result of (array of UnitBundles, string) := Collect(
+  const Outcome: result of [array of UnitBundles, string] := Collect(
     State, Prefixes, Digests, Split, ForceParallel or Program.UsesParallel(Prog)
   );
   Tables.ResetBuilder();

@@ -50,37 +50,37 @@ public type Reader = TarReader.Reader;
 public type Writer = TarWriter.Writer;
 
 // Create a sequential TAR reader configured with Options for streaming from a File.Reader.
-public function OpenReader(Options: ReadOptions): result of (Reader, TarError);
+public function OpenReader(Options: ReadOptions): result of [Reader, TarError];
 begin
   return TarReader.OpenReader(Options);
 end function;
 
 // Create a sequential TAR reader over an in-memory byte array Data.
-public function OpenBytes(Data: array of uint8; Options: ReadOptions): result of (Reader, TarError);
+public function OpenBytes(Data: array of uint8; Options: ReadOptions): result of [Reader, TarError];
 begin
   return TarReader.OpenBytes(Data, Options);
 end function;
 
 // Advance an in-memory Reader to the next TAR entry, returning None at the validated end marker.
-public function NextEntry(var R: Reader): result of (option of EntryInfo, TarError);
+public function NextEntry(var R: Reader): result of [option of [EntryInfo], TarError];
 begin
   return TarReader.NextEntry(var R);
 end function;
 
 // Read up to MaxBytes from the current entry in an in-memory Reader.
-public function ReadChunk(var R: Reader; MaxBytes: int64): result of (array of uint8, TarError);
+public function ReadChunk(var R: Reader; MaxBytes: int64): result of [array of uint8, TarError];
 begin
   return TarReader.ReadChunk(var R, MaxBytes);
 end function;
 
 // Read all remaining payload bytes of the current entry in an in-memory Reader.
-public function ReadEntryBytes(var R: Reader): result of (array of uint8, TarError);
+public function ReadEntryBytes(var R: Reader): result of [array of uint8, TarError];
 begin
   return TarReader.ReadEntryBytes(var R);
 end function;
 
 // Verify that an in-memory Reader reached a valid end-of-archive marker.
-public function FinishReader(var R: Reader): result of (boolean, TarError);
+public function FinishReader(var R: Reader): result of [boolean, TarError];
 begin
   return TarReader.Finish(var R);
 end function;
@@ -89,7 +89,7 @@ end function;
 public function NextEntryFile(
   var R: Reader;
   Input: File.Reader
-): result of (option of EntryInfo, TarError);
+): result of [option of [EntryInfo], TarError];
 begin
   return TarReader.NextEntryFile(var R, Input);
 end function;
@@ -99,7 +99,7 @@ public function ReadChunkFile(
   var R: Reader;
   Input: File.Reader;
   MaxBytes: int64
-): result of (array of uint8, TarError);
+): result of [array of uint8, TarError];
 begin
   return TarReader.ReadChunkFile(var R, Input, MaxBytes);
 end function;
@@ -108,13 +108,13 @@ end function;
 public function ReadEntryBytesFile(
   var R: Reader;
   Input: File.Reader
-): result of (array of uint8, TarError);
+): result of [array of uint8, TarError];
 begin
   return TarReader.ReadEntryBytesFile(var R, Input);
 end function;
 
 // Verify that a streaming Reader using Input reached a valid end-of-archive marker.
-public function FinishReaderFile(var R: Reader; Input: File.Reader): result of (boolean, TarError);
+public function FinishReaderFile(var R: Reader; Input: File.Reader): result of [boolean, TarError];
 begin
   return TarReader.FinishFile(var R, Input);
 end function;
@@ -123,7 +123,7 @@ end function;
 public function ReadEntriesBytes(
   Data: array of uint8;
   Options: ReadOptions
-): result of (array of Entry, TarError);
+): result of [array of Entry, TarError];
 begin
   return TarReader.ReadEntriesBytes(Data, Options);
 end function;
@@ -139,7 +139,7 @@ public function AddDirectory(
   var W: Writer;
   Name: string;
   Mode: uint32
-): result of (boolean, TarError);
+): result of [boolean, TarError];
 begin
   return TarWriter.AddDirectory(var W, Name, Mode);
 end function;
@@ -150,19 +150,19 @@ public function AddFile(
   Name: string;
   Data: array of uint8;
   Mode: uint32
-): result of (boolean, TarError);
+): result of [boolean, TarError];
 begin
   return TarWriter.AddFile(var W, Name, Data, Mode);
 end function;
 
 // Finalize W by appending two 512-byte zero blocks and returning the encoded TAR bytes.
-public function FinishWriter(var W: Writer): result of (array of uint8, TarError);
+public function FinishWriter(var W: Writer): result of [array of uint8, TarError];
 begin
   return TarWriter.Finish(var W);
 end function;
 
 // Convert an Extract.ExtractError result into a TarError result.
-function MapExtract of T(Outcome: result of (T, Extract.ExtractError)): result of (T, TarError);
+function MapExtract of [T](Outcome: result of [T, Extract.ExtractError]): result of [T, TarError];
 begin
   case Outcome of
     when Ok(const Value: T):
@@ -193,7 +193,7 @@ public function ExtractBytesToDirectory(
   Data: array of uint8;
   Destination: string;
   Options: ExtractOptions
-): result of (uint64, TarError);
+): result of [uint64, TarError];
 begin
   var R: Reader := try OpenBytes(Data, ReadOptions(Budget := Options.Budget));
   var Session: Extract.Session := try MapExtract(
@@ -202,9 +202,9 @@ begin
   var Count: uint64 := 0;
 
   while true do
-    var NextOpt: option of EntryInfo := None;
+    var NextOpt: option of [EntryInfo] := None;
     case NextEntry(var R) of
-      when Ok(const Opt: option of EntryInfo):
+      when Ok(const Opt: option of [EntryInfo]):
         NextOpt := Opt;
       when Error(const Cause: TarError):
         return Format.RollbackAndFail(var Session, Cause);
@@ -286,7 +286,7 @@ function ExtractFileStream(
   Input: File.Reader;
   Destination: string;
   Options: ExtractOptions
-): result of (uint64, TarError);
+): result of [uint64, TarError];
 begin
   var Session: Extract.Session := try MapExtract(
     Extract.CreateStageWithPolicy(Destination, ToExtractLimits(Options.Budget), Options.Policy)
@@ -294,9 +294,9 @@ begin
   var Count: uint64 := 0;
 
   while true do
-    var NextOpt: option of EntryInfo := None;
+    var NextOpt: option of [EntryInfo] := None;
     case NextEntryFile(var R, Input) of
-      when Ok(const Opt: option of EntryInfo):
+      when Ok(const Opt: option of [EntryInfo]):
         NextOpt := Opt;
       when Error(const Cause: TarError):
         return Format.RollbackAndFail(var Session, Cause);
@@ -378,7 +378,7 @@ function OpenAndExtract(
   Path: string;
   Destination: string;
   Options: ExtractOptions
-): result of (result of (uint64, TarError), Fs.IoError);
+): result of [result of [uint64, TarError], Fs.IoError];
 begin
   using const Input: File.Reader := try File.OpenRead(Path);
   return Ok(ExtractFileStream(var R, Input, Destination, Options));
@@ -390,11 +390,11 @@ public function ExtractFileToDirectory(
   Path: string;
   Destination: string;
   Options: ExtractOptions
-): result of (uint64, TarError);
+): result of [uint64, TarError];
 begin
   var R: Reader := try OpenReader(ReadOptions(Budget := Options.Budget));
   case OpenAndExtract(var R, Path, Destination, Options) of
-    when Ok(const Inner: result of (uint64, TarError)):
+    when Ok(const Inner: result of [uint64, TarError]):
       return Inner;
     when Error(const Cause: Fs.IoError):
       return Error(TarError.Io(Cause));

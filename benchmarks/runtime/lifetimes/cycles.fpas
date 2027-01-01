@@ -11,13 +11,14 @@ uses Benchmarks.Runtime.Lifetimes.Pressure as Pressure;
 
 type Read = function(): int64;
 
-type Queue = Mailboxes.Mailbox of Read;
+type Queue = Mailboxes.Mailbox of [Read];
 
-type Witness = Memory.Weak of array of int64;
+type Witness = Memory.Weak of [array of int64];
 
 function Edge(Other: Queue; Token: array of int64): Read;
 begin
-  return function(): int64 begin
+  return function(): int64;
+  begin
     if not (Mailboxes.Receive(Other, 0) is Mailboxes.Delivery.Received(_)) then
       panic('Missing reverse edge');
     end if;
@@ -72,7 +73,8 @@ begin
   for Round: int64 := 0 to Rounds - 1 do
     const Live: Queue := Pair(array.CreateFilled(32, Round + 1));
     const Dead: array of Witness := array.Generate(
-      Width, function(I: int64): Witness begin
+      Width, function(I: int64): Witness;
+      begin
         return Abandon(Round * Width + I + 1);
       end function
     );

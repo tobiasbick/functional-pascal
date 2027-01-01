@@ -41,7 +41,5 @@ begin
   if Evaluation <> 12 then
     panic('receiver and argument evaluation order');
   end if;
-end;
-
 end program;
 

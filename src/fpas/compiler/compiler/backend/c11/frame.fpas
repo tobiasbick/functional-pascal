@@ -75,15 +75,15 @@ begin
 
   // Keep untraced values in ordinary C locals. Only references belong in the ARC frame.
   if Scalars > 0 then
-    Text.Append(var Out, 'u v[' + N.IndexOf(Scalars) + '];(void)v;'#10);
+    Text.Append(var Out, 'u v[' + N.IndexOf(Scalars) + '];(void)v;' + #10);
   end if;
 
   if Vectors > 0 then
-    Text.Append(var Out, 'lanes q[' + N.IndexOf(Vectors) + '];'#10);
+    Text.Append(var Out, 'lanes q[' + N.IndexOf(Vectors) + '];' + #10);
   end if;
 
   if G.RuntimeStackBytes > 0 then
-    Text.Append(var Out, '_Alignas(8) uint8_t stack[' + N.Num(G.RuntimeStackBytes) + '];'#10);
+    Text.Append(var Out, '_Alignas(8) uint8_t stack[' + N.Num(G.RuntimeStackBytes) + '];' + #10);
   end if;
   var Window: int64 := 0;
   for B: Ssa.Block in G.Blocks do
@@ -108,12 +108,12 @@ begin
   end for;
 
   if Window > 0 then
-    Text.Append(var Out, 'u w[' + N.IndexOf(Window) + '];(void)w;'#10);
+    Text.Append(var Out, 'u w[' + N.IndexOf(Window) + '];(void)w;' + #10);
   end if;
 
   if G.Runtime then
     if Slots > 0 then
-      Text.Append(var Out, 'u s[' + N.IndexOf(Slots) + ']={0};'#10);
+      Text.Append(var Out, 'u s[' + N.IndexOf(Slots) + ']={0};' + #10);
     end if;
   else
     const Count: int64 := Entry + Slots + References;
@@ -128,18 +128,21 @@ begin
       var Out,
       N.Word(
         (cast G.CaptureCount as uint64 shl cast 32 as uint64) or cast Count as uint64
-      ) + ',' + N.IndexOf(G.ParameterCount) + '},{' + Flags(G, References) + '}};'#10
+      ) + ',' + N.IndexOf(G.ParameterCount) + '},{' + Flags(G, References) + '}};' + #10
     );
-    Text.Append(var Out, 'u frame[' + N.Num(Layout.FrameSize div 8) + '], roots[' + Size + '];'#10);
+    Text.Append(
+      var Out,
+      'u frame[' + N.Num(Layout.FrameSize div 8) + '], roots[' + Size + '];' + #10
+    );
     if Slots > 0 then
-      Text.Append(var Out, 'u *s=roots+' + N.IndexOf(Entry) + ';'#10);
+      Text.Append(var Out, 'u *s=roots+' + N.IndexOf(Entry) + ';' + #10);
     end if;
 
     if References > 0 then
-      Text.Append(var Out, 'u *r=roots+' + N.IndexOf(Entry + Slots) + ';'#10);
+      Text.Append(var Out, 'u *r=roots+' + N.IndexOf(Entry + Slots) + ';' + #10);
     end if;
 
-    Text.Append(var Out, 'fpn_enter((u)frame,(u)roots,(u)&shape,args,closure);'#10);
+    Text.Append(var Out, 'fpn_enter((u)frame,(u)roots,(u)&shape,args,closure);' + #10);
   end if;
 
   var Param: int64 := 0;

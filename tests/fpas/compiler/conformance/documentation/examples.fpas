@@ -36,7 +36,7 @@ type Example = record
   public LeadingLines: int64;
   public IsUnit: boolean;
   public RunTests: boolean;
-  public ExpectedOutput: option of string;
+  public ExpectedOutput: option of [string];
 end record;
 
 function Location(Page: string; Line: int64): string;
@@ -54,10 +54,10 @@ end function;
 function IsPascal(LabelText: string): boolean;
 begin
   return (LabelText in ['pascal', 'fpasm']) or BeginsWith(LabelText, 'pascal ')
-    or BeginsWith(LabelText, 'pascal'#9);
+    or BeginsWith(LabelText, 'pascal' + #9);
 end function;
 
-function Prepare(Page: string; Block: Fences.Block; Output: option of string): Example;
+function Prepare(Page: string; Block: Fences.Block; Output: option of [string]): Example;
 begin
   const LabelText: string := Block.LabelText;
   const Here: string := Location(Page, Block.Line);
@@ -114,8 +114,8 @@ end function;
 
 function Examples(Page: string; Blocks: array of Fences.Block): array of Example;
 begin
-  var Items: ArrayList.Buffer of Example := ArrayList.Empty();
-  var Pending: option of Fences.Block := None;
+  var Items: ArrayList.Buffer of [Example] := ArrayList.Empty();
+  var Pending: option of [Fences.Block] := None;
   for Block: Fences.Block in Blocks do
     if IsPascal(Block.LabelText) then
       case Pending of
@@ -206,7 +206,7 @@ procedure CheckResult(
   Line: int64;
   Step: string;
   Captured: Child.RunOutput;
-  var Issues: ArrayList.Buffer of string
+  var Issues: ArrayList.Buffer of [string]
 );
 begin
   if Captured.Status <> Child.ExitStatus.Exited(0) then
@@ -219,7 +219,7 @@ procedure CheckProgram(
   Directory: string;
   Items: array of Example;
   Item: Example;
-  var Issues: ArrayList.Buffer of string
+  var Issues: ArrayList.Buffer of [string]
 );
 begin
   const Image: string := 'example-' + Diagnostics.FormatDecimal(Item.FenceLine) + '.exe';
@@ -250,7 +250,7 @@ begin
         ArrayList.Append(
           var Issues, Report(
             Page, Directory, Items, Item.FenceLine,
-            'Expected exit 0, empty stderr, and stdout:'#10 + Expected + 'Actual output:', Run
+            'Expected exit 0, empty stderr, and stdout:' + #10 + Expected + 'Actual output:', Run
           )
         );
       end if;
@@ -259,7 +259,7 @@ begin
   end case;
 end procedure;
 
-procedure CheckPage(Page: string; Bytes: array of uint8; var Issues: ArrayList.Buffer of string);
+procedure CheckPage(Page: string; Bytes: array of uint8; var Issues: ArrayList.Buffer of [string]);
 begin
   var Blocks: array of Fences.Block := [];
   case Fences.Read(Bytes) of
@@ -365,7 +365,7 @@ end procedure;
 
 procedure CheckPages(Pages: array of string);
 begin
-  var Issues: ArrayList.Buffer of string := ArrayList.Empty();
+  var Issues: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Page: string in Pages do
     CheckPage(Page, File.ReadBytes(Harness.Join(Harness.Repository(), Page)).Unwrap(), var Issues);
   end for;
@@ -387,14 +387,14 @@ begin
   for Name: string in ['fpas', 'fpasm'] do
     const Page: string := '.agents/skills/' + Name + '/SKILL.md';
     const Source: string := File.ReadText(Harness.Join(Harness.Repository(), Page)).Unwrap();
-    const Markdown: string := Strings.Replace(Source, #13#10, #10);
+    const Markdown: string := Strings.Replace(Source, #13 + #10, #10);
     if Markdown.Length() > 18000 then
       Assert.Fail(Page + ' exceeds 18000 characters');
     end if;
 
-    Assert.ContainsText('```pascal run'#10, Markdown);
+    Assert.ContainsText('```pascal run' + #10, Markdown);
     if Name = 'fpasm' then
-      Assert.ContainsText('```fpasm'#10, Markdown);
+      Assert.ContainsText('```fpasm' + #10, Markdown);
     end if;
 
     CheckPages([Page]);
@@ -409,7 +409,7 @@ begin
   using const Listing: Dir.Cursor := Dir.OpenTree(
     Harness.Join(Harness.Repository(), Root)
   ).Unwrap();
-  var Sections: ArrayList.Buffer of string := ArrayList.Empty();
+  var Sections: ArrayList.Buffer of [string] := ArrayList.Empty();
   ArrayList.Append(var Sections, Root);
   while true do
     case Dir.Next(Listing).Unwrap() of
@@ -423,10 +423,10 @@ begin
     end case;
   end while;
 
-  var Cases: ArrayList.Buffer of Test.TestCase := ArrayList.Empty();
+  var Cases: ArrayList.Buffer of [Test.TestCase] := ArrayList.Empty();
   for Section: string in Arrays.Sort(ArrayList.Finish(Sections)) do
     using const Files: Dir.Cursor := Dir.Open(Harness.Join(Harness.Repository(), Section)).Unwrap();
-    var PathsFound: ArrayList.Buffer of string := ArrayList.Empty();
+    var PathsFound: ArrayList.Buffer of [string] := ArrayList.Empty();
     while true do
       case Dir.NextMatching(Files, '*.md').Unwrap() of
         when None:
@@ -452,7 +452,8 @@ begin
       end if;
       ArrayList.Append(
         var Cases, Test.MakeCase(
-          Label, procedure() begin
+          Label, procedure();
+          begin
             CheckPages(Batch);
           end procedure
         )
@@ -467,31 +468,35 @@ end function;
 @Test.Fact
 procedure DocumentationFencesRespectDelimiterLengthIndentationAndLineEndings();
 begin
-  const Markdown: string := '~~~~markdown'#13#10'```pascal'#13#10'ignored'#13#10'```'#13#10
-    '~~~~'#13#10'  ```pascal fragment=body  '#13#10'  null;'#13#10#13#10'  ````';
+  const Markdown: string := '~~~~markdown' + #13 + #10 + '```pascal' + #13 + #10 + 'ignored' + #13 +
+    #10 + '```' + #13 + #10 +
+    '~~~~' + #13 + #10 + '  ```pascal fragment=body  ' + #13 + #10 + '  null;' + #13 + #10 + #13 +
+    #10 + '  ````';
   const Blocks: array of Fences.Block := Fences.Read(Markdown.ToUtf8Bytes()).Unwrap();
   Assert.Equal(2, Blocks.Length());
   Assert.Equal(6, Blocks[1].Line);
   Assert.Equal('pascal fragment=body', Blocks[1].LabelText);
-  Assert.Equal('null;'#10#10, Blocks[1].Source);
+  Assert.Equal('null;' + #10 + #10, Blocks[1].Source);
   Assert.IsTrue(
-    Fences.Read('```pascal'#10'null;'.ToUtf8Bytes()) is Error(Fences.FenceError.Unclosed(1))
+    Fences.Read(('```pascal' + #10 + 'null;').ToUtf8Bytes()) is Error(Fences.FenceError.Unclosed(1))
   );
 end procedure;
 
 @Test.Fact
 procedure DocumentationReportsFailuresAtThePage();
 begin
-  const Markdown: string := '# Example'#10#10'```pascal run'#10'program Example;'#10#10
-    'uses Std.Console as Console;'#10#10'begin'#10'  Console.WriteLn( ''actual'' );'#10'end;'#10#10
-    'end program;'#10#10'```'#10#10'```text stdout'#10'expected'#10'```'#10#10
-    '```pascal fragment=body'#10'  const Value: int64 := ''invalid'';'#10'```'#10;
-  var Issues: ArrayList.Buffer of string := ArrayList.Empty();
+  const Markdown: string := '# Example' + #10 + #10 + '```pascal run' + #10 + 'program Example;' +
+    #10 + #10 +
+    'uses Std.Console as Console;' + #10 + #10 + 'begin' + #10 +
+    '  Console.WriteLn( ''actual'' );' + #10 + 'end program;' + #10 + #10 + '```' + #10 + #10 +
+    '```text stdout' + #10 + 'expected' + #10 + '```' + #10 + #10 +
+    '```pascal fragment=body' + #10 + '  const Value: int64 := ''invalid'';' + #10 + '```' + #10;
+  var Issues: ArrayList.Buffer of [string] := ArrayList.Empty();
   CheckPage('example.md', Markdown.ToUtf8Bytes(), var Issues);
   Assert.Equal(3, ArrayList.Length(Issues));
   Assert.ContainsText('example.md:9: Format check failed', ArrayList.Get(Issues, 0));
   Assert.ContainsText('example.md:3: Expected exit 0', ArrayList.Get(Issues, 1));
-  Assert.ContainsText('example.md:21: Build failed', ArrayList.Get(Issues, 2));
+  Assert.ContainsText('example.md:19: Build failed', ArrayList.Get(Issues, 2));
 end procedure;
 
 end unit;

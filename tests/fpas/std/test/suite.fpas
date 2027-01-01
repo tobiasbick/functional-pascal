@@ -22,10 +22,10 @@ procedure AssertionFamilies();
 begin
   const EmptyValues: array of int64 := [];
   const EmptyMap: dict of string to int64 := [:];
-  const Present: option of int64 := Some(42);
-  const Missing: option of int64 := None;
-  const Success: result of (int64, SampleError) := Ok(42);
-  const Failure: result of (int64, SampleError) := Error(SampleError.Rejected);
+  const Present: option of [int64] := Some(42);
+  const Missing: option of [int64] := None;
+  const Success: result of [int64, SampleError] := Ok(42);
+  const Failure: result of [int64, SampleError] := Error(SampleError.Rejected);
 
   Assert.IsTrue(true);
   Assert.IsFalse(false);
@@ -106,11 +106,13 @@ begin
   const Input: Numbers := Numbers(Left := 7, Right := 3);
   return [
     Test.MakeCase(
-      'sum', procedure() begin
+      'sum', procedure();
+      begin
         Assert.Equal(10, Input.Left + Input.Right);
       end procedure
     ), Test.MakeCase(
-      'difference', procedure() begin
+      'difference', procedure();
+      begin
         Assert.Equal(4, Input.Left - Input.Right);
       end procedure
     )

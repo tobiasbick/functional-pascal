@@ -62,7 +62,7 @@ public var PendingPath: string := '';
 public var SourceRoot: string := '';
 
 // Decode PendingPath into Selected on first use. No-op when Selected is already populated.
-public function EnsureLoaded(): result of (boolean, string);
+public function EnsureLoaded(): result of [boolean, string];
 begin
   if Selected.Members.Length() > 0 then
     return Ok(true);
@@ -98,7 +98,7 @@ begin
 end function;
 
 // Return member Id with its Code and Links decoded, caching the decoded body in Selected.
-public function LoadMember(Id: int64): result of (Member, string);
+public function LoadMember(Id: int64): result of [Member, string];
 begin
   if (Id < 0) or (Id >= Selected.Members.Length()) then
     return Error('missing runtime archive member');
@@ -123,12 +123,12 @@ begin
     return Error('invalid runtime archive member');
   end if;
 
-  const Decoded: Member := Item with
-    Code := Code;
-    Links := Links;
-    BodyOffset := 0;
-    BodyLength := 0;
-  end with;
+  const Decoded: Member := Item with (
+    Code := Code,
+    Links := Links,
+    BodyOffset := 0,
+    BodyLength := 0
+  );
   Selected.Members[Id] := Decoded;
   return Ok(Decoded);
 end function;
@@ -151,7 +151,7 @@ end function;
 // Copy unloaded bodies verbatim. Return an empty array for an invalid source range.
 public function Encode(LibraryData: Contents): array of uint8;
 begin
-  var Bodies: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  var Bodies: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
   ArrayList.Reserve(var Bodies, LibraryData.Members.Length());
   for Item: Member in LibraryData.Members do
     if (Item.BodyLength <> 0) and (Item.Code.Length() = 0) then
@@ -205,7 +205,7 @@ end function;
 
 // Read Data after checking its target, format, digest, and member table of contents.
 // Member machine code and fixup tables decode lazily via LoadMember.
-public function Decode(Data: array of uint8): result of (Contents, string);
+public function Decode(Data: array of uint8): result of [Contents, string];
 begin
   var Inp: Stream.Reader := Stream.Reader(Data := Data);
   const Digest: int64 := Stream.ReadWide(var Inp);
@@ -233,7 +233,7 @@ begin
     Units[Name] := Path;
   end for;
 
-  var Texts: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  var Texts: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
   const Count: int64 := Stream.Count(var Inp);
   for Index: int64 := 1 to Count do
     ArrayList.Append(var Texts, Stream.ReadFrame(var Inp));
@@ -242,7 +242,7 @@ begin
     end if;
   end for;
 
-  var Members: ArrayList.Buffer of Member := ArrayList.Empty();
+  var Members: ArrayList.Buffer of [Member] := ArrayList.Empty();
   const Total: int64 := Stream.Count(var Inp);
   ArrayList.Reserve(var Members, Total);
   var ExpectedBody: int64 := 0;

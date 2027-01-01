@@ -41,8 +41,6 @@ begin
   const Number: int64 := 23;
   const Id: TicketId := cast Number as TicketId;
   PrintTicket(Id);
-end;
-
 end program;
 
 ```

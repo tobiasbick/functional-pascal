@@ -79,8 +79,8 @@ public function Add(
   var Answer: State;
   Part: Choices.Choice;
   Consume: function(Change: Model.Delta): boolean
-): result of (boolean, Model.ApiError);
-ensures (Applied: result of (boolean, Model.ApiError)): not Applied.IsOk()
+): result of [boolean, Model.ApiError];
+ensures (Applied: result of [boolean, Model.ApiError]): not Applied.IsOk()
   or (Answer.Reason = Part.FinishReason) or (Part.FinishReason = '');
 begin
   if Answer.Reason <> '' then
@@ -103,7 +103,7 @@ begin
   return Ok(true);
 end function;
 
-function ToolCalls(Answer: State): result of (array of Model.ToolCall, Model.ApiError);
+function ToolCalls(Answer: State): result of [array of Model.ToolCall, Model.ApiError];
 begin
   var Calls: array of Model.ToolCall := [];
   var Ids: dict of string to boolean := [:];
@@ -128,8 +128,8 @@ end function;
 
 function Structured(
   Content: string;
-  Validator: option of Schema.CompiledSchema
-): result of (Json.JsonDocument, Model.ApiError);
+  Validator: option of [Schema.CompiledSchema]
+): result of [Json.JsonDocument, Model.ApiError];
 begin
   case Json.Parse(Content.ToUtf8Bytes()) of
     when Error(_):
@@ -155,9 +155,9 @@ end function;
 public function Finish(
   Answer: State;
   Format: Model.ResponseFormat;
-  Validator: option of Schema.CompiledSchema
-): result of (Model.Completion, Model.ApiError);
-ensures (Result: result of (Model.Completion, Model.ApiError)): not Result.IsOk()
+  Validator: option of [Schema.CompiledSchema]
+): result of [Model.Completion, Model.ApiError];
+ensures (Result: result of [Model.Completion, Model.ApiError]): not Result.IsOk()
   or (Result.Unwrap().FinishReason <> '');
 begin
   if Answer.Reason = '' then
@@ -169,7 +169,7 @@ begin
   end if;
 
   const Content: string := Join(Answer.Content);
-  var Output: option of Json.JsonDocument := None;
+  var Output: option of [Json.JsonDocument] := None;
   if (Calls.Length() = 0) and not (Format is Model.ResponseFormat.Text) then
     if Answer.Reason <> 'stop' then
       return Error(Model.ApiError.InvalidOutput);

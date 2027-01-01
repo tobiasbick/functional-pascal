@@ -31,9 +31,7 @@ begin
   end if;
 
   var Both: Pair := Pair(Left := Original);
-  const Changed: Point := Both.Left with
-    Y := 4;
-  end with;
+  const Changed: Point := Both.Left with (Y := 4);
   Both.Right.X := 9;
   if (Sequence <> 211) or (Changed.Y <> 4) or (Both.Left.Y <> 2) or (Both.Right.X <> 9) then
     panic('record value semantics');
@@ -44,11 +42,8 @@ begin
     panic('mixed field and index assignment');
   end if;
   const Start: Point := Point(X := Remember(3), Y := Remember(4));
-  const Moved: Point := Start with
-    X := Remember(5);
-    Y := Remember(6);
-  end with;
-  const Wrapped: option of Pair := Some(Pair(Left := Start, Right := Moved));
+  const Moved: Point := Start with (X := Remember(5), Y := Remember(6));
+  const Wrapped: option of [Pair] := Some(Pair(Left := Start, Right := Moved));
   case Wrapped of
     when Some(const Points: Pair):
       if (Points.Left.X <> 3) or (Points.Right.X <> 5) or (Points.Right.Y <> 6)
@@ -59,7 +54,5 @@ begin
     when None:
       panic('lost payload');
   end case;
-end;
-
 end program;
 

@@ -38,11 +38,11 @@ begin
   end if;
 end function;
 
-function CopyArray of T(
+function CopyArray of [T](
   Target: cpointer of uint8;
-  Source: option of cpointer of T;
+  Source: option of [cpointer of T];
   Count: int64
-): option of cpointer of T;
+): option of [cpointer of T];
 begin
   if Count = 0 then
     return None;
@@ -143,7 +143,7 @@ public function Clip(
   ScaleY: float64;
   Width: int32;
   Height: int32
-): option of Scissor;
+): option of [Scissor];
 requires (Width > 0) and (Height > 0) and (ScaleX > 0.0) and (ScaleY > 0.0);
 begin
   if (Cmd.ClipWidth <= 0.0) or (Cmd.ClipHeight <= 0.0) then

@@ -82,7 +82,10 @@ begin
   );
   Assert.Equal(
     '',
-    Violation('example', '// Sem.Problem()'#10'uses Compiler.Source.Diagnostics.Origin as At;')
+    Violation(
+      'example',
+      '// Sem.Problem()' + #10 + 'uses Compiler.Source.Diagnostics.Origin as At;'
+    )
   );
   for Area: string in ['lowering', 'image', 'ssa', 'backend'] do
     const Root: string := Harness.Join(Harness.Repository(), 'src/fpas/compiler/compiler/' + Area);
@@ -142,10 +145,10 @@ end procedure;
 procedure FloatCastProofChangesInvalidateCheckedAndBuiltPrograms();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Prefix: string := 'program Pixels; uses Std.Math as M;'#10 +
+  const Prefix: string := 'program Pixels; uses Std.Math as M;' + #10 +
     'function Width(X: float64): int32; begin return cast ';
-  const Suffix: string := ' as int32; end function;'#10 +
-    'begin if Width(2.75) <> 2 then panic(''wrong width''); end if; end; end program;';
+  const Suffix: string := ' as int32; end function;' + #10 +
+    'begin if Width(2.75) <> 2 then panic(''wrong width''); end if; end program;';
   Harness.Write(Work.Directory, 'pixels.fpas', Prefix + 'M.Floor(X)' + Suffix);
   Harness.Compile(Work.Directory, 'pixels.fpas', 'program.elf');
   discard Harness.Compiler(Work.Directory, ['check', 'pixels.fpas'], 0);
@@ -161,18 +164,18 @@ end procedure;
 @Test.Fact
 procedure FiniteGenericCallsHaveNoLoweringDepthLimit();
 begin
-  var Source: string := 'program Chain;'#10 +
-    'function Step0 of T(Value: T): T; begin return Value; end function;'#10;
+  var Source: string := 'program Chain;' + #10 +
+    'function Step0 of [T](Value: T): T; begin return Value; end function;' + #10;
   for I: int64 := 1 to 50 do
     Source := Source + 'function Step' + Harness.Digits(cast I as uint64) +
-      ' of T(Value: T): T; begin return Step' + Harness.Digits(cast (I - 1) as uint64) +
-      '(Value); end function;'#10;
+      ' of [T](Value: T): T; begin return Step' + Harness.Digits(cast (I - 1) as uint64) +
+      '(Value); end function;' + #10;
   end for;
 
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'chain.fpas', Source +
-      'begin if Step50(7) <> 7 then panic(''wrong result''); end if; end; end program;'
+      'begin if Step50(7) <> 7 then panic(''wrong result''); end if; end program;'
   );
   Harness.Compile(Work.Directory, 'chain.fpas', 'chain.exe');
   Harness.Run(Work.Directory, 'chain.exe', [], 0, '', []);

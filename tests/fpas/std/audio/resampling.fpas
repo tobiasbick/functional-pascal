@@ -149,7 +149,7 @@ begin
   discard A.Control(var Mix, Lead, A.Change.Stop(0)).Unwrap();
   var Reports: array of int64 := [];
   while true do
-    const Item: option of A.Completion := A.Poll(var Mix);
+    const Item: option of [A.Completion] := A.Poll(var Mix);
     if Item is None then
       break;
     end if;

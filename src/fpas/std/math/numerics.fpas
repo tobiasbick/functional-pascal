@@ -48,7 +48,7 @@ end function;
 
 // Compute the natural logarithm of the gamma function for strictly positive `Value`.
 // Return `NumericsError.DomainError(Value)` when `Value <= 0.0`.
-public function CheckedLogGamma(Value: float64): result of (float64, NumericsError);
+public function CheckedLogGamma(Value: float64): result of [float64, NumericsError];
 begin
   return Summation.CheckedLogGamma(Value);
 end function;
@@ -60,9 +60,9 @@ public function BisectRoot(
   Upper: float64;
   Tol: Tolerances;
   MaxEvaluations: int64;
-  Func: function(X: float64): result of (float64, string)
-): result of (ScalarResult, NumericsError);
-ensures (Output: result of (ScalarResult, NumericsError)): not Output.IsOk()
+  Func: function(X: float64): result of [float64, string]
+): result of [ScalarResult, NumericsError];
+ensures (Output: result of [ScalarResult, NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().ErrorEstimate >= 0.0)
   and (Output.Unwrap().Evaluations >= 1)
   and (Output.Unwrap().Evaluations <= MaxEvaluations));
@@ -75,9 +75,9 @@ end function;
 public function CenteredDerivative(
   Point: float64;
   Step: float64;
-  Func: function(X: float64): result of (float64, string)
-): result of (ScalarResult, NumericsError);
-ensures (Output: result of (ScalarResult, NumericsError)): not Output.IsOk()
+  Func: function(X: float64): result of [float64, string]
+): result of [ScalarResult, NumericsError];
+ensures (Output: result of [ScalarResult, NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().ErrorEstimate >= 0.0) and (Output.Unwrap().Evaluations = 4));
 begin
   return Calculus.CenteredDerivative(Point, Step, Func);
@@ -90,9 +90,9 @@ public function IntegrateAdaptiveSimpson(
   Upper: float64;
   Tol: Tolerances;
   MaxEvaluations: int64;
-  Func: function(X: float64): result of (float64, string)
-): result of (ScalarResult, NumericsError);
-ensures (Output: result of (ScalarResult, NumericsError)): not Output.IsOk()
+  Func: function(X: float64): result of [float64, string]
+): result of [ScalarResult, NumericsError];
+ensures (Output: result of [ScalarResult, NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().ErrorEstimate >= 0.0)
   and (Output.Unwrap().Evaluations >= 0)
   and (Output.Unwrap().Evaluations <= MaxEvaluations));
@@ -107,9 +107,9 @@ public function MinimizeGoldenSection(
   Upper: float64;
   Tol: Tolerances;
   MaxEvaluations: int64;
-  Objective: function(X: float64): result of (float64, string)
-): result of (MinimumResult, NumericsError);
-ensures (Output: result of (MinimumResult, NumericsError)): not Output.IsOk()
+  Objective: function(X: float64): result of [float64, string]
+): result of [MinimumResult, NumericsError];
+ensures (Output: result of [MinimumResult, NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().Point >= Lower)
   and (Output.Unwrap().Point <= Upper)
   and (Output.Unwrap().BracketError >= 0.0)
@@ -124,10 +124,10 @@ end function;
 public function SolveNonlinearNewton(
   InitialGuess: Dense.Vector;
   Options: NewtonOptions;
-  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string);
-  JacobianFn: function(X: Dense.Vector): result of (Dense.Matrix, string)
-): result of (NonlinearResult, NumericsError);
-ensures (Output: result of (NonlinearResult, NumericsError)): not Output.IsOk()
+  ResidualFn: function(X: Dense.Vector): result of [Dense.Vector, string];
+  JacobianFn: function(X: Dense.Vector): result of [Dense.Matrix, string]
+): result of [NonlinearResult, NumericsError];
+ensures (Output: result of [NonlinearResult, NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().Point.Length() = InitialGuess.Length())
   and (Output.Unwrap().Residual.Length() = InitialGuess.Length())
   and (Output.Unwrap().ResidualNorm >= 0.0)

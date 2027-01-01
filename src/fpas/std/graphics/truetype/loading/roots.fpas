@@ -85,7 +85,7 @@ begin
 end function;
 
 // Check each component of an absolute Root. Ignore absent directories and never follow a link.
-public function Present(Root: string): result of (boolean, Fs.IoError);
+public function Present(Root: string): result of [boolean, Fs.IoError];
 requires Root <> '';
 begin
   const Rules: Path.Style := Path.NativeStyle();

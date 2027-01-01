@@ -43,7 +43,5 @@ begin
   elsif not (Crypto.RandomBytes(16) is Error(Crypto.RandomError.Unavailable)) then
     panic('random failure');
   end if;
-end;
-
 end program;
 

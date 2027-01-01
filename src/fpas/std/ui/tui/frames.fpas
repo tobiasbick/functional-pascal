@@ -25,7 +25,7 @@ public type Cell = Output.Cell;
 public type Buffer = Output.Buffer;
 
 // Visible placement and input metadata for a button or link of message type TMsg.
-public type Control of TMsg = record
+public type Control of [TMsg] = record
   // Stable ID within the frame.
   public Id: string;
   // Clipped hit rectangle.
@@ -39,13 +39,13 @@ public type Control of TMsg = record
 end record;
 
 // Detached, deterministic output for a view of message type TMsg.
-public type Frame of TMsg = record
+public type Frame of [TMsg] = record
   // Size of the rendered viewport in cells.
   public Area: Console.Dimensions;
   // Cells in row order, including blanks and wide grapheme continuations.
   public Grid: array of Cell;
   // Visible buttons and links in view order.
-  public Targets: array of Control of TMsg;
+  public Targets: array of Control of [TMsg];
 end record;
 
 // Causes of a rejected frame.
@@ -60,22 +60,21 @@ end error;
 
 function Inherit(Child: Tui.Style; Parent: Tui.Style): Tui.Style;
 begin
-  return Child with
+  return Child with (
     Foreground := if Child.Foreground = None then
       Parent.Foreground
     else
       Child.Foreground
-    end if;
-    Background := if Child.Background = None then
+    end if, Background := if Child.Background = None then
       Parent.Background
     else
       Child.Background
-    end if;
-  end with;
+    end if
+  );
 end function;
 
 // Tint the button with the surrounding foreground, keeping the terminal palette.
-function Surface(Base: Tui.Style): option of Tui.Rgb;
+function Surface(Base: Tui.Style): option of [Tui.Rgb];
   function Tint(Paper: uint8; Ink: uint8): uint8;
   begin
     return cast (((cast Paper as int64) * 4 + (cast Ink as int64)) div 5) as uint8;
@@ -97,21 +96,19 @@ begin
   return None;
 end function;
 
-procedure Paint of TMsg(
+procedure Paint of [TMsg](
   var Grid: array of Cell;
   Columns: int64;
-  Item: Layout.Placement of TMsg;
+  Item: Layout.Placement of [TMsg];
   Focused: boolean
 );
 begin
   const Area: Bounds := Item.Area;
   // Sibling rectangles do not overlap. The whole area shares the same enclosing fill.
   const Base: Tui.Style := Grid[Area.Row * Columns + Area.Column].Appearance;
-  var Appearance: Tui.Style := Item.Appearance with
-    Inverse := Item.Appearance.Inverse or Focused;
-  end with;
+  var Appearance: Tui.Style := Item.Appearance with (Inverse := Item.Appearance.Inverse or Focused);
   if Item.Target is Some(_) then
-    const Target: Layout.Action of TMsg := Item.Target.Unwrap();
+    const Target: Layout.Action of [TMsg] := Item.Target.Unwrap();
     if Target.Button and Target.Enabled then
       Appearance.Background := Surface(Base);
       Appearance.Underlined := Appearance.Background = None;
@@ -148,11 +145,11 @@ begin
 end procedure;
 
 // Lay out and paint Root in Size cells. Focus identifies the active button, if present.
-public function Render of TMsg(
-  Root: Views.View of TMsg;
+public function Render of [TMsg](
+  Root: Views.View of [TMsg];
   Viewport: Console.Dimensions;
-  Focus: option of string
-): result of (Frame of TMsg, RenderError);
+  Focus: option of [string]
+): result of [Frame of [TMsg], RenderError];
 begin
   if (Viewport.Columns < 0) or (Viewport.Rows < 0) or (Viewport.Columns > Layout.AxisLimit)
     or (Viewport.Rows > Layout.AxisLimit) or (Viewport.Columns * Viewport.Rows > MaxCells)
@@ -163,21 +160,21 @@ begin
   if (Viewport.Columns = 0) or (Viewport.Rows = 0) then
     return Ok(Frame(Area := Viewport, Grid := [], Targets := []));
   end if;
-  const Plan: option of array of Layout.Placement of TMsg := Layout.Arrange(
+  const Plan: option of [array of Layout.Placement of [TMsg]] := Layout.Arrange(
     Root,
     Bounds(Columns := Viewport.Columns, Rows := Viewport.Rows)
   );
   case Plan of
     when None:
       return Error(RenderError.TooDeep);
-    when Some(const Items: array of Layout.Placement of TMsg):
+    when Some(const Items: array of Layout.Placement of [TMsg]):
       var Grid: array of Cell := array.CreateFilled(Viewport.Columns * Viewport.Rows, Cell());
-      var Targets: ArrayList.Buffer of Control of TMsg := ArrayList.Empty();
+      var Targets: ArrayList.Buffer of [Control of [TMsg]] := ArrayList.Empty();
       var Ids: dict of string to boolean := [:];
-      for Item: Layout.Placement of TMsg in Items do
+      for Item: Layout.Placement of [TMsg] in Items do
         var Focused: boolean := false;
         case Item.Target of
-          when Some(const Target: Layout.Action of TMsg):
+          when Some(const Target: Layout.Action of [TMsg]):
             if Target.Id in Ids then
               return Error(RenderError.DuplicateId(Target.Id));
             end if;
@@ -202,13 +199,13 @@ begin
 end function;
 
 // Return the dimensions of the rendered frame.
-public function Size of TMsg(Value: Frame of TMsg): Console.Dimensions;
+public function Size of [TMsg](Value: Frame of [TMsg]): Console.Dimensions;
 begin
   return Value.Area;
 end function;
 
 // Return the cell at Position, or None outside the frame.
-public function CellAt of TMsg(Value: Frame of TMsg; Position: Console.Cell): option of Cell;
+public function CellAt of [TMsg](Value: Frame of [TMsg]; Position: Console.Cell): option of [Cell];
 begin
   if (Position.Column < 0) or (Position.Row < 0) or (Position.Column >= Value.Area.Columns)
     or (Position.Row >= Value.Area.Rows)
@@ -220,7 +217,7 @@ begin
 end function;
 
 // Return the full text of Row, including trailing blanks, or None outside the frame.
-public function Line of TMsg(Value: Frame of TMsg; Row: int64): option of string;
+public function Line of [TMsg](Value: Frame of [TMsg]; Row: int64): option of [string];
 begin
   if (Row < 0) or (Row >= Value.Area.Rows) then
     return None;
@@ -235,27 +232,27 @@ begin
 end function;
 
 // Return visible controls in layout order.
-public function Controls of TMsg(Value: Frame of TMsg): array of Control of TMsg;
+public function Controls of [TMsg](Value: Frame of [TMsg]): array of Control of [TMsg];
 begin
   return Value.Targets;
 end function;
 
 // Select the next enabled button in layout order, wrapping at either end.
 // A missing or no longer visible current ID starts at the first or last enabled button.
-public function NextFocus of TMsg(
-  Value: Frame of TMsg;
-  Current: option of string;
+public function NextFocus of [TMsg](
+  Value: Frame of [TMsg];
+  Current: option of [string];
   Backward: boolean
-): option of string;
+): option of [string];
 begin
-  var First: option of string := None;
-  var Previous: option of string := None;
+  var First: option of [string] := None;
+  var Previous: option of [string] := None;
   var Found: boolean := false;
-  for Item: Control of TMsg in Value.Targets do
+  for Item: Control of [TMsg] in Value.Targets do
     if not Item.Enabled then
       continue;
     end if;
-    const Id: option of string := Some(Item.Id);
+    const Id: option of [string] := Some(Item.Id);
     if Found and not Backward then
       return Id;
     end if;
@@ -282,9 +279,9 @@ begin
 end function;
 
 // Return the activation message for an enabled, visible button with Id.
-public function Activate of TMsg(Value: Frame of TMsg; Id: string): option of TMsg;
+public function Activate of [TMsg](Value: Frame of [TMsg]; Id: string): option of [TMsg];
 begin
-  for Item: Control of TMsg in Value.Targets do
+  for Item: Control of [TMsg] in Value.Targets do
     if Item.Enabled and (Item.Id = Id) then
       return Some(Item.Message);
     end if;
@@ -294,9 +291,9 @@ begin
 end function;
 
 // Find the enabled button at Position so the host can focus or activate it.
-public function Hit of TMsg(Value: Frame of TMsg; Position: Console.Cell): option of string;
+public function Hit of [TMsg](Value: Frame of [TMsg]; Position: Console.Cell): option of [string];
 begin
-  for Item: Control of TMsg in Value.Targets do
+  for Item: Control of [TMsg] in Value.Targets do
     const Area: Bounds := Item.Area;
     if Item.Enabled and (Position.Column >= Area.Column) and (Position.Column < Area.Column +
       Area.Columns)
@@ -311,9 +308,9 @@ end function;
 
 // Return the ANSI text that updates Front to the visible cells of Value for message type TMsg.
 // Clip to Window, retain the new grid in Front and return empty text for an unchanged display.
-public function Encode of TMsg(
+public function Encode of [TMsg](
   var Front: Buffer;
-  Value: Frame of TMsg;
+  Value: Frame of [TMsg];
   Window: Console.Dimensions
 ): string;
 requires (Window.Columns >= 0) and (Window.Rows >= 0);
@@ -323,12 +320,12 @@ end function;
 
 // Present Value for message type TMsg on Session and update its Front buffer.
 // Return Ok(true) even when no cells changed, or the terminal size error.
-public function Present of TMsg(
+public function Present of [TMsg](
   Session: Console.Terminal;
   var Front: Buffer;
-  Value: Frame of TMsg
-): result of (boolean, Console.IoError);
-ensures (Outcome: result of (boolean, Console.IoError)): not (Outcome is Ok(false));
+  Value: Frame of [TMsg]
+): result of [boolean, Console.IoError];
+ensures (Outcome: result of [boolean, Console.IoError]): not (Outcome is Ok(false));
 begin
   const Window: Console.Dimensions := try Console.Size(Session);
   const Text: string := Encode(var Front, Value, Window);

@@ -28,9 +28,9 @@ type Message = enum
   Instrument(Value: Ins.Event);
 end enum;
 
-type Screen = Views.View of Message;
+type Screen = Views.View of [Message];
 
-type Change = Mvu.Transition of (Model, Message, boolean);
+type Change = Mvu.Transition of [Model, Message, boolean];
 
 function Number(Value: int64): string;
 begin
@@ -248,14 +248,14 @@ begin
   );
 end function;
 
-procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   discard State;
   discard Request;
 end procedure;
 
 #if target.os = 'web'
-var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+var Session: Mvu.Session of [Model, Message, boolean, boolean] := Mvu.Start(
   Model(),
   Update,
   Notify,
@@ -266,7 +266,7 @@ var Pending: array of Message := [];
 function Trace(var Host: Driver.Driver): Model;
   procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
   begin
-    const Shot: Driver.Snapshot of Message := Driver.Step(
+    const Shot: Driver.Snapshot of [Message] := Driver.Step(
       var Window,
       Describe(State),
       Inputs,
@@ -320,7 +320,5 @@ begin
     panic('Instrument events');
   end if;
 #endif
-end;
-
 end program;
 

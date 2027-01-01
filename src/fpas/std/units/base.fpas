@@ -154,44 +154,44 @@ public type Length = record
   public static function FromUnit(
     Value: float64;
     Unit: LengthUnit
-  ): result of (Length, Scale.UnitError);
+  ): result of [Length, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, LengthFactor(Unit));
     return Ok(Length(MetersValue := Canonical));
   end function;
 
   // Construct a length from Millimeters, or return OutOfRange.
-  public static function FromMillimeters(Millimeters: float64): result of (Length, Scale.UnitError);
+  public static function FromMillimeters(Millimeters: float64): result of [Length, Scale.UnitError];
   begin
     return Length.FromUnit(Millimeters, LengthUnit.Millimeter);
   end function;
 
   // Construct a length from Centimeters, or return OutOfRange.
-  public static function FromCentimeters(Centimeters: float64): result of (Length, Scale.UnitError);
+  public static function FromCentimeters(Centimeters: float64): result of [Length, Scale.UnitError];
   begin
     return Length.FromUnit(Centimeters, LengthUnit.Centimeter);
   end function;
 
   // Construct a length from Kilometers, or return OutOfRange.
-  public static function FromKilometers(Kilometers: float64): result of (Length, Scale.UnitError);
+  public static function FromKilometers(Kilometers: float64): result of [Length, Scale.UnitError];
   begin
     return Length.FromUnit(Kilometers, LengthUnit.Kilometer);
   end function;
 
   // Construct a length from Inches, or return OutOfRange.
-  public static function FromInches(Inches: float64): result of (Length, Scale.UnitError);
+  public static function FromInches(Inches: float64): result of [Length, Scale.UnitError];
   begin
     return Length.FromUnit(Inches, LengthUnit.Inch);
   end function;
 
   // Construct a length from Feet, or return OutOfRange.
-  public static function FromFeet(Feet: float64): result of (Length, Scale.UnitError);
+  public static function FromFeet(Feet: float64): result of [Length, Scale.UnitError];
   begin
     return Length.FromUnit(Feet, LengthUnit.Foot);
   end function;
 
   // Construct a length from Miles, or return OutOfRange.
-  public static function FromMiles(Miles: float64): result of (Length, Scale.UnitError);
+  public static function FromMiles(Miles: float64): result of [Length, Scale.UnitError];
   begin
     return Length.FromUnit(Miles, LengthUnit.Mile);
   end function;
@@ -210,43 +210,43 @@ public type Length = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Length; Unit: LengthUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Length; Unit: LengthUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.MetersValue, LengthFactor(Unit));
   end function;
 
   // Convert Self into millimeters, or return OutOfRange.
-  public function ToMillimeters(Self: Length): result of (float64, Scale.UnitError);
+  public function ToMillimeters(Self: Length): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(LengthUnit.Millimeter);
   end function;
 
   // Convert Self into centimeters, or return OutOfRange.
-  public function ToCentimeters(Self: Length): result of (float64, Scale.UnitError);
+  public function ToCentimeters(Self: Length): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(LengthUnit.Centimeter);
   end function;
 
   // Convert Self into kilometers, or return OutOfRange.
-  public function ToKilometers(Self: Length): result of (float64, Scale.UnitError);
+  public function ToKilometers(Self: Length): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(LengthUnit.Kilometer);
   end function;
 
   // Convert Self into inches, or return OutOfRange.
-  public function ToInches(Self: Length): result of (float64, Scale.UnitError);
+  public function ToInches(Self: Length): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(LengthUnit.Inch);
   end function;
 
   // Convert Self into feet, or return OutOfRange.
-  public function ToFeet(Self: Length): result of (float64, Scale.UnitError);
+  public function ToFeet(Self: Length): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(LengthUnit.Foot);
   end function;
 
   // Convert Self into miles, or return OutOfRange.
-  public function ToMiles(Self: Length): result of (float64, Scale.UnitError);
+  public function ToMiles(Self: Length): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(LengthUnit.Mile);
   end function;
@@ -283,7 +283,7 @@ public type Length = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Length; Divisor: Length): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Length; Divisor: Length): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.MetersValue, Divisor.MetersValue);
   end function;
@@ -309,7 +309,7 @@ public type Mass = record
   end function;
 
   // Construct a mass from Kilograms, or return NegativeValue when Kilograms is negative.
-  public static function TryFromKilograms(Kilograms: float64): result of (Mass, Scale.UnitError);
+  public static function TryFromKilograms(Kilograms: float64): result of [Mass, Scale.UnitError];
   begin
     if Kilograms < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -322,32 +322,32 @@ public type Mass = record
   public static function FromUnit(
     Value: float64;
     Unit: MassUnit
-  ): result of (Mass, Scale.UnitError);
+  ): result of [Mass, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(Value, MassFactor(Unit));
     return Ok(Mass(KilogramsValue := Canonical));
   end function;
 
   // Construct a mass from Milligrams, or return NegativeValue / OutOfRange.
-  public static function FromMilligrams(Milligrams: float64): result of (Mass, Scale.UnitError);
+  public static function FromMilligrams(Milligrams: float64): result of [Mass, Scale.UnitError];
   begin
     return Mass.FromUnit(Milligrams, MassUnit.Milligram);
   end function;
 
   // Construct a mass from Grams, or return NegativeValue / OutOfRange.
-  public static function FromGrams(Grams: float64): result of (Mass, Scale.UnitError);
+  public static function FromGrams(Grams: float64): result of [Mass, Scale.UnitError];
   begin
     return Mass.FromUnit(Grams, MassUnit.Gram);
   end function;
 
   // Construct a mass from MetricTons, or return NegativeValue / OutOfRange.
-  public static function FromMetricTons(MetricTons: float64): result of (Mass, Scale.UnitError);
+  public static function FromMetricTons(MetricTons: float64): result of [Mass, Scale.UnitError];
   begin
     return Mass.FromUnit(MetricTons, MassUnit.MetricTon);
   end function;
 
   // Construct a mass from Pounds, or return NegativeValue / OutOfRange.
-  public static function FromPounds(Pounds: float64): result of (Mass, Scale.UnitError);
+  public static function FromPounds(Pounds: float64): result of [Mass, Scale.UnitError];
   begin
     return Mass.FromUnit(Pounds, MassUnit.Pound);
   end function;
@@ -367,31 +367,31 @@ public type Mass = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Mass; Unit: MassUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Mass; Unit: MassUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.KilogramsValue, MassFactor(Unit));
   end function;
 
   // Convert Self into milligrams, or return OutOfRange.
-  public function ToMilligrams(Self: Mass): result of (float64, Scale.UnitError);
+  public function ToMilligrams(Self: Mass): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(MassUnit.Milligram);
   end function;
 
   // Convert Self into grams, or return OutOfRange.
-  public function ToGrams(Self: Mass): result of (float64, Scale.UnitError);
+  public function ToGrams(Self: Mass): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(MassUnit.Gram);
   end function;
 
   // Convert Self into metric tons, or return OutOfRange.
-  public function ToMetricTons(Self: Mass): result of (float64, Scale.UnitError);
+  public function ToMetricTons(Self: Mass): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(MassUnit.MetricTon);
   end function;
 
   // Convert Self into pounds, or return OutOfRange.
-  public function ToPounds(Self: Mass): result of (float64, Scale.UnitError);
+  public function ToPounds(Self: Mass): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(MassUnit.Pound);
   end function;
@@ -406,7 +406,7 @@ public type Mass = record
   end function;
 
   // Return Self minus Other, or NegativeValue if Other exceeds Self.
-  public function TrySubtract(Self: Mass; Other: Mass): result of (Mass, Scale.UnitError);
+  public function TrySubtract(Self: Mass; Other: Mass): result of [Mass, Scale.UnitError];
   begin
     if Other.KilogramsValue > Self.KilogramsValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -428,7 +428,7 @@ public type Mass = record
   end function;
 
   // Return Self multiplied by scalar Factor, or NegativeValue if Factor is negative.
-  public function TryScale(Self: Mass; Factor: float64): result of (Mass, Scale.UnitError);
+  public function TryScale(Self: Mass; Factor: float64): result of [Mass, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -438,7 +438,7 @@ public type Mass = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Mass; Divisor: Mass): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Mass; Divisor: Mass): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.KilogramsValue, Divisor.KilogramsValue);
   end function;
@@ -465,7 +465,7 @@ public type ElectricCurrent = record
   public static function FromUnit(
     Value: float64;
     Unit: ElectricCurrentUnit
-  ): result of (ElectricCurrent, Scale.UnitError);
+  ): result of [ElectricCurrent, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, ElectricCurrentFactor(Unit));
     return Ok(ElectricCurrent(AmperesValue := Canonical));
@@ -474,7 +474,7 @@ public type ElectricCurrent = record
   // Construct an electric current from Microamperes, or return OutOfRange.
   public static function FromMicroamperes(
     Microamperes: float64
-  ): result of (ElectricCurrent, Scale.UnitError);
+  ): result of [ElectricCurrent, Scale.UnitError];
   begin
     return ElectricCurrent.FromUnit(Microamperes, ElectricCurrentUnit.Microampere);
   end function;
@@ -482,7 +482,7 @@ public type ElectricCurrent = record
   // Construct an electric current from Milliamperes, or return OutOfRange.
   public static function FromMilliamperes(
     Milliamperes: float64
-  ): result of (ElectricCurrent, Scale.UnitError);
+  ): result of [ElectricCurrent, Scale.UnitError];
   begin
     return ElectricCurrent.FromUnit(Milliamperes, ElectricCurrentUnit.Milliampere);
   end function;
@@ -504,19 +504,19 @@ public type ElectricCurrent = record
   public function ToUnit(
     Self: ElectricCurrent;
     Unit: ElectricCurrentUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.AmperesValue, ElectricCurrentFactor(Unit));
   end function;
 
   // Convert Self into microamperes, or return OutOfRange.
-  public function ToMicroamperes(Self: ElectricCurrent): result of (float64, Scale.UnitError);
+  public function ToMicroamperes(Self: ElectricCurrent): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ElectricCurrentUnit.Microampere);
   end function;
 
   // Convert Self into milliamperes, or return OutOfRange.
-  public function ToMilliamperes(Self: ElectricCurrent): result of (float64, Scale.UnitError);
+  public function ToMilliamperes(Self: ElectricCurrent): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ElectricCurrentUnit.Milliampere);
   end function;
@@ -556,7 +556,7 @@ public type ElectricCurrent = record
   public function Ratio(
     Self: ElectricCurrent;
     Divisor: ElectricCurrent
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.AmperesValue, Divisor.AmperesValue);
   end function;
@@ -584,7 +584,7 @@ public type AmountOfSubstance = record
   // Construct an amount of substance from Moles, or return NegativeValue when Moles is negative.
   public static function TryFromMoles(
     Moles: float64
-  ): result of (AmountOfSubstance, Scale.UnitError);
+  ): result of [AmountOfSubstance, Scale.UnitError];
   begin
     if Moles < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -597,7 +597,7 @@ public type AmountOfSubstance = record
   public static function FromUnit(
     Value: float64;
     Unit: AmountOfSubstanceUnit
-  ): result of (AmountOfSubstance, Scale.UnitError);
+  ): result of [AmountOfSubstance, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(
       Value,
@@ -609,7 +609,7 @@ public type AmountOfSubstance = record
   // Construct an amount of substance from Micromoles, or return NegativeValue / OutOfRange.
   public static function FromMicromoles(
     Micromoles: float64
-  ): result of (AmountOfSubstance, Scale.UnitError);
+  ): result of [AmountOfSubstance, Scale.UnitError];
   begin
     return AmountOfSubstance.FromUnit(Micromoles, AmountOfSubstanceUnit.Micromole);
   end function;
@@ -617,7 +617,7 @@ public type AmountOfSubstance = record
   // Construct an amount of substance from Millimoles, or return NegativeValue / OutOfRange.
   public static function FromMillimoles(
     Millimoles: float64
-  ): result of (AmountOfSubstance, Scale.UnitError);
+  ): result of [AmountOfSubstance, Scale.UnitError];
   begin
     return AmountOfSubstance.FromUnit(Millimoles, AmountOfSubstanceUnit.Millimole);
   end function;
@@ -640,19 +640,19 @@ public type AmountOfSubstance = record
   public function ToUnit(
     Self: AmountOfSubstance;
     Unit: AmountOfSubstanceUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.MolesValue, AmountOfSubstanceFactor(Unit));
   end function;
 
   // Convert Self into micromoles, or return OutOfRange.
-  public function ToMicromoles(Self: AmountOfSubstance): result of (float64, Scale.UnitError);
+  public function ToMicromoles(Self: AmountOfSubstance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(AmountOfSubstanceUnit.Micromole);
   end function;
 
   // Convert Self into millimoles, or return OutOfRange.
-  public function ToMillimoles(Self: AmountOfSubstance): result of (float64, Scale.UnitError);
+  public function ToMillimoles(Self: AmountOfSubstance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(AmountOfSubstanceUnit.Millimole);
   end function;
@@ -670,7 +670,7 @@ public type AmountOfSubstance = record
   public function TrySubtract(
     Self: AmountOfSubstance;
     Other: AmountOfSubstance
-  ): result of (AmountOfSubstance, Scale.UnitError);
+  ): result of [AmountOfSubstance, Scale.UnitError];
   begin
     if Other.MolesValue > Self.MolesValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -695,7 +695,7 @@ public type AmountOfSubstance = record
   public function TryScale(
     Self: AmountOfSubstance;
     Factor: float64
-  ): result of (AmountOfSubstance, Scale.UnitError);
+  ): result of [AmountOfSubstance, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -708,7 +708,7 @@ public type AmountOfSubstance = record
   public function Ratio(
     Self: AmountOfSubstance;
     Divisor: AmountOfSubstance
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.MolesValue, Divisor.MolesValue);
   end function;
@@ -736,7 +736,7 @@ public type LuminousIntensity = record
   // Construct a luminous intensity from Candelas, or return NegativeValue when Candelas is negative.
   public static function TryFromCandelas(
     Candelas: float64
-  ): result of (LuminousIntensity, Scale.UnitError);
+  ): result of [LuminousIntensity, Scale.UnitError];
   begin
     if Candelas < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -749,7 +749,7 @@ public type LuminousIntensity = record
   public static function FromUnit(
     Value: float64;
     Unit: LuminousIntensityUnit
-  ): result of (LuminousIntensity, Scale.UnitError);
+  ): result of [LuminousIntensity, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(
       Value,
@@ -761,7 +761,7 @@ public type LuminousIntensity = record
   // Construct a luminous intensity from Millicandelas, or return NegativeValue / OutOfRange.
   public static function FromMillicandelas(
     Millicandelas: float64
-  ): result of (LuminousIntensity, Scale.UnitError);
+  ): result of [LuminousIntensity, Scale.UnitError];
   begin
     return LuminousIntensity.FromUnit(Millicandelas, LuminousIntensityUnit.Millicandela);
   end function;
@@ -784,13 +784,13 @@ public type LuminousIntensity = record
   public function ToUnit(
     Self: LuminousIntensity;
     Unit: LuminousIntensityUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.CandelasValue, LuminousIntensityFactor(Unit));
   end function;
 
   // Convert Self into millicandelas, or return OutOfRange.
-  public function ToMillicandelas(Self: LuminousIntensity): result of (float64, Scale.UnitError);
+  public function ToMillicandelas(Self: LuminousIntensity): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(LuminousIntensityUnit.Millicandela);
   end function;
@@ -808,7 +808,7 @@ public type LuminousIntensity = record
   public function TrySubtract(
     Self: LuminousIntensity;
     Other: LuminousIntensity
-  ): result of (LuminousIntensity, Scale.UnitError);
+  ): result of [LuminousIntensity, Scale.UnitError];
   begin
     if Other.CandelasValue > Self.CandelasValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -835,7 +835,7 @@ public type LuminousIntensity = record
   public function TryScale(
     Self: LuminousIntensity;
     Factor: float64
-  ): result of (LuminousIntensity, Scale.UnitError);
+  ): result of [LuminousIntensity, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -848,7 +848,7 @@ public type LuminousIntensity = record
   public function Ratio(
     Self: LuminousIntensity;
     Divisor: LuminousIntensity
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.CandelasValue, Divisor.CandelasValue);
   end function;

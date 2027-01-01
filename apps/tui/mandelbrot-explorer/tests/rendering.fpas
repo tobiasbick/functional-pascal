@@ -59,19 +59,13 @@ procedure PalettesProduceDistinctImagesAndNewtonIgnoresThem();
 begin
   const Base: Model.Camera := Model.Home(Model.Kind.Mandelbrot);
   const Ocean: array of Frames.Cell := RenderImage(
-    Base with
-      Colors := Model.Palette.DeepOcean;
-    end with, Normal
+    Base with (Colors := Model.Palette.DeepOcean), Normal
   );
   const Ember: array of Frames.Cell := RenderImage(
-    Base with
-      Colors := Model.Palette.Ember;
-    end with, Normal
+    Base with (Colors := Model.Palette.Ember), Normal
   );
   const Aurora: array of Frames.Cell := RenderImage(
-    Base with
-      Colors := Model.Palette.Aurora;
-    end with, Normal
+    Base with (Colors := Model.Palette.Aurora), Normal
   );
   Assert.NotEqual(Ocean, Ember);
   Assert.NotEqual(Ember, Aurora);
@@ -79,19 +73,13 @@ begin
 
   const Newton: Model.Camera := Model.Home(Model.Kind.Newton);
   const NewtonOcean: array of Frames.Cell := RenderImage(
-    Newton with
-      Colors := Model.Palette.DeepOcean;
-    end with, Normal
+    Newton with (Colors := Model.Palette.DeepOcean), Normal
   );
   const NewtonEmber: array of Frames.Cell := RenderImage(
-    Newton with
-      Colors := Model.Palette.Ember;
-    end with, Normal
+    Newton with (Colors := Model.Palette.Ember), Normal
   );
   const NewtonAurora: array of Frames.Cell := RenderImage(
-    Newton with
-      Colors := Model.Palette.Aurora;
-    end with, Normal
+    Newton with (Colors := Model.Palette.Aurora), Normal
   );
   Assert.Equal(NewtonOcean, NewtonEmber);
   Assert.Equal(NewtonOcean, NewtonAurora);
@@ -106,10 +94,7 @@ begin
   Assert.Equal(Some(Inside), Center.Appearance.Foreground);
   Assert.Equal(Some(Inside), Center.Appearance.Background);
 
-  const BulbScene: Model.Camera := Model.Home(Model.Kind.Mandelbrot) with
-    X := -1.0;
-    Y := 0.0;
-  end with;
+  const BulbScene: Model.Camera := Model.Home(Model.Kind.Mandelbrot) with (X := -1.0, Y := 0.0);
   const Bulb: array of Frames.Cell := RenderImage(BulbScene, Normal);
   const BulbCenter: Frames.Cell := Bulb[(Box.Rows div 2) * Box.Columns + Box.Columns div 2];
   Assert.Equal(Some(Inside), BulbCenter.Appearance.Foreground);
@@ -129,10 +114,7 @@ begin
     end for;
   end for;
 
-  const CenteredShip: Model.Camera := Model.Home(Model.Kind.BurningShip) with
-    X := 0.0;
-    Y := 0.0;
-  end with;
+  const CenteredShip: Model.Camera := Model.Home(Model.Kind.BurningShip) with (X := 0.0, Y := 0.0);
   const Ship: array of Frames.Cell := RenderImage(CenteredShip, Normal);
   var Differs: boolean := false;
   for Row: int64 := 0 to Box.Rows - 1 do
@@ -157,18 +139,12 @@ begin
   const DefaultJulia: Model.Camera := Model.Home(Model.Kind.Julia);
   const First: array of Frames.Cell := RenderImage(DefaultJulia, Normal);
   const Shifted: array of Frames.Cell := RenderImage(
-    DefaultJulia with
-      JuliaX := -0.4;
-      JuliaY := 0.6;
-    end with, Normal
+    DefaultJulia with (JuliaX := -0.4, JuliaY := 0.6), Normal
   );
   Assert.NotEqual(First, Shifted);
 
   const Far: array of Frames.Cell := RenderImage(
-    DefaultJulia with
-      X := 40.0;
-      Y := 40.0;
-    end with, Normal
+    DefaultJulia with (X := 40.0, Y := 40.0), Normal
   );
   AssertValidCells(Far, Box);
   Assert.NotEqual(Some(Inside), Far[0].Appearance.Foreground);
@@ -182,18 +158,13 @@ begin
   const Base: Model.Camera := Model.Home(Model.Kind.Newton);
   const Step: float64 := Model.PixelStep(Base, Box.Rows);
   const AtOrigin: array of Frames.Cell := RenderImage(
-    Base with
-      X := 0.0;
-      Y := -0.5 * Step;
-    end with, Area
+    Base with (X := 0.0, Y := -0.5 * Step), Area
   );
   const Mid: Frames.Cell := AtOrigin[(Box.Rows div 2) * Box.Columns + Box.Columns div 2];
   Assert.Equal(Some(Inside), Mid.Appearance.Foreground);
 
   const OneStep: array of Frames.Cell := RenderImage(
-    Base with
-      Iterations := 1;
-    end with, Area
+    Base with (Iterations := 1), Area
   );
   AssertValidCells(OneStep, Box);
 end procedure;
@@ -205,18 +176,12 @@ begin
   const Base: Model.Camera := Model.Home(Model.Kind.Mandelbrot);
   AssertValidCells(
     RenderImage(
-      Base with
-        Zoom := Model.MinZoom;
-        Iterations := 32;
-      end with, Normal
+      Base with (Zoom := Model.MinZoom, Iterations := 32), Normal
     ), Box
   );
   AssertValidCells(
     RenderImage(
-      Base with
-        Zoom := Model.MaxZoom;
-        Iterations := Model.MaxIterations;
-      end with, Normal
+      Base with (Zoom := Model.MaxZoom, Iterations := Model.MaxIterations), Normal
     ), Box
   );
 end procedure;

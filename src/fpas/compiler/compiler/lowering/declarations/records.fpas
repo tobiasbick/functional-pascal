@@ -85,9 +85,9 @@ function ReserveMembers(
 ): array of int64;
 begin
   var Methods: dict of string to TypeSymbols.RecordMethod := [:];
-  var Defaults: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Defaults: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Reserve(var Defaults, FieldTypes.Length());
-  var Slots: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Slots: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var HasRelease: boolean := false;
   var FieldIndex: int64 := 0;
 
@@ -215,7 +215,7 @@ end function;
 // Return the member names matching the slots reserved by Prepare in source order.
 public function ReservedMemberNames(Tree: Syntax.Pool; RecordNode: Nodes.Node): array of string;
 begin
-  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var Names: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Child: int64 := RecordNode.FirstChild;
   while Child >= 0 do
     const Item: Nodes.Node := Syntax.Read(Tree, Child);
@@ -243,11 +243,11 @@ public function Prepare(
   Name: string
 ): array of int64;
 begin
-  var Fields: ArrayList.Buffer of string := ArrayList.Empty();
+  var Fields: ArrayList.Buffer of [string] := ArrayList.Empty();
   var SeenFields: dict of string to boolean := [:];
-  var FieldNameIds: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var FieldTypes: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var PublicFields: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var FieldNameIds: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var FieldTypes: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var PublicFields: ArrayList.Buffer of [boolean] := ArrayList.Empty();
 
   var Child: int64 := RecordNode.FirstChild;
   while Child >= 0 do

@@ -28,7 +28,8 @@ end function;
 
 const Pow43Limit: int64 := 1024;
 const Pow43Table: array of float64 := array.Generate(
-  Pow43Limit, function(Index: int64): float64 begin
+  Pow43Limit, function(Index: int64): float64;
+  begin
     if Index <= 1 then
       return cast Index as float64;
     end if;

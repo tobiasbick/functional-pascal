@@ -12,9 +12,9 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-function Collect of T(Source: Iterators.Cursor of T): array of T;
+function Collect of [T](Source: Iterators.Cursor of [T]): array of T;
 begin
-  var Items: List.Buffer of T := List.Empty();
+  var Items: List.Buffer of [T] := List.Empty();
   for Item: T in Source do
     List.Append(var Items, Item);
   end for;
@@ -22,10 +22,11 @@ begin
   return List.Finish(Items);
 end function;
 
-function Counted(Count: int64; Reads: Atomics.I64): Iterators.Cursor of int64;
+function Counted(Count: int64; Reads: Atomics.I64): Iterators.Cursor of [int64];
 begin
   return Iterators.Indexed(
-    Count, function(Index: int64): int64 begin
+    Count, function(Index: int64): int64;
+    begin
       discard Atomics.FetchAddI64(Reads, 1);
       return Index + 1;
     end function
@@ -47,10 +48,11 @@ procedure TakeBoundsReadsAndCallsAcrossFilters();
 begin
   const Reads: Atomics.I64 := Atomics.NewI64(0);
   const Calls: Atomics.I64 := Atomics.NewI64(0);
-  const Source: Iterators.Cursor of int64 := Counted(1000000, Reads);
-  const Letters: Iterators.Cursor of string := Sequences.FilterMap(
+  const Source: Iterators.Cursor of [int64] := Counted(1000000, Reads);
+  const Letters: Iterators.Cursor of [string] := Sequences.FilterMap(
     Sequences.Filter(Source, Even),
-    function(Item: int64): option of string begin
+    function(Item: int64): option of [string];
+    begin
       discard Atomics.FetchAddI64(Calls, 1);
       if Item mod 4 = 0 then
         return Some(string.FromCodePoint(64 + Item div 4));
@@ -73,9 +75,10 @@ procedure FlatMapDrainsSavedInnerBeforeOpeningAnotherCursor();
 begin
   const Calls: Atomics.I64 := Atomics.NewI64(0);
   const Parts: array of array of string := [[], ['a', 'b'], [], ['c'], []];
-  var Items: Iterators.Cursor of string := Sequences.FlatMap(
+  var Items: Iterators.Cursor of [string] := Sequences.FlatMap(
     Iterators.FromArray(Parts),
-    function(Part: array of string): Iterators.Cursor of string begin
+    function(Part: array of string): Iterators.Cursor of [string];
+    begin
       discard Atomics.FetchAddI64(Calls, 1);
       return Iterators.FromArray(Part);
     end function
@@ -83,7 +86,7 @@ begin
 
   Assert.Equal(0, Atomics.LoadI64(Calls));
   Assert.Equal('a', Iterators.Cursor.Next(var Items).Unwrap());
-  const Saved: Iterators.Cursor of string := Items;
+  const Saved: Iterators.Cursor of [string] := Items;
   Assert.Equal('b', Iterators.Cursor.Next(var Items).Unwrap());
   Assert.Equal(2, Atomics.LoadI64(Calls));
   Assert.Equal(['c'], Collect(Items));
@@ -96,9 +99,10 @@ end procedure;
 procedure TakeWhileStopsPermanentlyAtFirstRejection();
 begin
   const Reads: Atomics.I64 := Atomics.NewI64(0);
-  var Source: Iterators.Cursor of int64 := Counted(5, Reads);
-  var Prefix: Iterators.Cursor of int64 := Sequences.TakeWhile(
-    Source, function(Item: int64): boolean begin
+  var Source: Iterators.Cursor of [int64] := Counted(5, Reads);
+  var Prefix: Iterators.Cursor of [int64] := Sequences.TakeWhile(
+    Source, function(Item: int64): boolean;
+    begin
       return Item <> 2;
     end function
   );
@@ -116,7 +120,7 @@ end procedure;
 procedure ChunkReadsOneBatchAndKeepsShortTail();
 begin
   const Reads: Atomics.I64 := Atomics.NewI64(0);
-  var Batches: Iterators.Cursor of array of int64 := Sequences.Chunk(Counted(5, Reads), 2);
+  var Batches: Iterators.Cursor of [array of int64] := Sequences.Chunk(Counted(5, Reads), 2);
   Assert.Equal(0, Atomics.LoadI64(Reads));
   Assert.Equal([1, 2], Iterators.Cursor.Next(var Batches).Unwrap());
   Assert.Equal(2, Atomics.LoadI64(Reads));
@@ -133,11 +137,11 @@ end procedure;
 procedure ForkedWindowsRetainValuesAndAdvanceOneItemAtATime();
 begin
   const Reads: Atomics.I64 := Atomics.NewI64(0);
-  var First: Iterators.Cursor of array of int64 := Sequences.Window(Counted(5, Reads), 3);
+  var First: Iterators.Cursor of [array of int64] := Sequences.Window(Counted(5, Reads), 3);
   Assert.Equal(0, Atomics.LoadI64(Reads));
   const Saved: array of int64 := Iterators.Cursor.Next(var First).Unwrap();
   Assert.Equal(3, Atomics.LoadI64(Reads));
-  var Second: Iterators.Cursor of array of int64 := First;
+  var Second: Iterators.Cursor of [array of int64] := First;
 
   Assert.Equal([2, 3, 4], Iterators.Cursor.Next(var First).Unwrap());
   Assert.Equal(4, Atomics.LoadI64(Reads));
@@ -157,13 +161,13 @@ end procedure;
 procedure EmptyInputsYieldNoValuesAndKeepTheSeed();
 begin
   const Empty: array of int64 := [];
-  const Source: Iterators.Cursor of int64 := Iterators.FromArray(Empty);
+  const Source: Iterators.Cursor of [int64] := Iterators.FromArray(Empty);
   Assert.Equal(0, Collect(Sequences.Filter(Source, Even)).Length());
   Assert.Equal(0, Collect(Sequences.Chunk(Source, 2)).Length());
   Assert.Equal(0, Collect(Sequences.Window(Source, 2)).Length());
   Assert.Equal(0, Collect(Sequences.Scan(Source, 9, Add)).Length());
   Assert.Equal(9, Sequences.Fold(Source, 9, Add));
-  const Groups: Sequences.PartitionResult of int64 := Sequences.Partition(Source, Even);
+  const Groups: Sequences.PartitionResult of [int64] := Sequences.Partition(Source, Even);
   Assert.Equal(0, Groups.Matched.Length());
   Assert.Equal(0, Groups.Rejected.Length());
 end procedure;
@@ -176,11 +180,11 @@ end function;
 @Test.Fact
 procedure ScanAndFoldStartAtTheCurrentPosition();
 begin
-  var Source: Iterators.Cursor of int64 := Iterators.FromArray([64, 65, 66, 67]);
+  var Source: Iterators.Cursor of [int64] := Iterators.FromArray([64, 65, 66, 67]);
   discard Iterators.Cursor.Next(var Source);
-  var Prefixes: Iterators.Cursor of string := Sequences.Scan(Source, '-', AppendLetter);
+  var Prefixes: Iterators.Cursor of [string] := Sequences.Scan(Source, '-', AppendLetter);
   Assert.Equal('-A', Iterators.Cursor.Next(var Prefixes).Unwrap());
-  const Saved: Iterators.Cursor of string := Prefixes;
+  const Saved: Iterators.Cursor of [string] := Prefixes;
   Assert.Equal('-AB', Iterators.Cursor.Next(var Prefixes).Unwrap());
   Assert.Equal(['-AB', '-ABC'], Collect(Saved));
   Assert.Equal('-ABC', Sequences.Fold(Source, '-', AppendLetter));
@@ -192,9 +196,10 @@ procedure ScanAndFoldReadOnlyTheRequestedPrefix();
 begin
   const Reads: Atomics.I64 := Atomics.NewI64(0);
   const Calls: Atomics.I64 := Atomics.NewI64(0);
-  const Sums: Iterators.Cursor of int64 := Sequences.Scan(
+  const Sums: Iterators.Cursor of [int64] := Sequences.Scan(
     Counted(20, Reads), 10,
-    function(State: int64; Item: int64): int64 begin
+    function(State: int64; Item: int64): int64;
+    begin
       discard Atomics.FetchAddI64(Calls, 1);
       return State + Item;
     end function
@@ -212,10 +217,11 @@ procedure PartitionTestsEachRemainingItemExactlyOnce();
 begin
   const Calls: Atomics.I64 := Atomics.NewI64(0);
   const Reads: Atomics.I64 := Atomics.NewI64(0);
-  var Source: Iterators.Cursor of int64 := Counted(6, Reads);
+  var Source: Iterators.Cursor of [int64] := Counted(6, Reads);
   discard Iterators.Cursor.Next(var Source);
-  const Groups: Sequences.PartitionResult of int64 := Sequences.Partition(
-    Source, function(Item: int64): boolean begin
+  const Groups: Sequences.PartitionResult of [int64] := Sequences.Partition(
+    Source, function(Item: int64): boolean;
+    begin
       discard Atomics.FetchAddI64(Calls, 1);
       return Even(Item);
     end function
@@ -228,7 +234,7 @@ begin
   Assert.IsTrue(Iterators.Cursor.Next(var Source) is Some(2));
 end procedure;
 
-function HalfUnlessMultipleOfSix(Item: int64): option of int64;
+function HalfUnlessMultipleOfSix(Item: int64): option of [int64];
 begin
   if Item mod 6 = 0 then
     return None;
@@ -241,21 +247,23 @@ end function;
 procedure LargeChainAgreesWithEagerArrays();
 begin
   const Data: array of int64 := array.Generate(
-    8193, function(Index: int64): int64 begin
+    8193, function(Index: int64): int64;
+    begin
       return Index;
     end function
   );
   const Evens: array of int64 := Arrays.Filter(Data, Even);
   const Expected: array of int64 := Arrays.FilterMap(Evens, HalfUnlessMultipleOfSix);
-  const Actual: Iterators.Cursor of int64 := Sequences.FilterMap(
+  const Actual: Iterators.Cursor of [int64] := Sequences.FilterMap(
     Sequences.Filter(Iterators.FromArray(Data), Even), HalfUnlessMultipleOfSix
   );
   Assert.Equal(Expected, Collect(Actual));
   Assert.Equal(Arrays.Fold(Expected, 7, Add), Sequences.Fold(Actual, 7, Add));
   Assert.Equal(Evens, Sequences.Partition(Iterators.FromArray(Data), Even).Matched);
-  const Rejoined: Iterators.Cursor of int64 := Sequences.FlatMap(
+  const Rejoined: Iterators.Cursor of [int64] := Sequences.FlatMap(
     Sequences.Chunk(Actual, 257),
-    function(Part: array of int64): Iterators.Cursor of int64 begin
+    function(Part: array of int64): Iterators.Cursor of [int64];
+    begin
       return Iterators.FromArray(Part);
     end function
   );
@@ -273,12 +281,11 @@ begin
     'Window(Input, -1)'
   ] do
     Harness.RunSource(
-      'program Bounds;'#10
-      'uses Std.Collections.Iterators as I;'#10
-      'uses Std.Collections.Sequences as S;'#10
-      'begin const Input: I.Cursor of int64 := I.FromArray([1]);'#10
-      'discard S.' + Call + '; end;'#10
-      'end program;', 1, '', ['FP5104', 'Precondition failed']
+      'program Bounds;' + #10 +
+      'uses Std.Collections.Iterators as I;' + #10 +
+      'uses Std.Collections.Sequences as S;' + #10 +
+      'begin const Input: I.Cursor of [int64] := I.FromArray([1]);' + #10 +
+      'discard S.' + Call + '; end program;', 1, '', ['FP5104', 'Precondition failed']
     );
   end for;
 end procedure;

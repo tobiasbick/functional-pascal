@@ -31,7 +31,5 @@ begin
   ).Unwrap();
   const Fitted: Dense.Vector := Sparse.MultiplyVector(Csr, X).Unwrap();
   Console.WriteLn($'fit={Fitted.Get(0):F1}, {Fitted.Get(1):F1}, {Fitted.Get(2):F1}');
-end;
-
 end program;
 

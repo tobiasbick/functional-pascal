@@ -122,7 +122,7 @@ const DopriE7: float64 := -1.0 / 40.0;
 function ValidateFixedStep(
   InitialState: array of float64;
   Options: FixedStepOptions
-): option of OdeError;
+): option of [OdeError];
 begin
   if InitialState.Length() = 0 then
     return Some(OdeError.EmptyState);
@@ -142,7 +142,7 @@ end function;
 function ValidateAdaptive(
   InitialState: array of float64;
   Options: AdaptiveOptions
-): option of OdeError;
+): option of [OdeError];
 begin
   const StateSize: int64 := InitialState.Length();
   if StateSize = 0 then
@@ -199,8 +199,8 @@ function EvaluateDerivative(
   State: array of float64;
   ExpectedLength: int64;
   var Evaluations: int64;
-  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
-): result of (array of float64, OdeError);
+  Derivative: function(T: float64; Y: array of float64): result of [array of float64, string]
+): result of [array of float64, OdeError];
 begin
   Evaluations := Evaluations + 1;
   case Derivative(Time, State) of
@@ -248,9 +248,9 @@ public function SolveEuler(
   EndTime: float64;
   InitialState: array of float64;
   Options: FixedStepOptions;
-  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
-): result of (OdeResult, OdeError);
-ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+  Derivative: function(T: float64; Y: array of float64): result of [array of float64, string]
+): result of [OdeResult, OdeError];
+ensures (Output: result of [OdeResult, OdeError]): not Output.IsOk()
   or ((Output.Unwrap().FinalTime = EndTime)
   and (Output.Unwrap().FinalState.Length() = InitialState.Length())
   and (Output.Unwrap().AcceptedSteps >= 0)
@@ -347,7 +347,7 @@ end function;
 function FactorBackwardStep(
   System: Dense.Matrix;
   H: float64
-): result of (Dense.LuFactorization, OdeError);
+): result of [Dense.LuFactorization, OdeError];
 begin
   const Size: int64 := System.Rows();
   var Data: array of float64 := System.ToRowMajorArray();
@@ -396,8 +396,8 @@ public function SolveBackwardEulerLinear(
   InitialState: array of float64;
   Options: FixedStepOptions;
   System: Dense.Matrix
-): result of (OdeResult, OdeError);
-ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+): result of [OdeResult, OdeError];
+ensures (Output: result of [OdeResult, OdeError]): not Output.IsOk()
   or ((Output.Unwrap().FinalTime = EndTime)
   and (Output.Unwrap().FinalState.Length() = InitialState.Length())
   and (Output.Unwrap().AcceptedSteps >= 0)
@@ -436,7 +436,7 @@ begin
     -Options.StepSize
   end if;
   var State: Dense.Vector := Dense.Vector.FromArray(InitialState).Unwrap();
-  var Factor: option of Dense.LuFactorization := None;
+  var Factor: option of [Dense.LuFactorization] := None;
   var CurrentTime: float64 := StartTime;
   var Steps: int64 := 0;
   var Partial: boolean := false;
@@ -498,9 +498,9 @@ public function SolveRk4(
   EndTime: float64;
   InitialState: array of float64;
   Options: FixedStepOptions;
-  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
-): result of (OdeResult, OdeError);
-ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+  Derivative: function(T: float64; Y: array of float64): result of [array of float64, string]
+): result of [OdeResult, OdeError];
+ensures (Output: result of [OdeResult, OdeError]): not Output.IsOk()
   or ((Output.Unwrap().FinalTime = EndTime)
   and (Output.Unwrap().FinalState.Length() = InitialState.Length())
   and (Output.Unwrap().AcceptedSteps >= 0)
@@ -649,9 +649,9 @@ public function SolveRk45(
   EndTime: float64;
   InitialState: array of float64;
   Options: AdaptiveOptions;
-  Derivative: function(T: float64; Y: array of float64): result of (array of float64, string)
-): result of (OdeResult, OdeError);
-ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+  Derivative: function(T: float64; Y: array of float64): result of [array of float64, string]
+): result of [OdeResult, OdeError];
+ensures (Output: result of [OdeResult, OdeError]): not Output.IsOk()
   or ((Output.Unwrap().FinalTime = EndTime)
   and (Output.Unwrap().FinalState.Length() = InitialState.Length())
   and (Output.Unwrap().AcceptedSteps >= 0)

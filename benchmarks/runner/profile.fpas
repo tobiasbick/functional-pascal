@@ -10,9 +10,9 @@ function ReadInt(
   Doc: Json.JsonDocument;
   Key: string;
   Required: boolean
-): result of (int64, Model.BenchError);
+): result of [int64, Model.BenchError];
 begin
-  const Found: option of int64 := Json.Field(Doc, Doc.Root, Key);
+  const Found: option of [int64] := Json.Field(Doc, Doc.Root, Key);
   if Found = None then
     if not Required then
       return Ok(0);
@@ -29,7 +29,7 @@ begin
   end case;
 end function;
 
-function ReadStats(Doc: Json.JsonDocument): result of (Model.ProfileStats, Model.BenchError);
+function ReadStats(Doc: Json.JsonDocument): result of [Model.ProfileStats, Model.BenchError];
 begin
   // A baseline compiler without direct constructor reuse reports no such events.
   const Direct: boolean := Json.Field(Doc, Doc.Root, 'arcReused') <> None;
@@ -71,7 +71,7 @@ end function;
 // Parse raw `FPAS_PROFILE_OUTPUT` UTF-8 JSON `Bytes` into `ProfileStats`.
 public function ParseProfile(
   Bytes: array of uint8
-): result of (Model.ProfileStats, Model.BenchError);
+): result of [Model.ProfileStats, Model.BenchError];
 requires Bytes.Length() > 0;
 begin
   case Json.Parse(Bytes) of

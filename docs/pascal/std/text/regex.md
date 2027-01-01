@@ -2,7 +2,7 @@
 
 Use `Std.Text.Regex` for reusable regular expressions over Unicode scalars.
 Import it with `uses Std.Text.Regex as Regex;`. `Compile(Source)` checks the
-pattern and returns `result of (Pattern, RegexError)`.
+pattern and returns `result of [Pattern, RegexError]`.
 `RegexError.Invalid` reports invalid syntax. `RegexError.Limit` reports a size limit.
 `RegexError.Replacement` identifies a problem in a replacement template.
 Each error carries a zero-based scalar offset and a message.
@@ -79,8 +79,6 @@ uses Std.Text.Regex as Regex;
 begin
   const Pattern: Regex.Pattern := Regex.Compile('(?<word>\p{L}+)-(\d+)').Unwrap();
   Console.WriteLn(Regex.Replace(Pattern, 'Ömega-17', '${word}:$2', 1).Unwrap());
-end;
-
 end program;
 
 ```

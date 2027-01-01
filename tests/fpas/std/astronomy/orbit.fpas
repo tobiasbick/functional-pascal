@@ -55,7 +55,7 @@ begin
 end function;
 
 function ExpectStateError(
-  Outcome: result of (Astro.CartesianState, Astro.AstronomyError)
+  Outcome: result of [Astro.CartesianState, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of
@@ -68,7 +68,7 @@ begin
 end function;
 
 function ExpectPropError(
-  Outcome: result of (Astro.PropagationResult, Astro.AstronomyError)
+  Outcome: result of [Astro.PropagationResult, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of
@@ -81,7 +81,7 @@ begin
 end function;
 
 function ExpectElementsError(
-  Outcome: result of (Astro.KeplerElements, Astro.AstronomyError)
+  Outcome: result of [Astro.KeplerElements, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of
@@ -93,7 +93,7 @@ begin
   end case;
 end function;
 
-function ExpectFloatError(Outcome: result of (float64, Astro.AstronomyError)): Astro.AstronomyError;
+function ExpectFloatError(Outcome: result of [float64, Astro.AstronomyError]): Astro.AstronomyError;
 begin
   case Outcome of
     when Ok(_):
@@ -762,9 +762,7 @@ begin
     0.0,
     Astro.TimeScale.Utc
   ).Unwrap();
-  const UtcState: Astro.CartesianState := Initial with
-    AtEpoch := UtcEpoch;
-  end with;
+  const UtcState: Astro.CartesianState := Initial with (AtEpoch := UtcEpoch);
   AssertIncompatibleScale(
     ExpectStateError(Astro.PropagateKepler(UtcState, 60.0, Mu)),
     Astro.TimeScale.Tt,
@@ -783,21 +781,27 @@ begin
 
   // Parabolic and hyperbolic states.
   const EscapeSpeed: float64 := Math.Sqrt(2.0 * Mu / 7.0e6);
-  const Parabolic: Astro.CartesianState := Initial with
-    Velocity := Vec.Velocity3.FromMetersPerSecond(0.0, EscapeSpeed, 0.0);
-  end with;
-  const Hyperbolic: Astro.CartesianState := Initial with
-    Velocity := Vec.Velocity3.FromMetersPerSecond(0.0, EscapeSpeed * 1.5, 0.0);
-  end with;
+  const Parabolic: Astro.CartesianState := Initial with (
+    Velocity := Vec.Velocity3.FromMetersPerSecond(
+      0.0,
+      EscapeSpeed,
+      0.0
+    )
+  );
+  const Hyperbolic: Astro.CartesianState := Initial with (
+    Velocity := Vec.Velocity3.FromMetersPerSecond(
+      0.0,
+      EscapeSpeed * 1.5,
+      0.0
+    )
+  );
   AssertUnboundOrbit(ExpectElementsError(Astro.ElementsFromState(Parabolic, Mu)));
   AssertUnboundOrbit(ExpectElementsError(Astro.ElementsFromState(Hyperbolic, Mu)));
   AssertUnboundOrbit(ExpectStateError(Astro.PropagateKepler(Parabolic, 60.0, Mu)));
   AssertUnboundOrbit(ExpectStateError(Astro.PropagateKepler(Hyperbolic, 60.0, Mu)));
 
   // Singular states (origin and zero angular momentum).
-  const AtOrigin: Astro.CartesianState := Initial with
-    Position := Vec.Position3.Origin();
-  end with;
+  const AtOrigin: Astro.CartesianState := Initial with (Position := Vec.Position3.Origin());
   AssertSingularOrbit(ExpectFloatError(Astro.SpecificOrbitalEnergy(AtOrigin, Mu)));
   AssertSingularOrbit(ExpectElementsError(Astro.ElementsFromState(AtOrigin, Mu)));
   AssertSingularOrbit(ExpectStateError(Astro.PropagateKepler(AtOrigin, 60.0, Mu)));
@@ -806,9 +810,13 @@ begin
     ExpectPropError(Astro.PropagateRk45(AtOrigin, 60.0, Mu, 1.0e-9, 1.0e-6, 1000))
   );
 
-  const Rectilinear: Astro.CartesianState := Initial with
-    Velocity := Vec.Velocity3.FromMetersPerSecond(1000.0, 0.0, 0.0);
-  end with;
+  const Rectilinear: Astro.CartesianState := Initial with (
+    Velocity := Vec.Velocity3.FromMetersPerSecond(
+      1000.0,
+      0.0,
+      0.0
+    )
+  );
   AssertSingularOrbit(ExpectElementsError(Astro.ElementsFromState(Rectilinear, Mu)));
 
   // Invalid gravitational parameter.

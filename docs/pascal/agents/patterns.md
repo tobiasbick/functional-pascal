@@ -25,18 +25,14 @@ type Problem = error
   EmptyLabel;
 end error;
 
-function Rename(Current: Settings; Input: string): result of (Settings, Problem);
+function Rename(Current: Settings; Input: string): result of [Settings, Problem];
 begin
   const Value: string := Strings.Trim(Input);
   if Value = '' then
     return Error(Problem.EmptyLabel);
   end if;
 
-  return Ok(
-    Current with
-      LabelText := Value;
-    end with
-  );
+  return Ok(Current with (LabelText := Value));
 end function;
 
 begin
@@ -47,8 +43,6 @@ begin
   Assert.Equal('Inbox', Initial.LabelText);
   Assert.IsTrue(Saved.Enabled);
   Console.WriteLn(Saved.LabelText);
-end;
-
 end program;
 
 ```
@@ -92,8 +86,6 @@ begin
   for Key: string in Arrays.Sort(Names) do
     Console.WriteLn($'{Key} {Counts[Key]}');
   end for;
-end;
-
 end program;
 
 ```
@@ -129,8 +121,6 @@ begin
   const Document: Json.JsonDocument := Json.Parse(Bytes).Unwrap();
   Assert.Equal(Json.JsonValue.StringValue('Inbox'), Document.GetNode(Document.Root).Value);
   Console.WriteLn('loaded');
-end;
-
 end program;
 
 ```
@@ -159,7 +149,7 @@ type Problem = error
   Blank;
 end error;
 
-function Clean(Input: string): result of (string, Problem);
+function Clean(Input: string): result of [string, Problem];
 begin
   const Value: string := Strings.Trim(Input);
   if Value = '' then
@@ -175,8 +165,6 @@ begin
 
   Assert.Equal(2, Values.Length());
   Console.WriteLn(Strings.Join(Values, ', '));
-end;
-
 end program;
 
 ```

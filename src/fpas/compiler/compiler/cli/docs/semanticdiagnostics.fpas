@@ -7,8 +7,8 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 // Use the same sections for every offline diagnostic.
 public function Describe(Title: string; Cause: string; Example: string; Fix: string): string;
 begin
-  return Title + #10#10 + Cause + #10#10 + '## Example'#10#10 + Example + #10#10 +
-    '## How to fix it'#10#10 + Fix + #10;
+  return Title + #10 + #10 + Cause + #10 + #10 + '## Example' + #10 + #10 + Example + #10 + #10 +
+    '## How to fix it' + #10 + #10 + Fix + #10;
 end function;
 
 // Return an empty string when the semantic checker has no entry for Code.
@@ -109,14 +109,14 @@ begin
     when Codes.TypeArity: Describe(
       'Wrong number of type arguments',
       'The type argument count must match the declaration.',
-      'Box of (int64, string) gives two arguments to Box of T.',
-      'Write Box of int64 for one parameter. Omit of for a non-generic type.'
+      'Box of [int64, string] gives two arguments to Box of [T].',
+      'Write Box of [int64] for one parameter. Omit of for a non-generic type.'
     );
     when Codes.ConstraintFailure: Describe(
       'Unsatisfied type constraint',
       'An explicit or inferred type lacks a required capability.',
-      'Box of string fails when Box of T requires Numeric.',
-      'Use a matching type such as Box of int64. Check the initializer of an inferred argument.'
+      'Box of [string] fails when Box of [T] requires Numeric.',
+      'Use a matching type such as Box of [int64]. Check the initializer of an inferred argument.'
     );
     when Codes.TypeInference: Describe(
       'Cannot infer type argument',
@@ -149,8 +149,8 @@ begin
     when Codes.ConstraintDeclaration: Describe(
       'Invalid constraint declaration',
       'A constraint clause must name a constraint and provide the required members.',
-      'where T: int64 names a concrete type.',
-      'Use where T: Numeric to require numeric operations. Check each required method signature.'
+      'The clause `where T: int64;` names a concrete type.',
+      'Use `where T: Numeric;` for numeric operations. Check each required method signature.'
     );
     when Codes.DictionaryKey: Describe(
       'Invalid dictionary key',

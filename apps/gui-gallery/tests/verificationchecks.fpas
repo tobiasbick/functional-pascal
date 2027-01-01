@@ -75,7 +75,7 @@ begin
   Evidence.Stimulus(Path, [Gui.Input.DropFiles(['secret.png'], 5.0, 2.0)]);
   const Log: string := File.ReadText(Path).Unwrap();
   Assert.ContainsText(
-    'focus false | text [redacted] | button 0 true'#10'step | resize 740x820',
+    'focus false | text [redacted] | button 0 true' + #10 + 'step | resize 740x820',
     Log
   );
   Assert.ContainsText('drop [redacted] count=1', Log);
@@ -85,7 +85,8 @@ end procedure;
 @Test.Fact
 procedure ReportsDisplayFailuresWithoutTheRawStack();
 begin
-  const Input: string := 'FP5103: Cannot open a GUI test window.'#10'  at /private-path/test.fpas:17';
+  const Input: string := 'FP5103: Cannot open a GUI test window.' + #10 +
+    '  at /private-path/test.fpas:17';
   const Hint: string := Report.WindowFailure(Input.ToUtf8Bytes());
   Assert.ContainsText('-noreset', Hint);
   Assert.IsTrue(Strings.IndexOf(Hint, 'private-path') is None);

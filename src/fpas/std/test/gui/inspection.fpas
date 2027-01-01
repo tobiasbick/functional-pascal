@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Gui.Cui.Editors as Editors;
 uses Std.Ui.Gui.Cui.Widgets as Widgets;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // A logical rectangle relative to the viewport.
 @C.Layout
@@ -39,7 +41,7 @@ public type Control = record
   // Passive and composite widget roles use the native layout, including zero-height anchors.
   public Role: string := '';
   // Displayed progress of a determinate bar or ring.
-  public Fraction: option of float32 := None;
+  public Fraction: option of [float32] := None;
   // Icon glyph on the control itself, separate from its interactive parts.
   public Icon: string := '';
   public Area: Bounds;
@@ -50,7 +52,7 @@ public type Control = record
   public Focusable: boolean := false;
   public Parts: array of Part := [];
   public Texts: array of string := [];
-  public Value: option of string := None;
+  public Value: option of [string] := None;
   public Scrollable: boolean := false;
   public ScrollX: float32 := 0.0;
   public ScrollY: float32 := 0.0;
@@ -69,7 +71,7 @@ end enum;
 // One floating surface. Anchor names a submitted control when one owns it.
 public type Overlay = record
   public Kind: Layer;
-  public Anchor: option of string;
+  public Anchor: option of [string];
   public Area: Bounds;
   public Texts: array of string := [];
   public Parts: array of Part := [];
@@ -101,7 +103,7 @@ type Row = record
   Interactive: int32;
   Focusable: int32;
   Scrolling: int32;
-  Text: option of cpointer of C.Char;
+  Text: option of [cpointer of C.Char];
   Length: int32;
   Icon: int32;
   Surface: int32;
@@ -165,7 +167,7 @@ end procedure;
 // Enter a text event.
 public procedure Text(Ui: Raw.Context; Value: string);
 begin
-  using const Buffer: C.Block of C.Char := C.TextBlock(Value);
+  using const Buffer: C.Block of [C.Char] := C.TextBlock(Value);
   Core.InputText(Ui, Buffer.Address());
 end procedure;
 
@@ -212,9 +214,9 @@ begin
     end if;
   end for;
 
-  using const Address: C.Block of cpointer of C.Char := C.Allocate(1);
+  using const Address: C.Block of [cpointer of C.Char] := C.Allocate(1);
   for Path: string in Paths do
-    using const Name: C.Block of C.Char := C.TextBlock(Path);
+    using const Name: C.Block of [C.Char] := C.TextBlock(Path);
     Address.Store(0, Name.Address());
     Core.InputFileDrop(Ui, Address.Address(), 1, X, Y);
   end for;
@@ -335,7 +337,7 @@ begin
     ];
   end for;
 
-  using const Buffer: C.Block of Row := C.Allocate(1);
+  using const Buffer: C.Block of [Row] := C.Allocate(1);
   var Parents: array of Owner := [];
   var Pending: int64 := 0;
   while Observe(Ui, cast Parents.Length() as int32, Buffer.Address()) do

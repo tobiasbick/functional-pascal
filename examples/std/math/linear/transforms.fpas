@@ -34,7 +34,5 @@ begin
   Console.WriteLn($'unit = ({UnitDiag.X:F1}, {UnitDiag.Y:F1}, {UnitDiag.Z:F1})');
   Console.WriteLn($'spun = ({Spun.X:F1}, {Spun.Y:F1}, {Spun.Z:F1})');
   Console.WriteLn($'moved3 = ({Moved3.X:F1}, {Moved3.Y:F1}, {Moved3.Z:F1})');
-end;
-
 end program;
 

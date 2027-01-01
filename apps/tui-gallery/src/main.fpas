@@ -11,7 +11,7 @@ uses Gallery.App.State as G;
 uses Gallery.App.Update as AppUpdate;
 uses Gallery.App.View as AppView;
 
-type Options = Headless.Options of (G.State, boolean);
+type Options = Headless.Options of [G.State, boolean];
 
 begin
   const Args: array of string := Process.Arguments();
@@ -19,7 +19,7 @@ begin
     panic('Usage: tui-gallery [home|grid]');
   end if;
 
-  const Keys: Headless.KeyHandler of (G.State, G.Msg) := Headless.KeyHandler(
+  const Keys: Headless.KeyHandler of [G.State, G.Msg] := Headless.KeyHandler(
     MapKey := GalleryKeys.KeyInput
   );
   const Initial: G.State := G.State(Grid := (Args.Length() = 1) and (Args[0] = 'grid'));
@@ -30,7 +30,5 @@ begin
     Options(CloseOnQ := true),
     Some(Keys)
   ).Unwrap();
-end;
-
 end program;
 

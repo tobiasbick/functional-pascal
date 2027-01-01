@@ -10,9 +10,9 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Frames as Frames;
 uses Std.Ui.Tui.Views as Views;
 
-type View = Views.View of int64;
+type View = Views.View of [int64];
 
-type Frame = Frames.Frame of int64;
+type Frame = Frames.Frame of [int64];
 
 function At(Value: Frame; X: int64; Y: int64): Frames.Cell;
 begin
@@ -35,7 +35,7 @@ begin
   const Root: View := View.Column(
     [
       View.Row(
-        [View.Text('A'#10'B', Tui.Style()), View.Text('C', Tui.Style())],
+        [View.Text('A' + #10 + 'B', Tui.Style()), View.Text('C', Tui.Style())],
         Views.Flow(Gap := 1, Align := Views.Alignment.EndAt)
       ),
       View.Text('XYZ', Tui.Style())
@@ -54,14 +54,14 @@ end procedure;
 @Test.Fact
 procedure KeepsVisibleGraphemesAndClipsWideGlyphsWhole();
 begin
-  const Root: View := View.Text('界e'#769#27#13#10'👩‍💻!', Tui.Style());
+  const Root: View := View.Text('界e' + #769 + #27 + #13 + #10 + '👩‍💻!', Tui.Style());
   const Picture: Frame := Draw(Root, 3, 2);
-  Assert.Equal(Some('界e'#769), Frames.Line(Picture, 0));
+  Assert.Equal(Some('界e' + #769), Frames.Line(Picture, 0));
   Assert.Equal(Some('👩‍💻!'), Frames.Line(Picture, 1));
   Assert.Equal(2, At(Picture, 0, 0).Width);
   Assert.Equal(0, At(Picture, 1, 0).Width);
   Assert.Equal('', At(Picture, 1, 0).Text);
-  Assert.Equal('e'#769, At(Picture, 2, 0).Text);
+  Assert.Equal('e' + #769, At(Picture, 2, 0).Text);
   Assert.IsTrue(Frames.CellAt(Picture, Console.Cell(Column := -1, Row := 0)) = None);
   Assert.Equal(Some(' '), Frames.Line(Draw(Root, 1, 1), 0));
 end procedure;
@@ -72,13 +72,13 @@ begin
   Assert.Equal(0, Tui.Width(#769));
   Assert.Equal('', Tui.Clip(#769, 2));
   Assert.Equal(1, Tui.Width(#1633));
-  Assert.Equal(#1633, Tui.Clip(#769#1633'X', 1));
-  Assert.Equal('1'#65039#8419, Tui.Clip('1'#65039#8419'more', 2));
-  Assert.Equal('a'#769, Tui.Clip('a'#769'界', 1));
+  Assert.Equal(#1633, Tui.Clip(#769 + #1633 + 'X', 1));
+  Assert.Equal('1' + #65039 + #8419, Tui.Clip('1' + #65039 + #8419 + 'more', 2));
+  Assert.Equal('a' + #769, Tui.Clip('a' + #769 + '界', 1));
   Assert.Equal('🇩🇪', Tui.Clip('🇩🇪🇨🇭', 3));
   Assert.Equal('👩‍💻', Tui.Clip('👩‍💻界', 2));
-  const Picture: Frame := Draw(View.Text(#769#1633'Z', Tui.Style()), 2, 1);
-  Assert.Equal(Some(#1633'Z'), Frames.Line(Picture, 0));
+  const Picture: Frame := Draw(View.Text(#769 + #1633 + 'Z', Tui.Style()), 2, 1);
+  Assert.Equal(Some(#1633 + 'Z'), Frames.Line(Picture, 0));
 end procedure;
 
 @Test.Fact
@@ -90,8 +90,8 @@ begin
   end for;
 
   Assert.Equal('界xxxxxx', Tui.Clip('界' + Tail, 8));
-  Assert.Equal('e'#769, Tui.Clip('e'#769'界' + Tail, 2));
-  Assert.Equal('a界', Tui.Clip('a'#10'界' + Tail, 3));
+  Assert.Equal('e' + #769, Tui.Clip('e' + #769 + '界' + Tail, 2));
+  Assert.Equal('a界', Tui.Clip('a' + #10 + '界' + Tail, 3));
   Assert.Equal('', Tui.Clip('界' + Tail, 1));
 end procedure;
 
@@ -160,7 +160,7 @@ begin
     Console.Dimensions(Columns := 10, Rows := 3),
     Some('two')
   ).Unwrap();
-  const Visible: array of Frames.Control of int64 := Frames.Controls(Picture);
+  const Visible: array of Frames.Control of [int64] := Frames.Controls(Picture);
   Assert.Equal(3, Visible.Length());
   Assert.IsTrue(Visible[2].Focused);
   Assert.IsTrue(At(Picture, 0, 2).Appearance.Inverse);

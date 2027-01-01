@@ -25,7 +25,7 @@ public type Context = record
   // Identifier of the current span.
   public Span: SpanId;
   // Identifier of the parent span, or None for a root span.
-  public ParentSpan: option of SpanId := None;
+  public ParentSpan: option of [SpanId] := None;
 end record;
 
 // Completion status recorded when a span ends.
@@ -59,9 +59,9 @@ public type SpanRecord = record
   // UTC wall-clock timestamp recorded when the span started.
   public StartUtc: Time.Instant;
   // Monotonic elapsed duration in nanoseconds for Ended records, or None for Started records.
-  public DurationNs: option of uint64 := None;
+  public DurationNs: option of [uint64] := None;
   // Completion outcome for Ended records, or None for Started records.
-  public Status: option of Outcome := None;
+  public Status: option of [Outcome] := None;
 end record;
 
 type RecorderKind = enum
@@ -72,14 +72,14 @@ end enum;
 type MemoryState = record
   Closed: boolean := false;
   Capacity: int64 := 0;
-  Items: ArrayList.Buffer of SpanRecord := ArrayList.Empty();
+  Items: ArrayList.Buffer of [SpanRecord] := ArrayList.Empty();
 end record;
 
 // Copyable handle to a destination that receives span start and end records.
 public type Recorder = record
   Kind: RecorderKind;
-  MemoryBox: option of Mailboxes.Mailbox of MemoryState := None;
-  LogOutput: option of Log.Logger := None;
+  MemoryBox: option of [Mailboxes.Mailbox of [MemoryState]] := None;
+  LogOutput: option of [Log.Logger] := None;
   LogCategory: string := '';
 end record;
 
@@ -88,11 +88,11 @@ public type Tracer = record
   // Recorder receiving span start and end events.
   public Output: Recorder;
   // Wall clock used to capture UTC StartUtc instants.
-  public WallClock: function(): result of (Time.Instant, Time.IoError);
+  public WallClock: function(): result of [Time.Instant, Time.IoError];
   // Monotonic clock used to measure elapsed duration in nanoseconds.
-  public MonoClock: function(): result of (uint64, Time.IoError);
+  public MonoClock: function(): result of [uint64, Time.IoError];
   // Random byte source used to produce nonzero trace and span identifiers.
-  public SupplyRandom: function(Count: int64): result of (array of uint8, Random.RandomError);
+  public SupplyRandom: function(Count: int64): result of [array of uint8, Random.RandomError];
 end record;
 
 // Owned handle for one running span. Bind with `using const` so scope exit records Unfinished.
@@ -105,8 +105,8 @@ public type ActiveSpan = record
   public StartUtc: Time.Instant;
   StartMonoNs: uint64;
   Output: Recorder;
-  MonoClock: function(): result of (uint64, Time.IoError);
-  Pending: Mailboxes.Mailbox of boolean;
+  MonoClock: function(): result of [uint64, Time.IoError];
+  Pending: Mailboxes.Mailbox of [boolean];
 
   // Finish the span as Outcome.Unfinished if explicit Finish was not called before scope exit.
   release procedure Release(Self: ActiveSpan);
@@ -137,7 +137,7 @@ public type ActiveSpan = record
   end procedure;
 end record;
 
-function AcquireMemory(Box: Mailboxes.Mailbox of MemoryState): MemoryState;
+function AcquireMemory(Box: Mailboxes.Mailbox of [MemoryState]): MemoryState;
 begin
   while true do
     case Mailboxes.Receive(Box, 60000) of
@@ -151,14 +151,14 @@ begin
   end while;
 end function;
 
-procedure ReleaseMemory(Box: Mailboxes.Mailbox of MemoryState; State: MemoryState);
+procedure ReleaseMemory(Box: Mailboxes.Mailbox of [MemoryState]; State: MemoryState);
 begin
   if Mailboxes.Send(Box, State) <> Mailboxes.Admission.Accepted then
     panic('Trace memory recorder lock refused state return');
   end if;
 end procedure;
 
-function ClaimPending(Box: Mailboxes.Mailbox of boolean): boolean;
+function ClaimPending(Box: Mailboxes.Mailbox of [boolean]): boolean;
 begin
   while true do
     case Mailboxes.Receive(Box, 60000) of
@@ -187,7 +187,7 @@ function EmitLogRecord(
   Base: Log.Logger;
   Category: string;
   Entry: SpanRecord
-): result of (boolean, TraceError);
+): result of [boolean, TraceError];
 begin
   const Scoped: Log.Logger := AttachToLogger(Entry.Ctx, Base);
   var Fields: array of Log.Field := [Log.TextField('span.name', Entry.Name)];
@@ -242,14 +242,14 @@ begin
   end case;
 end function;
 
-function EmitRecord(Rec: Recorder; Entry: SpanRecord): result of (boolean, TraceError);
+function EmitRecord(Rec: Recorder; Entry: SpanRecord): result of [boolean, TraceError];
 begin
   case Rec.Kind of
     when RecorderKind.Memory:
       case Rec.MemoryBox of
         when None:
           return Error(TraceError.RecorderClosed);
-        when Some(const Box: Mailboxes.Mailbox of MemoryState):
+        when Some(const Box: Mailboxes.Mailbox of [MemoryState]):
           var State: MemoryState := AcquireMemory(Box);
           if State.Closed then
             ReleaseMemory(Box, State);
@@ -282,8 +282,8 @@ begin
 end function;
 
 // Decode a nonzero 16-byte big-endian trace identifier from Data.
-public function TraceIdFromBytes(Data: array of uint8): result of (TraceId, TraceError);
-ensures (Result: result of (TraceId, TraceError)): not Result.IsOk()
+public function TraceIdFromBytes(Data: array of uint8): result of [TraceId, TraceError];
+ensures (Result: result of [TraceId, TraceError]): not Result.IsOk()
   or IsValidTraceId(Result.Unwrap());
 begin
   return IdCodec.TraceIdFromBytes(Data);
@@ -304,8 +304,8 @@ begin
 end function;
 
 // Parse exactly 32 case-insensitive hexadecimal characters into a nonzero TraceId.
-public function ParseTraceId(Text: string): result of (TraceId, TraceError);
-ensures (Result: result of (TraceId, TraceError)): not Result.IsOk()
+public function ParseTraceId(Text: string): result of [TraceId, TraceError];
+ensures (Result: result of [TraceId, TraceError]): not Result.IsOk()
   or IsValidTraceId(Result.Unwrap());
 begin
   return IdCodec.ParseTraceId(Text);
@@ -318,8 +318,8 @@ begin
 end function;
 
 // Decode a nonzero 8-byte big-endian span identifier from Data.
-public function SpanIdFromBytes(Data: array of uint8): result of (SpanId, TraceError);
-ensures (Result: result of (SpanId, TraceError)): not Result.IsOk()
+public function SpanIdFromBytes(Data: array of uint8): result of [SpanId, TraceError];
+ensures (Result: result of [SpanId, TraceError]): not Result.IsOk()
   or IsValidSpanId(Result.Unwrap());
 begin
   return IdCodec.SpanIdFromBytes(Data);
@@ -340,8 +340,8 @@ begin
 end function;
 
 // Parse exactly 16 case-insensitive hexadecimal characters into a nonzero SpanId.
-public function ParseSpanId(Text: string): result of (SpanId, TraceError);
-ensures (Result: result of (SpanId, TraceError)): not Result.IsOk()
+public function ParseSpanId(Text: string): result of [SpanId, TraceError];
+ensures (Result: result of [SpanId, TraceError]): not Result.IsOk()
   or IsValidSpanId(Result.Unwrap());
 begin
   return IdCodec.ParseSpanId(Text);
@@ -372,13 +372,13 @@ begin
 end function;
 
 // Create a bounded, serialized in-memory span recorder holding at most Capacity records.
-public function OpenMemoryRecorder(Capacity: int64): result of (Recorder, TraceError);
+public function OpenMemoryRecorder(Capacity: int64): result of [Recorder, TraceError];
 begin
   if Capacity <= 0 then
     return Error(TraceError.InvalidConfig('Capacity must be greater than zero'));
   end if;
 
-  const Box: Mailboxes.Mailbox of MemoryState := Mailboxes.Open(1);
+  const Box: Mailboxes.Mailbox of [MemoryState] := Mailboxes.Open(1);
   ReleaseMemory(Box, MemoryState(Capacity := Capacity));
   return Ok(Recorder(Kind := RecorderKind.Memory, MemoryBox := Some(Box)));
 end function;
@@ -393,9 +393,9 @@ begin
   case Rec.MemoryBox of
     when None:
       return [];
-    when Some(const Box: Mailboxes.Mailbox of MemoryState):
+    when Some(const Box: Mailboxes.Mailbox of [MemoryState]):
       const State: MemoryState := AcquireMemory(Box);
-      const Snapshot: ArrayList.Buffer of SpanRecord := State.Items;
+      const Snapshot: ArrayList.Buffer of [SpanRecord] := State.Items;
       ReleaseMemory(Box, State);
       return ArrayList.Finish(Snapshot);
   end case;
@@ -412,7 +412,7 @@ begin
   case Rec.MemoryBox of
     when None:
       return;
-    when Some(const Box: Mailboxes.Mailbox of MemoryState):
+    when Some(const Box: Mailboxes.Mailbox of [MemoryState]):
       var State: MemoryState := AcquireMemory(Box);
       State.Closed := true;
       ReleaseMemory(Box, State);
@@ -443,9 +443,9 @@ end function;
 // Create a Tracer with caller-supplied wall clock, monotonic clock, and random byte callbacks.
 public function NewTracerWith(
   Output: Recorder;
-  WallClock: escaping function(): result of (Time.Instant, Time.IoError);
-  MonoClock: escaping function(): result of (uint64, Time.IoError);
-  SupplyRandom: escaping function(Count: int64): result of (array of uint8, Random.RandomError)
+  WallClock: escaping function(): result of [Time.Instant, Time.IoError];
+  MonoClock: escaping function(): result of [uint64, Time.IoError];
+  SupplyRandom: escaping function(Count: int64): result of [array of uint8, Random.RandomError]
 ): Tracer;
 begin
   return Tracer(
@@ -461,11 +461,11 @@ end function;
 public function Start(
   T: Tracer;
   Name: string;
-  Parent: option of Context
-): result of (ActiveSpan, TraceError);
-ensures (Result: result of (ActiveSpan, TraceError)): (Name.ToUtf8Bytes().Length() > 0)
+  Parent: option of [Context]
+): result of [ActiveSpan, TraceError];
+ensures (Result: result of [ActiveSpan, TraceError]): (Name.ToUtf8Bytes().Length() > 0)
   or (Result is Error(TraceError.InvalidConfig(_)));
-ensures (Result: result of (ActiveSpan, TraceError)): not Result.IsOk() or (Result.Unwrap().Name =
+ensures (Result: result of [ActiveSpan, TraceError]): not Result.IsOk() or (Result.Unwrap().Name =
   Name);
 begin
   if Name.ToUtf8Bytes().Length() = 0 then
@@ -473,7 +473,7 @@ begin
   end if;
 
   var TraceValue: TraceId := TraceId();
-  var ParentSpanValue: option of SpanId := None;
+  var ParentSpanValue: option of [SpanId] := None;
   case Parent of
     when Some(const P: Context):
       if not IsValidTraceId(P.Trace) then
@@ -519,7 +519,7 @@ begin
     StartUtc := StartUtc
   );
   discard try EmitRecord(T.Output, StartEntry);
-  const Pending: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Pending: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
   discard Mailboxes.Send(Pending, true);
   return Ok(
     ActiveSpan(
@@ -542,8 +542,8 @@ begin
 end function;
 
 // Explicitly finish Span with Status so the caller can observe clock or recorder errors.
-public function Finish(Span: ActiveSpan; Status: Outcome): result of (SpanRecord, TraceError);
-ensures (Result: result of (SpanRecord, TraceError)): not Result.IsOk()
+public function Finish(Span: ActiveSpan; Status: Outcome): result of [SpanRecord, TraceError];
+ensures (Result: result of [SpanRecord, TraceError]): not Result.IsOk()
   or ((Result.Unwrap().Kind = SpanEventKind.Ended) and (Result.Unwrap().DurationNs is Some(_)));
 begin
   if not ClaimPending(Span.Pending) then

@@ -29,7 +29,7 @@ end record;
 // Stateful single-volume ZIP32 archive writer.
 public type Writer = record
   Data: Binary.Writer := Binary.NewWriter();
-  Entries: ArrayList.Buffer of PendingEntry := ArrayList.Empty();
+  Entries: ArrayList.Buffer of [PendingEntry] := ArrayList.Empty();
   Finished: boolean := false;
 end record;
 
@@ -43,7 +43,7 @@ end function;
 function ValidateWriteName(
   Name: string;
   IsDirectory: boolean
-): result of (CheckedName, Format.ZipError);
+): result of [CheckedName, Format.ZipError];
 begin
   var Raw: array of uint8 := Name.ToUtf8Bytes();
   if Raw.Length() = 0 then
@@ -81,7 +81,7 @@ begin
   return Ok(CheckedName(Raw := Raw, IsUtf8 := IsUtf8));
 end function;
 
-function EnsureZip32Room(CurrentOffset: uint64; Added: uint64): result of (uint32, Format.ZipError);
+function EnsureZip32Room(CurrentOffset: uint64; Added: uint64): result of [uint32, Format.ZipError];
 begin
   if CurrentOffset > Format.MaxZip32U32 then
     return Error(Format.ZipError.UnsupportedZip64);
@@ -110,7 +110,7 @@ function WriteLocalHeader(
   Crc: uint32;
   CompSize: uint32;
   UncompSize: uint32
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   discard try Format.WriteU32LE(var Out, Format.LocalHeaderSig);
   discard try Format.WriteU16LE(var Out, Format.VersionNeededZip20);
@@ -129,7 +129,7 @@ end function;
 function WriteCentralHeader(
   var Out: Binary.Writer;
   Entry: PendingEntry
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   discard try Format.WriteU32LE(var Out, Format.CentralHeaderSig);
   discard try Format.WriteU16LE(var Out, Format.VersionMadeByUnix);
@@ -152,7 +152,7 @@ begin
 end function;
 
 // Append a stored directory entry to W. A missing trailing `/` is added automatically.
-public function AddDirectory(var W: Writer; Name: string): result of (boolean, Format.ZipError);
+public function AddDirectory(var W: Writer; Name: string): result of [boolean, Format.ZipError];
 begin
   if W.Finished then
     return Error(Format.ZipError.InvalidState);
@@ -205,7 +205,7 @@ public function AddFile(
   Name: string;
   Data: array of uint8;
   Compression: Format.Method
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   if W.Finished then
     return Error(Format.ZipError.InvalidState);
@@ -280,7 +280,7 @@ begin
 end function;
 
 // Finalize W by emitting a single central directory and EOCD record.
-public function Finish(var W: Writer): result of (array of uint8, Format.ZipError);
+public function Finish(var W: Writer): result of [array of uint8, Format.ZipError];
 begin
   if W.Finished then
     return Error(Format.ZipError.InvalidState);
@@ -327,7 +327,7 @@ end function;
 // Build a single-volume ZIP32 archive from Entries in one call.
 public function BuildArchive(
   Entries: array of Format.WriteEntry
-): result of (array of uint8, Format.ZipError);
+): result of [array of uint8, Format.ZipError];
 begin
   var W: Writer := StartWriter();
   for Entry: Format.WriteEntry in Entries do

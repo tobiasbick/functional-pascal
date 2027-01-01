@@ -14,7 +14,7 @@ library Memory
   freebsd 'libc.so.7';
 end library;
 
-function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+function RawAlloc(Bytes: uint64): option of [cpointer of uint8] external Memory name 'malloc';
 
 procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
 
@@ -29,7 +29,7 @@ end error;
 // Retained pixel buffer and incremental-rendering state for one desktop software presenter.
 @C.Layout
 type BufferState = record
-  Pixels: option of cpointer of uint8;
+  Pixels: option of [cpointer of uint8];
   Capacity: int64;
   Width: int32;
   Height: int32;
@@ -48,7 +48,7 @@ type SwGuard = record
 
   release procedure Close(Self: SwGuard);
   begin
-    const Ptr: option of cpointer of uint8 := C.Load(Self.Buf.Pixels);
+    const Ptr: option of [cpointer of uint8] := C.Load(Self.Buf.Pixels);
     if Ptr is Some(_) then
       RawFree(Ptr.Unwrap());
       C.Store(Self.Buf.Pixels, None);
@@ -59,7 +59,7 @@ type SwGuard = record
   end procedure;
 end record;
 
-function CheckedBufferBytes(Width: int32; Height: int32): option of int64;
+function CheckedBufferBytes(Width: int32; Height: int32): option of [int64];
 begin
   if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
     return None;
@@ -82,7 +82,7 @@ function EnsureBuffer(
   Scale: float32
 ): boolean;
 begin
-  const NeededOpt: option of int64 := CheckedBufferBytes(Width, Height);
+  const NeededOpt: option of [int64] := CheckedBufferBytes(Width, Height);
   if NeededOpt is None then
     return false;
   end if;
@@ -104,14 +104,14 @@ begin
   C.Store(Buf.IncrementalEnabled, true);
 
   if (C.Load(Buf.Pixels) is None) or (C.Load(Buf.Capacity) < Needed) then
-    const Old: option of cpointer of uint8 := C.Load(Buf.Pixels);
+    const Old: option of [cpointer of uint8] := C.Load(Buf.Pixels);
     if Old is Some(_) then
       RawFree(Old.Unwrap());
       C.Store(Buf.Pixels, None);
       C.Store(Buf.Capacity, cast 0 as int64);
     end if;
 
-    const Fresh: option of cpointer of uint8 := RawAlloc(cast Needed as uint64);
+    const Fresh: option of [cpointer of uint8] := RawAlloc(cast Needed as uint64);
     if Fresh is None then
       return false;
     end if;
@@ -132,7 +132,7 @@ end function;
 // Returns an empty array when DrawData is absent or dimensions are invalid.
 public function RenderRgba(
   Sw: Core.SwRenderer;
-  DrawData: option of cpointer of Core.DrawData;
+  DrawData: option of [cpointer of Core.DrawData];
   WidthPx: int32;
   HeightPx: int32
 ): array of uint8;
@@ -141,13 +141,13 @@ begin
     return [];
   end if;
 
-  const BytesOpt: option of int64 := CheckedBufferBytes(WidthPx, HeightPx);
+  const BytesOpt: option of [int64] := CheckedBufferBytes(WidthPx, HeightPx);
   if BytesOpt is None then
     return [];
   end if;
 
   const Bytes: int64 := BytesOpt.Unwrap();
-  using const Storage: C.Block of uint8 := C.Allocate(Bytes);
+  using const Storage: C.Block of [uint8] := C.Allocate(Bytes);
   Core.SwRender(
     Sw,
     DrawData.Unwrap(),
@@ -160,13 +160,14 @@ begin
   const Base: cpointer of uint8 := Storage.Address();
   return array.Generate(
     Bytes,
-    function(Index: int64): uint8 begin
+    function(Index: int64): uint8;
+    begin
       return C.Load(C.Offset(Base, Index));
     end function
   );
 end function;
 
-function RunOnSurface of T(
+function RunOnSurface of [T](
   Sw: Core.SwRenderer;
   Buf: cpointer of BufferState;
   Surface: Window.SoftwarePresenter;
@@ -176,7 +177,7 @@ function RunOnSurface of T(
   Body: function(Present: Session.Presenter): T
 ): T;
   function PresentFrame(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -227,7 +228,7 @@ function RunOnSurface of T(
       return Session.PresentOutcome.Presented(None);
     end if;
 
-    const DamageOpt: option of Window.DamageRect := if NeedFull then
+    const DamageOpt: option of [Window.DamageRect] := if NeedFull then
       None
     else
       Some(Window.DamageRect(X := Dx, Y := Dy, Width := Dw, Height := Dh))
@@ -294,7 +295,7 @@ function RunOnSurface of T(
 
 begin
   const PresentFn: function(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -324,11 +325,11 @@ end function;
 // Claim native software pixel presentation on Win, create a CUI software rasterizer,
 // and run Body with the resulting Session.Presenter. Destroys CUI software resources
 // only after Body returns (so CUI contexts destroyed inside Body keep valid texture callbacks).
-public function WithPresenter of T(
+public function WithPresenter of [T](
   Win: Window.Handle;
-  Threads: option of int32;
+  Threads: option of [int32];
   Body: function(Present: Session.Presenter): T
-): result of (T, SoftwareError);
+): result of [T, SoftwareError];
 begin
   var DesktopLabel: string := '';
   case Window.Inspect(Win) of
@@ -339,7 +340,7 @@ begin
   end case;
   const DesktopName: string := DesktopLabel;
   const RefreshHz: int32 := Session.ActiveRefreshHz(Win);
-  const SwOpt: option of Core.SwRenderer := Core.SwCreate();
+  const SwOpt: option of [Core.SwRenderer] := Core.SwCreate();
   if SwOpt is None then
     return Error(SoftwareError.RasterizerUnavailable);
   end if;
@@ -352,14 +353,15 @@ begin
       null;
   end case;
 
-  using const BufBlock: C.Block of BufferState := C.Allocate(1);
+  using const BufBlock: C.Block of [BufferState] := C.Allocate(1);
   const Buf: cpointer of BufferState := BufBlock.Address();
   using const SwOwner: SwGuard := SwGuard(Sw := Sw, Buf := Buf);
   const Iface: Core.RendererIface := Core.SwIface(Sw);
 
-  const SoftRes: result of (T, Window.WindowError) := Window.WithSoftware(
+  const SoftRes: result of [T, Window.WindowError] := Window.WithSoftware(
     Win,
-    function(HostWindow: Window.Handle; Surface: Window.SoftwarePresenter): T begin
+    function(HostWindow: Window.Handle; Surface: Window.SoftwarePresenter): T;
+    begin
       discard HostWindow;
       return RunOnSurface(Sw, Buf, Surface, DesktopName, RefreshHz, Iface, Body);
     end function

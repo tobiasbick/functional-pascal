@@ -37,7 +37,7 @@ Import `Views`, `Layout`, `Inputs` and `Icons` under their short names. Import `
 | `Feedback` | `F` | [feedback controls](feedback.md) |
 | `Selection` | `Selection` | [selection controls](selection.md) |
 
-The test declares `type View = Views.View of string;`. Return `Sample` from a view function that sends string messages.
+The test declares `type View = Views.View of [string];`. Return `Sample` from a view function that sends string messages.
 For an application with a message enum, translate each action or proposed value into the corresponding case.
 
 Use stable, nonempty IDs without slashes. Separate repeated IDs with [Scope](widgets/scope.md).

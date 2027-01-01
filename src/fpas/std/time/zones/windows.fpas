@@ -23,7 +23,7 @@ begin
 end function;
 #endif
 // Query the Windows system zone for the given signed Unix second.
-public function Read(Seconds: int64): result of (ZoneState, Fs.IoError);
+public function Read(Seconds: int64): result of [ZoneState, Fs.IoError];
 begin
 #if target.os = 'windows'
   if (Seconds < -11644473600) or (Seconds > 253402300799) then
@@ -43,7 +43,7 @@ begin
 end function;
 
 // Collect candidate Windows system offsets near Seconds, including adjacent-year rules.
-public function Offsets(Seconds: int64): result of (array of int64, Fs.IoError);
+public function Offsets(Seconds: int64): result of [array of int64, Fs.IoError];
 begin
   const Current: ZoneState := try Read(Seconds);
   var Found: array of int64 := [Current.Active.Offset];

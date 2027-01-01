@@ -174,7 +174,7 @@ begin
   const AliasPath: string := Path.Join(Base, 'alias.txt', Style);
   discard File.WriteText(Original, 'shared').Unwrap();
   Check(Links.CreateHard(AliasPath, Original).Unwrap(), 'create a hard link');
-  const Identity: option of Fs.FileIdentity := Fs.Stat(Original).Unwrap().Identity;
+  const Identity: option of [Fs.FileIdentity] := Fs.Stat(Original).Unwrap().Identity;
   Check(
     (Identity <> None) and (Identity = Fs.Stat(AliasPath).Unwrap().Identity),
     'hard links share a file identity'
@@ -510,8 +510,8 @@ begin
   const Target: string := Path.Join(Root, 'copy.txt', Style);
   const Moved: string := Path.Join(Root, 'moved.txt', Style);
   const Nested: string := Path.Join(Root, 'one/two', Style);
-  const Message: string := 'Hallo '#128512;
-  const Extra: string := #10'Ende';
+  const Message: string := 'Hallo ' + #128512;
+  const Extra: string := #10 + 'Ende';
 
   if Fs.Exists(Root).Unwrap() then
     discard Dir.DeleteTree(Root).Unwrap();
@@ -613,9 +613,9 @@ begin
   Check(not Fs.Exists(Target).Unwrap(), 'move removes old path');
 
   parallel
-    const Data: result of (array of uint8, Fs.IoError) := File.ReadBytes(Moved);
-    const Info: result of (Fs.EntryInfo, Fs.IoError) := Fs.Stat(Moved);
-    const Names: result of (array of string, Fs.IoError) := Dir.List(Root);
+    const Data: result of [array of uint8, Fs.IoError] := File.ReadBytes(Moved);
+    const Info: result of [Fs.EntryInfo, Fs.IoError] := Fs.Stat(Moved);
+    const Names: result of [array of string, Fs.IoError] := Dir.List(Root);
   end parallel;
 
   const Metadata: Fs.EntryInfo := Info.Unwrap();
@@ -634,7 +634,5 @@ begin
   if '--symlink' in Process.Arguments() then
     CheckSymlink();
   end if;
-end;
-
 end program;
 

@@ -5,7 +5,7 @@ from the operating system's cryptographic random generator. The count is an
 `int64`. A successful result contains exactly that many bytes.
 
 `RandomBytes(0)` returns an empty array without asking the operating system
-for random bytes. The function returns `result of (array of uint8, RandomError)`.
+for random bytes. The function returns `result of [array of uint8, RandomError]`.
 
 | Error | Condition |
 | --- | --- |
@@ -27,8 +27,6 @@ begin
   if Token.Length() = 32 then
     Console.WriteLn('32 bytes generated');
   end if;
-end;
-
 end program;
 
 ```

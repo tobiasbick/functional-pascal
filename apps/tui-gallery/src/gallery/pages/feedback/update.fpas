@@ -8,12 +8,12 @@ uses Std.Ui.Mvu as Mvu;
 
 uses Gallery.Pages.Feedback.State as F;
 
-type Command = Mvu.Command of (F.Message, boolean);
+type Command = Mvu.Command of [F.Message, boolean];
 
 // Result of applying a feedback message.
-public type Transition = Mvu.Transition of (F.State, F.Message, boolean);
+public type Transition = Mvu.Transition of [F.State, F.Message, boolean];
 
-function Run(Emit: procedure(Value: F.Message)): option of F.Message;
+function Run(Emit: procedure(Value: F.Message)): option of [F.Message];
 begin
   for I: int64 := 1 to F.Total do
     discard Timers.Sleep(Time.FromMilliseconds(120)).Unwrap();

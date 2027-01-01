@@ -31,7 +31,7 @@ begin
   Harness.ExpectText(Output, Expected + [GlobalHint]);
   Assert.Equal(2, Strings.Split(Output, GlobalHint).Length());
   for OptionName: string in GlobalNames do
-    Assert.DoesNotContainText(#10'  ' + OptionName + ' ', Output);
+    Assert.DoesNotContainText(#10 + '  ' + OptionName + ' ', Output);
   end for;
 end procedure;
 
@@ -61,7 +61,7 @@ begin
     ]
   );
   for OptionName: string in GlobalNames do
-    Assert.ContainsText(#10'  ' + OptionName + ' ', Output);
+    Assert.ContainsText(#10 + '  ' + OptionName + ' ', Output);
   end for;
 end procedure;
 

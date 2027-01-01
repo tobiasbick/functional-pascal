@@ -10,7 +10,7 @@ uses Std.Process as Process;
 uses Std.Time as Time;
 
 // Let the decoder prefill before requesting the first simulated device block.
-function WaitForMusic(Audio: A.Session): result of (boolean, A.AudioError);
+function WaitForMusic(Audio: A.Session): result of [boolean, A.AudioError];
 begin
   const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
   while Time.MonotonicMilliseconds().Unwrap() - Start < 5000 do
@@ -29,9 +29,9 @@ begin
   return Error(A.AudioError.StartupTimeout);
 end function;
 
-function Play(Within: Threads.Scope; Path: string): result of (int64, A.AudioError);
+function Play(Within: Threads.Scope; Path: string): result of [int64, A.AudioError];
 requires Path.Length() > 0;
-ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() = 3);
+ensures (Value: result of [int64, A.AudioError]): not Value.IsOk() or (Value.Unwrap() = 3);
 begin
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
   const Music: A.Voice := try Audio.PlayStream(Path, A.Playback(Group := A.Bus.Music, Gain := 0.6));
@@ -46,7 +46,7 @@ begin
     const Chunk: A.Block := try Audio.Advance(256);
     Missing := Missing + Chunk.Starved;
     while true do
-      const Event: option of A.Event := Audio.Poll();
+      const Event: option of [A.Event] := Audio.Poll();
       if Event is None then
         break;
       end if;
@@ -83,7 +83,8 @@ begin
     Process.SetExitCode(2);
   else
     case Threads.Run(
-      function(Within: Threads.Scope): result of (int64, A.AudioError) begin
+      function(Within: Threads.Scope): result of [int64, A.AudioError];
+      begin
         return Play(Within, Args[0]);
       end function,
       2
@@ -95,7 +96,5 @@ begin
         Process.SetExitCode(1);
     end case;
   end if;
-end;
-
 end program;
 

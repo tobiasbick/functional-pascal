@@ -48,7 +48,7 @@ public function WindowSample(
   Kind: WindowKind;
   Index: int64;
   Length: int64
-): result of (float64, SignalError);
+): result of [float64, SignalError];
 begin
   return Analysis.WindowSample(Kind, Index, Length);
 end function;
@@ -58,7 +58,7 @@ end function;
 public function FillWindow(
   Kind: WindowKind;
   var Weights: array of float64
-): result of (boolean, SignalError);
+): result of [boolean, SignalError];
 begin
   return Analysis.FillWindow(Kind, var Weights);
 end function;
@@ -68,7 +68,7 @@ end function;
 public function WindowCoherentGain(
   Kind: WindowKind;
   Length: int64
-): result of (float64, SignalError);
+): result of [float64, SignalError];
 begin
   return Analysis.WindowCoherentGain(Kind, Length);
 end function;
@@ -79,7 +79,7 @@ end function;
 public function WindowNoisePowerGain(
   Kind: WindowKind;
   Length: int64
-): result of (float64, SignalError);
+): result of [float64, SignalError];
 begin
   return Analysis.WindowNoisePowerGain(Kind, Length);
 end function;
@@ -90,7 +90,7 @@ public function ApplyWindow(
   Input: array of float64;
   Weights: array of float64;
   var Output: array of float64
-): result of (boolean, SignalError);
+): result of [boolean, SignalError];
 begin
   return Analysis.ApplyWindow(Input, Weights, var Output);
 end function;
@@ -101,7 +101,7 @@ public function BinSignedFrequencyHertz(
   Bin: int64;
   Length: int64;
   SampleRate: Units.Frequency
-): result of (float64, SignalError);
+): result of [float64, SignalError];
 begin
   return Analysis.BinSignedFrequencyHertz(Bin, Length, SampleRate);
 end function;
@@ -112,7 +112,7 @@ public function BinFrequency(
   Bin: int64;
   Length: int64;
   SampleRate: Units.Frequency
-): result of (Units.Frequency, SignalError);
+): result of [Units.Frequency, SignalError];
 begin
   return Analysis.BinFrequency(Bin, Length, SampleRate);
 end function;
@@ -125,7 +125,7 @@ public function NearestBin(
   Target: Units.Frequency;
   Length: int64;
   SampleRate: Units.Frequency
-): result of (int64, SignalError);
+): result of [int64, SignalError];
 begin
   return Analysis.NearestBin(Target, Length, SampleRate);
 end function;
@@ -136,7 +136,7 @@ end function;
 public function BlockDuration(
   FrameCount: int64;
   SampleRate: Units.Frequency
-): result of (Units.Duration, SignalError);
+): result of [Units.Duration, SignalError];
 begin
   return Analysis.BlockDuration(FrameCount, SampleRate);
 end function;
@@ -146,7 +146,7 @@ end function;
 public function FrameTime(
   FrameIndex: int64;
   Layout: SampleLayout
-): result of (Units.Duration, SignalError);
+): result of [Units.Duration, SignalError];
 begin
   return Analysis.FrameTime(FrameIndex, Layout);
 end function;
@@ -156,7 +156,7 @@ end function;
 public function AmplitudeToDecibels(
   Amplitude: float64;
   Reference: float64
-): result of (DecibelValue, SignalError);
+): result of [DecibelValue, SignalError];
 begin
   return Analysis.AmplitudeToDecibels(Amplitude, Reference);
 end function;
@@ -166,7 +166,7 @@ end function;
 public function PowerToDecibels(
   Power: float64;
   Reference: float64
-): result of (DecibelValue, SignalError);
+): result of [DecibelValue, SignalError];
 begin
   return Analysis.PowerToDecibels(Power, Reference);
 end function;
@@ -175,7 +175,7 @@ end function;
 // Returns `EmptyInput` when `Samples` is empty, or `OutOfRange` if any sample or mean power is non-finite.
 public function MeasureAmplitude(
   Samples: array of float64
-): result of (AmplitudeMetrics, SignalError);
+): result of [AmplitudeMetrics, SignalError];
 begin
   return Analysis.MeasureAmplitude(Samples);
 end function;
@@ -187,7 +187,7 @@ public function MeasureBin(
   Bin: int64;
   SampleRate: Units.Frequency;
   Window: WindowKind
-): result of (SpectralMetrics, SignalError);
+): result of [SpectralMetrics, SignalError];
 begin
   return Analysis.MeasureBin(Spectrum, Bin, SampleRate, Window);
 end function;
@@ -200,7 +200,7 @@ public function ExtractChannel(
   ChannelIndex: int64;
   FrameCount: int64;
   var Output: array of float64
-): result of (int64, SignalError);
+): result of [int64, SignalError];
 begin
   return Analysis.ExtractChannel(Interleaved, Channels, ChannelIndex, FrameCount, var Output);
 end function;
@@ -213,7 +213,7 @@ public function ExtractAudioChannel32(
   ChannelIndex: int64;
   FrameCount: int64;
   var Output: array of float64
-): result of (int64, SignalError);
+): result of [int64, SignalError];
 begin
   return Analysis.ExtractAudioChannel32(
     Interleaved,
@@ -230,8 +230,8 @@ public function DirectConvolve(
   Input: array of float64;
   Kernel: array of float64;
   var Output: array of float64
-): result of (int64, SignalError);
-ensures (Outcome: result of (int64, SignalError)): not Outcome.IsOk() or (Outcome.Unwrap() >= 1);
+): result of [int64, SignalError];
+ensures (Outcome: result of [int64, SignalError]): not Outcome.IsOk() or (Outcome.Unwrap() >= 1);
 begin
   return Fir.DirectConvolve(Input, Kernel, var Output);
 end function;
@@ -241,7 +241,7 @@ end function;
 public function DirectConvolveAlloc(
   Input: array of float64;
   Kernel: array of float64
-): result of (array of float64, SignalError);
+): result of [array of float64, SignalError];
 begin
   return Fir.DirectConvolveAlloc(Input, Kernel);
 end function;

@@ -267,7 +267,7 @@ end function;
 
 // Return the state of the value that operation At of Body loads.
 function Judge(
-  ReadOnly: ArrayList.Buffer of array of boolean;
+  ReadOnly: ArrayList.Buffer of [array of boolean];
   Roles: array of uint64;
   Body: Ssa.Block;
   DefOp: Mem.Address;
@@ -340,7 +340,7 @@ end function;
 // Store in States how Graph uses each value in Tracked that it loads from a slot, a global, a
 // borrow, or a tracked parent container. LiveIn and LiveOut hold Words words per block.
 public procedure Classify(
-  ReadOnly: ArrayList.Buffer of array of boolean;
+  ReadOnly: ArrayList.Buffer of [array of boolean];
   Graph: Ssa.Graph;
   Tracked: Mem.Address;
   LiveIn: Mem.Address;
@@ -480,14 +480,16 @@ begin
       end if;
 
       Scratch.SetBool(Drop, Position, true);
-      Output.Blocks[B].Operations[I] := Step with
-        Aux0 := 1;
-        Inputs := [Step.Inputs[0], Item.Inputs[0]];
-      end with;
+      Output.Blocks[B].Operations[I] := Step with (
+        Aux0 := 1, Inputs := [
+          Step.Inputs[0],
+          Item.Inputs[0]
+        ]
+      );
     end for;
 
     if Drop <> Mem.NullAddress then
-      var Ops: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+      var Ops: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
       for I: int64 := 0 to Steps.Length() - 1 do
         if not Scratch.GetBool(Drop, I) then
           ArrayList.Append(var Ops, Output.Blocks[B].Operations[I]);

@@ -74,7 +74,7 @@ function ReadSubstitutions(
   Plan: Ids.Bound
 ): array of Model.TypeSubstitution;
 begin
-  var Items: ArrayList.Buffer of Model.TypeSubstitution := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [Model.TypeSubstitution] := ArrayList.Empty();
   const Count: int64 := Wire.Count(var Input);
   for Slot: int64 := 1 to Count do
     const Formal: int64 := Ids.ReadLayout(var Input, Plan);
@@ -100,7 +100,7 @@ begin
     Input.Valid := false;
     return;
   end if;
-  var AllPages: ArrayList.Buffer of array of Model.Expression := ArrayList.Empty();
+  var AllPages: ArrayList.Buffer of [array of Model.Expression] := ArrayList.Empty();
   for PageId: int64 := 0 to Pages - 1 do
     const Count: int64 := Wire.Count(var Input);
     if Count > Model.PageSize then
@@ -196,7 +196,7 @@ end procedure;
 
 function ReadUses(var Input: Wire.Reader; Plan: Ids.Bound): array of Model.EffectUse;
 begin
-  var Items: ArrayList.Buffer of Model.EffectUse := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [Model.EffectUse] := ArrayList.Empty();
   const Count: int64 := Wire.Count(var Input);
   for Slot: int64 := 1 to Count do
     const Item: Model.EffectUse := Model.EffectUse(
@@ -232,7 +232,7 @@ end procedure;
 
 function ReadBorrowCalls(var Input: Wire.Reader; Plan: Ids.Bound): array of Model.BorrowCall;
 begin
-  var Items: ArrayList.Buffer of Model.BorrowCall := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [Model.BorrowCall] := ArrayList.Empty();
   const Count: int64 := Wire.Count(var Input);
   for Slot: int64 := 1 to Count do
     const Item: Model.BorrowCall := Model.BorrowCall(
@@ -273,7 +273,7 @@ end procedure;
 procedure ReadReferences(var Input: Wire.Reader; Plan: Ids.Bound; var Source: Model.UnitSemantics);
 begin
   const Pages: int64 := Wire.Count(var Input);
-  var AllPages: ArrayList.Buffer of array of Model.RefRecord := ArrayList.Empty();
+  var AllPages: ArrayList.Buffer of [array of Model.RefRecord] := ArrayList.Empty();
   const Empty: Model.RefRecord := Model.RefRecord(
     SourceUnit := Source.UnitId,
     UseSpan := Source.Source.Heading.Range,
@@ -417,7 +417,7 @@ begin
   Source.ParamWrites := Symbols.ReadSequence(var Input, Plan);
   Source.BorrowCalls := ReadBorrowCalls(var Input, Plan);
   Source.Closures := Symbols.ReadSequence(var Input, Plan);
-  var Indirect: ArrayList.Buffer of Model.IndirectCall := ArrayList.Empty();
+  var Indirect: ArrayList.Buffer of [Model.IndirectCall] := ArrayList.Empty();
   const Calls: int64 := Wire.RowCount(var Input, 5);
   for Slot: int64 := 1 to Calls do
     const Item: Model.IndirectCall := Model.IndirectCall(
@@ -439,7 +439,7 @@ begin
   end for;
 
   Source.IndirectCalls := ArrayList.Finish(Indirect);
-  var Groups: ArrayList.Buffer of array of int64 := ArrayList.Empty();
+  var Groups: ArrayList.Buffer of [array of int64] := ArrayList.Empty();
   const GroupCount: int64 := Wire.Count(var Input);
   for Slot: int64 := 1 to GroupCount do
     const Members: array of int64 := Symbols.ReadSequence(var Input, Plan);

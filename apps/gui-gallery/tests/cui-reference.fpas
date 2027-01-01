@@ -9,7 +9,9 @@ uses Std.Text.Parse as Parse;
 
 uses Tests.Reference.Navigation as Navigation;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 type Context = cpointer of C.Untyped;
 
@@ -30,7 +32,7 @@ end record;
 @C.Layout
 type Box = record
   public Reserved: int32 := 0;
-  public Id: option of cpointer of C.Char := None;
+  public Id: option of [cpointer of C.Char] := None;
   public Direction: int32 := 0;
   public Width: Size := Size();
   public Height: Size := Size();
@@ -88,7 +90,7 @@ begin
   const Fill: Size := Size(Kind := 1, Value := 1.0);
   const TileHeight: Size := Size(Kind := 2, Value := 72.0);
   const Surface: Color := Color(R := 2, G := 197, B := 29);
-  using const Options: C.Block of Box := C.Allocate(1);
+  using const Options: C.Block of [Box] := C.Allocate(1);
   Options.Store(0, Box(Width := Fill, Height := Fill, Pad := 24.0, Gap := 16.0));
   discard BeginBox(Ui, Options.Address());
   Label(Ui, 'Responsive grid');
@@ -117,7 +119,7 @@ end procedure;
 procedure Run(Empty: boolean; Width: int32);
 requires Width >= 360;
 begin
-  using const Dummy: C.Block of uint8 := C.Allocate(1);
+  using const Dummy: C.Block of [uint8] := C.Allocate(1);
   Navigation.RunWindow(
     'GUI Gallery',
     Width,
@@ -203,7 +205,5 @@ begin
   else
     Run((Args.Length() > 0) and (Args[0] = 'empty'), Width);
   end if;
-end;
-
 end program;
 

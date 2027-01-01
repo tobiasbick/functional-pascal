@@ -68,7 +68,8 @@ end procedure;
 procedure ReusesDependencyStorageForManyEffectsWithoutInputs();
 begin
   const Calls: array of Ssa.Instruction := array.Generate(
-    64, function(I: int64): Ssa.Instruction begin
+    64, function(I: int64): Ssa.Instruction;
+    begin
       return Instr(Op.Call, -1, [], 5, I + 1);
     end function
   );

@@ -146,7 +146,7 @@ public type Batch = record
 end record;
 
 // Result of routing key, text, and focus inputs through Core.DispatchInput.
-public type DispatchResult of TMsg = record
+public type DispatchResult of [TMsg] = record
   // Primary shortcut messages activated in declaration order.
   public ShortcutMessages: array of TMsg := [];
   // True when any registered shortcut key was outside uppercase ASCII A..Z.
@@ -489,7 +489,7 @@ begin
   var LastKeyMods: int32 := 0;
   var BatchTextBytes: int64 := 0;
   var Consumed: int64 := 0;
-  var ReplacementHead: option of Input := None;
+  var ReplacementHead: option of [Input] := None;
 
   for Index: int64 := 0 to Router.Queue.Length() - 1 do
     const Ev: Input := Router.Queue[Index];
@@ -699,7 +699,7 @@ begin
             end case
           );
         elsif (Item.Kind = Window.Kind.Edit) and Editors.ValidText(Item.Text) then
-          using const Replacement: C.Block of C.Char := C.TextBlock(Item.Text);
+          using const Replacement: C.Block of [C.Char] := C.TextBlock(Item.Text);
           Core.InputReplace(Ui, Item.StartCp, Item.DeleteCp, Replacement.Address());
         end if;
       when Input.Scroll(const Dx: float32, const Dy: float32, _):
@@ -711,9 +711,9 @@ begin
         if Problem <> DropError.NoneError then
           Router.DropFailure := Problem;
         else
-          using const Slot: C.Block of cpointer of C.Char := C.Allocate(1);
+          using const Slot: C.Block of [cpointer of C.Char] := C.Allocate(1);
           for Path: string in Paths do
-            using const Name: C.Block of C.Char := C.TextBlock(Path);
+            using const Name: C.Block of [C.Char] := C.TextBlock(Path);
             Slot.Store(0, Name.Address());
             Core.InputFileDrop(Ui, Slot.Address(), 1, X, Y);
           end for;
@@ -727,17 +727,17 @@ end procedure;
 // Route key, text, and focus events strictly through Core.DispatchInput after Core.BeginFrame.
 // Validates all Shortcuts upfront, intercepts deferred Primary+V when clipboard text is not ready,
 // and resolves PrimaryShortcuts outside editors without calling MVU inside CUI callbacks.
-public function DispatchEvents of TMsg(
+public function DispatchEvents of [TMsg](
   Ui: Core.Context;
   var Router: State;
   Items: array of Input;
-  Shortcuts: array of Events.PrimaryShortcut of TMsg;
-  Bridge: option of Platform.State
-): DispatchResult of TMsg;
+  Shortcuts: array of Events.PrimaryShortcut of [TMsg];
+  Bridge: option of [Platform.State]
+): DispatchResult of [TMsg];
 begin
   var ShortcutKeys: array of Core.Key := [];
   var Mask: uint32 := 0;
-  for Item: Events.PrimaryShortcut of TMsg in Shortcuts do
+  for Item: Events.PrimaryShortcut of [TMsg] in Shortcuts do
     case KeyMap.ShortcutKey(Item.Key) of
       when Some(const Mapped: Core.Key):
         ShortcutKeys := ShortcutKeys + [Mapped];
@@ -750,7 +750,7 @@ begin
     end case;
   end for;
 
-  var Outcome: DispatchResult of TMsg := DispatchResult();
+  var Outcome: DispatchResult of [TMsg] := DispatchResult();
   if Items.Length() = 0 then
     return Outcome;
   end if;
@@ -763,8 +763,8 @@ begin
     when None: Router.ClipboardReady;
   end case;
   const RouteFn: Core.InputRouteFn := C.Callback(OnRouteInput);
-  using const RouteSlot: C.Block of RouteBox := C.Allocate(1);
-  using const EventSlot: C.Block of Core.InputEvent := C.Allocate(1);
+  using const RouteSlot: C.Block of [RouteBox] := C.Allocate(1);
+  using const EventSlot: C.Block of [Core.InputEvent] := C.Allocate(1);
   var LastDownKey: Core.Key := Core.Key.NoneKey;
   var LastDownMods: int32 := 0;
 
@@ -831,7 +831,7 @@ begin
         end if;
       when Input.Text(const Value: string):
         if (Value <> '') and Editors.ValidText(Value) then
-          using const TextBuf: C.Block of C.Char := C.TextBlock(Value);
+          using const TextBuf: C.Block of [C.Char] := C.TextBlock(Value);
           EventSlot.Store(
             0,
             Core.InputEvent(Kind := Core.InputEventKind.Text, Text := Some(TextBuf.Address()))
@@ -916,10 +916,10 @@ ensures (Snapshot: DisplayedFrame): Snapshot.Valid and (Snapshot.FrameNumber = F
   and (Snapshot.Revision = Revision);
 begin
   const Count: int32 := Core.HitCount(Ui);
-  var HitsBuf: ArrayList.Buffer of Core.HitRegion := ArrayList.Empty();
+  var HitsBuf: ArrayList.Buffer of [Core.HitRegion] := ArrayList.Empty();
   if Count > 0 then
     ArrayList.Reserve(var HitsBuf, cast Count as int64);
-    using const Slot: C.Block of Core.HitRegion := C.Allocate(1);
+    using const Slot: C.Block of [Core.HitRegion] := C.Allocate(1);
     for Index: int32 := 0 to Count - 1 do
       if Core.HitAt(Ui, Index, Slot.Address()) then
         ArrayList.Append(var HitsBuf, Slot.Load(0));
@@ -927,7 +927,7 @@ begin
     end for;
   end if;
 
-  using const CaptionSlot: C.Block of Core.CaptionSnapshot := C.Allocate(1);
+  using const CaptionSlot: C.Block of [Core.CaptionSnapshot] := C.Allocate(1);
   const HasCaption: boolean := Core.CaptionSnapshotOf(Ui, CaptionSlot.Address());
   const CaptionData: Core.CaptionSnapshot := if HasCaption then
     CaptionSlot.Load(0)

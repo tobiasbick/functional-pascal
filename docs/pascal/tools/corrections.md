@@ -12,8 +12,6 @@ program Example;
 
 begin
   const Count: int64 := '3';
-end;
-
 end program;
 ```
 
@@ -29,8 +27,6 @@ uses Std.Console as Console;
 begin
   const Count: int64 := 3;
   Console.WriteLn(Count);
-end;
-
 end program;
 
 ```
@@ -53,8 +49,6 @@ end function;
 
 begin
   Double(3);
-end;
-
 end program;
 ```
 
@@ -74,8 +68,6 @@ end function;
 
 begin
   Console.WriteLn(Double(3));
-end;
-
 end program;
 
 ```

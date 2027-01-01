@@ -1,0 +1,58 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.PanicTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Values: string := 'const Message: string := ''failure'';' + #10 + 'const Code: int64 := 42;' +
+  #10;
+
+@Test.Theory
+@Test.InlineData('panic ''failure'';')
+@Test.InlineData('panic Message;')
+@Test.InlineData('panic $''failure {Code}'';')
+@Test.InlineData('panic Message + ''!'';')
+@Test.InlineData('panic;')
+procedure RequiresParentheses(Statement: string);
+begin
+  Bootstrap.RejectBoth(
+    Values, Statement, 'FP1300: Enclose the panic message in parentheses. Use panic(Message).'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('panic();', 'FP1300: panic needs one message expression.')
+@Test.InlineData('panic(Message, Message);', 'FP1300: panic needs one message expression.')
+@Test.InlineData('panic(Message;', 'FP1300: Expected ).')
+@Test.InlineData('panic(Message) + ''!'';', 'FP2101: Expected ;, found +')
+@Test.InlineData('panic(Code);', 'panic needs a string')
+procedure RequiresOneCompleteStringExpression(Statement: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth(Values, Statement, Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('panic(''failure'');', 'failure')
+@Test.InlineData('panic(Message);', 'failure')
+@Test.InlineData('panic($''failure {Code}'');', 'failure 42')
+@Test.InlineData('panic((Message + ''!'') + ''!'');', 'failure!!')
+@Test.InlineData('panic(if Code = 42 then Message else ''other'' end if);', 'failure')
+procedure ReportsTheMessageWithBothCompilers(Statement: string; Expected: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'fixture.fpas',
+    'program PanicMessage;' + #10 + Values + 'begin' + #10 + Statement + #10 + 'end program;'
+  );
+  const Diagnostic: string := 'FP5103: ' + Expected;
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 1, '', [Diagnostic]);
+  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
+  Harness.Run(Work.Directory, 'native.exe', [], 1, '', [Diagnostic]);
+end procedure;
+
+end unit;
+

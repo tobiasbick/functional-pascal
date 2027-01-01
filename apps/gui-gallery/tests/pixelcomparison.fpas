@@ -64,8 +64,8 @@ begin
     ' different pixels expected=0 actual=' + Format.Int64(Differences, Format.Radix.Decimal)
   );
   if Differences > 0 then
-    const Header: string := 'P5'#10 + Format.Int64(Width, Format.Radix.Decimal) + ' ' +
-      Format.Int64(Height, Format.Radix.Decimal) + #10'255'#10;
+    const Header: string := 'P5' + #10 + Format.Int64(Width, Format.Radix.Decimal) + ' ' +
+      Format.Int64(Height, Format.Radix.Decimal) + #10 + '255' + #10;
     discard File.WriteBytes(Path, Header.ToUtf8Bytes() + Map).Unwrap();
   end if;
 

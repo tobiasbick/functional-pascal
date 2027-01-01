@@ -32,8 +32,8 @@ begin
   const Root: string := Work.Directory;
   Harness.Write(
     Root, 'main.fpas',
-    'program Demo; uses Std.Process as P;'#10
-    'begin if P.Platform() = '''' then panic(''platform''); end if; end; end program;'
+    'program Demo; uses Std.Process as P;' + #10 +
+    'begin if P.Platform() = '''' then panic(''platform''); end if; end program;'
   );
   const Path: string := Harness.Join(Root, 'main.wasm');
   for Target: string in ['wasi-wasm32', 'freestanding-wasm32', 'wasi-wasm32'] do
@@ -78,8 +78,8 @@ begin
   const Root: string := Work.Directory;
   Harness.Write(
     Root, 'main.fpas',
-    'program Demo; uses Std.Console as C; uses Std.Process as P;'#10
-    'begin C.WriteLn(P.Arguments().Length()); P.SetExitCode(37); end; end program;'
+    'program Demo; uses Std.Console as C; uses Std.Process as P;' + #10 +
+    'begin C.WriteLn(P.Arguments().Length()); P.SetExitCode(37); end program;'
   );
   const Args: array of string := ['--target', 'wasi-wasm32', 'main.fpas'];
   discard Harness.Compiler(Root, ['check'] + Args, 0);

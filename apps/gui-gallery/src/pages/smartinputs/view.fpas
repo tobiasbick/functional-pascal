@@ -11,7 +11,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.SmartInputs.State as Local;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Money(S: Local.State): View;
 begin
@@ -24,7 +24,8 @@ begin
             'amount',
             S.Amount,
             Fields.MoneyStyle(Label := 'Amount', Code := 'USD'),
-            function(Value: float64): Local.Message begin
+            function(Value: float64): Local.Message;
+            begin
               return Local.Message.SetAmount(Value);
             end function
           )
@@ -42,7 +43,8 @@ begin
               Decimals := -1,
               Hint := 'Gross per year'
             ),
-            function(Value: float64): Local.Message begin
+            function(Value: float64): Local.Message;
+            begin
               return Local.Message.SetSalary(Value);
             end function
           )
@@ -67,7 +69,8 @@ begin
         'message',
         S.ReleaseText,
         Fields.FieldStyle(Capacity := 160, Width := Layout.Extent.Fill),
-        function(Value: string): Local.Message begin
+        function(Value: string): Local.Message;
+        begin
           return Local.Message.SetReleaseText(Value);
         end function
       ),
@@ -89,7 +92,8 @@ begin
           Height := 260.0,
           Remaining := 159 - S.ReleaseText.ToUtf8Bytes().Length()
         ),
-        function(Value: Fields.EmojiChange): Local.Message begin
+        function(Value: Fields.EmojiChange): Local.Message;
+        begin
           return Local.Message.SetEmoji(Value);
         end function
       )
@@ -111,7 +115,8 @@ begin
           'title',
           S.Roadmap,
           Fields.InlineStyle(Capacity := 128, Font := Nav.Font.Display, Points := 26.0),
-          function(Value: string): Local.Message begin
+          function(Value: string): Local.Message;
+          begin
             return Local.Message.SetRoadmap(Value);
           end function
         ),
@@ -119,7 +124,8 @@ begin
           'owner',
           S.Owner,
           Fields.InlineStyle(Capacity := 64, Placeholder := 'Add an owner'),
-          function(Value: string): Local.Message begin
+          function(Value: string): Local.Message;
+          begin
             return Local.Message.SetOwner(Value);
           end function
         )
@@ -135,7 +141,8 @@ begin
           'opacity',
           S.Opacity,
           Fields.ScrubStyle(Label := 'Opacity', Suffix := '%'),
-          function(Value: float32): Local.Message begin
+          function(Value: float32): Local.Message;
+          begin
             return Local.Message.SetOpacity(Value);
           end function
         ),
@@ -149,7 +156,8 @@ begin
             Tenths := true,
             Suffix := 'px'
           ),
-          function(Value: float32): Local.Message begin
+          function(Value: float32): Local.Message;
+          begin
             return Local.Message.SetRadius(Value);
           end function
         ),
@@ -162,7 +170,8 @@ begin
             Suffix := 'px',
             Width := Layout.Extent.Fixed(140.0)
           ),
-          function(Value: float32): Local.Message begin
+          function(Value: float32): Local.Message;
+          begin
             return Local.Message.SetBlur(Value);
           end function
         )
@@ -184,7 +193,8 @@ begin
             Prefix := 'https://',
             Width := Layout.Extent.Fixed(260.0)
           ),
-          function(Value: string): Local.Message begin
+          function(Value: string): Local.Message;
+          begin
             return Local.Message.SetUrl(Value);
           end function
         ),
@@ -192,7 +202,8 @@ begin
           'weight',
           S.Weight,
           Fields.FieldStyle(Capacity := 16, Suffix := 'kg', Width := Layout.Extent.Fixed(120.0)),
-          function(Value: string): Local.Message begin
+          function(Value: string): Local.Message;
+          begin
             return Local.Message.SetWeight(Value);
           end function
         )
@@ -202,14 +213,16 @@ begin
     SectionsUi.Line(
       [
         View.ShortcutRecorder(
-          'palette-key', S.PaletteKey, '', function(Value: Fields.Combo): Local.Message begin
+          'palette-key', S.PaletteKey, '', function(Value: Fields.Combo): Local.Message;
+          begin
             return Local.Message.SetPaletteKey(Value);
           end function
         ), View.ShortcutRecorder(
           'search-key',
           S.SearchKey,
           'Record shortcut',
-          function(Value: Fields.Combo): Local.Message begin
+          function(Value: Fields.Combo): Local.Message;
+          begin
             return Local.Message.SetSearchKey(Value);
           end function
         )

@@ -11,7 +11,7 @@ uses Pages.Developer.Samples as Demo;
 uses Pages.Developer.State as Dev;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Dev.Message;
+type View = Gui.View of [Dev.Message];
 
 function Control(S: Dev.State; I: int64): View;
 begin
@@ -19,7 +19,8 @@ begin
     D.Scene(
       Id := Demo.Ids[I],
       Content := Dev.Item(S, I),
-      Changed := function(Value: D.Event): Dev.Message begin
+      Changed := function(Value: D.Event): Dev.Message;
+      begin
         return Dev.Message.Tools(I, Value);
       end function
     )

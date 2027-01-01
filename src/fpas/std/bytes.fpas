@@ -157,7 +157,7 @@ begin
 end procedure;
 
 // Remove and return the last byte in Data, or return None when empty.
-public function Pop(var Data: Buffer): option of uint8;
+public function Pop(var Data: Buffer): option of [uint8];
 ensures Data.Count >= 0;
 begin
   if Data.Count = 0 then

@@ -32,8 +32,6 @@ begin
   const Request: Http.Request := Http.Request(Url := 'http://127.0.0.1:8080/page');
   const Answer: Http.Response := Http.Send(Request, [], Http.Options()).Unwrap();
   Console.WriteLn(Answer.Head.Status);
-end;
-
 end program;
 
 ```

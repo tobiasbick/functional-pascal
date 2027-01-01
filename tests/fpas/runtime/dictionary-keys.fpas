@@ -94,7 +94,5 @@ begin
   ByteKeys(1536, 0);
   ByteKeys(1537, 768);
   ByteKeys(3072, 700);
-end;
-
 end program;
 

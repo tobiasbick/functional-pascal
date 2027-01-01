@@ -92,13 +92,13 @@ type Attach = cpointer of function(
 
 // Select an index in Flags allowed by Mask. Require host visibility for Staging.
 // Prefer coherent upload memory or device-local memory for an image.
-public function Select(Flags: array of uint32; Mask: uint32; Staging: boolean): option of int64;
-ensures (Value: option of int64): (Value is None) or ((Value.Unwrap() >= 0) and (Value.Unwrap() <
+public function Select(Flags: array of uint32; Mask: uint32; Staging: boolean): option of [int64];
+ensures (Value: option of [int64]): (Value is None) or ((Value.Unwrap() >= 0) and (Value.Unwrap() <
   Flags.Length()));
 begin
   // The device does not enable transient, protected or AMD device-coherent memory.
   const Excluded: uint32 := $10 or $20 or $40;
-  var Fallback: option of int64 := None;
+  var Fallback: option of [int64] := None;
   const Preferred: uint32 := if Staging then
     4
   else
@@ -127,12 +127,12 @@ end function;
 
 // Select a host-visible memory type for readback, preferring HOST_CACHED (and HOST_COHERENT)
 // so CPU reads do not stall on write-combined uncached memory.
-function SelectReadback(Flags: array of uint32; Mask: uint32): option of int64;
+function SelectReadback(Flags: array of uint32; Mask: uint32): option of [int64];
 begin
   const Excluded: uint32 := $10 or $20 or $40;
-  var CachedOnly: option of int64 := None;
-  var CoherentOnly: option of int64 := None;
-  var AnyHost: option of int64 := None;
+  var CachedOnly: option of [int64] := None;
+  var CoherentOnly: option of [int64] := None;
+  var AnyHost: option of [int64] := None;
   for I: int64 := 0 to Flags.Length() - 1 do
     if I >= 32 then
       break;
@@ -170,7 +170,7 @@ function BindResource(
   Staging: boolean;
   PreferCached: boolean;
   BufferTarget: boolean
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   const Device: uint64 := C.Load(Data.Device);
@@ -192,7 +192,7 @@ begin
 
   var Need: Requirements := Requirements();
   Inspect(Device, C.Load(Target.Object), var Need);
-  using const Table: C.Block of Properties := C.Allocate(1);
+  using const Table: C.Block of [Properties] := C.Allocate(1);
   const Values: cpointer of Properties := Table.Address();
   Read(C.Load(Data.Physical), Values);
   const Count: uint32 := C.Load(Values.Count);
@@ -218,7 +218,7 @@ begin
 
     Flags[I] := C.Load(Item.Flags);
   end for;
-  const Found: option of int64 := if Staging and PreferCached then
+  const Found: option of [int64] := if Staging and PreferCached then
     SelectReadback(Flags, Need.Mask and Allowed)
   else
     Select(Flags, Need.Mask and Allowed, Staging)
@@ -250,7 +250,7 @@ public function Bind(
   Session: Driver.Context;
   Target: Slot;
   Staging: boolean
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   return BindResource(Session, Target, Staging, false, Staging);
 end function;
@@ -277,7 +277,7 @@ public function Buffer(
   Target: Slot;
   Bytes: int64;
   Purpose: Usage
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires Bytes > 0;
 begin
   const HostVisible: boolean := Purpose in [Usage.Upload, Usage.Readback, Usage.Geometry];
@@ -324,7 +324,7 @@ public function ReserveGeometry(
   Target: Slot;
   Capacity: cpointer of int64;
   Bytes: int64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires Bytes > 0;
 begin
   const Previous: int64 := C.Load(Capacity);

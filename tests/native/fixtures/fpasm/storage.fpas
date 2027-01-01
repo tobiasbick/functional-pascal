@@ -154,9 +154,9 @@ begin
     panic('A nested write used stale storage or evaluated a selector out of order.');
   end if;
 
-  const Watch: Memory.Weak of array of uint8 := Memory.Weaken(Left);
+  const Watch: Memory.Weak of [array of uint8] := Memory.Weaken(Left);
   Kernel.SetByte(var Left, 0, 41);
-  const Previous: option of array of uint8 := Memory.Target(Watch);
+  const Previous: option of [array of uint8] := Memory.Target(Watch);
   if (Left[0] <> 41) or ((Previous <> None) and (Previous.Unwrap()[0] <> 17)) then
     panic('A weak reference observed an in-place write.');
   end if;
@@ -189,14 +189,15 @@ begin
   end if;
 
   var Buffer: array of uint8 := array.Generate(
-    20, function(I: int64): uint8 begin
+    20, function(I: int64): uint8;
+    begin
       return cast I as uint8;
     end function
   );
   const Original: array of uint8 := Buffer;
-  const Watch: Memory.Weak of array of uint8 := Memory.Weaken(Buffer);
+  const Watch: Memory.Weak of [array of uint8] := Memory.Weaken(Buffer);
   Kernel.Copy(Original, 1, var Buffer, 4);
-  const Observed: option of array of uint8 := Memory.Target(Watch);
+  const Observed: option of [array of uint8] := Memory.Target(Watch);
   if (Buffer[3] <> 3) or (Buffer[4] <> 1) or (Buffer[19] <> 16)
     or (Observed <> Some(Original)) or (Original[19] <> 19)
   then
@@ -250,7 +251,5 @@ begin
       SeveralOwners();
       Console.WriteLn('storage ok');
   end case;
-end;
-
 end program;
 

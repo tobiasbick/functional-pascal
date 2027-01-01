@@ -29,9 +29,9 @@ public function Key(
   Sequence: int64;
   Code: int32;
   Pressed: boolean
-): option of Game.Action of Action;
+): option of [Game.Action of [Action]];
 requires (Target > 0) and (Sequence >= 0);
-ensures (Value: option of Game.Action of Action): (Value is None)
+ensures (Value: option of [Game.Action of [Action]]): (Value is None)
   or ((Value.Unwrap().Target = Target) and (Value.Unwrap().Sequence = Sequence));
 begin
   if (Code = W.Left) or (Code = W.Right) then
@@ -85,7 +85,7 @@ public type Picture = record
 end record;
 
 // Live game or deterministic replay of one delivery.
-public type Session = Game.Session of (State, Action, Feet.Contact, Picture);
+public type Session = Game.Session of [State, Action, Feet.Contact, Picture];
 
 function Center(Bounds: P.Box): int64;
 begin
@@ -116,11 +116,11 @@ end procedure;
 function Advance(
   World: P.World;
   Current: State;
-  Tick: Game.Tick of Action
-): Game.Transition of (State, Feet.Contact);
+  Tick: Game.Tick of [Action]
+): Game.Transition of [State, Feet.Contact];
 begin
   var Jump: boolean := false;
-  for Event: Game.Action of Action in Tick.Actions do
+  for Event: Game.Action of [Action] in Tick.Actions do
     case Event.Value of
       when Action.Restart:
         return Game.Transition(Model := State(Motion := Course.Start(World)));
@@ -207,10 +207,8 @@ ensures (Value: Session): Value.StepNumber() = 0;
 begin
   return Game.Start(
     State(Motion := Course.Start(World)),
-    function(
-      Current: State;
-      Tick: Game.Tick of Action
-    ): Game.Transition of (State, Feet.Contact) begin
+    function(Current: State; Tick: Game.Tick of [Action]): Game.Transition of [State, Feet.Contact];
+    begin
       return Advance(World, Current, Tick);
     end function,
     Describe, Game.Options(Mode := Game.Mode.RealTime(60, 6))

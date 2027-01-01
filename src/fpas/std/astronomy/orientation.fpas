@@ -54,7 +54,7 @@ begin
   ];
 end function;
 
-function Centuries(AtEpoch: Model.Epoch): result of (float64, OrientationError);
+function Centuries(AtEpoch: Model.Epoch): result of [float64, OrientationError];
 begin
   if AtEpoch.Scale <> Model.TimeScale.Tt then
     return Error(OrientationError.RequiresTt);
@@ -78,7 +78,7 @@ function Series(
   T: float64;
   Fixed: int64;
   Total: int64
-): result of (float64, OrientationError);
+): result of [float64, OrientationError];
 begin
   var Index: int64 := 0;
   var Sum: float64 := 0.0;
@@ -194,7 +194,7 @@ begin
 end function;
 
 // Return the IAU 2006 frame bias and precession matrix from GCRS to the mean equator of AtEpoch (TT).
-public function BiasPrecession(AtEpoch: Model.Epoch): result of (Linear.Matrix3, OrientationError);
+public function BiasPrecession(AtEpoch: Model.Epoch): result of [Linear.Matrix3, OrientationError];
 begin
   const T: float64 := try Centuries(AtEpoch);
   return Ok(FukushimaWilliams(T, 0.0, 0.0));
@@ -206,7 +206,7 @@ public function PrecessionNutation(
   AtEpoch: Model.Epoch;
   LongitudeTable: string;
   ObliquityTable: string
-): result of (Linear.Matrix3, OrientationError);
+): result of [Linear.Matrix3, OrientationError];
 begin
   const T: float64 := try Centuries(AtEpoch);
   const Args: array of float64 := Arguments(T);

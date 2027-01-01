@@ -28,9 +28,9 @@ function Make(
   Data: Driver.View;
   Target: cpointer of uint64;
   Code: S.Words
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
-  using const Words: C.Block of uint32 := C.Allocate(Code.Length());
+  using const Words: C.Block of [uint32] := C.Allocate(Code.Length());
   for I: int64 := 0 to Code.Length() - 1 do
     Words.Store(I, Code[I]);
   end for;
@@ -51,7 +51,7 @@ function CreatePair(
   Target: Pair;
   Vertex: S.Words;
   Fragment: S.Words
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   discard try Make(Target.Data, Target.Handles, Vertex);
   return Make(Target.Data, C.Offset(Target.Handles, 1), Fragment);
@@ -59,9 +59,9 @@ end function;
 
 // Build the fixed sprite modules in Target for Fragment. Return Ok(true) when both handles are live.
 // Release a partial pair on scope exit.
-public function Open(Target: Pair; Fragment: S.Stage): result of (boolean, Model.VulkanError);
+public function Open(Target: Pair; Fragment: S.Stage): result of [boolean, Model.VulkanError];
 requires Fragment <> S.Stage.Vertex;
-ensures (Outcome: result of (boolean, Model.VulkanError)): Outcome is Error(_) or Outcome is
+ensures (Outcome: result of [boolean, Model.VulkanError]): Outcome is Error(_) or Outcome is
   Ok(true);
 begin
   const Vertex: S.Words := Shaders.Vertex();
@@ -115,8 +115,8 @@ public function OpenTriangles(
   Target: Pair;
   Vertex: S.Words;
   Fragment: S.Words
-): result of (boolean, Model.VulkanError);
-ensures (Outcome: result of (boolean, Model.VulkanError)): not (Outcome is Ok(false));
+): result of [boolean, Model.VulkanError];
+ensures (Outcome: result of [boolean, Model.VulkanError]): not (Outcome is Ok(false));
 begin
   if not Framed(Vertex, 0) or not Framed(Fragment, 4) then
     return Error(Model.VulkanError.InvalidReply('triangle SPIR-V module'));

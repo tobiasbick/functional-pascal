@@ -55,8 +55,6 @@ begin
   Console.WriteLn($'Center {Pixel.X} {Pixel.Y}');
   Console.WriteLn($'Cell {Hit.X} {Hit.Y}');
   Console.WriteLn($'Shared edge {Edge.X} {Edge.Y}');
-end;
-
 end program;
 
 ```

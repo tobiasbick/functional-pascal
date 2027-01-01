@@ -61,7 +61,7 @@ function Connect(
 public function Attach(Stream: uint64): int32;
 requires Stream <> 0;
 begin
-  using const Data: C.Block of Description := C.Allocate(1);
+  using const Data: C.Block of [Description] := C.Allocate(1);
   if Data.ElementSize() <> 168 then
     return -22;
   end if;

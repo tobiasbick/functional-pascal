@@ -150,16 +150,17 @@ end error;
 
 @Test.Fact
 procedure RendersInParallelInsideIndependentThreadScope();
-  function CheckBands(Within: Threads.Scope): result of (boolean, RenderFault);
+  function CheckBands(Within: Threads.Scope): result of [boolean, RenderFault];
   begin
-    const Worker: Threads.Handle of (Images.Pixels, RenderFault) := Threads.Start(
+    const Worker: Threads.Handle of [Images.Pixels, RenderFault] := Threads.Start(
       Within,
-      function(): result of (Images.Pixels, RenderFault) begin
+      function(): result of [Images.Pixels, RenderFault];
+      begin
         return Ok(R.Draw(R.Parameters()));
       end function,
       Threads.Options(Name := 'mandelbrot-render')
     );
-    const Joined: option of result of (Images.Pixels, RenderFault) := Threads.Join(Worker);
+    const Joined: option of [result of [Images.Pixels, RenderFault]] := Threads.Join(Worker);
     var Frame: Images.Pixels := Images.Pixels(Width := 0, Height := 0, Data := []);
     case Joined of
       when Some(Ok(const Value: Images.Pixels)):
@@ -207,17 +208,17 @@ procedure SchedulesBackgroundRendersAndDiscardsStaleReplies();
 
 begin
   var M: S.Model := S.Model();
-  const Initial: array of Mvu.Subscription of S.Message := Window.Subscribe(M).Work;
+  const Initial: array of Mvu.Subscription of [S.Message] := Window.Subscribe(M).Work;
   Assert.Equal(1, Initial.Length());
   Assert.Equal('render-0-0', Initial[0].Id);
-  const Run: function(Emit: procedure(Value: S.Message)): option of S.Message := Initial[0].Work;
+  const Run: function(Emit: procedure(Value: S.Message)): option of [S.Message] := Initial[0].Work;
   const FirstReply: S.Message := Run(Ignore).Unwrap();
   M := S.Update(M, FirstReply).Model;
   Assert.Equal(0, M.Docs[0].RenderedRevision);
   Assert.IsTrue(M.Docs[0].Pixels is Some(_));
   Assert.Equal(0, Window.Subscribe(M).Work.Length());
   M := Edit(M, D.Event.Invoke('seahorse'));
-  const NextWork: array of Mvu.Subscription of S.Message := Window.Subscribe(M).Work;
+  const NextWork: array of Mvu.Subscription of [S.Message] := Window.Subscribe(M).Work;
   Assert.Equal(1, NextWork.Length());
   Assert.Equal('render-0-1', NextWork[0].Id);
   // Stale replies for an older revision must not overwrite the current render state.
@@ -339,10 +340,7 @@ end procedure;
 procedure TricornIsSymmetricAndBurningShipIsAsymmetric();
 begin
   const Tricorn: Images.Pixels := R.Draw(
-    R.Home(R.FamilyTricorn) with
-      PixelWidth := 64;
-      PixelHeight := 40;
-    end with
+    R.Home(R.FamilyTricorn) with (PixelWidth := 64, PixelHeight := 40)
   );
   for Row: int64 := 0 to 19 do
     const Mirror: int64 := 39 - Row;
@@ -357,12 +355,9 @@ begin
   end for;
 
   const Ship: Images.Pixels := R.Draw(
-    R.Home(R.FamilyBurningShip) with
-      PixelWidth := 64;
-      PixelHeight := 40;
-      RealPart := 0.0;
-      Imaginary := 0.0;
-    end with
+    R.Home(
+      R.FamilyBurningShip
+    ) with (PixelWidth := 64, PixelHeight := 40, RealPart := 0.0, Imaginary := 0.0)
   );
   var Differs: boolean := false;
   for Row: int64 := 0 to 19 do

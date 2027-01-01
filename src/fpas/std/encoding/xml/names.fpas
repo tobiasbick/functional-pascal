@@ -148,7 +148,7 @@ begin
 end function;
 
 // Verify that every field in `Budget` is positive and within byte buffer bounds.
-public function ValidateLimits(Budget: Limits): result of (boolean, XmlError);
+public function ValidateLimits(Budget: Limits): result of [boolean, XmlError];
 begin
   if Budget.MaxInputBytes <= 0 then
     return Error(XmlError.Malformed(0, 1, 1, 'MaxInputBytes must be positive'));
@@ -322,7 +322,7 @@ begin
 end function;
 
 // Split `RawName` into an optional prefix and local name, validating XML Namespaces 1.0 `QName`.
-public function SplitQName(RawName: string): option of QName;
+public function SplitQName(RawName: string): option of [QName];
 begin
   const Raw: array of uint8 := RawName.ToUtf8Bytes();
   if Raw.Length() = 0 then
@@ -446,7 +446,7 @@ public function DecodeUtf8Slice(
   Input: array of uint8;
   Start: int64;
   Count: int64
-): result of (string, Utf8.DecodeError);
+): result of [string, Utf8.DecodeError];
 requires (Start >= 0) and (Count >= 0) and (Start <= Input.Length())
   and (Count <= Input.Length() - Start);
 begin
@@ -504,7 +504,7 @@ public function ValidateNamespaceDecl(
   Offset: int64;
   Line: int64;
   Column: int64
-): result of (boolean, XmlError);
+): result of [boolean, XmlError];
 requires (Offset >= 0) and (Line >= 1) and (Column >= 1);
 begin
   if Prefix <> '' then

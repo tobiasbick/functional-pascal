@@ -21,11 +21,11 @@ program Chat;
 uses Std.Execution.Tasks as Tasks;
 uses Std.Net.WebSocket as Ws;
 
-function Talk(Scope: Tasks.Scope): result of (boolean, Ws.Failure);
+function Talk(Scope: Tasks.Scope): result of [boolean, Ws.Failure];
 begin
   const Link: Ws.Client := try Ws.Open(Scope, 'ws://127.0.0.1:8080/chat', Ws.Options());
   discard try Ws.Send(Link, Ws.Message.Text('hello'));
-  const Reply: option of Ws.Message := try Ws.Receive(Link, 5000);
+  const Reply: option of [Ws.Message] := try Ws.Receive(Link, 5000);
   discard try Ws.Send(Link, Ws.Message.Close(Some(1000), ''));
   discard try Ws.Receive(Link, 6000);
   return Ok(Reply = Some(Ws.Message.Text('hello')));
@@ -35,8 +35,6 @@ begin
   if not Tasks.Run(Talk, 2).Unwrap() then
     panic('Expected an echo');
   end if;
-end;
-
 end program;
 
 ```

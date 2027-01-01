@@ -16,15 +16,15 @@ uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // Show Style in Frame under Scope with search storage in Buffers. Report edits through Change.
-public procedure FilterBar of M(
-  var Frame: Widgets.FrameState of M;
+public procedure FilterBar of [M](
+  var Frame: Widgets.FrameState of [M];
   Scope: string;
   var Buffers: Editors.Table;
   Style: G.Bar;
   Change: function(Value: G.Filters): M
 );
 begin
-  const Id: option of cpointer of C.Char := Widgets.IdText(var Frame, Style.Id);
+  const Id: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Style.Id);
   const Count: int64 := Style.Fields.Length();
   if (Id is None) or (Count < 1) or (Count > 32) or (Style.Value.Masks.Length() <> Count)
     or (Style.Capacity < 0)
@@ -33,9 +33,9 @@ begin
     return;
   end if;
 
-  using const Fields: C.Block of Api.Field := C.Allocate(Count);
-  using const Values: C.Block of cpointer of C.Char := C.Allocate(Count * 32);
-  using const Masks: C.Block of uint32 := C.Allocate(Count);
+  using const Fields: C.Block of [Api.Field] := C.Allocate(Count);
+  using const Values: C.Block of [cpointer of C.Char] := C.Allocate(Count * 32);
+  using const Masks: C.Block of [uint32] := C.Allocate(Count);
   for I: int64 := 0 to Count - 1 do
     const Field: G.Field := Style.Fields[I];
     const N: int64 := Field.Values.Length();
@@ -44,14 +44,14 @@ begin
       return;
     end if;
 
-    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Field.Name);
-    const Icon: option of cpointer of C.Char := Text.OptionalText(var Frame, Field.Icon);
+    const Name: option of [cpointer of C.Char] := Widgets.Text(var Frame, Field.Name);
+    const Icon: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Field.Icon);
     if Frame.Failure is Some(_) then
       return;
     end if;
 
     for J: int64 := 0 to N - 1 do
-      const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Field.Values[J]);
+      const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Field.Values[J]);
       if Label is None then
         return;
       end if;
@@ -71,9 +71,9 @@ begin
     Masks.Store(I, Style.Value.Masks[I]);
   end for;
 
-  var Search: option of cpointer of C.Char := None;
+  var Search: option of [cpointer of C.Char] := None;
   if Style.Capacity > 0 then
-    const Buffer: option of Editors.Buffer := Editing.EditBuffer(
+    const Buffer: option of [Editors.Buffer] := Editing.EditBuffer(
       var Frame,
       var Buffers,
       Scope,
@@ -112,25 +112,25 @@ begin
 end procedure;
 
 // Render Style under Scope in Frame. Build only visible rows. Draw their cells with Buffers and report changes through Change.
-public procedure DataGrid of M(
-  var Frame: Widgets.FrameState of M;
+public procedure DataGrid of [M](
+  var Frame: Widgets.FrameState of [M];
   Scope: string;
   var Buffers: Editors.Table;
   Draw: procedure(
-    var State: Widgets.FrameState of M;
+    var State: Widgets.FrameState of [M];
     var Table: Editors.Table;
     Path: string;
-    Node: Views.View of M
+    Node: Views.View of [M]
   );
   Style: G.Options;
-  Build: function(Index: int64): array of Views.View of M;
+  Build: function(Index: int64): array of Views.View of [M];
   Change: function(Value: G.State): M
 );
 begin
   const Count: int64 := Style.Columns.Length();
   const Rows: int64 := cast Style.Count as int64;
   const N: int64 := Style.Value.Selected.Length();
-  const Id: option of cpointer of C.Char := Widgets.IdText(var Frame, Style.Id);
+  const Id: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Style.Id);
   const Order: D.Sort := Style.Value.Sort;
   if Frame.InGrid or (Id is None) or (Count < 1) or (Count > 32) or (Rows < 0) or ((N <> 0)
     and (N <>
@@ -141,10 +141,10 @@ begin
     return;
   end if;
 
-  using const Headers: C.Block of Api.Column := C.Allocate(Count);
+  using const Headers: C.Block of [Api.Column] := C.Allocate(Count);
   for I: int64 := 0 to Count - 1 do
     const Col: G.Column := Style.Columns[I];
-    const Title: option of cpointer of C.Char := Widgets.Text(var Frame, Col.Title);
+    const Title: option of [cpointer of C.Char] := Widgets.Text(var Frame, Col.Title);
     if (Title is None) or (Col.Width < 0.0) or (Col.Priority < 0) then
       Frame.Failure := Some('Invalid grid column.');
       return;
@@ -167,17 +167,17 @@ begin
     );
   end for;
 
-  using const Sort: C.Block of Data.Sort := C.Allocate(1);
+  using const Sort: C.Block of [Data.Sort] := C.Allocate(1);
   Sort.Store(
     0,
     Data.Sort(Column := Order.Column, Descending := Order.Descending, Clearable := Order.Clearable)
   );
-  using const Selected: C.Block of boolean := C.Allocate(N + 1);
+  using const Selected: C.Block of [boolean] := C.Allocate(N + 1);
   for I: int64 := 0 to N - 1 do
     Selected.Store(I, Style.Value.Selected[I]);
   end for;
 
-  using const Settings: C.Block of Api.Settings := C.Allocate(1);
+  using const Settings: C.Block of [Api.Settings] := C.Allocate(1);
   Settings.Store(
     0, Api.Settings(
       Width := Sizes.Extent(Style.Width),
@@ -209,14 +209,14 @@ begin
     Frame.InGrid := true;
     const Path: string := Composition.ScopeId(Scope, Style.Id);
     for I: int64 := cast First as int64 to (cast Last as int64) - 1 do
-      const Cells: array of Views.View of M := Build(I);
+      const Cells: array of Views.View of [M] := Build(I);
       if Cells.Length() <> Count then
         Frame.Failure := Some('Expected one grid cell per column.');
         break;
       end if;
 
       discard Api.Row(Frame.Ui, cast I as int32);
-      for Cell: Views.View of M in Cells do
+      for Cell: Views.View of [M] in Cells do
         Api.Cell(Frame.Ui);
         Draw(var Frame, var Buffers, Path, Cell);
       end for;
@@ -248,8 +248,8 @@ begin
 end procedure;
 
 // Retain the draft for Style in Buffers under Scope. Report commits from Frame through Change.
-public procedure GridEdit of M(
-  var Frame: Widgets.FrameState of M;
+public procedure GridEdit of [M](
+  var Frame: Widgets.FrameState of [M];
   Scope: string;
   var Buffers: Editors.Table;
   Style: G.Editor;
@@ -265,7 +265,7 @@ begin
     return;
   end if;
   const Path: string := Composition.ScopeId(Scope, Style.Id);
-  const Current: option of Editors.Buffer := if Frame.Live then
+  const Current: option of [Editors.Buffer] := if Frame.Live then
     Editors.Preview(Frame.Ui, Style.Value, Style.Capacity)
   else
     Editors.Draft(var Buffers, Path, Style.Value, Frame.Number)
@@ -276,8 +276,8 @@ begin
   end if;
   const Item: Editors.Buffer := Current.Unwrap();
 #if target.os = 'web'
-  const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Path);
-  const Value: option of cpointer of C.Char := Widgets.Text(var Frame, Style.Value);
+  const Name: option of [cpointer of C.Char] := Widgets.Text(var Frame, Path);
+  const Value: option of [cpointer of C.Char] := Widgets.Text(var Frame, Style.Value);
   if (Name is None) or (Value is None) then
     return;
   end if;
@@ -294,20 +294,20 @@ begin
 end procedure;
 
 // Draw Style in the current cell of Frame. Report branch changes through Change.
-public procedure TreeCell of M(
-  var Frame: Widgets.FrameState of M;
+public procedure TreeCell of [M](
+  var Frame: Widgets.FrameState of [M];
   Style: G.Node;
   Change: function(Value: boolean): M
 );
 begin
-  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Style.Label);
-  const Icon: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Icon);
+  const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Style.Label);
+  const Icon: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Icon);
   if (Style.Depth < 0) or (Label is None) or (Frame.Failure is Some(_)) then
     Frame.Failure := Some('Invalid tree cell.');
     return;
   end if;
 
-  using const Open: C.Block of boolean := C.Allocate(1);
+  using const Open: C.Block of [boolean] := C.Allocate(1);
   Open.Store(
     0, if Style.Open is Some(_) then
       Style.Open.Unwrap()

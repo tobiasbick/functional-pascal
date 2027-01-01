@@ -29,7 +29,7 @@ public type Rules = record
   // Return whether the traveler can occupy Place, including the origin.
   public Passable: function(Place: Location): boolean;
   // Return a positive cost to move from Origin to Destination or None to forbid this direction.
-  public Cost: function(Origin: Location; Destination: Location): option of int32;
+  public Cost: function(Origin: Location; Destination: Location): option of [int32];
   // Side clearance for diagonal moves. Axial edges never use this rule.
   public Diagonals: Diagonal := Diagonal.BothOpen;
   // Application version of the two callbacks and all data they use outside the board.

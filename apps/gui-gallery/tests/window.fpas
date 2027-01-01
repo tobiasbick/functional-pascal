@@ -107,7 +107,5 @@ begin
   for Index: int64 := 0 to Catalog.Items.Length() - 1 do
     Exercise(Format.Int64(Index, Format.Radix.Decimal));
   end for;
-end;
-
 end program;
 

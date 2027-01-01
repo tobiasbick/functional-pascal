@@ -33,7 +33,7 @@ begin
   return Total;
 end function;
 
-function PairGen(var Src: Property.Source): result of (uint64, Property.ChoiceError);
+function PairGen(var Src: Property.Source): result of [uint64, Property.ChoiceError];
 begin
   return Property.NextUInt64(var Src, 0, 50);
 end function;
@@ -50,7 +50,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'shrink-array-sum',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextArray(var Src, 0, 10, PairGen) of
         when Error(_):
           return Property.Verdict.Reject('gen-error');
@@ -76,7 +77,8 @@ begin
   // Original recording must remain unchanged and still replay to the same failure.
   const OrigReplay: Property.RunReport := Property.Replay(
     Orig,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextArray(var Src, 0, 10, PairGen) of
         when Error(_):
           return Property.Verdict.Reject('gen-error');
@@ -112,7 +114,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'scalar-target',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextUInt64(var Src, 0, 200) of
         when Error(_):
           return Property.Verdict.Reject('err');
@@ -165,7 +168,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'label-lock',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextUInt64(var Src, 0, 120) of
         when Error(_):
           return Property.Verdict.Reject('gen');
@@ -213,7 +217,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'budget-stop',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextArray(var Src, 4, 16, PairGen) of
         when Error(_):
           return Property.Verdict.Reject('gen');
@@ -239,7 +244,8 @@ begin
   const ReplayReport: Property.RunReport := Property.ReplayWithConfig(
     Reduced,
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextArray(var Src, 4, 16, PairGen) of
         when Error(_):
           return Property.Verdict.Reject('gen');
@@ -284,7 +290,8 @@ begin
   const Rep: Property.RunReport := Property.ReplayWithConfig(
     OrigRec,
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       const A: uint64 := Property.NextUInt64(var Src, 0, 100).Unwrap();
       const B: uint64 := Property.NextUInt64(var Src, 0, 100).Unwrap();
       if A + B >= 100 then

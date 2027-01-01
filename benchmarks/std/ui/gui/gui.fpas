@@ -22,7 +22,7 @@ begin
   return ParentMsg.Wrapped(Value);
 end function;
 
-function BuildSubtree(Depth: int64; Seed: int64): Views.View of ChildMsg;
+function BuildSubtree(Depth: int64; Seed: int64): Views.View of [ChildMsg];
 begin
   if Depth <= 0 then
     const Kind: int64 := Seed mod 3;
@@ -35,8 +35,8 @@ begin
     end if;
   end if;
 
-  const Left: Views.View of ChildMsg := BuildSubtree(Depth - 1, Seed * 2);
-  const Right: Views.View of ChildMsg := BuildSubtree(Depth - 1, Seed * 2 + 1);
+  const Left: Views.View of [ChildMsg] := BuildSubtree(Depth - 1, Seed * 2);
+  const Right: Views.View of [ChildMsg] := BuildSubtree(Depth - 1, Seed * 2 + 1);
   const Shape: int64 := (Depth + Seed) mod 4;
   if Shape = 0 then
     return Views.View.Container(
@@ -73,7 +73,7 @@ begin
   end case;
 end function;
 
-function SumMapped(Node: Views.View of ParentMsg): int64;
+function SumMapped(Node: Views.View of [ParentMsg]): int64;
 begin
   case Node of
     when Views.View.Button(_, _, const Msg: ParentMsg, _):
@@ -82,36 +82,36 @@ begin
       return MsgValue(Msg);
     when Views.View.IconButton(_, _, _, const Msg: ParentMsg):
       return MsgValue(Msg);
-    when Views.View.Scope(_, const Child: Views.View of ParentMsg):
+    when Views.View.Scope(_, const Child: Views.View of [ParentMsg]):
       return SumMapped(Child);
-    when Views.View.Box(const Child: Views.View of ParentMsg):
+    when Views.View.Box(const Child: Views.View of [ParentMsg]):
       return SumMapped(Child);
-    when Views.View.Card(_, const Child: Views.View of ParentMsg):
+    when Views.View.Card(_, const Child: Views.View of [ParentMsg]):
       return SumMapped(Child);
-    when Views.View.Container(_, const Children: array of Views.View of ParentMsg):
+    when Views.View.Container(_, const Children: array of Views.View of [ParentMsg]):
       var Total: int64 := 0;
-      for Child: Views.View of ParentMsg in Children do
+      for Child: Views.View of [ParentMsg] in Children do
         Total := Total + SumMapped(Child);
       end for;
 
       return Total;
-    when Views.View.Column(const Children: array of Views.View of ParentMsg):
+    when Views.View.Column(const Children: array of Views.View of [ParentMsg]):
       var Total: int64 := 0;
-      for Child: Views.View of ParentMsg in Children do
+      for Child: Views.View of [ParentMsg] in Children do
         Total := Total + SumMapped(Child);
       end for;
 
       return Total;
-    when Views.View.Row(const Children: array of Views.View of ParentMsg):
+    when Views.View.Row(const Children: array of Views.View of [ParentMsg]):
       var Total: int64 := 0;
-      for Child: Views.View of ParentMsg in Children do
+      for Child: Views.View of [ParentMsg] in Children do
         Total := Total + SumMapped(Child);
       end for;
 
       return Total;
-    when Views.View.Group(const Children: array of Views.View of ParentMsg):
+    when Views.View.Group(const Children: array of Views.View of [ParentMsg]):
       var Total: int64 := 0;
-      for Child: Views.View of ParentMsg in Children do
+      for Child: Views.View of [ParentMsg] in Children do
         Total := Total + SumMapped(Child);
       end for;
 
@@ -128,16 +128,14 @@ begin
   else
     128
   end if;
-  const Child: Views.View of ChildMsg := BuildSubtree(5, 1);
+  const Child: Views.View of [ChildMsg] := BuildSubtree(5, 1);
 
   var Sum: int64 := 0;
   for I: int64 := 0 to Rounds - 1 do
-    const Mapped: Views.View of ParentMsg := Mapping.MapView(Child, Lift, 'panel');
+    const Mapped: Views.View of [ParentMsg] := Mapping.MapView(Child, Lift, 'panel');
     Sum := Sum + SumMapped(Mapped) + (I mod 3);
   end for;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

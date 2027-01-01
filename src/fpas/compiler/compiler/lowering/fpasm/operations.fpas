@@ -160,10 +160,7 @@ begin
   end if;
   const Operation: Ssa.Instruction := Instruction(Step);
   Values.Emit(
-    var Work, Operation with
-      Destination := Output;
-      Inputs := Args;
-    end with
+    var Work, Operation with (Destination := Output, Inputs := Args)
   );
 end procedure;
 

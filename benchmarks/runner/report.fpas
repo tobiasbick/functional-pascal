@@ -339,7 +339,7 @@ begin
   return Builder.Finish(Out);
 end function;
 
-function WriteOutputAtomic(Destination: string; Content: string): result of (boolean, Fs.IoError);
+function WriteOutputAtomic(Destination: string; Content: string): result of [boolean, Fs.IoError];
 begin
   const Target: string := try Paths.Absolute(Destination);
   const Parent: string := Paths.Parent(Target, Paths.NativeStyle());
@@ -364,7 +364,7 @@ end function;
 public function WriteOutput(
   Destination: string;
   Content: string
-): result of (boolean, Model.BenchError);
+): result of [boolean, Model.BenchError];
 requires Destination <> '';
 begin
   case WriteOutputAtomic(Destination, Content) of

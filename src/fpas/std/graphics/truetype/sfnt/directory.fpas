@@ -27,9 +27,9 @@ public const Style: int64 := $4F532F32;
 public function HeaderSize(
   Header: array of uint8;
   Bounds: B.Limits
-): result of (int64, B.FontError);
+): result of [int64, B.FontError];
 requires Bounds.IsValid();
-ensures (Result: result of (int64, B.FontError)): not Result.IsOk() or (Result.Unwrap() >= 28);
+ensures (Result: result of [int64, B.FontError]): not Result.IsOk() or (Result.Unwrap() >= 28);
 begin
   if Header.Length() < 12 then
     return Error(B.FontError.InvalidTable);
@@ -61,9 +61,9 @@ public function Index(
   Prefix: array of uint8;
   Size: int64;
   Bounds: B.Limits
-): result of (Tables, B.FontError);
+): result of [Tables, B.FontError];
 requires Bounds.IsValid();
-ensures (Result: result of (Tables, B.FontError)): not Result.IsOk() or (Result.Unwrap().Length() <=
+ensures (Result: result of [Tables, B.FontError]): not Result.IsOk() or (Result.Unwrap().Length() <=
   Bounds.MaxTables);
 begin
   const Past: int64 := try HeaderSize(Prefix, Bounds);
@@ -100,9 +100,9 @@ begin
 end function;
 
 // Look up Tag in Items and require at least Minimum bytes.
-public function Require(Items: Tables; Tag: int64; Minimum: int64): result of (Span, B.FontError);
+public function Require(Items: Tables; Tag: int64; Minimum: int64): result of [Span, B.FontError];
 requires Minimum >= 0;
-ensures (Result: result of (Span, B.FontError)): not Result.IsOk() or (Result.Unwrap().Size >=
+ensures (Result: result of [Span, B.FontError]): not Result.IsOk() or (Result.Unwrap().Size >=
   Minimum);
 begin
   if not (Tag in Items) then

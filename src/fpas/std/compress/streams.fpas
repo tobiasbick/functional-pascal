@@ -39,23 +39,28 @@ public type Stream = record
 end record;
 
 // Input failure with adapter error E, or a terminal transformation error.
-public type ReadFailure of E where E: Error = error
+public type ReadFailure of [E] = error
+  where E: Error;
+
   // Input or deadline failure.
-  InputFailed(Cause: Transfer.Failure of E);
+  InputFailed(Cause: Transfer.Failure of [E]);
   // Discard all provisional output.
   TransformFailed(Cause: Failure);
 end error;
 
 // Copy failure for input error E and output error F.
-public type CopyFailure of (E, F) where E: Error where F: Error = error
+public type CopyFailure of [E, F] = error
+  where E: Error;
+  where F: Error;
+
   // The input or codec failed.
-  ReadFailed(Cause: ReadFailure of E);
+  ReadFailed(Cause: ReadFailure of [E]);
   // The remaining output stays buffered for retry.
-  WriteFailed(Cause: Transfer.Failure of F);
+  WriteFailed(Cause: Transfer.Failure of [F]);
 end error;
 
 // Create a stream for Kind and Mode within Config. Return a configuration failure before reading.
-public function Create(Kind: Format; Mode: Direction; Config: Options): result of (Stream, Failure);
+public function Create(Kind: Format; Mode: Direction; Config: Options): result of [Stream, Failure];
 begin
   const Codec: Codecs.State := try Codecs.Start(Kind, Mode, Config);
   const Decode: boolean := Mode = Direction.Decode;
@@ -94,7 +99,7 @@ begin
   return Data;
 end function;
 
-function Apply(var S: Stream; Final: boolean): result of (int64, Failure);
+function Apply(var S: Stream; Final: boolean): result of [int64, Failure];
 begin
   const Input: array of uint8 := Ranges.Part(S.Buffer, S.First, S.Last - S.First);
   const Step: Codecs.Part := try Codecs.Advance(var S.Codec, Input, Final);
@@ -118,7 +123,7 @@ end function;
 
 // Fill S through Pull on borrowed Input of type H under Limit. Return the pending byte count,
 // temporary unavailability, verified end or an error preserving adapter error E.
-public function Fill of (H, E)(
+public function Fill of [H, E](
   var S: Stream;
   Input: H;
   Limit: Transfer.Deadline;
@@ -128,8 +133,8 @@ public function Fill of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E)
-): result of (Transfer.ReadStep, ReadFailure of E);
+  ): result of [Transfer.ReadStep, E]
+): result of [Transfer.ReadStep, ReadFailure of [E]];
 where E: Error;
 begin
   if S.Failed then
@@ -149,7 +154,7 @@ begin
         S.Buffer.Length()
       end if;
       case Transfer.Read(Input, var S.Buffer, 0, Count, Limit, Pull) of
-        when Error(const Cause: Transfer.Failure of E):
+        when Error(const Cause: Transfer.Failure of [E]):
           return Error(ReadFailure.InputFailed(Cause));
         when Ok(Transfer.ReadStep.WouldBlock):
           return Ok(Transfer.ReadStep.WouldBlock);
@@ -192,7 +197,7 @@ end function;
 
 // Transform Input (H, error E) into Output (D, error F) through Pull and Push with one Limit.
 // Return true on verified end or false on temporary input unavailability. Retry with the same S.
-public function Copy of (H, E, D, F)(
+public function Copy of [H, E, D, F](
   var S: Stream;
   Input: H;
   Output: D;
@@ -203,21 +208,21 @@ public function Copy of (H, E, D, F)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E);
+  ): result of [Transfer.ReadStep, E];
   Push: function(
     Output: D;
     Data: array of uint8;
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, F)
-): result of (boolean, CopyFailure of (E, F));
+  ): result of [int64, F]
+): result of [boolean, CopyFailure of [E, F]];
 where E: Error;
 where F: Error;
 begin
   while true do
     case Fill(var S, Input, Limit, Pull) of
-      when Error(const Cause: ReadFailure of E):
+      when Error(const Cause: ReadFailure of [E]):
         return Error(CopyFailure.ReadFailed(Cause));
       when Ok(Transfer.ReadStep.WouldBlock):
         return Ok(false);
@@ -225,7 +230,7 @@ begin
         return Ok(true);
       when Ok(Transfer.ReadStep.Data(const N: int64)):
         case Transfer.Write(Output, S.Pending, S.Sent, N, Limit, Push) of
-          when Error(const Cause: Transfer.Failure of F):
+          when Error(const Cause: Transfer.Failure of [F]):
             return Error(CopyFailure.WriteFailed(Cause));
           when Ok(const Accepted: int64):
             S.Sent := S.Sent + Accepted;
@@ -239,20 +244,22 @@ begin
 end function;
 
 // Failure during staged publication from a source with adapter error E.
-public type PublishFailure of E where E: Error = error
+public type PublishFailure of [E] = error
+  where E: Error;
+
   // Invalid codec configuration.
   Configuration(Cause: Failure);
   // The source paused before verified end.
   WouldBlock;
   // A read, transform or write failed.
-  TransferFailed(Cause: CopyFailure of (E, Fs.IoError));
+  TransferFailed(Cause: CopyFailure of [E, Fs.IoError]);
   // Time or cancellation prevented publication.
   Stopped(Reason: Transfer.Stop);
   // A staging file operation failed.
   FileFailed(Cause: Fs.IoError);
 end error;
 
-function Stage of (H, E)(
+function Stage of [H, E](
   var S: Stream;
   Input: H;
   Destination: string;
@@ -263,8 +270,8 @@ function Stage of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E)
-): result of (option of PublishFailure of E, Fs.IoError);
+  ): result of [Transfer.ReadStep, E]
+): result of [option of [PublishFailure of [E]], Fs.IoError];
 where E: Error;
 begin
   const Parent: string := Paths.Parent(Destination, Paths.NativeStyle());
@@ -283,7 +290,7 @@ begin
       File.LinkPolicy.Reject
     );
     case Copy(var S, Input, Output, Limit, Pull, File.Push) of
-      when Error(const Cause: CopyFailure of (E, Fs.IoError)):
+      when Error(const Cause: CopyFailure of [E, Fs.IoError]):
         return Ok(Some(PublishFailure.TransferFailed(Cause)));
       when Ok(const Complete: boolean):
         if not Complete then
@@ -305,7 +312,7 @@ end function;
 
 // Transform borrowed Input (handle H, error E) through Pull using Kind, Mode and Config under Limit.
 // Return true after publishing to an unused Destination. On failure discard the staged file.
-public function Publish of (H, E)(
+public function Publish of [H, E](
   Input: H;
   Destination: string;
   Kind: Format;
@@ -318,10 +325,10 @@ public function Publish of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E)
-): result of (boolean, PublishFailure of E);
+  ): result of [Transfer.ReadStep, E]
+): result of [boolean, PublishFailure of [E]];
 where E: Error;
-ensures (Done: result of (boolean, PublishFailure of E)): not Done.IsOk() or Done.Unwrap();
+ensures (Done: result of [boolean, PublishFailure of [E]]): not Done.IsOk() or Done.Unwrap();
 begin
   case Create(Kind, Mode, Config) of
     when Error(const Cause: Failure):
@@ -330,7 +337,7 @@ begin
       var S: Stream := Initial;
       return case Stage(var S, Input, Destination, Limit, Pull) of
         when Error(const Cause: Fs.IoError): Error(PublishFailure.FileFailed(Cause));
-        when Ok(Some(const Cause: PublishFailure of E)): Error(Cause);
+        when Ok(Some(const Cause: PublishFailure of [E])): Error(Cause);
         when Ok(None): Ok(true);
       end case;
   end case;

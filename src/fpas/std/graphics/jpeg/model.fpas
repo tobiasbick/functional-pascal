@@ -97,9 +97,9 @@ public function Parse(
   Data: array of uint8;
   Progressive: boolean;
   Bounds: Limits
-): result of (Frame, JpegError);
+): result of [Frame, JpegError];
 requires Bounds.IsValid();
-ensures (R: result of (Frame, JpegError)): not R.IsOk() or (R.Unwrap().Size <=
+ensures (R: result of [Frame, JpegError]): not R.IsOk() or (R.Unwrap().Size <=
   Bounds.MaxPlaneBytes div 5);
 begin
   if Data.Length() < 6 then

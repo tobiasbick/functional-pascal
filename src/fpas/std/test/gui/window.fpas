@@ -166,7 +166,7 @@ type Pipe = record
   public Frame: int64 := 0;
   public ProcessId: string := '';
   public Acknowledged: int64 := 0;
-  public Status: option of Child.ExitStatus := None;
+  public Status: option of [Child.ExitStatus] := None;
   public Closed: boolean := false;
   public HasErrors: boolean := false;
 end record;
@@ -176,11 +176,11 @@ begin
   return Time.MonotonicMilliseconds().Unwrap();
 end function;
 
-function Read(Owner: Child.Handle; var Data: Pipe; Until: uint64): option of string;
+function Read(Owner: Child.Handle; var Data: Pipe; Until: uint64): option of [string];
 begin
   // The process can exit before the last stderr bytes reach the controller.
   while (Data.Status is None) or not Data.Closed do
-    const Next: option of Strings.SplitResult := Strings.SplitOnce(Data.Pending, #10);
+    const Next: option of [Strings.SplitResult] := Strings.SplitOnce(Data.Pending, #10);
     if (Data.Status is None) and (Next is Some(_)) then
       const Parts: Strings.SplitResult := Next.Unwrap();
       Data.Pending := Parts.After;
@@ -223,7 +223,7 @@ end function;
 
 function Receive(Owner: Child.Handle; var Data: Pipe; Run: Launch; Until: uint64): array of string;
 begin
-  const ResultLine: option of string := Read(Owner, var Data, Until);
+  const ResultLine: option of [string] := Read(Owner, var Data, Until);
   if ResultLine is None then
     return [];
   end if;
@@ -446,7 +446,7 @@ begin
     'Xvfb', ['-displayfd', '1', '-screen', '0', '1920x1200x24', '-nolisten', 'tcp', '-noreset']
   ).Unwrap();
   var Info: Pipe := Pipe();
-  const Display: option of string := Read(Virtual, var Info, Now() + 10000);
+  const Display: option of [string] := Read(Virtual, var Info, Now() + 10000);
   if Display is None then
     panic('BLOCKED: Xvfb did not publish its display');
   end if;

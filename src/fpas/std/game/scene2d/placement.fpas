@@ -49,7 +49,7 @@ public type Sprite = record
   // Contact offset from the upper left in destination pixels.
   public Pivot: G.Point := G.Point(X := 0, Y := 0);
   // Optional ground row for a separate part of a larger object. Defaults to Destination.Y.
-  public Ground: option of int32 := None;
+  public Ground: option of [int32] := None;
   // Tile this sprite horizontally across the visible part of its layer.
   public RepeatX: boolean := false;
   // Tile this sprite vertically across the visible part of its layer.
@@ -63,7 +63,7 @@ public type Sprite = record
   // Source-over or additive blending.
   public Blend: G.Blend := G.Blend.Over;
   // Optional half-open clip in grid pixels.
-  public Clip: option of G.Rect := None;
+  public Clip: option of [G.Rect] := None;
 
   // Horizontal wind skew applied to the top edge in world pixels.
   public Sway: float32 := 0.0;
@@ -71,7 +71,7 @@ public type Sprite = record
   public WindPhase: float32 := 0.0;
 
   // Return the unscaled bounds of Self, or None for an invalid pivot or origin.
-  public function Bounds(Self: Sprite): option of G.Rect;
+  public function Bounds(Self: Sprite): option of [G.Rect];
   begin
     return Model.SpriteBounds(Self.Destination, Self.Pivot);
   end function;
@@ -117,14 +117,14 @@ begin
 end function;
 
 function Place(
-  var Output: ArrayList.Buffer of Sprite;
+  var Output: ArrayList.Buffer of [Sprite];
   Item: Sprite;
   Eye: Camera.Transform;
   Crop: G.Rect;
   Limit: int64
-): result of (boolean, SceneError);
+): result of [boolean, SceneError];
 begin
-  const Area: option of G.Rect := Item.Bounds();
+  const Area: option of [G.Rect] := Item.Bounds();
   const Source: G.Rect := Item.Source;
   if (Area is None) or (Item.Asset = '') or not Item.Tint.IsValid()
     or (Source.X < 0) or (Source.Y < 0) or (Source.Width < 1) or (Source.Height < 1)
@@ -192,12 +192,7 @@ begin
       );
       ArrayList.Append(
         var Output,
-        Item with
-          Destination := Dest;
-          Pivot := Pivot;
-          RepeatX := false;
-          RepeatY := false;
-        end with
+        Item with (Destination := Dest, Pivot := Pivot, RepeatX := false, RepeatY := false)
       );
     end for;
   end for;
@@ -208,15 +203,15 @@ end function;
 // Append Items to Output in ground and ID order. Apply Eye and Crop before spending Limit.
 // Keep the original order for a HUD when Overlay is true. Return the number of copies added.
 public function Append(
-  var Output: ArrayList.Buffer of Sprite;
+  var Output: ArrayList.Buffer of [Sprite];
   Items: array of Sprite;
   Eye: Camera.Transform;
   Crop: G.Rect;
   Limit: int64;
   Overlay: boolean
-): result of (int64, SceneError);
+): result of [int64, SceneError];
 requires Eye.IsValid() and (Limit >= Output.Count) and (Limit <= ArrayList.MaxLength);
-ensures (Value: result of (int64, SceneError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+ensures (Value: result of [int64, SceneError]): not Value.IsOk() or (Value.Unwrap() >= 0);
 begin
   const Start: int64 := Output.Count;
   const Ordered: array of Sprite := if Overlay then

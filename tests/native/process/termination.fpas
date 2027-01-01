@@ -103,7 +103,5 @@ begin
   end if;
 
   Console.WriteLn('TERM_FINISHED');
-end;
-
 end program;
 

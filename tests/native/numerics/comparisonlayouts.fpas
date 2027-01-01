@@ -17,22 +17,25 @@ end function;
 function NestedArrays(Depth: int64; Warm: boolean): string;
 begin
   var Source: Builder.Buffer := Builder.Empty();
-  Builder.Append(var Source, 'program Deep;'#10);
+  Builder.Append(var Source, 'program Deep;' + #10);
   var Previous: string := 'float64';
   for Level: int64 := 1 to Depth do
     const Current: string := Name(Level);
-    Builder.Append(var Source, 'type ' + Current + ' = array of ' + Previous + ';'#10);
+    Builder.Append(var Source, 'type ' + Current + ' = array of ' + Previous + ';' + #10);
     Previous := Current;
   end for;
 
-  Builder.Append(var Source, 'begin'#10);
+  Builder.Append(var Source, 'begin' + #10);
   if Warm then
-    Builder.Append(var Source, 'const Child: ' + Name(Depth - 1) + ' := [];'#10);
-    Builder.Append(var Source, 'if Child <> [] then panic(''child''); end if;'#10);
+    Builder.Append(var Source, 'const Child: ' + Name(Depth - 1) + ' := [];' + #10);
+    Builder.Append(var Source, 'if Child <> [] then panic(''child''); end if;' + #10);
   end if;
 
-  Builder.Append(var Source, 'const Outer: ' + Name(Depth) + ' := [];'#10);
-  Builder.Append(var Source, 'if Outer <> [] then panic(''outer''); end if;'#10'end; end program;');
+  Builder.Append(var Source, 'const Outer: ' + Name(Depth) + ' := [];' + #10);
+  Builder.Append(
+    var Source,
+    'if Outer <> [] then panic(''outer''); end if;' + #10 + 'end program;'
+  );
   return Builder.Finish(Source);
 end function;
 
@@ -63,17 +66,19 @@ procedure ComparesFloatPayloadOfLastVariantInLargeEnum();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   var Source: Builder.Buffer := Builder.Empty();
-  Builder.Append(var Source, 'program LargeEnum;'#10'type Sample = enum'#10);
+  Builder.Append(var Source, 'program LargeEnum;' + #10 + 'type Sample = enum' + #10);
   for Tag: int64 := 0 to 999 do
-    Builder.Append(var Source, Name(Tag) + ';'#10);
+    Builder.Append(var Source, Name(Tag) + ';' + #10);
   end for;
 
   Builder.Append(
     var Source,
-    'Last(Ordinal: int64; Value: float64); end enum;'#10 +
-    'begin const Left: Sample := Sample.Last(1, -0.0); const Right: Sample := Sample.Last(1, 0.0);'#10 +
-    'if Left <> Right or not (Right in [Left]) or (Sample.Last(0, 0.0) in [Left]) then panic(''last variant''); end if;'#10 +
-    'end; end program;'
+    'Last(Ordinal: int64; Value: float64); end enum;' + #10 +
+    'begin const Left: Sample := Sample.Last(1, -0.0); const Right: Sample := Sample.Last(1, 0.0);' +
+    #10 +
+    'if Left <> Right or not (Right in [Left]) or (Sample.Last(0, 0.0) in [Left]) then panic(''last variant''); end if;' +
+    #10 +
+    'end program;'
   );
   Harness.Write(Work.Directory, 'large.fpas', Builder.Finish(Source));
   Bootstrap.CompileTo(Work.Directory, 'large.fpas', 'bootstrap.exe', 0, '');

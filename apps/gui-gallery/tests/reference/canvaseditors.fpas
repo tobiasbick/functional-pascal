@@ -26,14 +26,14 @@ end function;
 
 procedure Box(Ui: R.Context; Style: R.BoxOptions);
 begin
-  using const O: C.Block of R.BoxOptions := C.Allocate(1);
+  using const O: C.Block of [R.BoxOptions] := C.Allocate(1);
   O.Store(0, Style);
   discard R.Box(Ui, O.Address());
 end procedure;
 
 procedure Secondary(Ui: R.Context; Value: string);
 begin
-  using const O: C.Block of Nav.TextOptions := C.Allocate(1);
+  using const O: C.Block of [Nav.TextOptions] := C.Allocate(1);
   O.Store(0, Nav.TextOptions(Points := 12.0, Color := R.Color(Red := 6, Green := 197, Blue := 29)));
   Nav.Text(Ui, Text(Ui, Value), O.Address());
 end procedure;
@@ -65,7 +65,7 @@ begin
   end for;
 
   R.RequestWakeup(Ui, 0.4);
-  using const V: C.Block of D.Camera := C.Allocate(1);
+  using const V: C.Block of [D.Camera] := C.Allocate(1);
   V.Store(0, S.Graph);
   Box(
     Ui,
@@ -121,11 +121,11 @@ begin
     N.EndGraph(Ui);
   end if;
 
-  using const Grid: C.Block of boolean := C.Allocate(1);
-  using const Layers: C.Block of boolean := C.Allocate(1);
+  using const Grid: C.Block of [boolean] := C.Allocate(1);
+  using const Layers: C.Block of [boolean] := C.Allocate(1);
   Grid.Store(0, S.Grid);
   Layers.Store(0, S.Layers);
-  using const Tools: C.Block of N.Toggle := C.Allocate(2);
+  using const Tools: C.Block of [N.Toggle] := C.Allocate(2);
   Tools.Store(
     0,
     N.Toggle(Icon := Text(Ui, Icons.Eye), Label := Text(Ui, 'Show grid'), Flag := Grid.Address())
@@ -160,12 +160,12 @@ end procedure;
 // Submit the trip board and its editable labels for the comparison frames.
 public procedure Board(Ui: R.Context; var S: Demo.State);
 begin
-  using const V: C.Block of D.Camera := C.Allocate(1);
+  using const V: C.Block of [D.Camera] := C.Allocate(1);
   V.Store(0, S.Board);
   Box(Ui, R.BoxOptions(Flow := L.Flow.Stack, Width := Fill, Height := Height));
   var Style: N.BoardStyle := N.BoardStyle(Height := Height);
   if N.Board(Ui, Text(Ui, 'board-trip'), V.Address(), var Style) then
-    using const Inline: C.Block of Input.InlineOptions := C.Allocate(1);
+    using const Inline: C.Block of [Input.InlineOptions] := C.Allocate(1);
     Inline.Store(0, Input.InlineOptions(Width := Fill));
     for I: int64 := 0 to S.Plan.Cards.Length() - 1 do
       var Card: D.Card := S.Plan.Cards[I];

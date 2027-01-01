@@ -25,10 +25,10 @@ end function;
 procedure HandlesUtf8MarkAndCrOnlyInactiveLines();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const ProgramText: string := '// [Documentation](README.md)'#13'program Demo;'#13
-    'uses Std.Console as Output;'#13'begin'#13
-    '#if target.arch = ''wasm32'''#13'  // A line inside the inactive branch.'#13
-    '  Output.WriteLn(''wasm'');'#13'#endif'#13'  null;'#13'end; end program;';
+  const ProgramText: string := '// [Documentation](README.md)' + #13 + 'program Demo;' + #13 +
+    'uses Std.Console as Output;' + #13 + 'begin' + #13 +
+    '#if target.arch = ''wasm32''' + #13 + '  // A line inside the inactive branch.' + #13 +
+    '  Output.WriteLn(''wasm'');' + #13 + '#endif' + #13 + '  null;' + #13 + 'end program;';
   const Mark: array of uint8 := [$EF, $BB, $BF];
   Harness.WriteBytes(Work.Directory, 'main.fpas', Mark + ProgramText.ToUtf8Bytes());
   Harness.Write(
@@ -48,17 +48,20 @@ begin
   Harness.Write(
     Path,
     'main.fpas',
-    '// [Documentation](README.md)'#13#10'program Demo;'#13#10
-    'uses Std.Console as Console; uses Std.Text.Builder as Unused;'#13#10
-    'begin'#13#10'  Console.WriteLn(''Unused.Empty()'');'#13#10'  if true then'#13#10
-    '    if true then null; end if;'#13#10'    const Action: procedure() := procedure() begin if true then null; end if; end procedure;'#13#10
-    '    Action();'#13#10'  end if;'#13#10'end; end program;'
+    '// [Documentation](README.md)' + #13 + #10 + 'program Demo;' + #13 + #10 +
+    'uses Std.Console as Console; uses Std.Text.Builder as Unused;' + #13 + #10 +
+    'begin' + #13 + #10 + '  Console.WriteLn(''Unused.Empty()'');' + #13 + #10 + '  if true then' +
+    #13 + #10 +
+    '    if true then null; end if;' + #13 + #10 +
+    '    const Action: procedure() := procedure(); begin if true then null; end if; end procedure;' +
+    #13 + #10 +
+    '    Action();' + #13 + #10 + '  end if;' + #13 + #10 + 'end program;'
   );
   discard Dir.CreateAll(Harness.Join(Path, 'units')).Unwrap();
   Harness.Write(
     Path,
     'units/empty.fpas',
-    '// [Documentation](README.md)'#10'unit Units.Empty; end unit;'
+    '// [Documentation](README.md)' + #10 + 'unit Units.Empty; end unit;'
   );
   Harness.Write(
     Path,
@@ -115,33 +118,38 @@ begin
   end for;
 
   Harness.Write(
-    Path, 'demo/a/one.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.A.One; uses Demo.Ab.Two as Other;'#10
-    '// First.'#10'public function First(): int64; begin return Other.Value(); end function;'#10
-    '// Second.'#10'public function Second(): int64; begin return 2; end function;'#10'end unit;'
+    Path, 'demo/a/one.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.A.One; uses Demo.Ab.Two as Other;' + #10 +
+      '// First.' + #10 +
+      'public function First(): int64; begin return Other.Value(); end function;' + #10 +
+      '// Second.' + #10 + 'public function Second(): int64; begin return 2; end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/ab/two.fpas', '// [Documentation](README.md)'#10'unit Demo.Ab.Two;'#10
-    '// Value.'#10'public function Value(): int64; begin return 3; end function;'#10'end unit;'
+    Path, 'demo/ab/two.fpas', '// [Documentation](README.md)' + #10 + 'unit Demo.Ab.Two;' + #10 +
+      '// Value.' + #10 + 'public function Value(): int64; begin return 3; end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/ab/three.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.Ab.Three; uses Demo.A.Four as Other;'#10
-    '// Value.'#10'public function Value(): int64; begin return Other.Value(); end function;'#10
-    'end unit;'
+    Path, 'demo/ab/three.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.Ab.Three; uses Demo.A.Four as Other;' + #10 +
+      '// Value.' + #10 +
+      'public function Value(): int64; begin return Other.Value(); end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/a/four.fpas', '// [Documentation](README.md)'#10'unit Demo.A.Four;'#10
-    '// Value.'#10'public function Value(): int64; begin return 4; end function;'#10'end unit;'
+    Path, 'demo/a/four.fpas', '// [Documentation](README.md)' + #10 + 'unit Demo.A.Four;' + #10 +
+      '// Value.' + #10 + 'public function Value(): int64; begin return 4; end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
     Path, 'units.fpasproj',
     '{"version":1,"name":"units","kind":"units","namespaces":["Demo"],"exports":["Demo.A.One","Demo.Ab.Two","Demo.Ab.Three","Demo.A.Four"]}'
   );
   Harness.Write(
-    Path, 'main.fpas', '// [Documentation](README.md)'#10
-    'program Demo; uses Demo.A.One as One;'#10
-    'begin discard One.First() + One.Second() + One.First(); end; end program;'
+    Path, 'main.fpas', '// [Documentation](README.md)' + #10 +
+      'program Demo; uses Demo.A.One as One;' + #10 +
+      'begin discard One.First() + One.Second() + One.First(); end program;'
   );
   Harness.Write(
     Path, 'app.fpasproj',
@@ -185,12 +193,14 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Path: string := Work.Directory;
   Harness.Write(
-    Path, 'settings.fpas', '// [Documentation](README.md)'#10'unit Settings;'#10
-    '// First.'#10'public const First: int64 := 1;'#10
-    '// Second.'#10'public const Second: int64 := 2;'#10
-    '// Current.'#10'public var Current: int64 := 3;'#10
-    '// Read.'#10'public function Read(): int64; begin return Current; end function;'#10
-    '// Next.'#10'public function Next(): int64; begin return Current + 1; end function;'#10'end unit;'
+    Path, 'settings.fpas', '// [Documentation](README.md)' + #10 + 'unit Settings;' + #10 +
+      '// First.' + #10 + 'public const First: int64 := 1;' + #10 +
+      '// Second.' + #10 + 'public const Second: int64 := 2;' + #10 +
+      '// Current.' + #10 + 'public var Current: int64 := 3;' + #10 +
+      '// Read.' + #10 + 'public function Read(): int64; begin return Current; end function;' +
+      #10 +
+      '// Next.' + #10 + 'public function Next(): int64; begin return Current + 1; end function;' +
+      #10 + 'end unit;'
   );
   Harness.Write(
     Path, 'units.fpasproj',
@@ -200,8 +210,9 @@ begin
     Path, 'app.fpasproj',
     '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["units.fpasproj"]}'
   );
-  const Prefix: string := '// [Documentation](README.md)'#10'program Demo; uses Settings as Settings; begin discard Settings.First + ';
-  const Suffix: string := '; end; end program;';
+  const Prefix: string := '// [Documentation](README.md)' + #10 +
+    'program Demo; uses Settings as Settings; begin discard Settings.First + ';
+  const Suffix: string := '; end program;';
   const Limits: array of string := ['--held-in-mind', '1'];
 
   Harness.Write(
@@ -228,10 +239,12 @@ procedure BaselineSuppressesKnownCyclesAndKeepsNewEdges();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Path: string := Work.Directory;
-  const Heading: string := '// [Documentation](README.md)'#10'program Demo;'#10;
-  const Left: string := 'function Left(Value: int64): int64; begin return Right(Value); end function;'#10;
-  const Right: string := 'function Right(Value: int64): int64; begin return Left(Value); end function;'#10;
-  const Body: string := 'begin discard Left(0); end; end program;';
+  const Heading: string := '// [Documentation](README.md)' + #10 + 'program Demo;' + #10;
+  const Left: string := 'function Left(Value: int64): int64; begin return Right(Value); end function;' +
+    #10;
+  const Right: string := 'function Right(Value: int64): int64; begin return Left(Value); end function;' +
+    #10;
+  const Body: string := 'begin discard Left(0); end program;';
   Harness.Write(Path, 'main.fpas', Heading + Left + Right + Body);
   Harness.Write(
     Path,
@@ -256,34 +269,41 @@ begin
   end for;
 
   Harness.Write(
-    Path, 'demo/a/one.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.A.One; uses Demo.B.Two as Two;'#10
-    '// First.'#10'public function First(Value: int64): int64; begin return Two.Second(Value); end function;'#10
-    'end unit;'
+    Path, 'demo/a/one.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.A.One; uses Demo.B.Two as Two;' + #10 +
+      '// First.' + #10 +
+      'public function First(Value: int64): int64; begin return Two.Second(Value); end function;' +
+      #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/b/two.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.B.Two;'#10
-    '// Second.'#10'public function Second(Value: int64): int64; begin return Value; end function;'#10
-    'end unit;'
+    Path, 'demo/b/two.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.B.Two;' + #10 +
+      '// Second.' + #10 +
+      'public function Second(Value: int64): int64; begin return Value; end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/b/three.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.B.Three; uses Demo.A.Four as Four;'#10
-    '// Third.'#10'public function Third(Value: int64): int64; begin return Four.Fourth(Value); end function;'#10
-    'end unit;'
+    Path, 'demo/b/three.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.B.Three; uses Demo.A.Four as Four;' + #10 +
+      '// Third.' + #10 +
+      'public function Third(Value: int64): int64; begin return Four.Fourth(Value); end function;' +
+      #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/a/four.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.A.Four;'#10
-    '// Fourth.'#10'public function Fourth(Value: int64): int64; begin return Value; end function;'#10
-    'end unit;'
+    Path, 'demo/a/four.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.A.Four;' + #10 +
+      '// Fourth.' + #10 +
+      'public function Fourth(Value: int64): int64; begin return Value; end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/c/five.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.C.Five;'#10
-    '// Fifth.'#10'public function Fifth(Value: int64): int64; begin return Value; end function;'#10
-    'end unit;'
+    Path, 'demo/c/five.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.C.Five;' + #10 +
+      '// Fifth.' + #10 +
+      'public function Fifth(Value: int64): int64; begin return Value; end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
     Path, 'units.fpasproj',
@@ -308,16 +328,20 @@ begin
   Assert.ContainsText('"status":"invalid_baseline"', Mismatch);
 
   Harness.Write(
-    Path, 'demo/b/three.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.B.Three; uses Demo.A.Four as Four; uses Demo.C.Five as Five;'#10
-    '// Third.'#10'public function Third(Value: int64): int64; begin return Four.Fourth(Value) + Five.Fifth(Value); end function;'#10
-    'end unit;'
+    Path, 'demo/b/three.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.B.Three; uses Demo.A.Four as Four; uses Demo.C.Five as Five;' + #10 +
+      '// Third.' + #10 +
+      'public function Third(Value: int64): int64; begin return Four.Fourth(Value) + Five.Fifth(Value); end function;' +
+      #10 +
+      'end unit;'
   );
   Harness.Write(
-    Path, 'demo/c/five.fpas', '// [Documentation](README.md)'#10
-    'unit Demo.C.Five; uses Demo.A.Four as Four;'#10
-    '// Fifth.'#10'public function Fifth(Value: int64): int64; begin return Four.Fourth(Value); end function;'#10
-    'end unit;'
+    Path, 'demo/c/five.fpas', '// [Documentation](README.md)' + #10 +
+      'unit Demo.C.Five; uses Demo.A.Four as Four;' + #10 +
+      '// Fifth.' + #10 +
+      'public function Fifth(Value: int64): int64; begin return Four.Fourth(Value); end function;' +
+      #10 +
+      'end unit;'
   );
   const NewEdges: string := Lint(
     Path, 'units.fpasproj', Limits + ['--baseline', 'lint-baseline.json'], 1
@@ -334,20 +358,20 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Path: string := Work.Directory;
   Harness.Write(
-    Path, 'main.fpas', '// [Documentation](README.md)'#10'program Demo;'#10
-    'function Outer(Value: int64): int64;'#10
-    '  function Inner(Item: int64): int64;'#10
-    '  begin'#10
-    '    return Peer(Item) + Peer(Item);'#10
-    '  end function;'#10
-    'begin'#10
-    '  return Inner(Value);'#10
-    'end function;'#10
-    'function Peer(Value: int64): int64;'#10
-    'begin'#10
-    '  return Outer(Value);'#10
-    'end function;'#10
-    'begin discard Outer(0); end; end program;'
+    Path, 'main.fpas', '// [Documentation](README.md)' + #10 + 'program Demo;' + #10 +
+      'function Outer(Value: int64): int64;' + #10 +
+      '  function Inner(Item: int64): int64;' + #10 +
+      '  begin' + #10 +
+      '    return Peer(Item) + Peer(Item);' + #10 +
+      '  end function;' + #10 +
+      'begin' + #10 +
+      '  return Inner(Value);' + #10 +
+      'end function;' + #10 +
+      'function Peer(Value: int64): int64;' + #10 +
+      'begin' + #10 +
+      '  return Outer(Value);' + #10 +
+      'end function;' + #10 +
+      'begin discard Outer(0); end program;'
   );
   Harness.Write(
     Path,
@@ -375,9 +399,10 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Work.Directory;
   Harness.Write(
-    Folder, 'main.fpas', '// [Documentation](README.md)'#10
-    'program Demo; uses Absent.UnitName as Unused;'#10
-    'begin'#10'  if true then'#10'    if true then discard Missing; end if;'#10'  end if;'#10'end; end program;'
+    Folder, 'main.fpas', '// [Documentation](README.md)' + #10 +
+      'program Demo; uses Absent.UnitName as Unused;' + #10 +
+      'begin' + #10 + '  if true then' + #10 + '    if true then discard Missing; end if;' + #10 +
+      '  end if;' + #10 + 'end program;'
   );
   Harness.Write(
     Folder,
@@ -413,7 +438,7 @@ procedure FailedCompilationDoesNotPublishFindingsOrBaselines();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Path: string := Work.Directory;
-  Harness.Write(Path, 'main.fpas', 'program Demo; begin discard Missing; end; end program;');
+  Harness.Write(Path, 'main.fpas', 'program Demo; begin discard Missing; end program;');
   Harness.Write(
     Path,
     'app.fpasproj',
@@ -439,14 +464,14 @@ begin
   const Path: string := Work.Directory;
   Harness.Write(
     Path, 'main.fpas',
-    '// [Documentation](README.md)'#10 +
-    'program Demo;'#10 +
-    'library Unused ''unused'';'#10 +
-    'library UsedFn ''used_fn'';'#10 +
-    'library UsedData ''used_data'';'#10 +
-    'procedure Call() external UsedFn name ''call'';'#10 +
-    'const Counter: cpointer of int32 external UsedData name ''counter'';'#10 +
-    'begin if false then Call(); end if; discard Counter; end; end program;'
+    '// [Documentation](README.md)' + #10 +
+    'program Demo;' + #10 +
+    'library Unused base ''unused''; end library;' + #10 +
+    'library UsedFn base ''used_fn''; end library;' + #10 +
+    'library UsedData base ''used_data''; end library;' + #10 +
+    'procedure Call() external UsedFn name ''call'';' + #10 +
+    'const Counter: cpointer of int32 external UsedData name ''counter'';' + #10 +
+    'begin if false then Call(); end if; discard Counter; end program;'
   );
   Harness.Write(
     Path,
@@ -475,16 +500,16 @@ begin
   const Path: string := Work.Directory;
   Harness.Write(
     Path, 'main.fpas',
-    '// [Documentation](README.md)'#10 +
-    'program Demo;'#10 +
-    'uses Std.Console as Console;'#10 +
-    'uses Std.Text.Builder as Unused;'#10 +
-    'library OtherOs ''other_os'';'#10 +
-    '#if target.os = ''macos'''#10 +
-    'procedure Ping() external OtherOs name ''ping'';'#10 +
-    'procedure Show(); begin Console.WriteLn(''ok''); end procedure;'#10 +
-    '#endif'#10 +
-    'begin null; end; end program;'
+    '// [Documentation](README.md)' + #10 +
+    'program Demo;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Text.Builder as Unused;' + #10 +
+    'library OtherOs base ''other_os''; end library;' + #10 +
+    '#if target.os = ''macos''' + #10 +
+    'procedure Ping() external OtherOs name ''ping'';' + #10 +
+    'procedure Show(); begin Console.WriteLn(''ok''); end procedure;' + #10 +
+    '#endif' + #10 +
+    'begin null; end program;'
   );
   Harness.Write(
     Path,
@@ -504,15 +529,15 @@ begin
   const Path: string := Work.Directory;
   Harness.Write(
     Path, 'demo.fpas',
-    'unit Demo;'#10 +
-    'const UnusedConst: int64 := 1;'#10 +
-    'public function Run(): int64;'#10 +
-    'requires true;'#10 +
-    'ensures true;'#10 +
-    'begin'#10 +
-    '  return 2;'#10 +
-    '  discard 3;'#10 +
-    'end function;'#10 +
+    'unit Demo;' + #10 +
+    'const UnusedConst: int64 := 1;' + #10 +
+    'public function Run(): int64;' + #10 +
+    'requires true;' + #10 +
+    'ensures true;' + #10 +
+    'begin' + #10 +
+    '  return 2;' + #10 +
+    '  discard 3;' + #10 +
+    'end function;' + #10 +
     'end unit;'
   );
   Harness.Write(

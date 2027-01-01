@@ -14,11 +14,11 @@ procedure RejectsLocalThatShadowsGenericType();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
-      'type Box of T = record Value: T; end record;'#10 +
-      'begin'#10'  const Box: int64 := 1;'#10 +
-      '  case Box of when 1: null; else panic(''Wrong value''); end case;'#10 +
-      'end;'#10'end program;'#10
+    Work.Directory, 'fixture.fpas', 'program Fixture;' + #10 +
+      'type Box of [T] = record Value: T; end record;' + #10 +
+      'begin' + #10 + '  const Box: int64 := 1;' + #10 +
+      '  case Box of when 1: null; else panic(''Wrong value''); end case;' + #10 +
+      'end program;' + #10
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'binding Box conflicts with a visible type');
 end procedure;
@@ -64,12 +64,13 @@ end procedure;
   'Option case must cover Some and None'
 )
 @Test.InlineData(
-  'type Choice of T = enum Pair(First: T; Second: T); Empty; end enum;',
+  'type Choice of [T] = enum Pair(First: T; Second: T); Empty; end enum;',
   'case Choice.Pair(true, true) of when Choice.Pair(true, true), Choice.Pair(false, false), Choice.Empty: null; end case;',
   'Enum case must cover every variant and all payload combinations'
 )
 @Test.InlineData(
-  'type Issue of T where T: Printable = error Bad(Value: T); Missing; end error;',
+  'type Issue of [T] = error' + #10 + '  where T: Printable;' + #10 +
+  '  Bad(Value: T); Missing; end error;',
   'case Issue.Bad(true) of when Issue.Bad(true), Issue.Missing: null; end case;',
   'Enum case must cover every variant and all payload combinations'
 )
@@ -161,8 +162,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10'uses Std.Io.Fs as Fs;'#10 + Declarations + #10'begin'#10 +
-    Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + 'uses Std.Io.Fs as Fs;' + #10 + Declarations + #10 + 'begin' + #10 +
+    Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
   Assert.IsError(Fs.Stat(Harness.Join(Work.Directory, 'program.exe')));

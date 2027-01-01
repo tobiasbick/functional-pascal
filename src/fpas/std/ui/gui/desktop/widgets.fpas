@@ -19,8 +19,8 @@ uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 
-procedure Documents of M(
-  var F: W.FrameState of M;
+procedure Documents of [M](
+  var F: W.FrameState of [M];
   Key: N.Text;
   Items: array of D.Tab;
   Selected: int64;
@@ -32,10 +32,10 @@ begin
     return;
   end if;
 
-  using const Data: C.Block of N.Document := C.Allocate(Items.Length());
+  using const Data: C.Block of [N.Document] := C.Allocate(Items.Length());
   for I: int64 := 0 to Items.Length() - 1 do
     const Tab: D.Tab := Items[I];
-    const Name: option of N.Text := W.Text(var F, Tab.Title);
+    const Name: option of [N.Text] := W.Text(var F, Tab.Title);
     if Name is None then
       return;
     end if;
@@ -75,19 +75,19 @@ begin
 end procedure;
 
 // Render Scene in Scope. Draw each visible child with its own editor buffers.
-public procedure Paint of M(
-  var F: W.FrameState of M;
+public procedure Paint of [M](
+  var F: W.FrameState of [M];
   var B: Editors.Table;
   Scope: string;
-  Scene: D.Scene of (M, Views.View of M);
+  Scene: D.Scene of [M, Views.View of [M]];
   Draw: procedure(
-    var State: W.FrameState of M;
+    var State: W.FrameState of [M];
     var Table: Editors.Table;
     Path: string;
-    Node: Views.View of M
+    Node: Views.View of [M]
   )
 );
-  procedure Send(var Frame: W.FrameState of M; Proposal: D.Event);
+  procedure Send(var Frame: W.FrameState of [M]; Proposal: D.Event);
   begin
     if not Frame.Live then
       Frame.Messages := Frame.Messages + [Scene.Changed(Proposal)];
@@ -95,34 +95,34 @@ public procedure Paint of M(
   end procedure;
 
 begin
-  const Id: option of N.Text := W.IdText(var F, Scene.Id);
+  const Id: option of [N.Text] := W.IdText(var F, Scene.Id);
   if Id is None then
     return;
   end if;
   const Key: N.Text := Id.Unwrap();
   case Scene.Content of
     when D.Item.Flame(const Spans: array of E.Span, const Viewport: E.Profile):
-      const Edited: option of D.Event := Tools.Flame(var F, Key, Spans, Viewport);
+      const Edited: option of [D.Event] := Tools.Flame(var F, Key, Spans, Viewport);
       if Edited is Some(_) then
         Send(var F, Edited.Unwrap());
       end if;
     when D.Item.Curve(const Data: E.Curve):
-      const Edited: option of D.Event := Tools.Plot(var F, Key, Data);
+      const Edited: option of [D.Event] := Tools.Plot(var F, Key, Data);
       if Edited is Some(_) then
         Send(var F, Edited.Unwrap());
       end if;
     when D.Item.Gradient(const Data: E.Gradient):
-      const Edited: option of D.Event := Tools.Gradient(var F, Key, Data);
+      const Edited: option of [D.Event] := Tools.Gradient(var F, Key, Data);
       if Edited is Some(_) then
         Send(var F, Edited.Unwrap());
       end if;
     when D.Item.Timeline(const Data: E.Timeline):
-      const Edited: option of D.Event := Shot.Draw(var F, Key, Data);
+      const Edited: option of [D.Event] := Shot.Draw(var F, Key, Data);
       if Edited is Some(_) then
         Send(var F, Edited.Unwrap());
       end if;
     when D.Item.Inspector(const Groups: array of D.Group):
-      const Edited: option of D.Event := Inspector.Draw(var F, Key, Groups);
+      const Edited: option of [D.Event] := Inspector.Draw(var F, Key, Groups);
       if Edited is Some(_) then
         Send(var F, Edited.Unwrap());
       end if;
@@ -135,13 +135,13 @@ begin
     when D.Item.Menus(const Groups: array of D.Menu):
       N.Menus(F.Ui, Key, None);
       for Group: D.Menu in Groups do
-        const Name: option of N.Text := W.Text(var F, Group.Title);
+        const Name: option of [N.Text] := W.Text(var F, Group.Title);
         if (Name is Some(_)) and N.BeginMenu(F.Ui, Name.Unwrap(), None) then
           for A: D.Action in Group.Items do
             if A.Key = '' then
               Nav.MenuSeparator(F.Ui);
             else
-              const Label: option of N.Text := W.Text(var F, A.Label);
+              const Label: option of [N.Text] := W.Text(var F, A.Label);
               var Opts: Nav.MenuItemOptions := Nav.MenuItemOptions(
                 Icon := Text.OptionalText(var F, A.Icon),
                 Shortcut := Text.OptionalText(var F, A.Shortcut),
@@ -167,7 +167,7 @@ begin
     when D.Item.Tools(const Items: array of D.Action):
       var Style: Bar.Bar := Bar.Bar(Style := 0);
       Bar.Start(F.Ui, Key, var Style);
-      using const Toggle: C.Block of boolean := C.Allocate(Items.Length() + 1);
+      using const Toggle: C.Block of [boolean] := C.Allocate(Items.Length() + 1);
       for Index: int64 := 0 to Items.Length() - 1 do
         const A: D.Action := Items[Index];
         if A.Spacer then
@@ -185,7 +185,7 @@ begin
             Toggle.Store(Index, A.Toggle.Unwrap());
             Button.Toggle := Some(C.Offset(Toggle.Address(), Index));
           end if;
-          const Icon: option of N.Text := Text.OptionalText(var F, A.Icon);
+          const Icon: option of [N.Text] := Text.OptionalText(var F, A.Icon);
           if Bar.Button(F.Ui, Icon, var Button) and not A.Disabled then
             Send(var F, D.Event.Invoke(A.Key));
           end if;
@@ -204,7 +204,7 @@ begin
 
           N.Gap(F.Ui);
         else
-          const Name: option of N.Text := W.Text(var F, A.Label);
+          const Name: option of [N.Text] := W.Text(var F, A.Label);
           var Style: N.Status := N.Status(
             Icon := Text.OptionalText(var F, A.Icon),
             Hint := Text.OptionalText(var F, A.Hint),
@@ -226,8 +226,8 @@ begin
         F.Failure := Some('A workspace needs a positive height and one child per panel.');
         return;
       end if;
-      const Initial: option of N.Text := W.Text(var F, Layout);
-      const Full: option of N.Text := W.Text(var F, '###' + Composition.ScopeId(Scope, Scene.Id));
+      const Initial: option of [N.Text] := W.Text(var F, Layout);
+      const Full: option of [N.Text] := W.Text(var F, '###' + Composition.ScopeId(Scope, Scene.Id));
       if (Initial is None) or (Full is None) then
         return;
       end if;
@@ -247,7 +247,7 @@ begin
       N.BeginWorkspace(F.Ui, Full.Unwrap(), var Options);
       for Index: int64 := 0 to Panels.Length() - 1 do
         const Panel: D.Tab := Panels[Index];
-        const Name: option of N.Text := W.Text(var F, Panel.Title);
+        const Name: option of [N.Text] := W.Text(var F, Panel.Title);
         if Name is Some(_) then
           var Open: boolean := Panel.Open;
           var Style: N.Panel := N.Panel(

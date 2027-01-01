@@ -11,7 +11,8 @@ Edit a bounded value. Pass the local ID, current number, minimum, maximum, label
 ```pascal fragment=gui-view
   const Sample: View := View.NumberInput(
     'seats', 3.0, 0.0, 99.0, 'Seats',
-    function(Value: float64): string begin
+    function(Value: float64): string;
+    begin
       return 'seats-changed';
     end function
   );

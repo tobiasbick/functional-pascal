@@ -9,11 +9,11 @@ uses Std.Ui.Gui.Disclosure as Cards;
 uses Std.Ui.Gui.Pickers as P;
 uses Std.Ui.Gui.Views as Views;
 
-type View = Views.View of string;
+type View = Views.View of [string];
 
 type Input = Driver.Input;
 
-type Shot = Driver.Snapshot of string;
+type Shot = Driver.Snapshot of [string];
 
 const Tick: float32 := 1.0 / 60.0;
 
@@ -162,7 +162,8 @@ end procedure;
 public procedure EscapeFocus();
 begin
   const Settled: Shot := Driver.Run(
-    800.0, 600.0, function(var Host: Driver.Driver): Shot begin
+    800.0, 600.0, function(var Host: Driver.Driver): Shot;
+    begin
       const Tree: View := Picker(true);
       OpenMenu(var Host, Tree, false);
       Quiet(var Host, Tree, Key(3));
@@ -178,7 +179,8 @@ end procedure;
 public procedure Menu(Chat: boolean; Dismiss: boolean; Disable: boolean; Code: int32);
 begin
   const Trace: array of Shot := Driver.Run(
-    800.0, 600.0, function(var Host: Driver.Driver): array of Shot begin
+    800.0, 600.0, function(var Host: Driver.Driver): array of Shot;
+    begin
       const Tree: View := if Chat then
         Composer()
       else
@@ -298,7 +300,8 @@ end function;
 public procedure Hover(Timer: boolean; CheckDeadline: boolean);
 begin
   const Trace: array of Shot := Driver.Run(
-    800.0, 600.0, function(var Host: Driver.Driver): array of Shot begin
+    800.0, 600.0, function(var Host: Driver.Driver): array of Shot;
+    begin
       return Card(var Host, Timer);
     end function
   );

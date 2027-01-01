@@ -79,10 +79,8 @@ begin
   using const Output: Native.Reader := Streams.OpenStdout().Unwrap();
   discard File.WriteAll(
     Output,
-    ('P4'#10 + WidthText + ' ' + WidthText + #10).ToUtf8Bytes()
+    ('P4' + #10 + WidthText + ' ' + WidthText + #10).ToUtf8Bytes()
   ).Unwrap();
   Render(Output, Width);
-end;
-
 end program;
 

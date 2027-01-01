@@ -18,7 +18,7 @@ uses Fractal.Mandelbrot.State as Child;
 uses Fractal.Mandelbrot.View as DocumentView;
 uses Fractal.State as S;
 
-type Node = Views.View of S.Message;
+type Node = Views.View of [S.Message];
 
 function Change(Value: D.Event): S.Message;
 begin
@@ -55,7 +55,8 @@ end function;
 function Panel(Index: int64; Doc: Child.Model; Title: string): Node;
 begin
   return Mapping.MapView(
-    DocumentView.Panel(Doc), function(Action: Child.Message): S.Message begin
+    DocumentView.Panel(Doc), function(Action: Child.Message): S.Message;
+    begin
       return S.Message.Document(Index, Action);
     end function, Title
   );
@@ -124,22 +125,23 @@ function RenderJob(
   Index: int64;
   Revision: int64;
   Params: R.Parameters
-): Mvu.Subscription of S.Message;
+): Mvu.Subscription of [S.Message];
 begin
   const Id: string := 'render-' + F.Int64(Index, F.Radix.Decimal) + '-' +
     F.Int64(Revision, F.Radix.Decimal);
   return Mvu.Subscription(
     Id := Id,
-    Work := function(Emit: procedure(Value: S.Message)): option of S.Message begin
+    Work := function(Emit: procedure(Value: S.Message)): option of [S.Message];
+    begin
       return Some(S.Message.Document(Index, Child.Message.Rendered(Revision, R.Draw(Params))));
     end function
   );
 end function;
 
 // Keep the dock height in sync with the client area and render pending views in the background.
-public function Subscribe(M: S.Model): Events.Subscriptions of S.Message;
+public function Subscribe(M: S.Model): Events.Subscriptions of [S.Message];
 begin
-  var Work: array of Mvu.Subscription of S.Message := [];
+  var Work: array of Mvu.Subscription of [S.Message] := [];
   for Index: int64 := 0 to M.Docs.Length() - 1 do
     if M.Panels[Index].Open and (M.Docs[Index].RenderedRevision <> M.Docs[Index].Revision) then
       Work := Work + [RenderJob(Index, M.Docs[Index].Revision, M.Docs[Index].Params)];
@@ -148,7 +150,8 @@ begin
 
   return Events.Subscriptions(
     ViewportChanged := Some(
-      function(Size: Events.Viewport): S.Message begin
+      function(Size: Events.Viewport): S.Message;
+      begin
         return S.Message.Resize(Size.Height);
       end function
     ),

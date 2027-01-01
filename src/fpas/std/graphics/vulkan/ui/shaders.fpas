@@ -51,13 +51,13 @@ const DecDescriptorSet: int64 := 34;
 const DecOffset: int64 := 35;
 
 type Builder = record
-  Words: ArrayList.Buffer of uint32;
+  Words: ArrayList.Buffer of [uint32];
   NextId: int64;
 end record;
 
 function NewBuilder(): Builder;
 begin
-  var Words: ArrayList.Buffer of uint32 := ArrayList.Empty();
+  var Words: ArrayList.Buffer of [uint32] := ArrayList.Empty();
   ArrayList.Reserve(var Words, 512);
   ArrayList.Append(var Words, cast $07230203 as uint32);
   ArrayList.Append(var Words, cast $00010000 as uint32);

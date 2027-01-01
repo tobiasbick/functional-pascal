@@ -13,7 +13,7 @@ begin
   return Utf8.Decode(Raw).Unwrap();
 end function;
 
-function ReadAllOneShot(Text: string): result of (array of Xml.Event, Xml.XmlError);
+function ReadAllOneShot(Text: string): result of [array of Xml.Event, Xml.XmlError];
 begin
   return Xml.ReadEvents(Text.ToUtf8Bytes(), Xml.DefaultReadOptions());
 end function;
@@ -21,10 +21,10 @@ end function;
 function ReadAllByteByByte(
   Input: array of uint8;
   Options: Xml.ReadOptions
-): result of (array of Xml.Event, Xml.XmlError);
+): result of [array of Xml.Event, Xml.XmlError];
 begin
   var R: Xml.Reader := try Xml.NewReader(Options);
-  var All: ArrayList.Buffer of Xml.Event := ArrayList.Empty();
+  var All: ArrayList.Buffer of [Xml.Event] := ArrayList.Empty();
   for I: int64 := 0 to Input.Length() - 1 do
     const Batch: array of Xml.Event := try Xml.Feed(var R, [Input[I]]);
     const At: int64 := ArrayList.Length(All);
@@ -37,7 +37,7 @@ begin
   return Ok(ArrayList.Finish(All));
 end function;
 
-function IsMalformed(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+function IsMalformed(Res: result of [array of Xml.Event, Xml.XmlError]): boolean;
 begin
   case Res of
     when Error(Xml.XmlError.Malformed(_, _, _, _)):
@@ -47,7 +47,7 @@ begin
   end case;
 end function;
 
-function IsUnsupported(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+function IsUnsupported(Res: result of [array of Xml.Event, Xml.XmlError]): boolean;
 begin
   case Res of
     when Error(Xml.XmlError.Unsupported(_, _, _, _)):
@@ -57,7 +57,7 @@ begin
   end case;
 end function;
 
-function IsLimitExceeded(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+function IsLimitExceeded(Res: result of [array of Xml.Event, Xml.XmlError]): boolean;
 begin
   case Res of
     when Error(Xml.XmlError.LimitExceeded(_, _, _, _)):
@@ -67,7 +67,7 @@ begin
   end case;
 end function;
 
-function IsClosed(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+function IsClosed(Res: result of [array of Xml.Event, Xml.XmlError]): boolean;
 begin
   case Res of
     when Error(Xml.XmlError.Closed(_, _, _, _)):
@@ -410,7 +410,7 @@ end procedure;
 procedure ReportsPositionsAndRejectsInvalidUtf8AndClosedReader();
 begin
   const BadDoc: string := '<r>' + StrOfBytes([10]) + '  ' + StrOfBytes([13, 10]) + '  <a></b></r>';
-  const Res: result of (array of Xml.Event, Xml.XmlError) := ReadAllByteByByte(
+  const Res: result of [array of Xml.Event, Xml.XmlError] := ReadAllByteByByte(
     BadDoc.ToUtf8Bytes(),
     Xml.DefaultReadOptions()
   );
@@ -487,15 +487,9 @@ begin
   const Options: Xml.WriteOptions := Xml.DefaultWriteOptions();
 
   for Wrong: Xml.ExpandedName in [
-    Name with
-      LocalName := 'b';
-    end with,
-    Name with
-      Prefix := 'q';
-    end with,
-    Name with
-      NamespaceUri := 'urn:other';
-    end with
+    Name with (LocalName := 'b'),
+    Name with (Prefix := 'q'),
+    Name with (NamespaceUri := 'urn:other')
   ] do
     Assert.IsTrue(
       Xml.WriteEvents(
@@ -505,9 +499,7 @@ begin
     );
   end for;
 
-  const WrongUri: Xml.ExpandedName := Name with
-    NamespaceUri := 'urn:other';
-  end with;
+  const WrongUri: Xml.ExpandedName := Name with (NamespaceUri := 'urn:other');
   Assert.IsError(
     Xml.WriteEvents(
       [Xml.Event.StartElement(WrongUri, [], Decls), Xml.Event.EndElement(Name)],

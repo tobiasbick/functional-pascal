@@ -8,7 +8,9 @@ uses Std.Process as Process;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Use absolute screen coordinates for dialogs centered in the whole window.
 public procedure MousePosition(
@@ -55,7 +57,7 @@ end function;
 public procedure Caption(Ui: Raw.Context; Side: boolean; ShowTitle: boolean);
 begin
   if Process.Platform() = 'windows' then
-    using const Bar: C.Block of Native.TitleBarOptions := C.Allocate(1);
+    using const Bar: C.Block of [Native.TitleBarOptions] := C.Allocate(1);
     var Options: Native.TitleBarOptions := Native.TitleBarOptions(
       NoBorder := Side,
       NoWindowButtons := Side

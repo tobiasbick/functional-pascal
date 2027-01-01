@@ -10,7 +10,8 @@ Accept files.
 
 ```pascal fragment=gui-view
   const Sample: View := View.Dropzone(
-    'files', Cap.Drop(Accept := 'png;pdf'), function(E: Cap.Event): string begin
+    'files', Cap.Drop(Accept := 'png;pdf'), function(E: Cap.Event): string;
+    begin
       return 'changed';
     end function
   );

@@ -10,9 +10,9 @@ uses Std.Test.Assert as Assert;
 const Budget: int64 := 32;
 const Tolerance: float64 := 64.0 * Dense.Float64Epsilon;
 
-procedure ExpectError of T(
+procedure ExpectError of [T](
   Expected: Dense.SpectralError;
-  Actual: result of (T, Dense.SpectralError)
+  Actual: result of [T, Dense.SpectralError]
 );
 begin
   case Actual of
@@ -205,7 +205,8 @@ procedure ProportionalColumns();
 begin
   const RankOne: Dense.Matrix := Dense.Matrix.Generate(
     8, 8,
-    function(I: int64; J: int64): float64 begin
+    function(I: int64; J: int64): float64;
+    begin
       return cast ((I + 1) * (J + 1)) as float64;
     end function
   ).Unwrap();

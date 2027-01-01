@@ -26,7 +26,7 @@ public type Formatted = record
   public RegionChanges: array of int64;
 end record;
 
-type PlanResult = result of (Formatted, array of Diagnostics.Diagnostic);
+type PlanResult = result of [Formatted, array of Diagnostics.Diagnostic];
 
 type Parsed = record
   public Platform: Directives.Platform;
@@ -44,7 +44,7 @@ begin
   return Left.First < Right.First;
 end function;
 
-function Apply(Data: array of uint8; Edits: array of Edit): option of string;
+function Apply(Data: array of uint8; Edits: array of Edit): option of [string];
 begin
   var Output: Builder.Buffer := Builder.Empty();
   var Copied: int64 := 0;
@@ -109,7 +109,7 @@ begin
 end function;
 
 procedure CollectRegions(
-  var Regions: ArrayList.Buffer of Edit;
+  var Regions: ArrayList.Buffer of [Edit];
   var SeenRegions: dict of string to boolean;
   Original: Directives.Document;
   Rendered: Directives.Document
@@ -158,7 +158,7 @@ end function;
 
 function Changes(Data: array of uint8; Regions: array of Edit): array of int64;
 begin
-  var Offsets: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Offsets: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Region: Edit in Arrays.SortBy(Regions, Before) do
     const Bytes: array of uint8 := Region.Replacement.ToUtf8Bytes();
     var Count: int64 := 0;
@@ -180,11 +180,11 @@ end function;
 // and the byte locations used for check diagnostics, or the source diagnostics on failure.
 public function Plan(Path: string; Data: array of uint8): PlanResult;
 begin
-  var ValidBuf: ArrayList.Buffer of Parsed := ArrayList.Empty();
-  var InvalidBuf: ArrayList.Buffer of Pool.SyntaxFile := ArrayList.Empty();
+  var ValidBuf: ArrayList.Buffer of [Parsed] := ArrayList.Empty();
+  var InvalidBuf: ArrayList.Buffer of [Pool.SyntaxFile] := ArrayList.Empty();
   var TargetFailure: array of Diagnostics.Diagnostic := [];
-  var ImportEditsBuf: ArrayList.Buffer of Edit := ArrayList.Empty();
-  var ImportChangesBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var ImportEditsBuf: ArrayList.Buffer of [Edit] := ArrayList.Empty();
+  var ImportChangesBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var SeenImports: dict of int64 to boolean := [:];
   const Ending: string := Source.Newline(Data);
   for View: Directives.View in Directives.FormattingViews(Path, Data) do
@@ -232,7 +232,7 @@ begin
   end if;
 
   if Invalid.Length() > 0 then
-    var Visible: ArrayList.Buffer of Edit := ArrayList.Empty();
+    var Visible: ArrayList.Buffer of [Edit] := ArrayList.Empty();
     var VisibleSeen: dict of string to boolean := [:];
     for View: Parsed in Valid do
       CollectRegions(var Visible, var VisibleSeen, View.Syntax.Document, View.Syntax.Document);
@@ -246,14 +246,14 @@ begin
   end if;
 
   const ImportEdits: array of Edit := ArrayList.Finish(ImportEditsBuf);
-  const Ordered: option of string := Apply(Data, ImportEdits);
+  const Ordered: option of [string] := Apply(Data, ImportEdits);
   if Ordered = None then
     return PreservationFailure(Path);
   end if;
   const Bytes: array of uint8 := Ordered.Unwrap().ToUtf8Bytes();
-  var RegionsBuf: ArrayList.Buffer of Edit := ArrayList.Empty();
+  var RegionsBuf: ArrayList.Buffer of [Edit] := ArrayList.Empty();
   var RegionsSeen: dict of string to boolean := [:];
-  var InputsBuf: ArrayList.Buffer of Source.Source := ArrayList.Empty();
+  var InputsBuf: ArrayList.Buffer of [Source.Source] := ArrayList.Empty();
   ArrayList.Reserve(var InputsBuf, Valid.Length());
   for View: Parsed in Valid do
     const Syntax: Pool.SyntaxFile := if ImportEdits.Length() = 0 then
@@ -282,7 +282,7 @@ begin
   end for;
 
   const Regions: array of Edit := ArrayList.Finish(RegionsBuf);
-  const Combined: option of string := Apply(Bytes, Regions);
+  const Combined: option of [string] := Apply(Bytes, Regions);
   if Combined = None then
     return PreservationFailure(Path);
   end if;

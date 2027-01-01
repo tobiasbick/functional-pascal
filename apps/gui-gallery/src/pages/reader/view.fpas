@@ -8,7 +8,7 @@ uses Std.Ui.Gui.Views as Gui;
 
 uses Pages.Reader.State as Local;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Section(Index: int64): Local.Message;
 begin

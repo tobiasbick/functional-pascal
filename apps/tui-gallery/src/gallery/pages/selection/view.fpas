@@ -15,7 +15,7 @@ type Message = Local.Message;
 
 type Picker = Local.Picker;
 
-function Link of M(Id: string; Caption: string; Action: M): Views.View of M;
+function Link of [M](Id: string; Caption: string; Action: M): Views.View of [M];
 begin
   return Views.View.Link(Id, Caption, Action, Tui.Style());
 end function;
@@ -36,17 +36,17 @@ begin
   return Strings.Join(Names, ', ');
 end function;
 
-function Options of M(
+function Options of [M](
   S: Local.State;
   Width: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): array of Views.View of M;
+): array of Views.View of [M];
 begin
   const Multi: boolean := S.Active = Picker.Teams;
   const Rows: array of int64 := Local.Matches(S);
-  var Items: array of Views.View of M := [
-    Views.View.Text(#10'Search: ' + Editor.Line(S.Search, Width - 8), Ink)
+  var Items: array of Views.View of [M] := [
+    Views.View.Text(#10 + 'Search: ' + Editor.Line(S.Search, Width - 8), Ink)
   ];
   if Rows.Length() = 0 then
     Items := Items + [Views.View.Text('No matches', Tui.Style())];
@@ -90,14 +90,14 @@ end function;
 
 // Render the four focus groups in S within Width cells. Use Ink for headings and search results.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   S: Local.State;
   Width: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
-  var Choices: array of Views.View of M := [];
+  var Choices: array of Views.View of [M] := [];
   for I: int64 := 0 to Local.Intervals.Length() - 1 do
     const Id: string := if S.Frequency = I then
       'frequency'
@@ -111,12 +111,12 @@ begin
     end if;
     Choices := Choices + [Link(Id, Mark + Local.Intervals[I], Lift(Message.Frequency(I)))];
   end for;
-  var Items: array of Views.View of M := [
+  var Items: array of Views.View of [M] := [
     Views.View.Text('Notifications', Ink),
     Link('first', Views.Check(S.Mail, 'Email notifications'), Lift(Message.Toggle)),
-    Views.View.Text(#10'Digest frequency   ↑↓ Change', Ink),
+    Views.View.Text(#10 + 'Digest frequency   ↑↓ Change', Ink),
     Views.View.Row(Choices, Views.Flow(Gap := 3)),
-    Views.View.Text(#10'Searchable lists   Enter Open', Ink),
+    Views.View.Text(#10 + 'Searchable lists   Enter Open', Ink),
     Link(
       'language',
       'Language: ' + Local.Languages[S.Language],
@@ -125,7 +125,7 @@ begin
     Link('teams', 'Teams: ' + TeamNames(S.Selected), Lift(Message.Open(Picker.Teams)))
   ];
   if S.Active = Picker.Closed then
-    Items := Items + [Views.View.Text(#10'Tab Next group   Space Toggle   Enter Open', Ink)];
+    Items := Items + [Views.View.Text(#10 + 'Tab Next group   Space Toggle   Enter Open', Ink)];
   else
     Items := Items + Options(S, Width, Ink, Lift);
   end if;

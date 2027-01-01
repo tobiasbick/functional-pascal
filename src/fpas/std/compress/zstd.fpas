@@ -15,8 +15,8 @@ public type Dictionary = Decode.Dictionary;
 public function PrepareDictionary(
   Data: array of uint8;
   MaxBytes: uint64
-): result of (Dictionary, ZstdError);
-ensures (Prepared: result of (Dictionary, ZstdError)): not Prepared.IsOk()
+): result of [Dictionary, ZstdError];
+ensures (Prepared: result of [Dictionary, ZstdError]): not Prepared.IsOk()
   or (cast Data.Length() as uint64 <= MaxBytes);
 begin
   return Decode.PrepareDictionary(Data, MaxBytes);
@@ -53,13 +53,13 @@ end function;
 public function DecodeStep(
   var State: Decoder;
   Input: array of uint8
-): result of (StepResult, ZstdError);
+): result of [StepResult, ZstdError];
 begin
   return Decode.DecodeStep(var State, Input, false);
 end function;
 
 // Finish incremental decoding, verifying that a complete frame ended cleanly.
-public function FinishDecoder(var State: Decoder): result of (StepResult, ZstdError);
+public function FinishDecoder(var State: Decoder): result of [StepResult, ZstdError];
 begin
   return Decode.FinishDecoder(var State);
 end function;
@@ -86,19 +86,19 @@ end function;
 public function EncodeChunk(
   var State: Encoder;
   Input: array of uint8
-): result of (array of uint8, ZstdError);
+): result of [array of uint8, ZstdError];
 begin
   return Encode.EncodeChunk(var State, Input);
 end function;
 
 // Finish the Zstandard frame by emitting the final block and optional XXH64 checksum trailer.
-public function FinishEncoder(var State: Encoder): result of (array of uint8, ZstdError);
+public function FinishEncoder(var State: Encoder): result of [array of uint8, ZstdError];
 begin
   return Encode.FinishEncoder(var State);
 end function;
 
 // Compress Data into a single RFC 8878 Zstandard frame using default options.
-public function Compress(Data: array of uint8): result of (array of uint8, ZstdError);
+public function Compress(Data: array of uint8): result of [array of uint8, ZstdError];
 begin
   return Encode.EncodeAll(Data, EncoderOptions());
 end function;
@@ -107,7 +107,7 @@ end function;
 public function CompressWith(
   Data: array of uint8;
   Options: EncoderOptions
-): result of (array of uint8, ZstdError);
+): result of [array of uint8, ZstdError];
 begin
   return Encode.EncodeAll(Data, Options);
 end function;
@@ -116,7 +116,7 @@ end function;
 public function DecompressWith(
   Data: array of uint8;
   Options: DecoderOptions
-): result of (array of uint8, ZstdError);
+): result of [array of uint8, ZstdError];
 begin
   var Dec: Decoder := StartDecoder(Options);
   const Step: StepResult := try DecodeStep(var Dec, Data);
@@ -128,8 +128,8 @@ end function;
 public function Decompress(
   Data: array of uint8;
   MaxOutputBytes: uint64
-): result of (array of uint8, ZstdError);
-ensures (Outcome: result of (array of uint8, ZstdError)): not Outcome.IsOk()
+): result of [array of uint8, ZstdError];
+ensures (Outcome: result of [array of uint8, ZstdError]): not Outcome.IsOk()
   or (cast Outcome.Unwrap().Length() as uint64 <= MaxOutputBytes);
 begin
   return DecompressWith(Data, DecoderOptions(MaxOutputBytes := Some(MaxOutputBytes)));

@@ -11,12 +11,13 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Capture.State as Local;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Zone(Id: string; Style: Cap.Drop): View;
 begin
   return View.Dropzone(
-    Id, Style, function(E: Cap.Event): Local.Message begin
+    Id, Style, function(E: Cap.Event): Local.Message;
+    begin
       return Local.Message.FileAction(Id, E);
     end function
   );
@@ -77,7 +78,8 @@ begin
         View.AvatarUpload(
           'avatar',
           Cap.Photo(Name := 'Maya Okafor', Size := 88.0),
-          function(E: Cap.Event): Local.Message begin
+          function(E: Cap.Event): Local.Message;
+          begin
             return Local.Message.FileAction('avatar', E);
           end function
         ),
@@ -100,7 +102,8 @@ begin
     View.Container(
       Layout.BoxOptions(Width := Layout.Extent.Fixed(520.0)), [
         View.SignaturePad(
-          'signature', Cap.Pad(Height := 180.0), function(E: Cap.Ink): Local.Message begin
+          'signature', Cap.Pad(Height := 180.0), function(E: Cap.Ink): Local.Message;
+          begin
             return Local.Message.Signed(E);
           end function
         )

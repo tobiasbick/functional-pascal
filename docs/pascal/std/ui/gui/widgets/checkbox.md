@@ -10,7 +10,8 @@ Use an independent yes or no choice. Pass the current boolean after the ID and c
 
 ```pascal fragment=gui-view
   const Sample: View := View.Checkbox(
-    'mail', 'Email notifications', true, function(Checked: boolean): string begin
+    'mail', 'Email notifications', true, function(Checked: boolean): string;
+    begin
       return if Checked then
         'subscribe'
       else

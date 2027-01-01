@@ -14,8 +14,8 @@ type Fault = error
 end error;
 
 // Return an effect that sends to a full mailbox that no task receives from.
-function Fill(): function(Environment: Mailboxes.Mailbox of int64): result of (int64, Fault);
-  function Execute(Box: Mailboxes.Mailbox of int64): result of (int64, Fault);
+function Fill(): function(Environment: Mailboxes.Mailbox of [int64]): result of [int64, Fault];
+  function Execute(Box: Mailboxes.Mailbox of [int64]): result of [int64, Fault];
   begin
     discard Mailboxes.Send(Box, 1);
     discard Mailboxes.Send(Box, 2);
@@ -26,11 +26,12 @@ begin
   return Execute;
 end function;
 
-function Body(Within: Tasks.Scope; Box: Mailboxes.Mailbox of int64): result of (int64, Fault);
+function Body(Within: Tasks.Scope; Box: Mailboxes.Mailbox of [int64]): result of [int64, Fault];
 begin
   discard Tasks.Join(
     Tasks.Start(
-      Within, function(): result of (int64, Fault) begin
+      Within, function(): result of [int64, Fault];
+      begin
         return Fill()(Box);
       end function
     )
@@ -39,13 +40,14 @@ begin
 end function;
 
 // Neither order can make progress once the owner joins the only sender.
-function Independent(Within: Threads.Scope): result of (int64, Fault);
+function Independent(Within: Threads.Scope): result of [int64, Fault];
 begin
-  const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Box: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   discard Mailboxes.Send(Box, 1);
   const DelaySender: boolean := 'owner-first' in Process.Arguments();
-  const Sender: Threads.Handle of (int64, Fault) := Threads.Start(
-    Within, function(): result of (int64, Fault) begin
+  const Sender: Threads.Handle of [int64, Fault] := Threads.Start(
+    Within, function(): result of [int64, Fault];
+    begin
       if DelaySender then
         discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
       end if;
@@ -66,14 +68,13 @@ begin
   if Process.Arguments().Length() > 0 then
     discard Threads.Run(Independent, 1);
   else
-    const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+    const Box: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
     discard Tasks.Run(
-      function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+      function(WithinScope: Tasks.Scope): result of [int64, Fault];
+      begin
         return Body(WithinScope, Box);
       end function, 1
     );
   end if;
-end;
-
 end program;
 

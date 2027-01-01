@@ -40,7 +40,7 @@ const Version10Hash: uint64 := $077a28b0;
 // FreeBSD 15.2 ABI tag note (NT_FREEBSD_ABI_TAG = 1, __FreeBSD_version = 1502000).
 public function AbiNote(): array of uint8;
 begin
-  return Wire.Words([8, 4, 1]) + 'FreeBSD'#0.ToUtf8Bytes() + Wire.Words([1502000]);
+  return Wire.Words([8, 4, 1]) + ('FreeBSD' + #0).ToUtf8Bytes() + Wire.Words([1502000]);
 end function;
 
 // Report whether each platform binding names an allowed FreeBSD system library SONAME
@@ -290,7 +290,9 @@ function Write(
 begin
   const Output: Mem.Address := Code.Output(Machine);
   const Strings: uint64 := Buffer.Length(Output);
-  const Fixed: array of uint8 := (#0'libc.so.7'#0'libm.so.5'#0'libthr.so.3'#0'$ORIGIN'#0'libssl.so.35'#0'libcrypto.so.35'#0'FBSD_1.2'#0'FBSD_1.5'#0'FBSD_1.6'#0'FBSD_1.7'#0'FBSD_1.8'#0'FBSD_1.0'#0).ToUtf8Bytes();
+  const Fixed: array of uint8 := (#0 + 'libc.so.7' + #0 + 'libm.so.5' + #0 + 'libthr.so.3' + #0 +
+    '$ORIGIN' + #0 + 'libssl.so.35' + #0 + 'libcrypto.so.35' + #0 + 'FBSD_1.2' + #0 + 'FBSD_1.5' +
+    #0 + 'FBSD_1.6' + #0 + 'FBSD_1.7' + #0 + 'FBSD_1.8' + #0 + 'FBSD_1.0' + #0).ToUtf8Bytes();
   Policy.AppendBytes(Output, Fixed);
 
   // The null symbol and its version.

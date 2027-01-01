@@ -13,7 +13,7 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure RejectsReservedNamesInHeadings(Heading: string; Keyword: string);
 begin
   Harness.RejectSource(
-    Heading + #10'begin null; end; end program;',
+    Heading + #10 + 'begin null; end program;',
     ['Reserved keyword cannot be used as an identifier: ' + Keyword]
   );
 end procedure;

@@ -14,8 +14,8 @@ uses Std.Ui.Window as W;
 type Failure = Platform.DesktopError;
 
 // Check the names of Assets before opening a window. Return true for a unique set.
-public function Validate(Assets: array of S.Asset): result of (boolean, Failure);
-ensures (Value: result of (boolean, Failure)): not (Value is Ok(false));
+public function Validate(Assets: array of S.Asset): result of [boolean, Failure];
+ensures (Value: result of [boolean, Failure]): not (Value is Ok(false));
 begin
   var Names: dict of string to boolean := [:];
   for Item: S.Asset in Assets do
@@ -33,7 +33,7 @@ end function;
 public function Upload(
   Renderer: G.Renderer;
   Assets: array of S.Asset
-): result of (S.Textures, G.GraphicsError);
+): result of [S.Textures, G.GraphicsError];
 begin
   var Live: S.Textures := [:];
   for Item: S.Asset in Assets do
@@ -43,7 +43,7 @@ begin
   return Ok(Live);
 end function;
 
-function Checked of T(Value: result of (T, S.SceneError)): result of (T, Failure);
+function Checked of [T](Value: result of [T, S.SceneError]): result of [T, Failure];
 begin
   case Value of
     when Ok(const Answer: T):
@@ -53,7 +53,7 @@ begin
   end case;
 end function;
 
-function OverlayResult of T(Value: result of (T, Ui.UiError)): result of (T, Failure);
+function OverlayResult of [T](Value: result of [T, Ui.UiError]): result of [T, Failure];
 begin
   case Value of
     when Ok(const Answer: T):
@@ -84,26 +84,26 @@ end procedure;
 // Use Describe to draw State for Surface with Renderer, Live uploads and the configured Settings.
 // Draw Controls and optional GuiOverlay last in one presentation. Commit geometry and Stats on
 // success. Return false for a retry. TModel, TAction, TEffect and TFrame describe the application.
-public function Draw of (TModel, TAction, TEffect, TFrame)(
+public function Draw of [TModel, TAction, TEffect, TFrame](
   Owner: W.Handle;
   Renderer: G.Renderer;
   Live: S.Textures;
   Settings: G.Options;
   Surface: W.Snapshot;
   NowMs: uint64;
-  State: Host.Session of (TModel, TAction, TEffect, TFrame);
+  State: Host.Session of [TModel, TAction, TEffect, TFrame];
   Describe: function(Picture: TFrame; View: G.Viewport): S.Scene;
-  Controls: option of Ui.Binding of (TModel, TAction);
-  GuiOverlay: option of Overlay.Instance of (TModel, TAction);
+  Controls: option of [Ui.Binding of [TModel, TAction]];
+  GuiOverlay: option of [Overlay.Instance of [TModel, TAction]];
   var Local: Ui.Session;
   var Stats: Platform.Statistics;
-  var OverlayCommands: array of Overlay.Command of TAction
-): result of (boolean, Failure);
+  var OverlayCommands: array of Overlay.Command of [TAction]
+): result of [boolean, Failure];
 requires Settings.IsValid();
-ensures (Value: result of (boolean, Failure)): not (Value is Ok(true)) or (Stats.Display is
+ensures (Value: result of [boolean, Failure]): not (Value is Ok(true)) or (Stats.Display is
   Some(_));
 begin
-  const View: option of G.Viewport := G.Resolve(
+  const View: option of [G.Viewport] := G.Resolve(
     Settings.Scale,
     Settings.Size,
     Surface.Width,
@@ -114,7 +114,7 @@ begin
     return Error(Failure.Scene(S.SceneError.InvalidView));
   end if;
   var Picture: S.Scene := Describe(State.Describe(), View.Unwrap());
-  var Pending: option of Ui.Layout := None;
+  var Pending: option of [Ui.Layout] := None;
   if Controls is Some(_) then
     const Snapshot: Ui.State := Local.Snapshot();
     var Page: Ui.Page := Controls.Unwrap().View(
@@ -130,19 +130,19 @@ begin
     Picture := try OverlayResult(Ui.Draw(Picture, Screen, Snapshot));
     Pending := Some(Screen);
   end if;
-  var OverlayDrawList: option of Vulkan.UiDrawList := None;
+  var OverlayDrawList: option of [Vulkan.UiDrawList] := None;
   case GuiOverlay of
-    when Some(const Active: Overlay.Instance of (TModel, TAction)):
+    when Some(const Active: Overlay.Instance of [TModel, TAction]):
       const PrepFn: function(
         GameModel: TModel;
         Paused: boolean;
         Snap: W.Snapshot;
         StampMs: uint64
-      ): result of (Overlay.PreparedFrame of TAction, string) := Active.PrepareFrame;
+      ): result of [Overlay.PreparedFrame of [TAction], string] := Active.PrepareFrame;
       case PrepFn(State.Snapshot().Model(), State.Snapshot().Paused(), Surface, NowMs) of
         when Error(const Reason: string):
           return Error(Failure.Overlay(Reason));
-        when Ok(const Prepared: Overlay.PreparedFrame of TAction):
+        when Ok(const Prepared: Overlay.PreparedFrame of [TAction]):
           OverlayDrawList := Prepared.DrawList;
           if Prepared.Commands.Length() > 0 then
             OverlayCommands := OverlayCommands + Prepared.Commands;
@@ -154,7 +154,7 @@ begin
   const Batch: S.Batch := try Checked(S.Prepare(Picture, View.Unwrap(), Settings.MaxCommands));
   const Frame: G.Frame := try Checked(S.Frame(Batch, Live, Surface.Revision));
   const Before: uint64 := try Platform.Now();
-  const Submitted: result of (G.Report, G.GraphicsError) := if GuiOverlay is Some(_) then
+  const Submitted: result of [G.Report, G.GraphicsError] := if GuiOverlay is Some(_) then
     G.DrawWithOverlay(Renderer, Frame, OverlayDrawList)
   else
     G.Draw(Renderer, Frame)
@@ -176,7 +176,7 @@ begin
         end if;
 
         case GuiOverlay of
-          when Some(const Active: Overlay.Instance of (TModel, TAction)):
+          when Some(const Active: Overlay.Instance of [TModel, TAction]):
             const CommitFn: procedure(Win: W.Handle) := Active.CommitPresented;
             CommitFn(Owner);
           when None:

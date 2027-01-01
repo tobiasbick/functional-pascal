@@ -43,7 +43,7 @@ end record;
 
 @C.Layout
 type Iterator = record
-  Item: option of cpointer of Screen;
+  Item: option of [cpointer of Screen];
   Remaining: int32;
   Offset: int32;
 end record;
@@ -105,11 +105,11 @@ begin
   end if;
 end function;
 
-function AwaitMap(Data: Storage.View): option of Model.WindowError;
+function AwaitMap(Data: Storage.View): option of [Model.WindowError];
 begin
   const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
   while not C.Load(Data.X.Mapped) do
-    const Failure: option of Model.WindowError := Input.Poll(Data);
+    const Failure: option of [Model.WindowError] := Input.Poll(Data);
     if Failure is Some(_) then
       return Failure;
     end if;
@@ -126,7 +126,7 @@ begin
     end if;
 
     C.Store(Data.X.CheckMode, false);
-    const Problem: option of Model.WindowError := Input.Wait(Data, Remaining, true);
+    const Problem: option of [Model.WindowError] := Input.Wait(Data, Remaining, true);
     if Problem is Some(_) then
       return Problem;
     end if;
@@ -137,7 +137,7 @@ end function;
 
 // Open an XCB connection for Settings and map the window in Data. The caller
 // releases any partial connection on failure.
-public function Open(Data: Storage.View; Settings: Model.Options): option of Model.WindowError;
+public function Open(Data: Storage.View; Settings: Model.Options): option of [Model.WindowError];
 begin
   if not C.Available(Connect) then
     return Some(Model.WindowError.Unavailable);

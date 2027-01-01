@@ -13,7 +13,7 @@ public function DirectComplex(
   Input: Model.ComplexBuffer;
   Dir: Model.Direction;
   var Output: Model.ComplexBuffer
-): result of (boolean, Model.TransformError);
+): result of [boolean, Model.TransformError];
 begin
   const N: int64 := Input.Real.Length();
   if N <> Input.Imaginary.Length() then
@@ -83,7 +83,7 @@ public function DirectComplexInPlace(
   Dir: Model.Direction;
   var Data: Model.ComplexBuffer;
   var Scratch: Model.ComplexBuffer
-): result of (boolean, Model.TransformError);
+): result of [boolean, Model.TransformError];
 begin
   const N: int64 := Data.Real.Length();
   if N <> Data.Imaginary.Length() then
@@ -125,7 +125,7 @@ end function;
 public function DirectReal(
   Input: array of float64;
   var Output: Model.ComplexBuffer
-): result of (boolean, Model.TransformError);
+): result of [boolean, Model.TransformError];
 begin
   const N: int64 := Input.Length();
   if N = 0 then
@@ -174,7 +174,7 @@ end function;
 public function DirectComplexAlloc(
   Input: Model.ComplexBuffer;
   Dir: Model.Direction
-): result of (Model.ComplexBuffer, Model.TransformError);
+): result of [Model.ComplexBuffer, Model.TransformError];
 begin
   const N: int64 := Input.Real.Length();
   if N <> Input.Imaginary.Length() then
@@ -193,7 +193,7 @@ end function;
 // Allocate a result buffer and compute the exact forward direct DFT of real Input samples.
 public function DirectRealAlloc(
   Input: array of float64
-): result of (Model.ComplexBuffer, Model.TransformError);
+): result of [Model.ComplexBuffer, Model.TransformError];
 begin
   const N: int64 := Input.Length();
   if N = 0 then
@@ -215,7 +215,7 @@ public type FftPlan = record
 
   // Build an FFT plan for a positive power-of-two Length.
   // Return EmptyInput for 0, NonPowerOfTwo for negative or non-power-of-two values, or OutOfRange if oversized.
-  public static function Create(Length: int64): result of (FftPlan, Model.TransformError);
+  public static function Create(Length: int64): result of [FftPlan, Model.TransformError];
   begin
     if Length = 0 then
       return Error(Model.TransformError.EmptyInput);
@@ -342,7 +342,7 @@ function Run(
   InputRe: array of float64;
   InputIm: array of float64;
   var Output: Model.ComplexBuffer
-): result of (boolean, Model.TransformError);
+): result of [boolean, Model.TransformError];
 begin
   const N: int64 := Plan.PlanLength;
   if Output.Real.Length() <> N then
@@ -381,7 +381,7 @@ public function ExecuteInPlace(
   Plan: FftPlan;
   Dir: Model.Direction;
   var Data: Model.ComplexBuffer
-): result of (boolean, Model.TransformError);
+): result of [boolean, Model.TransformError];
 begin
   return Run(Plan, Dir, [], [], var Data);
 end function;
@@ -392,7 +392,7 @@ public function Execute(
   Dir: Model.Direction;
   Input: Model.ComplexBuffer;
   var Output: Model.ComplexBuffer
-): result of (boolean, Model.TransformError);
+): result of [boolean, Model.TransformError];
 begin
   const N: int64 := Plan.PlanLength;
   if Input.Real.Length() <> N then
@@ -411,7 +411,7 @@ public function ExecuteReal(
   Plan: FftPlan;
   Input: array of float64;
   var Output: Model.ComplexBuffer
-): result of (boolean, Model.TransformError);
+): result of [boolean, Model.TransformError];
 begin
   if Input.Length() <> Plan.PlanLength then
     return Error(Model.TransformError.LengthMismatch(Plan.PlanLength, Input.Length()));
@@ -425,7 +425,7 @@ public function ExecuteAlloc(
   Plan: FftPlan;
   Dir: Model.Direction;
   Input: Model.ComplexBuffer
-): result of (Model.ComplexBuffer, Model.TransformError);
+): result of [Model.ComplexBuffer, Model.TransformError];
 begin
   var Output: Model.ComplexBuffer := try Model.ComplexBuffer.Zero(Plan.PlanLength);
   discard try Execute(Plan, Dir, Input, var Output);
@@ -436,7 +436,7 @@ end function;
 public function ExecuteRealAlloc(
   Plan: FftPlan;
   Input: array of float64
-): result of (Model.ComplexBuffer, Model.TransformError);
+): result of [Model.ComplexBuffer, Model.TransformError];
 begin
   if Input.Length() <> Plan.PlanLength then
     return Error(Model.TransformError.LengthMismatch(Plan.PlanLength, Input.Length()));
@@ -452,7 +452,7 @@ public function FftValues(
   Plan: FftPlan;
   Dir: Model.Direction;
   Values: array of Complex.Value
-): result of (array of Complex.Value, Model.TransformError);
+): result of [array of Complex.Value, Model.TransformError];
 begin
   if Values.Length() <> Plan.PlanLength then
     return Error(Model.TransformError.LengthMismatch(Plan.PlanLength, Values.Length()));

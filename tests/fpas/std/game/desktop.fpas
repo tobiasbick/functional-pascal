@@ -18,11 +18,14 @@ uses Std.Ui.Window as W;
 
 uses Tests.Fpas.Std.Game.Counter as Counter;
 
-type AppSpec = Desktop.Application of (int64, string, string, Counter.Frame);
+type AppSpec = Desktop.Application of [int64, string, string, Counter.Frame];
 
-type Command = Host.Command of string;
+type Command = Host.Command of [string];
 
-function Route(Event: W.Event; Input: Desktop.Context of int64): array of Host.Command of string;
+function Route(
+  Event: W.Event;
+  Input: Desktop.Context of [int64]
+): array of Host.Command of [string];
 begin
   return [];
 end function;
@@ -32,7 +35,7 @@ begin
   return S.Scene();
 end function;
 
-function Sound(Item: G.Effect of string): option of Desktop.Cue;
+function Sound(Item: G.Effect of [string]): option of [Desktop.Cue];
 begin
   Assert.Equal(2, Item.Step);
   Assert.Equal('live', Item.Value);
@@ -77,7 +80,7 @@ begin
   );
 end procedure;
 
-function Selected(): option of W.Backend;
+function Selected(): option of [W.Backend];
 begin
   case Process.Environment('FPAS_TEST_GAME') of
     when Ok('yes'):
@@ -109,7 +112,8 @@ begin
       Command.Input(G.Action(Target := 2, Sequence := 0, Value := 'live')),
       Command.Replay, Command.Step
     ], Finished := Some(
-      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+      function(Model: int64; Counters: Desktop.Statistics): boolean;
+      begin
         return (Model = 2) and (Counters.Frames > 0);
       end function
     )
@@ -120,41 +124,46 @@ end function;
 @Test.TimeLimit(45000)
 procedure SavingAtShutdownKeepsFutureActionsAndReopensWithoutPlayingHistory();
 begin
-  const Backend: option of W.Backend := Selected();
+  const Backend: option of [W.Backend] := Selected();
   if Backend is None then
     return;
   end if;
 
-  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
-    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 30000);
-  end with;
-  const Outbox: Boxes.Mailbox of G.Checkpoint of (int64, string) := Boxes.Open(1);
-  const First: AppSpec := Example() with
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with (
+    DeadlineMs := Some(
+      Time.MonotonicMilliseconds().Unwrap() + 30000
+    )
+  );
+  const Outbox: Boxes.Mailbox of [G.Checkpoint of [int64, string]] := Boxes.Open(1);
+  const First: AppSpec := Example() with (
     Finished := Some(
-      function(Model: int64; Stats: Desktop.Statistics): boolean begin
+      function(Model: int64; Stats: Desktop.Statistics): boolean;
+      begin
         return (Model = 1) and (Stats.Frames > 0);
       end function
-    );
-    Save := Some(
-      function(Saved: G.Checkpoint of (int64, string)): boolean begin
+    ), Save := Some(
+      function(Saved: G.Checkpoint of [int64, string]): boolean;
+      begin
         return Boxes.Offer(Outbox, Saved) = Boxes.Admission.Accepted;
       end function
-    );
-  end with;
-  const History: Desktop.Report of int64 := Desktop.Run(First, Options).Unwrap();
+    )
+  );
+  const History: Desktop.Report of [int64] := Desktop.Run(First, Options).Unwrap();
   Assert.Equal(0, History.Counters.Effects);
   Assert.Equal(1, History.Counters.Historical);
   Assert.Equal(0, History.Counters.Audio.Muted);
 
   case Boxes.Receive(Outbox, 0) of
-    when Boxes.Delivery.Received(const Saved: G.Checkpoint of (int64, string)):
+    when Boxes.Delivery.Received(const Saved: G.Checkpoint of [int64, string]):
       Assert.Equal(1, Saved.Step);
       Assert.Equal(1, Saved.Pending.Length());
-      const Next: AppSpec := Example() with
-        Initial := G.Restore(First.Initial, Saved).Unwrap();
-        Start := [Command.Step];
-      end with;
-      const Resumed: Desktop.Report of int64 := Desktop.Run(Next, Options).Unwrap();
+      const Next: AppSpec := Example() with (
+        Initial := G.Restore(
+          First.Initial,
+          Saved
+        ).Unwrap(), Start := [Command.Step]
+      );
+      const Resumed: Desktop.Report of [int64] := Desktop.Run(Next, Options).Unwrap();
       Assert.Equal(2, Resumed.Step);
       Assert.Equal(1, Resumed.Counters.Steps);
       Assert.Equal(Some(Resumed.Step), Resumed.Counters.DisplayedStep);
@@ -170,19 +179,21 @@ begin
 
   Boxes.Close(Outbox);
 
-  const Refused: AppSpec := First with
+  const Refused: AppSpec := First with (
     Save := Some(
-      function(Saved: G.Checkpoint of (int64, string)): boolean begin
+      function(Saved: G.Checkpoint of [int64, string]): boolean;
+      begin
         return false;
       end function
-    );
-  end with;
+    )
+  );
   Assert.IsTrue(Desktop.Run(Refused, Options) is Error(Desktop.DesktopError.SaveFailed));
 end procedure;
 
-function Block(Gate: Boxes.Mailbox of boolean): function(): string;
+function Block(Gate: Boxes.Mailbox of [boolean]): function(): string;
 begin
-  return function(): string begin
+  return function(): string;
+  begin
     if Boxes.Receive(Gate, 15000) is Boxes.Delivery.Received(true) then
       return 'past';
     end if;
@@ -200,16 +211,18 @@ end function;
 @Test.TimeLimit(30000)
 procedure AFrameErrorSettlesWorkAndTheNextRunCanWakeAnIdleWindow();
 begin
-  const Backend: option of W.Backend := Selected();
+  const Backend: option of [W.Backend] := Selected();
   if Backend is None then
     return;
   end if;
   const Options: Desktop.Options := Settings(Backend.Unwrap());
-  const Gate: Boxes.Mailbox of boolean := Boxes.Open(1);
-  const Broken: AppSpec := Example() with
-    Start := [Command.Defer('worker', 0, Block(Gate)), Command.Step];
-    Draw := Invalid;
-  end with;
+  const Gate: Boxes.Mailbox of [boolean] := Boxes.Open(1);
+  const Broken: AppSpec := Example() with (
+    Start := [
+      Command.Defer('worker', 0, Block(Gate)),
+      Command.Step
+    ], Draw := Invalid
+  );
   Assert.IsTrue(
     Desktop.Run(
       Broken,
@@ -217,24 +230,24 @@ begin
     ) is Error(Desktop.DesktopError.Scene(S.SceneError.InvalidCamera))
   );
 
-  const Live: AppSpec := Example() with
+  const Live: AppSpec := Example() with (
     Start := [
       Command.Defer('worker', 0, Block(Gate)),
       Command.Input(G.Action(Target := 2, Sequence := 0, Value := 'live')),
       Command.Replay,
       Command.Step
-    ];
-    Finished := Some(
-      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+    ], Finished := Some(
+      function(Model: int64; Counters: Desktop.Statistics): boolean;
+      begin
         if (Model = 0) and (Counters.Frames > 0) then
           discard Boxes.Offer(Gate, true);
         end if;
 
         return (Model = 2) and (Counters.Wakes > 0);
       end function
-    );
-  end with;
-  const Final: Desktop.Report of int64 := Desktop.Run(Live, Options).Unwrap();
+    )
+  );
+  const Final: Desktop.Report of [int64] := Desktop.Run(Live, Options).Unwrap();
   Boxes.Close(Gate);
   Assert.Equal(2, Final.Step);
   Assert.Equal(2, Final.Model);
@@ -258,15 +271,18 @@ end procedure;
 @Test.TimeLimit(30000)
 procedure AudioStartupFailureKeepsTheSameCommittedModel();
 begin
-  const Backend: option of W.Backend := Selected();
+  const Backend: option of [W.Backend] := Selected();
   if Backend is None then
     return;
   end if;
-  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
-    Audio := Some(A.Options(OutputId := 'unavailable-endpoint'));
-    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 10000);
-  end with;
-  const Final: Desktop.Report of int64 := Desktop.Run(Example(), Options).Unwrap();
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with (
+    Audio := Some(
+      A.Options(OutputId := 'unavailable-endpoint')
+    ), DeadlineMs := Some(
+      Time.MonotonicMilliseconds().Unwrap() + 10000
+    )
+  );
+  const Final: Desktop.Report of [int64] := Desktop.Run(Example(), Options).Unwrap();
   Assert.Equal(2, Final.Model);
   Assert.Equal(1, Final.Counters.Effects);
   Assert.Equal(1, Final.Counters.Historical);
@@ -276,7 +292,7 @@ begin
   Assert.IsTrue(Final.Counters.Audio.LastFailure is Some(A.AudioError.NoOutput));
 end procedure;
 
-function Cues(Item: G.Effect of string): option of Desktop.Cue;
+function Cues(Item: G.Effect of [string]): option of [Desktop.Cue];
 begin
   if Item.Value = 'stream' then
     return Some(
@@ -300,19 +316,22 @@ end function;
 @Test.TimeLimit(30000)
 procedure ARejectedCueAndAFailedStreamDoNotInterruptLivePlayback();
 begin
-  const Backend: option of W.Backend := Selected();
+  const Backend: option of [W.Backend] := Selected();
   if (Backend is None) or not (Process.Environment('FPAS_TEST_AUDIO') is Ok('yes')) then
     return;
   end if;
-  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
-    Audio := Some(A.Options(MaxStreams := 1));
-    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 10000);
-  end with;
-  const Game: AppSpec := Example() with
-    Initial := Counter.Open(G.Options());
-    Start := [
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with (
+    Audio := Some(
+      A.Options(MaxStreams := 1)
+    ), DeadlineMs := Some(
+      Time.MonotonicMilliseconds().Unwrap() + 10000
+    )
+  );
+  const Game: AppSpec := Example() with (
+    Initial := Counter.Open(G.Options()), Start := [
       Command.Defer(
-        'load', 0, function(): string begin
+        'load', 0, function(): string;
+        begin
           return 'past';
         end function
       ),
@@ -320,16 +339,15 @@ begin
       Command.Input(G.Action(Target := 2, Sequence := 1, Value := 'stream')),
       Command.Input(G.Action(Target := 2, Sequence := 2, Value := 'live')),
       Command.Replay, Command.Step
-    ];
-    Effect := Cues;
-    Finished := Some(
-      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+    ], Effect := Cues, Finished := Some(
+      function(Model: int64; Counters: Desktop.Statistics): boolean;
+      begin
         return (Model >= 3) and (Counters.Audio.Ended > 0) and (Counters.Audio.Failures >= 2);
       end function
-    );
-  end with;
+    )
+  );
 
-  const Final: Desktop.Report of int64 := Desktop.Run(Game, Options).Unwrap();
+  const Final: Desktop.Report of [int64] := Desktop.Run(Game, Options).Unwrap();
   Assert.Equal(Final.Step, Final.Model);
   Assert.Equal(3, Final.Counters.Effects);
   Assert.Equal(1, Final.Counters.Historical);
@@ -359,9 +377,7 @@ end function;
 procedure RejectsDuplicateAndEmptyAssetNamesBeforeDeviceSetup();
 begin
   const Item: S.Asset := Assets()[0];
-  const Duplicates: AppSpec := Example() with
-    Assets := [Item, Item];
-  end with;
+  const Duplicates: AppSpec := Example() with (Assets := [Item, Item]);
   const Options: Desktop.Options := Desktop.Options(Window := W.Options(Width := 0));
   Assert.IsTrue(
     Desktop.Run(
@@ -369,13 +385,11 @@ begin
       Options
     ) is Error(Desktop.DesktopError.Scene(S.SceneError.InvalidAsset('atlas')))
   );
-  const Empty: AppSpec := Example() with
+  const Empty: AppSpec := Example() with (
     Assets := [
-      Item with
-        Name := '';
-      end with
-    ];
-  end with;
+      Item with (Name := '')
+    ]
+  );
   Assert.IsTrue(
     Desktop.Run(Empty, Options) is Error(Desktop.DesktopError.Scene(S.SceneError.InvalidAsset('')))
   );
@@ -389,18 +403,12 @@ begin
     Destination := Graphics.Rect(X := 93, Y := 94, Width := 16, Height := 25),
     Pivot := Graphics.Point(X := 8, Y := 25)
   );
-  const Second: S.Sprite := First with
-    Id := 2;
-    FlipX := true;
-  end with;
-  const Third: S.Sprite := First with
-    Id := 3;
-    Asset := 'blue';
-    Source := Graphics.Rect(Width := 1, Height := 1);
-  end with;
-  const Fourth: S.Sprite := First with
-    Id := 4;
-  end with;
+  const Second: S.Sprite := First with (Id := 2, FlipX := true);
+  const Third: S.Sprite := First with (
+    Id := 3, Asset := 'blue',
+    Source := Graphics.Rect(Width := 1, Height := 1)
+  );
+  const Fourth: S.Sprite := First with (Id := 4);
   return S.Scene(
     Eye := Camera.Camera(X := 40.0 * Picture.Fraction),
     Layers := [S.Layer(Id := 0, Items := [Fourth, Second, Third, First])],
@@ -412,17 +420,16 @@ end function;
 @Test.TimeLimit(45000)
 procedure BatchesOnlyAdjacentSpritesAndRebindsNamesForEachRenderer();
 begin
-  const Backend: option of W.Backend := Selected();
+  const Backend: option of [W.Backend] := Selected();
   if Backend is None then
     return;
   end if;
-  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
-    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 30000);
-  end with;
-  const App: AppSpec := Example() with
-    Assets := Assets();
-    Draw := Overlap;
-  end with;
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with (
+    DeadlineMs := Some(
+      Time.MonotonicMilliseconds().Unwrap() + 30000
+    )
+  );
+  const App: AppSpec := Example() with (Assets := Assets(), Draw := Overlap);
   for I: int64 := 1 to 2 do
     const Stats: Desktop.Statistics := Desktop.Run(App, Options).Unwrap().Counters;
     Assert.Equal(2, Stats.Uploads);
@@ -432,11 +439,9 @@ begin
     Assert.Equal(Graphics.Camera(), Stats.Displayed.Unwrap().View.Unwrap().Camera);
     Assert.Equal(1, Stats.Display.Unwrap().Hit(2, 2).Unwrap());
   end for;
-  const Tiny: Desktop.Options := Options with
-    Graphics := Options.Graphics with
-      MaxCommands := 3;
-    end with;
-  end with;
+  const Tiny: Desktop.Options := Options with (
+    Graphics := Options.Graphics with (MaxCommands := 3)
+  );
   Assert.IsTrue(
     Desktop.Run(App, Tiny) is Error(Desktop.DesktopError.Scene(S.SceneError.CommandLimit(3)))
   );
@@ -446,20 +451,20 @@ end procedure;
 @Test.TimeLimit(30000)
 procedure DrawsTheFullCommandBudgetAsOneRepeatedLayer();
 begin
-  const Backend: option of W.Backend := Selected();
+  const Backend: option of [W.Backend] := Selected();
   if Backend is None then
     return;
   end if;
-  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with (
     Graphics := Graphics.Options(
       Size := Graphics.Grid(Width := 128, Height := 128),
       MaxCommands := 16384
-    );
-    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 15000);
-  end with;
-  const App: AppSpec := Example() with
-    Assets := [Assets()[1]];
-    Draw := function(Picture: Counter.Frame; View: Graphics.Viewport): S.Scene begin
+    ), DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 15000)
+  );
+  const App: AppSpec := Example() with (
+    Assets := [Assets()[1]],
+    Draw := function(Picture: Counter.Frame; View: Graphics.Viewport): S.Scene;
+    begin
       const Pixel: Graphics.Rect := Graphics.Rect(Width := 1, Height := 1);
       const Tile: S.Sprite := S.Sprite(
         Id := 1, Asset := 'blue', Source := Pixel, Destination := Pixel,
@@ -469,8 +474,8 @@ begin
         Eye := Camera.Camera(X := -13.6, Y := 3.2),
         Layers := [S.Layer(Id := 1, Items := [Tile])]
       );
-    end function;
-  end with;
+    end function
+  );
   const Stats: Desktop.Statistics := Desktop.Run(App, Options).Unwrap().Counters;
   Assert.Equal(1, Stats.Uploads);
   Assert.Equal(16384, Stats.PeakSprites);
@@ -481,7 +486,7 @@ begin
   Assert.IsTrue(Stats.PeakBufferBytes >= cast Geometry as uint64);
 end procedure;
 
-function Positional(Item: G.Effect of string): option of Desktop.Cue;
+function Positional(Item: G.Effect of [string]): option of [Desktop.Cue];
 begin
   const Request: S.Sound := S.Sound(
     Id := Item.Sequence, Family := 'steps',
@@ -499,30 +504,29 @@ end function;
 @Test.TimeLimit(30000)
 procedure ChangesTheLiveVoiceDuringOneTurnAndOnlyUploadsOnce();
 begin
-  const Backend: option of W.Backend := Selected();
+  const Backend: option of [W.Backend] := Selected();
   if (Backend is None) or not (Process.Environment('FPAS_TEST_AUDIO') is Ok('yes')) then
     return;
   end if;
-  const Options: Desktop.Options := Settings(Backend.Unwrap()) with
-    Audio := Some(A.Options(MaxVoices := 3));
-    SoundPolicy := Some(S.SoundPolicy(NearbyLimit := 1));
-    DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 15000);
-  end with;
-  const App: AppSpec := Example() with
+  const Options: Desktop.Options := Settings(Backend.Unwrap()) with (
+    Audio := Some(
+      A.Options(MaxVoices := 3)
+    ), SoundPolicy := Some(S.SoundPolicy(NearbyLimit := 1)), DeadlineMs := Some(
+      Time.MonotonicMilliseconds().Unwrap() + 15000
+    )
+  );
+  const App: AppSpec := Example() with (
     Start := [
       Command.Input(G.Action(Target := 1, Sequence := 0, Value := 'front')),
       Command.Input(G.Action(Target := 1, Sequence := 1, Value := 'back')),
       Command.Animate(400000000, 25000000)
-    ];
-    Assets := Assets();
-    Draw := Overlap;
-    Effect := Positional;
-    Finished := Some(
-      function(Model: int64; Counters: Desktop.Statistics): boolean begin
+    ], Assets := Assets(), Draw := Overlap, Effect := Positional, Finished := Some(
+      function(Model: int64; Counters: Desktop.Statistics): boolean;
+      begin
         return (Model = 1) and (Counters.Frames > 0) and not Counters.Animating;
       end function
-    );
-  end with;
+    )
+  );
   const Stats: Desktop.Statistics := Desktop.Run(App, Options).Unwrap().Counters;
   Assert.Equal(1, Stats.Steps);
   Assert.Equal(2, Stats.Effects);

@@ -74,7 +74,5 @@ begin
     when Error(Text.UnitParseError.OutOfRange(const Offset: int64)):
       Console.WriteLn($'out of range at byte {Offset}');
   end case;
-end;
-
 end program;
 

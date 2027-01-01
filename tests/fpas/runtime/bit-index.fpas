@@ -8,7 +8,5 @@ begin
   if Value[Index] then
     null;
   end if;
-end;
-
 end program;
 

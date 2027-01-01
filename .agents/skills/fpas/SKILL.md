@@ -58,8 +58,6 @@ begin
     when None:
       Console.WriteLn('no match');
   end case;
-end;
-
 end program;
 
 ```
@@ -79,6 +77,8 @@ On Windows, run `fpas build main.fpas app.exe` and `.\app.exe`.
 ## Values and control flow
 
 - Write `//` comments. Use `'it''s'` for an embedded quote and `$'total={Total:F2}'` for interpolation. Double literal braces inside interpolated strings.
+  Join text and character codes explicitly, as in `'line' + #10`.
+- Close the main block with `end program;`. Close a `repeat` loop with `end repeat until Done;`.
 - Bind values after `begin`. Keep local names distinct from visible types, aliases, routines and other bindings.
 - Integer literals default to `int64` and fractions to `float64`. Match operand types. Use `cast N as uint64` only after checking the range.
 - Use `div` and `mod` for integers. Use `/` for floats and decimals. Overflow raises a runtime diagnostic. See `fpas doc Std.Math.Integer` for checked and wrapping operations.
@@ -97,21 +97,22 @@ Keep I/O near the application boundary. Pass behavior as a named routine or a cl
 
 - Use `function Add(A: int64; B: int64): int64;` with `return A + B;` and `end function;`.
   Use `procedure Reset();` with `end procedure;` for actions. Call with `Add(1, B := 2)` or `Reset()`.
-- Arguments evaluate in written order. A value parameter is read-only. A `var` argument needs a writable location.
+- Pass arguments in declaration order. After the first named argument, name each remaining argument.
+  Prefer labels for several similar values. A value parameter is read-only. A `var` argument needs a writable location.
   Keep writable borrows disjoint. Compute a length before passing its array by `var` if a later argument needs it.
 - A callback type looks like `function(Item: int64): boolean`. Pass `IsEven` as a value and `IsEven(N)` to invoke it.
   Closures capture immutable values. Mark a callback parameter `escaping` if the routine stores or returns it.
 - Put `requires Count >= 0;` and `ensures (Size: int64): Size >= 0;` after the routine heading, before `begin`.
   State actual caller obligations and successful results. Omit tautologies. Keep contracts free of I/O, `try` and writable arguments.
-- Declare `type Point = record X: int64; Y: int64; end record;`. Make a modified copy with `P with X := 10; end with`.
+- Declare `type Point = record X: int64; Y: int64; end record;`. Make a modified copy with `P with (X := 10)`.
   Mark fields and methods `public` for use outside the unit.
 - Declare `type Shape = enum Empty; Circle(Radius: int64); end enum;`. Use `Shape.Circle(3)` and `when Shape.Circle(const R: int64):`.
-- Write `Box of int64` for one type argument and `Pair of (string, int64)` for two.
-  A generic function can declare `of T` after its name and `where T: Printable;` after its heading.
+- Write `Box of [int64]` for one type argument and `Pair of [string, int64]` for two.
+  A generic function can declare `of [T]` after its name and `where T: Printable;` after its heading.
 
 ## Absence, errors and ownership
 
-- For absence, use `option of T` with `Some(Value)` or `None`. For a recoverable failure, use `result of (T, E)` with `Ok(Value)` or `Error(Cause)`.
+- For absence, use `option of [T]` with `Some(Value)` or `None`. For a recoverable failure, use `result of [T, E]` with `Ok(Value)` or `Error(Cause)`.
 - In a compatible function, `try Expr` extracts the success value or returns the failure immediately.
   Use `case` to recover locally. Reserve `.Unwrap()` for an established success condition or a test.
 - Cover every variant of an enum, error, option, result, boolean or subrange with unguarded arms. Omit `else` for these types.

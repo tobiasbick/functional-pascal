@@ -11,7 +11,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Feedback.State as Local;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Alerts(Warning: boolean): View;
 begin

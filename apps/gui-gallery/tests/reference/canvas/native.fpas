@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Feedback as F;
 
 uses Tests.Reference.Host.Cui as R;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // UTF-8 text held until the frame ends.
 public type Text = cpointer of C.Char;
@@ -31,7 +33,7 @@ end record;
 public type NodeStyle = record
   public Reserved: int32 := 0;
   public Width: float32;
-  public Icon: option of Text := None;
+  public Icon: option of [Text] := None;
 end record;
 
 // ABI of cui_pin_opts.
@@ -49,7 +51,7 @@ public type Person = record
   public Tone: F.Tone;
   public X: float32;
   public Y: float32;
-  public Says: option of Text;
+  public Says: option of [Text];
   public Speaking: boolean;
   public Away: boolean := false;
   public Avatar: uint64 := 0;
@@ -83,10 +85,10 @@ end record;
 @C.Layout
 public type Controls = record
   public Reserved: int32 := 0;
-  public Steps: option of cpointer of float32 := None;
+  public Steps: option of [cpointer of float32] := None;
   public Count: int32 := 0;
   public Content: D.Bounds;
-  public Toggles: option of cpointer of Toggle := None;
+  public Toggles: option of [cpointer of Toggle] := None;
   public Length: int32 := 0;
   public NoFit: boolean := false;
   public Start: boolean := false;
@@ -132,7 +134,7 @@ public type LinkStyle = record
   public Dash: int32 := 0;
   public StartCap: int32 := 0;
   public EndCap: int32 := 1;
-  public Label: option of Text := None;
+  public Label: option of [Text] := None;
   public Edit: Text;
   public Capacity: C.Size;
   public Width: float32 := 0.0;
@@ -233,7 +235,7 @@ public procedure Presence(
   Id: Text;
   People: cpointer of Person;
   Count: int32;
-  Style: option of cpointer of C.Untyped
+  Style: option of [cpointer of C.Untyped]
 ) external Cui name 'cui_presence_pill_ex';
 
 // Start the board. End only on success.

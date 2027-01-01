@@ -19,11 +19,11 @@ type Model = record
   Running: boolean := true;
 end record;
 
-type Session = Mvu.Session of (Model, Window.Event, Window.Event, boolean);
+type Session = Mvu.Session of [Model, Window.Event, Window.Event, boolean];
 
-type Transition = Mvu.Transition of (Model, Window.Event, boolean);
+type Transition = Mvu.Transition of [Model, Window.Event, boolean];
 
-type Outcome = result of (boolean, G.GraphicsError);
+type Outcome = result of [boolean, G.GraphicsError];
 
 function Update(State: Model; Item: Window.Event): Transition;
 begin
@@ -54,7 +54,7 @@ begin
   return Transition(Model := Next);
 end function;
 
-procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   null;
 end procedure;
@@ -211,7 +211,7 @@ begin
   return G.Frame(Revision := Revision, Quads := Items);
 end function;
 
-function Atlas(): option of G.Image;
+function Atlas(): option of [G.Image];
 begin
   var Path: string := 'harbor.png';
   for Argument: string in Process.Arguments() do
@@ -239,7 +239,7 @@ begin
   return None;
 end function;
 
-function Checked of T(Value: result of (T, Window.WindowError)): result of (T, G.GraphicsError);
+function Checked of [T](Value: result of [T, Window.WindowError]): result of [T, G.GraphicsError];
 begin
   return case Value of
     when Ok(const Answer: T): Ok(Answer);
@@ -259,7 +259,7 @@ begin
   var Dirty: boolean := true;
   while Mvu.Model(State).Running do
     for I: int64 := 1 to 64 do
-      const Pending: option of Window.Event := try Checked(Window.Poll(Owner));
+      const Pending: option of [Window.Event] := try Checked(Window.Poll(Owner));
       if Pending is None then
         break;
       end if;
@@ -276,7 +276,7 @@ begin
     if Once and (Now >= Until) then
       return Ok(false);
     end if;
-    var Deadline: option of uint64 := if Once then
+    var Deadline: option of [uint64] := if Once then
       Some(Until)
     else
       None
@@ -306,7 +306,7 @@ end function;
 
 function Run(Owner: Window.Handle; Renderer: G.Renderer): Outcome;
 begin
-  const Source: option of G.Image := Atlas();
+  const Source: option of [G.Image] := Atlas();
   if Source is None then
     return Error(G.GraphicsError.InvalidImage);
   end if;
@@ -319,7 +319,7 @@ begin
   return Answer;
 end function;
 
-function Start(): result of (boolean, Window.WindowError);
+function Start(): result of [boolean, Window.WindowError];
 begin
   const Args: array of string := Process.Arguments();
   const Desktop: Window.Backend := if '--x11' in Args then
@@ -364,7 +364,5 @@ begin
       Console.WriteErrorLn(Problem);
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

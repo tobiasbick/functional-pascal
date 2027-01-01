@@ -20,7 +20,7 @@ public type Placement = record
 end record;
 
 // Sparse layout edits indexed by the token after each gap.
-public type Marks = Maps.Table of (int64, Placement);
+public type Marks = Maps.Table of [int64, Placement];
 
 // A condition and the token that closes its header.
 public type Condition = record
@@ -34,11 +34,11 @@ public type Shape = record
   // Required line breaks and indentation.
   public Positions: Marks := Maps.Empty(Maps.HashInt64);
   // Offsets of prefix signs that attach to the next token.
-  public Signs: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  public Signs: Maps.Table of [int64, boolean] := Maps.Empty(Maps.HashInt64);
   // Conditions that move then after a multiline operand.
   public Conditions: array of Condition := [];
   // Single-element arrays in if-expression branches.
-  public CompactArrays: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  public CompactArrays: Maps.Table of [int64, boolean] := Maps.Empty(Maps.HashInt64);
 end record;
 
 // Return the layout at Index.
@@ -160,7 +160,10 @@ begin
     Child := Item.NextSibling;
   end while;
 
-  BreakBefore(var Positions, Input.Words.Length() - 4, 2);
+  if Syntax.Heading.Kind = Nodes.FileKind.UnitFile then
+    BreakBefore(var Positions, Input.Words.Length() - 4, 2);
+  end if;
+
   BreakBefore(var Positions, Input.Words.Length() - 1, 2);
   for Alias: Nodes.UsesItem in Syntax.Heading.UsesItems do
     if Alias.Implicit then
@@ -179,10 +182,12 @@ begin
   end if;
   var First: int64 := Closing;
   var Child: int64 := Item.FirstChild;
-  var MethodBefore: boolean := false;
+  var Separate: boolean := false;
   while Child >= 0 do
     const Member: Nodes.Node := Pool.Read(Tree, Child);
-    if not (Member.Tag in [
+    // A named conformance is a where clause. An unnamed one belongs to the record's is list.
+    const Clause: boolean := (Member.Tag = Nodes.Kind.Conformance) and (Member.Name <> '');
+    if Clause or not (Member.Tag in [
       Nodes.Kind.Annotation,
       Nodes.Kind.TypeParameter,
       Nodes.Kind.Conformance
@@ -190,18 +195,21 @@ begin
     then
       const Start: int64 := StartOf(Input, Member);
       const IsMethod: boolean := Member.Tag in [Nodes.Kind.Method, Nodes.Kind.CImport];
-      BreakBefore(
-        var Positions, Start, if (Start < First) or not (MethodBefore or IsMethod) then
-          1
-        else
-          2
-        end if
-      );
+      if not Clause then
+        BreakBefore(
+          var Positions, Start, if (Start < First) or not (Separate or IsMethod) then
+            1
+          else
+            2
+          end if
+        );
+      end if;
+
       if Start < First then
         First := Start;
       end if;
 
-      MethodBefore := IsMethod;
+      Separate := Clause or IsMethod;
     end if;
 
     Child := Member.NextSibling;
@@ -257,7 +265,7 @@ procedure RoutineBody(
   Input: Text.Source;
   Tree: Pool.Pool;
   Item: Nodes.Node;
-  var Wrappers: Maps.Table of (int64, boolean)
+  var Wrappers: Maps.Table of [int64, boolean]
 );
 begin
   const Wrapper: Nodes.Node := Pool.Read(Tree, Item.LastChild);
@@ -303,16 +311,7 @@ begin
     Indent(var Positions, First, Main);
   end if;
 
-  if (Item.Tag <> Nodes.Kind.Closure) or (Wrapper.FirstChild <> Wrapper.LastChild) then
-    Statements(var Positions, Input, Tree, Wrapper.FirstChild);
-  end if;
-end procedure;
-
-procedure UpdateLayout(var Positions: Marks; Input: Text.Source; Tree: Pool.Pool; Item: Nodes.Node);
-begin
-  const Receiver: Nodes.Node := Pool.Read(Tree, Item.FirstChild);
-  Body(var Positions, PastItem(Input, Receiver) + 1, BlockEnd(Input, Item));
-  Statements(var Positions, Input, Tree, Receiver.NextSibling);
+  Statements(var Positions, Input, Tree, Wrapper.FirstChild);
 end procedure;
 
 // Derive structural layout from the native syntax tree without binding names.
@@ -320,12 +319,7 @@ public function Plan(Input: Text.Source; Syntax: Pool.SyntaxFile): Shape;
 begin
   var Layout: Shape := Shape();
   TopLevel(var Layout.Positions, Input, Syntax);
-  for Index: int64 := 1 to Input.Words.Length() - 1 do
-    if (Input.Words[Index].Word = 'where') and (Input.Words[Index - 1].Word = ';') then
-      BreakBefore(var Layout.Positions, Index, 1);
-    end if;
-  end for;
-  var Wrappers: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  var Wrappers: Maps.Table of [int64, boolean] := Maps.Empty(Maps.HashInt64);
   const Tree: Pool.Pool := Syntax.Tree;
   var Id: int64 := -1;
   for Item: Nodes.Node in Tree.Nodes do
@@ -352,6 +346,10 @@ begin
         Members(var Layout.Positions, Input, Tree, Item);
       when Nodes.Kind.Annotation:
         BreakBefore(var Layout.Positions, PastItem(Input, Item), 1);
+      when Nodes.Kind.Conformance:
+        if Item.Name <> '' then
+          BreakBefore(var Layout.Positions, StartOf(Input, Item), 1);
+        end if;
       when Nodes.Kind.Precondition, Nodes.Kind.Postcondition:
         BreakBefore(var Layout.Positions, StartOf(Input, Item), 1);
       when Nodes.Kind.Branch:
@@ -362,13 +360,11 @@ begin
         const First: Nodes.Node := Pool.Read(Tree, Item.FirstChild);
         Body(var Layout.Positions, StartOf(Input, First), BlockEnd(Input, Item));
         Statements(var Layout.Positions, Input, Tree, Item.FirstChild);
-      when Nodes.Kind.Update:
-        UpdateLayout(var Layout.Positions, Input, Tree, Item);
       when Nodes.Kind.Unary, Nodes.Kind.LiteralPattern, Nodes.Kind.KernelLiteral:
         if Input.Document.Tokens[Item.StartByte] = 45 then
           Maps.Set(var Layout.Signs, Item.StartByte, true);
         end if;
-      when Nodes.Kind.Invalid, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl, Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType, Nodes.Kind.OpaqueType, Nodes.Kind.LibraryFiles, Nodes.Kind.CImport, Nodes.Kind.Field, Nodes.Kind.Variant, Nodes.Kind.Parameter, Nodes.Kind.TypeParameter, Nodes.Kind.NamedType, Nodes.Kind.ArrayType, Nodes.Kind.DictType, Nodes.Kind.OptionType, Nodes.Kind.ResultType, Nodes.Kind.PointerType, Nodes.Kind.CallableType, Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt, Nodes.Kind.Assign, Nodes.Kind.Access, Nodes.Kind.ReturnStmt, Nodes.Kind.DiscardStmt, Nodes.Kind.PanicStmt, Nodes.Kind.NullStmt, Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt, Nodes.Kind.IfStmt, Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.Arm, Nodes.Kind.Name, Nodes.Kind.Literal, Nodes.Kind.Group, Nodes.Kind.Binary, Nodes.Kind.Call, Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice, Nodes.Kind.NamedArg, Nodes.Kind.VarArg, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Pair, Nodes.Kind.FieldInit, Nodes.Kind.IfExpr, Nodes.Kind.IsExpr, Nodes.Kind.NamePattern, Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern, Nodes.Kind.ValuePattern, Nodes.Kind.RangePattern, Nodes.Kind.FieldPattern, Nodes.Kind.CastValue, Nodes.Kind.Variadic, Nodes.Kind.Conformance, Nodes.Kind.KernelBlock, Nodes.Kind.KernelRegister, Nodes.Kind.KernelStep, Nodes.Kind.KernelEdge, Nodes.Kind.KernelOperand:
+      when Nodes.Kind.Invalid, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl, Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType, Nodes.Kind.OpaqueType, Nodes.Kind.LibraryFiles, Nodes.Kind.CImport, Nodes.Kind.Field, Nodes.Kind.Variant, Nodes.Kind.Parameter, Nodes.Kind.TypeParameter, Nodes.Kind.NamedType, Nodes.Kind.ArrayType, Nodes.Kind.DictType, Nodes.Kind.OptionType, Nodes.Kind.ResultType, Nodes.Kind.PointerType, Nodes.Kind.CallableType, Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt, Nodes.Kind.Assign, Nodes.Kind.Access, Nodes.Kind.ReturnStmt, Nodes.Kind.DiscardStmt, Nodes.Kind.PanicStmt, Nodes.Kind.NullStmt, Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt, Nodes.Kind.IfStmt, Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.Arm, Nodes.Kind.Name, Nodes.Kind.Literal, Nodes.Kind.Group, Nodes.Kind.Binary, Nodes.Kind.Call, Nodes.Kind.Member, Nodes.Kind.Index, Nodes.Kind.Slice, Nodes.Kind.NamedArg, Nodes.Kind.VarArg, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue, Nodes.Kind.Pair, Nodes.Kind.FieldInit, Nodes.Kind.Update, Nodes.Kind.IfExpr, Nodes.Kind.IsExpr, Nodes.Kind.NamePattern, Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern, Nodes.Kind.ValuePattern, Nodes.Kind.RangePattern, Nodes.Kind.FieldPattern, Nodes.Kind.CastValue, Nodes.Kind.Variadic, Nodes.Kind.KernelBlock, Nodes.Kind.KernelRegister, Nodes.Kind.KernelStep, Nodes.Kind.KernelEdge, Nodes.Kind.KernelOperand:
         null;
     end case;
   end for;

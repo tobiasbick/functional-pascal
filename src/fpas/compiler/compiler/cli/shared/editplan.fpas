@@ -58,7 +58,7 @@ public function Prepare(
   Path: string;
   Original: array of uint8;
   Edits: array of Edit
-): result of (FilePlan, string);
+): result of [FilePlan, string];
 begin
   const Ordered: array of Edit := OrderByOffset(Edits);
   var PreviousStart: int64 := -1;

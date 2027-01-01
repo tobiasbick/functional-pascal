@@ -7,7 +7,9 @@ uses Std.Process as Process;
 uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Layout as Layout;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Opaque CUI rendering context shared across all Std.Ui.Gui units.
 public type Context = Raw.Context;
@@ -282,7 +284,7 @@ public type InputEvent = record
   // Focus state for Focus events.
   public Focused: boolean := false;
   // Borrowed NUL-terminated UTF-8 payload for Text events.
-  public Text: option of cpointer of C.Char := None;
+  public Text: option of [cpointer of C.Char] := None;
   // Scroll phase for subsequent deltas.
   public Phase: int32 := 0;
   // Relative pinch factor.
@@ -338,7 +340,7 @@ public type TextureCreateFn = cpointer of function(
   Width: int32;
   Height: int32;
   Format: TextureFormat;
-  Pixels: option of cpointer of C.Untyped
+  Pixels: option of [cpointer of C.Untyped]
 ): NativeWord;
 
 // Renderer callback that uploads a texture sub-rectangle.
@@ -349,7 +351,7 @@ public type TextureUpdateFn = cpointer of procedure(
   Y: int32;
   Width: int32;
   Height: int32;
-  Pixels: option of cpointer of C.Untyped;
+  Pixels: option of [cpointer of C.Untyped];
   Stride: int32
 );
 
@@ -357,11 +359,11 @@ public type TextureUpdateFn = cpointer of procedure(
 // User identifies the host, Password marks secret text and Edit identifies the editor.
 public type SetEditDocFn = cpointer of procedure(
   User: cpointer of C.Untyped;
-  Text: option of cpointer of C.Char;
+  Text: option of [cpointer of C.Char];
   StartCp: int32;
   EndCp: int32;
   Password: boolean;
-  Edit: option of cpointer of C.Untyped
+  Edit: option of [cpointer of C.Untyped]
 );
 
 // Renderer callback that releases a texture handle.
@@ -379,7 +381,7 @@ public type SetClipboardFn = cpointer of procedure(
 // Platform callback that returns a kept-alive NUL-terminated clipboard string.
 public type GetClipboardFn = cpointer of function(
   User: cpointer of C.Untyped
-): option of cpointer of C.Char;
+): option of [cpointer of C.Char];
 
 // Platform callback that records the requested cursor shape.
 public type SetCursorFn = cpointer of procedure(User: cpointer of C.Untyped; Shape: Cursor);
@@ -418,69 +420,69 @@ public type InputRouteFn = cpointer of function(
 // Optional custom allocator malloc callback for cui_allocator.
 public type AllocFn = cpointer of function(
   Size: C.Size;
-  User: option of cpointer of C.Untyped
-): option of cpointer of C.Untyped;
+  User: option of [cpointer of C.Untyped]
+): option of [cpointer of C.Untyped];
 
 // Optional custom allocator realloc callback for cui_allocator.
 public type ReallocFn = cpointer of function(
-  Pointer: option of cpointer of C.Untyped;
+  Pointer: option of [cpointer of C.Untyped];
   Size: C.Size;
-  User: option of cpointer of C.Untyped
-): option of cpointer of C.Untyped;
+  User: option of [cpointer of C.Untyped]
+): option of [cpointer of C.Untyped];
 
 // Optional custom allocator free callback for cui_allocator.
 public type FreeFn = cpointer of procedure(
-  Pointer: option of cpointer of C.Untyped;
-  User: option of cpointer of C.Untyped
+  Pointer: option of [cpointer of C.Untyped];
+  User: option of [cpointer of C.Untyped]
 );
 
 // ABI of cui_renderer_iface.
 @C.Layout
 public type RendererIface = record
   // Opaque caller pointer passed to each texture callback.
-  public User: option of cpointer of C.Untyped := None;
+  public User: option of [cpointer of C.Untyped] := None;
   // Texture creation hook.
-  public TextureCreate: option of TextureCreateFn := None;
+  public TextureCreate: option of [TextureCreateFn] := None;
   // Texture upload hook.
-  public TextureUpdate: option of TextureUpdateFn := None;
+  public TextureUpdate: option of [TextureUpdateFn] := None;
   // Texture release hook.
-  public TextureDestroy: option of TextureDestroyFn := None;
+  public TextureDestroy: option of [TextureDestroyFn] := None;
 end record;
 
 // ABI of cui_platform_iface.
 @C.Layout
 public type PlatformIface = record
   // Opaque caller pointer passed to each platform callback.
-  public User: option of cpointer of C.Untyped := None;
+  public User: option of [cpointer of C.Untyped] := None;
   // Clipboard write hook.
-  public SetClipboard: option of SetClipboardFn := None;
+  public SetClipboard: option of [SetClipboardFn] := None;
   // Clipboard read hook.
-  public GetClipboard: option of GetClipboardFn := None;
+  public GetClipboard: option of [GetClipboardFn] := None;
   // Cursor update hook.
-  public SetCursor: option of SetCursorFn := None;
+  public SetCursor: option of [SetCursorFn] := None;
   // IME caret rectangle hook.
-  public SetTextInputRect: option of SetTextInputRectFn := None;
+  public SetTextInputRect: option of [SetTextInputRectFn] := None;
   // Optional emoji rasterization hook.
-  public DrawEmoji: option of DrawEmojiFn := None;
+  public DrawEmoji: option of [DrawEmojiFn] := None;
   // Optional custom title-bar state hook.
-  public WindowFrame: option of WindowFrameFn := None;
+  public WindowFrame: option of [WindowFrameFn] := None;
   // Optional custom title-bar button hook.
-  public WindowButton: option of WindowButtonFn := None;
+  public WindowButton: option of [WindowButtonFn] := None;
   // Optional IME synchronization callback.
-  public SetEditDoc: option of SetEditDocFn := None;
+  public SetEditDoc: option of [SetEditDocFn] := None;
 end record;
 
 // ABI of cui_allocator. Leave callbacks None to use CUI's default allocator.
 @C.Layout
 public type Allocator = record
   // Allocation callback.
-  public Alloc: option of AllocFn := None;
+  public Alloc: option of [AllocFn] := None;
   // Reallocation callback.
-  public Realloc: option of ReallocFn := None;
+  public Realloc: option of [ReallocFn] := None;
   // Deallocation callback.
-  public Free: option of FreeFn := None;
+  public Free: option of [FreeFn] := None;
   // Opaque caller pointer passed to allocator callbacks.
-  public User: option of cpointer of C.Untyped := None;
+  public User: option of [cpointer of C.Untyped] := None;
 end record;
 
 // ABI of cui_ctx_desc passed to cui_create.
@@ -579,15 +581,15 @@ end record;
 @C.Layout
 public type DrawData = record
   // Vertex array pointer, or None when empty.
-  public Vertices: option of cpointer of DrawVertex := None;
+  public Vertices: option of [cpointer of DrawVertex] := None;
   // Number of vertices in Vertices.
   public VertexCount: int32 := 0;
   // Index array pointer, or None when empty.
-  public Indices: option of cpointer of uint32 := None;
+  public Indices: option of [cpointer of uint32] := None;
   // Number of indices in Indices.
   public IndexCount: int32 := 0;
   // Draw command array pointer, or None when empty.
-  public Commands: option of cpointer of DrawCmd := None;
+  public Commands: option of [cpointer of DrawCmd] := None;
   // Number of draw commands in Commands.
   public CommandCount: int32 := 0;
   // Framebuffer width in device pixels.
@@ -599,7 +601,7 @@ public type DrawData = record
   // Font atlas texture handle.
   public FontAtlas: NativeWord := 0;
   // Optional incremental scroll-blit hint array.
-  public ScrollBlits: option of cpointer of ScrollBlit := None;
+  public ScrollBlits: option of [cpointer of ScrollBlit] := None;
   // Number of scroll-blit hints in ScrollBlits.
   public ScrollBlitCount: int32 := 0;
 end record;
@@ -747,8 +749,8 @@ end function;
 
 // Create a standalone CUI core context from optional Desc.
 public function Create(
-  Desc: option of cpointer of ContextDesc
-): option of Context external Cui name 'cui_create';
+  Desc: option of [cpointer of ContextDesc]
+): option of [Context] external Cui name 'cui_create';
 
 // Destroy a CUI core context and release its font atlas textures.
 public procedure Destroy(Ui: Context) external Cui name 'cui_destroy';
@@ -756,13 +758,13 @@ public procedure Destroy(Ui: Context) external Cui name 'cui_destroy';
 // Register or detach renderer texture callbacks on Ui.
 public procedure SetRenderer(
   Ui: Context;
-  Renderer: option of cpointer of RendererIface
+  Renderer: option of [cpointer of RendererIface]
 ) external Cui name 'cui_set_renderer';
 
 // Register or detach platform service callbacks on Ui.
 public procedure SetPlatform(
   Ui: Context;
-  Platform: option of cpointer of PlatformIface
+  Platform: option of [cpointer of PlatformIface]
 ) external Cui name 'cui_set_platform';
 
 // Set logical viewport dimensions and DPI scale on Ui.
@@ -794,7 +796,7 @@ public procedure EndFrame(Ui: Context) external Cui name 'cui_end_frame';
 // Borrow the completed frame draw data until the next BeginFrame call.
 public function GetDrawData(
   Ui: Context
-): option of cpointer of DrawData external Cui name 'cui_get_draw_data';
+): option of [cpointer of DrawData] external Cui name 'cui_get_draw_data';
 
 // Return whether animations or settling controls require another frame.
 public function NeedsRedraw(Ui: Context): boolean external Cui name 'cui_needs_redraw';
@@ -827,8 +829,8 @@ public function FrameCount(Ui: Context): uint64 external Cui name 'cui_frame_cou
 public procedure DispatchInput(
   Ui: Context;
   Event: cpointer of InputEvent;
-  Route: option of InputRouteFn;
-  User: option of cpointer of C.Untyped
+  Route: option of [InputRouteFn];
+  User: option of [cpointer of C.Untyped]
 ) external Cui name 'cui_dispatch_input';
 
 // Return whether the currently routed key-down event repeats a held physical key.
@@ -965,7 +967,7 @@ begin
 end function;
 
 // Borrow one dropped UTF-8 file path at Index during the current frame.
-public function DroppedFile(Ui: Context; Index: int32): option of cpointer of C.Char;
+public function DroppedFile(Ui: Context; Index: int32): option of [cpointer of C.Char];
 begin
   return Raw.DroppedPath(Ui, Index);
 end function;
@@ -1004,7 +1006,7 @@ public function TitleBarHitTest(
 // Read clipboard text through the registered platform callback.
 public function GetClipboardText(
   Ui: Context
-): option of cpointer of C.Char external Cui name 'cui_get_clipboard_text';
+): option of [cpointer of C.Char] external Cui name 'cui_get_clipboard_text';
 
 // Write NUL-terminated UTF-8 Text through the registered platform callback.
 public procedure SetClipboardText(Ui: Context; Text: cpointer of C.Char);
@@ -1091,7 +1093,7 @@ public type SwFormat = enum
 end enum;
 
 // Create a standalone CUI software rasterizer instance.
-public function SwCreate(): option of SwRenderer external Cui name 'cui_sw_create';
+public function SwCreate(): option of [SwRenderer] external Cui name 'cui_sw_create';
 
 // Destroy a CUI software rasterizer instance and its texture table.
 public procedure SwDestroy(Renderer: SwRenderer) external Cui name 'cui_sw_destroy';

@@ -168,7 +168,7 @@ begin
     Expr := 'claim(' + Expr + ')';
   end if;
 
-  Text.Append(var Out, Expr + ';'#10);
+  Text.Append(var Out, Expr + ';' + #10);
 end procedure;
 
 end unit;

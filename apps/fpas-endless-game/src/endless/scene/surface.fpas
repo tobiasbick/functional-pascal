@@ -79,11 +79,17 @@ function Grain(V: G.Vertex; X: float64; Y: float64): G.Vertex;
 begin
   const I: int32 := PositiveMod(cast Math.RoundAwayFromZero(X / 32.0) as int32, 8);
   const J: int32 := PositiveMod(cast Math.RoundAwayFromZero(Y / 44.0) as int32, 6);
-  return V with
-    U := cast (Math.Abs(cast I as float64 - 4.0) / 4.0) as float32;
-    V := cast (Math.Abs(cast J as float64 - 3.0) / 3.0) as float32;
-    Tint := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
-  end with;
+  return V with (
+    U := cast (Math.Abs(
+      cast I as float64 - 4.0
+    ) / 4.0) as float32, V := cast (Math.Abs(
+      cast J as float64 - 3.0
+    ) / 3.0) as float32, Tint := G.Color(
+      Red := 1.0,
+      Green := 1.0,
+      Blue := 1.0
+    )
+  );
 end function;
 
 function MakeLineQuad(
@@ -139,7 +145,7 @@ begin
 end function;
 
 procedure AppendCloudQuad(
-  var Out: List.Buffer of S.Face;
+  var Out: List.Buffer of [S.Face];
   X: float64;
   Y: float64;
   W: float64;
@@ -181,7 +187,7 @@ begin
 end procedure;
 
 procedure AppendCliffFace(
-  var Out: List.Buffer of S.Face;
+  var Out: List.Buffer of [S.Face];
   X1: float64;
   Y1: float64;
   X2: float64;
@@ -331,7 +337,7 @@ end function;
 
 // Paint a scalloped bank only at the frontier. Keep the hidden ground out of view.
 procedure FrontierMist(
-  var Faces: List.Buffer of S.Face;
+  var Faces: List.Buffer of [S.Face];
   Island: World.State;
   Entries: array of HexDraw;
   X: float64;
@@ -377,7 +383,7 @@ end procedure;
 // Paint the ground, terraces, shores, fog and selection in Picture into TerrainList.
 // OriginX and OriginY locate the world origin in logical pixels.
 public procedure Paint(
-  var TerrainList: List.Buffer of S.Face;
+  var TerrainList: List.Buffer of [S.Face];
   Picture: M.Model;
   OriginX: float64;
   OriginY: float64
@@ -396,7 +402,7 @@ begin
   AppendCloudQuad(var TerrainList, CloudTravel2, 220.0, 170.0, 74.0, 0.56);
   AppendCloudQuad(var TerrainList, CloudTravel3, 520.0, 230.0, 100.0, 0.62);
 
-  var Order: List.Buffer of HexDraw := List.Empty();
+  var Order: List.Buffer of [HexDraw] := List.Empty();
   List.Reserve(var Order, Island.Tiles.Length());
   for Id: int64 in Island.Tiles do
     const Tile: World.HexTile := World.DisplayTile(Island, Id);
@@ -608,16 +614,8 @@ begin
           // The cloud bank ends at sea level, above the pond.
           const GapPx: float32 := cast (-World.WaterSurfaceOffset * Z) as float32;
           const Mist: G.Color := G.Color(Red := 0.79, Green := 0.74, Blue := 0.77);
-          const A: G.Vertex := VB with
-            Y := VB.Y - GapPx;
-            Tint := Mist;
-            Sheen := 0.0;
-          end with;
-          const B: G.Vertex := VC with
-            Y := VC.Y - GapPx;
-            Tint := Mist;
-            Sheen := 0.0;
-          end with;
+          const A: G.Vertex := VB with (Y := VB.Y - GapPx, Tint := Mist, Sheen := 0.0);
+          const B: G.Vertex := VC with (Y := VC.Y - GapPx, Tint := Mist, Sheen := 0.0);
           List.Append(var TerrainList, S.Face(Asset := Assets.WhiteName, A := A, B := B, C := VC));
           List.Append(var TerrainList, S.Face(Asset := Assets.WhiteName, A := A, B := VC, C := VB));
         elsif not IsWater and HigherEdge then

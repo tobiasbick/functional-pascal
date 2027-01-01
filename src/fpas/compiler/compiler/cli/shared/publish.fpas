@@ -38,7 +38,7 @@ public type Outcome = record
   public Files: array of FileOutcome := [];
 end record;
 
-function Stage(Plan: Edits.FilePlan; var Staged: array of StagedFile): option of string;
+function Stage(Plan: Edits.FilePlan; var Staged: array of StagedFile): option of [string];
 begin
   const Directory: string := Plan.Path + '.fpas-refactor';
   case Dir.Create(Directory) of

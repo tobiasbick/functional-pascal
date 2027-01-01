@@ -17,13 +17,13 @@ type Time = record
 end record;
 
 type Selection = record
-  Hits: List.Buffer of M.Impact;
+  Hits: List.Buffer of [M.Impact];
   Corner: boolean := false;
   Vertical: boolean := false;
 end record;
 
 // Subtract only after both endpoints enclose the target face.
-function Entry(Actor: Axis; Target: Axis): option of Time;
+function Entry(Actor: Axis; Target: Axis): option of [Time];
 begin
   const V: int64 := Actor.Velocity;
   if (V > 0) and (Actor.High <= Target.Low) and (Actor.High + V >= Target.Low) then
@@ -112,10 +112,10 @@ procedure Consider(
   Span: Axis;
   Item: M.Obstacle;
   Vertical: boolean;
-  Previous: option of M.Impact
+  Previous: option of [M.Impact]
 );
 begin
-  const Crossing: option of Time := Entry(Normal, Face);
+  const Crossing: option of [Time] := Entry(Normal, Face);
   if Crossing is None then
     return;
   end if;
@@ -164,7 +164,7 @@ end procedure;
 public function First(
   Actor: M.Body;
   Items: array of M.Obstacle;
-  Previous: option of M.Impact
+  Previous: option of [M.Impact]
 ): array of M.Impact;
 requires Actor.Bounds.IsValid();
 begin

@@ -23,13 +23,13 @@ public type JsonDocument = Model.JsonDocument;
 public type ParseError = Model.ParseError;
 
 // Parse a complete UTF-8 JSON document from Bytes.
-public function Parse(Bytes: array of uint8): result of (JsonDocument, ParseError);
+public function Parse(Bytes: array of uint8): result of [JsonDocument, ParseError];
 begin
   return Reader.Parse(Bytes);
 end function;
 
 // Return the source number spelling only when it is a complete JSON number.
-function NumberText(Value: JsonValue): option of string;
+function NumberText(Value: JsonValue): option of [string];
 begin
   case Value of
     when JsonValue.NumberValue(const Text: string):
@@ -46,7 +46,7 @@ begin
 end function;
 
 // Convert a JSON number to int64. Return None for invalid input or range.
-public function TryToInt64(Value: JsonValue): option of int64;
+public function TryToInt64(Value: JsonValue): option of [int64];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.Int64(Text, NumberFormat.Radix.Decimal) of
@@ -58,7 +58,7 @@ begin
 end function;
 
 // Convert a JSON number to uint64. Return None for invalid input or range.
-public function TryToUInt64(Value: JsonValue): option of uint64;
+public function TryToUInt64(Value: JsonValue): option of [uint64];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.UInt64(Text, NumberFormat.Radix.Decimal) of
@@ -70,7 +70,7 @@ begin
 end function;
 
 // Convert a JSON number to int128. Return None for invalid input or range.
-public function TryToInt128(Value: JsonValue): option of int128;
+public function TryToInt128(Value: JsonValue): option of [int128];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.Int128(Text, NumberFormat.Radix.Decimal) of
@@ -82,7 +82,7 @@ begin
 end function;
 
 // Convert a JSON number to uint128. Return None for invalid input or range.
-public function TryToUInt128(Value: JsonValue): option of uint128;
+public function TryToUInt128(Value: JsonValue): option of [uint128];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.UInt128(Text, NumberFormat.Radix.Decimal) of
@@ -94,7 +94,7 @@ begin
 end function;
 
 // Convert a JSON number to float16. Return None for invalid input or range.
-public function TryToFloat16(Value: JsonValue): option of float16;
+public function TryToFloat16(Value: JsonValue): option of [float16];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.Float16(Text) of
@@ -106,7 +106,7 @@ begin
 end function;
 
 // Convert a JSON number to float32. Return None for invalid input or range.
-public function TryToFloat32(Value: JsonValue): option of float32;
+public function TryToFloat32(Value: JsonValue): option of [float32];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.Float32(Text) of
@@ -118,7 +118,7 @@ begin
 end function;
 
 // Convert a JSON number to float64. Return None for invalid input or range.
-public function TryToFloat64(Value: JsonValue): option of float64;
+public function TryToFloat64(Value: JsonValue): option of [float64];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.Float64(Text) of
@@ -130,7 +130,7 @@ begin
 end function;
 
 // Convert a JSON number to float128. Return None for invalid input or range.
-public function TryToFloat128(Value: JsonValue): option of float128;
+public function TryToFloat128(Value: JsonValue): option of [float128];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.Float128(Text) of
@@ -142,7 +142,7 @@ begin
 end function;
 
 // Convert a JSON number to decimal. Return None for invalid input or range.
-public function TryToDecimal(Value: JsonValue): option of decimal;
+public function TryToDecimal(Value: JsonValue): option of [decimal];
 begin
   const Text: string := try NumberText(Value);
   case ScalarParse.Decimal(Text) of
@@ -202,7 +202,7 @@ begin
 end function;
 
 // Look up Name at object node Index. Return None for a missing field or invalid node.
-public function Field(Doc: JsonDocument; Index: int64; Name: string): option of int64;
+public function Field(Doc: JsonDocument; Index: int64; Name: string): option of [int64];
 begin
   if (Index < 0) or (Index >= Doc.NodeCount()) then
     return None;
@@ -223,7 +223,7 @@ begin
 end function;
 
 // Look up a zero-based array Element at node Index. Return None outside the array.
-public function Item(Doc: JsonDocument; Index: int64; Element: int64): option of int64;
+public function Item(Doc: JsonDocument; Index: int64; Element: int64): option of [int64];
 begin
   if (Index < 0) or (Index >= Doc.NodeCount()) or (Element < 0) then
     return None;

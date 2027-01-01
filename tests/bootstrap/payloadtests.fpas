@@ -1,0 +1,85 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.PayloadTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+
+@Test.Theory
+@Test.InlineData('discard Some(Value := 42);', 'Some')
+@Test.InlineData('const R: result of [int64, string] := Ok(Value := 42);', 'Ok')
+@Test.InlineData('const R: result of [int64, string] := Error(Value := ''bad'');', 'Error')
+@Test.InlineData('const R: result of [option of [int64], string] := Ok(Some(Value := 42));', 'Some')
+procedure RejectsNamedArguments(Body: string; Name: string);
+begin
+  Bootstrap.RejectBoth('', Body, 'FP3017: ' + Name + ' requires one positional value argument.');
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'case Maybe of when Some(Value := const N: int64): discard N; when None: null; end case;',
+  'Some'
+)
+@Test.InlineData(
+  'discard case Reply of when Ok(Value := const N: int64): N; when Error(_): 0; end case;',
+  'Ok'
+)
+@Test.InlineData(
+  'case Reply of when Ok(_): null; when Error(Value := const S: string): discard S; end case;',
+  'Error'
+)
+@Test.InlineData('discard Maybe is Some(Value := _);', 'Some')
+@Test.InlineData('discard Reply is Ok(Value := 42);', 'Ok')
+@Test.InlineData('discard Reply is Error(Value := ''bad'');', 'Error')
+@Test.InlineData('discard Some(Reply) is Some(Ok(Value := _));', 'Ok')
+procedure RejectsNamedPatterns(Body: string; Name: string);
+begin
+  Bootstrap.RejectBoth(
+    'const Maybe: option of [int64] := Some(42);' + #10 +
+    'const Reply: result of [int64, string] := Ok(42);',
+    Body, 'FP3054: ' + Name + ' requires one positional pattern.'
+  );
+end procedure;
+
+@Test.Fact
+procedure MatchesPositionalPayloadsAndDeclaredFields();
+begin
+  Bootstrap.RunBoth(
+    'program Payloads;' + #10 +
+    'type Box = record public Value: int64; end record;' + #10 +
+    'type Packet = enum Data(Value: int64); end enum;' + #10 +
+    'function Pack(Value: Box): option of [Packet];' + #10 +
+    'begin return Some(Packet.Data(Value := Value.Value)); end function;' + #10 +
+    'begin' + #10 +
+    '  const Item: result of [option of [Packet], string] := Ok(Pack(Value := Box(Value := 42)));' +
+    #10 +
+    '  case Item of' + #10 +
+    '    when Ok(Some(Packet.Data(Value := const Value: int64))):' + #10 +
+    '      if not (Some(Value) is Some(42)) then panic(''value''); end if;' + #10 +
+    '    when Ok(None), Error(_): panic(''missing'');' + #10 +
+    '  end case;' + #10 +
+    '  const Failure: result of [int64, string] := Error(''bad'');' + #10 +
+    '  if not (Failure is Error(''bad'')) then panic(''error''); end if;' + #10 +
+    'end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure PreservesConstructorValues();
+begin
+  Bootstrap.RunBoth(
+    'program Constructors;' + #10 +
+    'const Wrap: function(Value: int64): option of [int64] := Some;' + #10 +
+    'const Pass: function(Value: int64): result of [int64, string] := Ok;' + #10 +
+    'const Fail: function(Value: string): result of [int64, string] := Error;' + #10 +
+    'begin' + #10 +
+    '  if not (Wrap(Value := 42) is Some(42)) then panic(''some''); end if;' + #10 +
+    '  if not (Pass(Value := 42) is Ok(42)) then panic(''ok''); end if;' + #10 +
+    '  if not (Fail(Value := ''x'') is Error(''x'')) then panic(''error''); end if;' + #10 +
+    'end program;'
+  );
+end procedure;
+
+end unit;
+

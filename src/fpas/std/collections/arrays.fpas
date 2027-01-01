@@ -6,7 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Native as Native;
 
 // Copy Count elements of type T starting at the zero-based Start in Items.
-public function Slice of T(Items: array of T; Start: int64; Count: int64): array of T;
+public function Slice of [T](Items: array of T; Start: int64; Count: int64): array of T;
 requires (Start >= 0) and (Start <= Items.Length()) and (Count >= 0) and (Count <= Items.Length() -
   Start);
 begin
@@ -14,17 +14,18 @@ begin
 end function;
 
 // Transform each value of type T in Items to a value of type U with Transform.
-public function Map of (T, U)(Items: array of T; Transform: function(Item: T): U): array of U;
+public function Map of [T, U](Items: array of T; Transform: function(Item: T): U): array of U;
 begin
   return array.Generate(
-    Items.Length(), function(Index: int64): U begin
+    Items.Length(), function(Index: int64): U;
+    begin
       return Transform(Items[Index]);
     end function
   );
 end function;
 
 // Return the values of type T in Items that Match accepts, in input order.
-public function Filter of T(Items: array of T; Match: function(Item: T): boolean): array of T;
+public function Filter of [T](Items: array of T; Match: function(Item: T): boolean): array of T;
 ensures (Output: array of T): Output.Length() <= Items.Length();
 begin
   var Output: array of T := [];
@@ -55,7 +56,7 @@ begin
   end if;
 end function;
 
-function MatchIndex of T(Items: array of T; Match: function(Item: T): boolean): int64;
+function MatchIndex of [T](Items: array of T; Match: function(Item: T): boolean): int64;
 begin
   for Index: int64 := 0 to Items.Length() - 1 do
     if Match(Items[Index]) then
@@ -67,8 +68,8 @@ begin
 end function;
 
 // Return the first value of type T in Items that Match accepts, or None.
-public function Find of T(Items: array of T; Match: function(Item: T): boolean): option of T;
-ensures (Found: option of T): (Items.Length() <> 0) or (Found is None);
+public function Find of [T](Items: array of T; Match: function(Item: T): boolean): option of [T];
+ensures (Found: option of [T]): (Items.Length() <> 0) or (Found is None);
 begin
   const Index: int64 := MatchIndex(Items, Match);
   if Index < 0 then
@@ -79,11 +80,11 @@ begin
 end function;
 
 // Return the zero-based index of the first matching T in Items, or None.
-public function FindIndex of T(
+public function FindIndex of [T](
   Items: array of T;
   Match: function(Item: T): boolean
-): option of int64;
-ensures (Found: option of int64): (Items.Length() <> 0) or (Found is None);
+): option of [int64];
+ensures (Found: option of [int64]): (Items.Length() <> 0) or (Found is None);
 begin
   const Index: int64 := MatchIndex(Items, Match);
   if Index < 0 then
@@ -94,14 +95,14 @@ begin
 end function;
 
 // Return whether Match accepts any T in Items. Stop at the first match.
-public function Any of T(Items: array of T; Match: function(Item: T): boolean): boolean;
+public function Any of [T](Items: array of T; Match: function(Item: T): boolean): boolean;
 ensures (Matched: boolean): (Items.Length() <> 0) or not Matched;
 begin
   return MatchIndex(Items, Match) >= 0;
 end function;
 
 // Return whether Match accepts every T in Items. Stop at the first rejection.
-public function All of T(Items: array of T; Match: function(Item: T): boolean): boolean;
+public function All of [T](Items: array of T; Match: function(Item: T): boolean): boolean;
 ensures (Matched: boolean): (Items.Length() <> 0) or Matched;
 begin
   for Item: T in Items do
@@ -114,13 +115,13 @@ begin
 end function;
 
 // Apply Transform to each T in Items. Return the Some values of type U in input order.
-public function FilterMap of (T, U)(
+public function FilterMap of [T, U](
   Items: array of T;
-  Transform: function(Item: T): option of U
+  Transform: function(Item: T): option of [U]
 ): array of U;
 ensures (Output: array of U): Output.Length() <= Items.Length();
 begin
-  var Output: ArrayList.Buffer of U := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [U] := ArrayList.Empty();
   for Item: T in Items do
     case Transform(Item) of
       when Some(const Value: U):
@@ -134,13 +135,13 @@ begin
 end function;
 
 // Apply Transform to each T in Items. Return the resulting U values in order.
-public function FlatMap of (T, U)(
+public function FlatMap of [T, U](
   Items: array of T;
   Transform: function(Item: T): array of U
 ): array of U;
 ensures (Output: array of U): (Items.Length() <> 0) or (Output.Length() = 0);
 begin
-  var Chunks: ArrayList.Buffer of array of U := ArrayList.Empty();
+  var Chunks: ArrayList.Buffer of [array of U] := ArrayList.Empty();
   var Total: int64 := 0;
   for Item: T in Items do
     const Part: array of U := Transform(Item);
@@ -168,14 +169,14 @@ begin
 end function;
 
 // Remove the element at Index from Items while preserving order.
-public procedure RemoveAt of T(var Items: array of T; Index: int64);
+public procedure RemoveAt of [T](var Items: array of T; Index: int64);
 requires (Index >= 0) and (Index < Items.Length());
 begin
   Items := Slice(Items, 0, Index) + Slice(Items, Index + 1, Items.Length() - Index - 1);
 end procedure;
 
 // Fold Items from left to right. Combine each T with the accumulated A, starting at Initial.
-public function Fold of (T, A)(
+public function Fold of [T, A](
   Items: array of T;
   Initial: A;
   Combine: function(State: A; Item: T): A
@@ -190,7 +191,7 @@ begin
 end function;
 
 // Stably sort values of type T in Items. Before must define a strict weak order.
-public function SortBy of T(
+public function SortBy of [T](
   Items: array of T;
   Before: function(Left: T; Right: T): boolean
 ): array of T;
@@ -267,12 +268,13 @@ begin
 end function;
 
 // Stably sort Comparable values of type T in Items in ascending order.
-public function Sort of T(Items: array of T): array of T;
+public function Sort of [T](Items: array of T): array of T;
 where T: Comparable;
 requires Items.Length() <= ArrayList.MaxLength;
 begin
   return SortBy(
-    Items, function(Left: T; Right: T): boolean begin
+    Items, function(Left: T; Right: T): boolean;
+    begin
       return Left < Right;
     end function
   );

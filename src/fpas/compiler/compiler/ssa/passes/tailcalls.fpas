@@ -131,7 +131,8 @@ begin
   const ParamCount: int64 := EntryParams.Length();
   var Map: array of int64 := array.Generate(
     Output.ValueTypes.Length(),
-    function(I: int64): int64 begin
+    function(I: int64): int64;
+    begin
       return I;
     end function
   );

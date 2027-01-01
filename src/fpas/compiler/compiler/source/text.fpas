@@ -87,7 +87,7 @@ begin
 end function;
 
 // Return one-based Number from Source, without its CR, LF, or CRLF terminator.
-public function LineByNumber(Source: array of uint8; Number: int64): option of string;
+public function LineByNumber(Source: array of uint8; Number: int64): option of [string];
 begin
   var First: int64 := 0;
   var Current: int64 := 1;

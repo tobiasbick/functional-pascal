@@ -14,7 +14,5 @@ begin
   if (-Z + Z - W <> -W) or ($'{Z + W:F1}' <> '4.0+2.0i') then
     panic('Sum, negation or formatting');
   end if;
-end;
-
 end program;
 

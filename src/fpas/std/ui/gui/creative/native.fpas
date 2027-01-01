@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Creative as D;
 uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Feedback as F;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Frame-owned UTF-8 string.
 public type Text = cpointer of C.Char;
@@ -22,11 +24,11 @@ public type TagStyle = record
   // Native Removable field.
   public Removable: boolean := false;
   // Native Icon field.
-  public Icon: option of Text := None;
+  public Icon: option of [Text] := None;
   // Native Tone field.
   public Tone: F.Tone := F.Tone.Neutral;
   // Native Id field.
-  public Id: option of Text := None;
+  public Id: option of [Text] := None;
 end record;
 
 // Submit the labeled Tag control to Ui and return the CUI interaction result.
@@ -71,25 +73,25 @@ public type GradientStyle = record
   // Native Kind field.
   public Kind: D.Track := D.Track.Hue;
   // Native Stops field.
-  public Stops: option of cpointer of C.Untyped := None;
+  public Stops: option of [cpointer of C.Untyped] := None;
   // Native Count field.
   public Count: int32 := 0;
   // Native Color field.
   public Color: Raw.Color := Raw.Color();
   // Native Output field.
-  public Output: option of cpointer of C.Untyped := None;
+  public Output: option of [cpointer of C.Untyped] := None;
   // Native Step field.
   public Step: float32 := 0.0;
   // Native Format field.
-  public Format: option of Text := None;
+  public Format: option of [Text] := None;
   // Native Caption field.
-  public Caption: option of Text := None;
+  public Caption: option of [Text] := None;
   // Native Swatch field.
   public Swatch: boolean := false;
   // Native Icon field.
-  public Icon: option of Text := None;
+  public Icon: option of [Text] := None;
   // Native Hint field.
-  public Hint: option of Text := None;
+  public Hint: option of [Text] := None;
   // Native Active field.
   public Active: boolean := false;
   // Native Plain field.
@@ -114,15 +116,15 @@ public type StepsStyle = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Labels field.
-  public Labels: option of cpointer of C.Untyped := None;
+  public Labels: option of [cpointer of C.Untyped] := None;
   // Native Format field.
-  public Format: option of Text := None;
+  public Format: option of [Text] := None;
   // Native Caption field.
-  public Caption: option of Text := None;
+  public Caption: option of [Text] := None;
   // Native Icon field.
-  public Icon: option of Text := None;
+  public Icon: option of [Text] := None;
   // Native Hint field.
-  public Hint: option of Text := None;
+  public Hint: option of [Text] := None;
   // Native Active field.
   public Active: boolean := false;
   // Native Plain field.
@@ -149,7 +151,7 @@ public type StripStyle = record
   // Native Seed field.
   public Seed: cpointer of uint32;
   // Native Caption field.
-  public Caption: option of Text := None;
+  public Caption: option of [Text] := None;
   // Native NoShuffle field.
   public NoShuffle: boolean := false;
   // Native Height field.
@@ -174,17 +176,17 @@ public type AspectStyle = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Ratios field.
-  public Ratios: option of cpointer of C.Untyped := None;
+  public Ratios: option of [cpointer of C.Untyped] := None;
   // Native Count field.
   public Count: int32 := 0;
   // Native Custom field.
   public Custom: boolean := false;
   // Native CustomLabel field.
-  public CustomLabel: option of Text := None;
+  public CustomLabel: option of [Text] := None;
   // Native Base field.
   public Base: int32 := 0;
   // Native Caption field.
-  public Caption: option of Text := None;
+  public Caption: option of [Text] := None;
   // Native Plain field.
   public Plain: boolean := false;
 end record;
@@ -203,13 +205,13 @@ public type OptionsStyle = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Hint field.
-  public Hint: option of Text := None;
+  public Hint: option of [Text] := None;
   // Native Active field.
   public Active: boolean := false;
   // Native Disabled field.
   public Disabled: boolean := false;
   // Native Caption field.
-  public Caption: option of Text := None;
+  public Caption: option of [Text] := None;
   // Native Plain field.
   public Plain: boolean := false;
 end record;
@@ -231,11 +233,11 @@ public type SeedStyle = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Caption field.
-  public Caption: option of Text := None;
+  public Caption: option of [Text] := None;
   // Native RandomText field.
-  public RandomText: option of Text := None;
+  public RandomText: option of [Text] := None;
   // Native FixedText field.
-  public FixedText: option of Text := None;
+  public FixedText: option of [Text] := None;
   // Native Plain field.
   public Plain: boolean := false;
 end record;

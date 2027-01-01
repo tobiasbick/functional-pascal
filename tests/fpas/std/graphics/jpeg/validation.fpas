@@ -9,7 +9,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Graphics.Jpeg.Files as F;
 
-function Decode(Data: array of uint8): result of (G.Image, J.JpegError);
+function Decode(Data: array of uint8): result of [G.Image, J.JpegError];
 begin
   return J.Decode(Data, J.Limits());
 end function;
@@ -145,7 +145,8 @@ end procedure;
 procedure LimitsWideQuantizersToProgressiveFrames();
 begin
   const Values: array of uint8 := array.Generate(
-    128, function(I: int64): uint8 begin
+    128, function(I: int64): uint8;
+    begin
       return cast (I mod 2) as uint8;
     end function
   );

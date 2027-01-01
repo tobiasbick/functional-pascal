@@ -120,7 +120,7 @@ public function Check(
   UnitData: Model.UnitSemantics;
   Scope: Rules.Context;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 requires Node.Tag = Nodes.Kind.CastValue;
 begin
   const Target: Types.TypeInfo := Shape(

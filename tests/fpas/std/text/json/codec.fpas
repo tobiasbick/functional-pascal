@@ -24,7 +24,7 @@ end record;
 // Top-level profile record for the handwritten reference codec.
 type Profile = record
   public Id: int64;
-  public Nickname: option of string;
+  public Nickname: option of [string];
   public Tags: array of string;
   public Home: Address;
   public State: Status;
@@ -34,7 +34,7 @@ function DecodeStatus(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (Status, Codec.CodecError);
+): result of [Status, Codec.CodecError];
 begin
   const Text: string := try Codec.DecodeString(Doc, Index, Path);
   if Text = 'Active' then
@@ -61,7 +61,7 @@ function DecodeAddress(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (Address, Codec.CodecError);
+): result of [Address, Codec.CodecError];
 begin
   const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);
   discard try Codec.RejectUnknownFields(Doc, Obj, ['city', 'zip'], Path);
@@ -72,7 +72,7 @@ begin
   return Ok(Address(City := City, Zip := Zip));
 end function;
 
-function EncodeAddress(Home: Address; Path: string): result of (Writer.Value, Codec.CodecError);
+function EncodeAddress(Home: Address; Path: string): result of [Writer.Value, Codec.CodecError];
 begin
   return Codec.EncodeObject(
     [
@@ -83,7 +83,7 @@ begin
   );
 end function;
 
-function DecodeProfile(Bytes: array of uint8): result of (Profile, Codec.CodecError);
+function DecodeProfile(Bytes: array of uint8): result of [Profile, Codec.CodecError];
 begin
   const Doc: Json.JsonDocument := try Codec.ParseDocument(Bytes);
   const Root: string := Codec.RootPath();
@@ -98,7 +98,7 @@ begin
   const IdIndex: int64 := try Codec.RequireField(Doc, Obj, 'id', Root);
   const Id: int64 := try Codec.DecodeInt64(Doc, IdIndex, Codec.FieldPath(Root, 'id'));
 
-  const Nickname: option of string := case Codec.OptionalField(Doc, Obj, 'nickname') of
+  const Nickname: option of [string] := case Codec.OptionalField(Doc, Obj, 'nickname') of
     when None: None;
     when Some(const NickIndex: int64): Some(
       try Codec.DecodeString(Doc, NickIndex, Codec.FieldPath(Root, 'nickname'))
@@ -122,7 +122,7 @@ begin
   return Ok(Profile(Id := Id, Nickname := Nickname, Tags := Tags, Home := Home, State := State));
 end function;
 
-function EncodeProfile(Value: Profile): result of (string, Codec.CodecError);
+function EncodeProfile(Value: Profile): result of [string, Codec.CodecError];
 begin
   const Root: string := Codec.RootPath();
   const NickValue: Writer.Value := case Value.Nickname of
@@ -170,10 +170,7 @@ begin
   );
   Assert.Equal(Sample, DecodeProfile(Encoded.ToUtf8Bytes()).Unwrap());
 
-  const ClosedSample: Profile := Sample with
-    State := Status.Closed;
-    Tags := [];
-  end with;
+  const ClosedSample: Profile := Sample with (State := Status.Closed, Tags := []);
   Assert.Equal(
     ClosedSample,
     DecodeProfile(EncodeProfile(ClosedSample).Unwrap().ToUtf8Bytes()).Unwrap()

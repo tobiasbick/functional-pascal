@@ -37,8 +37,8 @@ end error;
 
 // Validate matrix dimensions `Rows` by `Columns` against element and byte limits.
 // Return the checked element count, or `DenseError.InvalidShape`.
-public function CheckMatrixShape(Rows: int64; Columns: int64): result of (int64, DenseError);
-ensures (Checked: result of (int64, DenseError)): not Checked.IsOk()
+public function CheckMatrixShape(Rows: int64; Columns: int64): result of [int64, DenseError];
+ensures (Checked: result of [int64, DenseError]): not Checked.IsOk()
   or ((Checked.Unwrap() >= 0) and (Checked.Unwrap() <= MaxElements));
 begin
   if (Rows < 0) or (Columns < 0) then
@@ -64,8 +64,8 @@ end function;
 
 // Validate vector length `Count` against element limits.
 // Return `Count`, or `DenseError.InvalidShape(Count, 1)`.
-public function CheckVectorLength(Count: int64): result of (int64, DenseError);
-ensures (Checked: result of (int64, DenseError)): not Checked.IsOk()
+public function CheckVectorLength(Count: int64): result of [int64, DenseError];
+ensures (Checked: result of [int64, DenseError]): not Checked.IsOk()
   or ((Checked.Unwrap() >= 0) and (Checked.Unwrap() <= MaxElements));
 begin
   if (Count < 0) or (Count > MaxElements) then
@@ -88,7 +88,7 @@ public type Vector = record
   end function;
 
   // Return a zero-filled vector of length `Count`, or `DenseError.InvalidShape`.
-  public static function Zeros(Count: int64): result of (Vector, DenseError);
+  public static function Zeros(Count: int64): result of [Vector, DenseError];
   begin
     const CheckedCount: int64 := try CheckVectorLength(Count);
     if CheckedCount = 0 then
@@ -99,7 +99,7 @@ public type Vector = record
   end function;
 
   // Return a vector of length `Count` with every element set to `Value`, or `DenseError.InvalidShape`.
-  public static function Filled(Count: int64; Value: float64): result of (Vector, DenseError);
+  public static function Filled(Count: int64; Value: float64): result of [Vector, DenseError];
   begin
     const CheckedCount: int64 := try CheckVectorLength(Count);
     if CheckedCount = 0 then
@@ -110,7 +110,7 @@ public type Vector = record
   end function;
 
   // Construct a vector from `Values`, or return `DenseError.InvalidShape` if `Values` exceeds `MaxElements`.
-  public static function FromArray(Values: array of float64): result of (Vector, DenseError);
+  public static function FromArray(Values: array of float64): result of [Vector, DenseError];
   begin
     const CheckedCount: int64 := try CheckVectorLength(Values.Length());
     return Ok(Vector(Count := CheckedCount, Items := Values));
@@ -120,7 +120,7 @@ public type Vector = record
   public static function Generate(
     Count: int64;
     ElementAt: function(Index: int64): float64
-  ): result of (Vector, DenseError);
+  ): result of [Vector, DenseError];
   begin
     const CheckedCount: int64 := try CheckVectorLength(Count);
     if CheckedCount = 0 then
@@ -182,7 +182,7 @@ public type Matrix = record
   end function;
 
   // Return a `Rows`-by-`Columns` matrix filled with `0.0`, or `DenseError.InvalidShape`.
-  public static function Zeros(Rows: int64; Columns: int64): result of (Matrix, DenseError);
+  public static function Zeros(Rows: int64; Columns: int64): result of [Matrix, DenseError];
   begin
     const Total: int64 := try CheckMatrixShape(Rows, Columns);
     if Total = 0 then
@@ -199,7 +199,7 @@ public type Matrix = record
     Rows: int64;
     Columns: int64;
     Value: float64
-  ): result of (Matrix, DenseError);
+  ): result of [Matrix, DenseError];
   begin
     const Total: int64 := try CheckMatrixShape(Rows, Columns);
     if Total = 0 then
@@ -212,7 +212,7 @@ public type Matrix = record
   end function;
 
   // Return the `Dimension`-by-`Dimension` identity matrix, or `DenseError.InvalidShape`.
-  public static function Identity(Dimension: int64): result of (Matrix, DenseError);
+  public static function Identity(Dimension: int64): result of [Matrix, DenseError];
   begin
     const Total: int64 := try CheckMatrixShape(Dimension, Dimension);
     if Total = 0 then
@@ -233,7 +233,7 @@ public type Matrix = record
     Rows: int64;
     Columns: int64;
     Values: array of float64
-  ): result of (Matrix, DenseError);
+  ): result of [Matrix, DenseError];
   begin
     const Total: int64 := try CheckMatrixShape(Rows, Columns);
     if Values.Length() <> Total then
@@ -247,7 +247,7 @@ public type Matrix = record
   // Return `DenseError.InvalidShape` for invalid dimensions or `DenseError.LengthMismatch` for ragged rows.
   public static function FromRows(
     RowValues: array of array of float64
-  ): result of (Matrix, DenseError);
+  ): result of [Matrix, DenseError];
   begin
     const Rows: int64 := RowValues.Length();
     if Rows = 0 then
@@ -283,7 +283,7 @@ public type Matrix = record
     Rows: int64;
     Columns: int64;
     EntryAt: function(Row: int64; Column: int64): float64
-  ): result of (Matrix, DenseError);
+  ): result of [Matrix, DenseError];
   begin
     const Total: int64 := try CheckMatrixShape(Rows, Columns);
     if Total = 0 then

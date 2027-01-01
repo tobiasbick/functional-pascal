@@ -77,7 +77,7 @@ public type BigInt = record
     return BigInt(Negative := Negative, Words := [W0]);
   end function;
 
-  pure function MagnitudeToUInt128(Self: BigInt): result of (uint128, BigIntError);
+  pure function MagnitudeToUInt128(Self: BigInt): result of [uint128, BigIntError];
   begin
     const Len: int64 := Self.Words.Length();
     if Len > 4 then
@@ -206,7 +206,7 @@ public type BigInt = record
   end function;
 
   // Parse strict signed decimal text using the default limits.
-  public static pure function Parse(Text: string): result of (BigInt, BigIntError);
+  public static pure function Parse(Text: string): result of [BigInt, BigIntError];
   begin
     return BigInt.ParseWithLimits(Text, Lim.DefaultLimits());
   end function;
@@ -215,14 +215,14 @@ public type BigInt = record
   public static pure function ParseWithLimits(
     Text: string;
     Budget: Limits
-  ): result of (BigInt, BigIntError);
+  ): result of [BigInt, BigIntError];
   begin
     const Parsed: Dec.ParsedMagnitude := try Dec.Parse(Text, Budget);
     return Ok(BigInt.FromNormalized(Parsed.Negative, Parsed.Words));
   end function;
 
   // Convert Self to int8, returning OutOfRange outside [-128, 127].
-  public pure function ToInt8(Self: BigInt): result of (int8, BigIntError);
+  public pure function ToInt8(Self: BigInt): result of [int8, BigIntError];
   begin
     const MagVal: uint128 := try Self.MagnitudeToUInt128();
     const MaxPos: uint128 := 127;
@@ -247,7 +247,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to int16, returning OutOfRange outside [-32768, 32767].
-  public pure function ToInt16(Self: BigInt): result of (int16, BigIntError);
+  public pure function ToInt16(Self: BigInt): result of [int16, BigIntError];
   begin
     const MagVal: uint128 := try Self.MagnitudeToUInt128();
     const MaxPos: uint128 := 32767;
@@ -272,7 +272,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to int32, returning OutOfRange outside [-2147483648, 2147483647].
-  public pure function ToInt32(Self: BigInt): result of (int32, BigIntError);
+  public pure function ToInt32(Self: BigInt): result of [int32, BigIntError];
   begin
     const MagVal: uint128 := try Self.MagnitudeToUInt128();
     const MaxPos: uint128 := 2147483647;
@@ -297,7 +297,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to int64, returning OutOfRange outside [-2^63, 2^63 - 1].
-  public pure function ToInt64(Self: BigInt): result of (int64, BigIntError);
+  public pure function ToInt64(Self: BigInt): result of [int64, BigIntError];
   begin
     const MagVal: uint128 := try Self.MagnitudeToUInt128();
     const MaxPos: uint128 := 9223372036854775807;
@@ -322,7 +322,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to int128, returning OutOfRange outside [-2^127, 2^127 - 1].
-  public pure function ToInt128(Self: BigInt): result of (int128, BigIntError);
+  public pure function ToInt128(Self: BigInt): result of [int128, BigIntError];
   begin
     const MagVal: uint128 := try Self.MagnitudeToUInt128();
     const MaxPos: uint128 := ((cast 1 as uint128) shl 127) - 1;
@@ -347,7 +347,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to uint8, returning OutOfRange outside [0, 255].
-  public pure function ToUInt8(Self: BigInt): result of (uint8, BigIntError);
+  public pure function ToUInt8(Self: BigInt): result of [uint8, BigIntError];
   begin
     if Self.Negative then
       return Error(BigIntError.OutOfRange);
@@ -362,7 +362,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to uint16, returning OutOfRange outside [0, 65535].
-  public pure function ToUInt16(Self: BigInt): result of (uint16, BigIntError);
+  public pure function ToUInt16(Self: BigInt): result of [uint16, BigIntError];
   begin
     if Self.Negative then
       return Error(BigIntError.OutOfRange);
@@ -377,7 +377,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to uint32, returning OutOfRange outside [0, 2^32 - 1].
-  public pure function ToUInt32(Self: BigInt): result of (uint32, BigIntError);
+  public pure function ToUInt32(Self: BigInt): result of [uint32, BigIntError];
   begin
     if Self.Negative then
       return Error(BigIntError.OutOfRange);
@@ -392,7 +392,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to uint64, returning OutOfRange outside [0, 2^64 - 1].
-  public pure function ToUInt64(Self: BigInt): result of (uint64, BigIntError);
+  public pure function ToUInt64(Self: BigInt): result of [uint64, BigIntError];
   begin
     if Self.Negative then
       return Error(BigIntError.OutOfRange);
@@ -407,7 +407,7 @@ public type BigInt = record
   end function;
 
   // Convert Self to uint128, returning OutOfRange outside [0, 2^128 - 1].
-  public pure function ToUInt128(Self: BigInt): result of (uint128, BigIntError);
+  public pure function ToUInt128(Self: BigInt): result of [uint128, BigIntError];
   begin
     if Self.Negative then
       return Error(BigIntError.OutOfRange);
@@ -417,7 +417,7 @@ public type BigInt = record
   end function;
 
   // Format Self as canonical signed decimal text using the default limits.
-  public pure function ToDecimal(Self: BigInt): result of (string, BigIntError);
+  public pure function ToDecimal(Self: BigInt): result of [string, BigIntError];
   begin
     return Self.ToDecimalWithLimits(Lim.DefaultLimits());
   end function;
@@ -426,7 +426,7 @@ public type BigInt = record
   public pure function ToDecimalWithLimits(
     Self: BigInt;
     Budget: Limits
-  ): result of (string, BigIntError);
+  ): result of [string, BigIntError];
   begin
     return Dec.ToDecimal(Self.Negative, Self.Words, Budget);
   end function;
@@ -555,7 +555,7 @@ public type BigInt = record
   end function;
 
   // Return Self + Other using the default limits.
-  public pure function Add(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  public pure function Add(Self: BigInt; Other: BigInt): result of [BigInt, BigIntError];
   begin
     return Self.AddWithLimits(Other, Lim.DefaultLimits());
   end function;
@@ -565,7 +565,7 @@ public type BigInt = record
     Self: BigInt;
     Other: BigInt;
     Budget: Limits
-  ): result of (BigInt, BigIntError);
+  ): result of [BigInt, BigIntError];
   begin
     if not Lim.IsValid(Budget) then
       return Error(BigIntError.InvalidLimit);
@@ -592,7 +592,7 @@ public type BigInt = record
   end function;
 
   // Return Self - Other using the default limits.
-  public pure function Subtract(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  public pure function Subtract(Self: BigInt; Other: BigInt): result of [BigInt, BigIntError];
   begin
     return Self.SubtractWithLimits(Other, Lim.DefaultLimits());
   end function;
@@ -602,13 +602,13 @@ public type BigInt = record
     Self: BigInt;
     Other: BigInt;
     Budget: Limits
-  ): result of (BigInt, BigIntError);
+  ): result of [BigInt, BigIntError];
   begin
     return Self.AddWithLimits(Other.Negate(), Budget);
   end function;
 
   // Return Self * Other using the default limits.
-  public pure function Multiply(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  public pure function Multiply(Self: BigInt; Other: BigInt): result of [BigInt, BigIntError];
   begin
     return Self.MultiplyWithLimits(Other, Lim.DefaultLimits());
   end function;
@@ -618,7 +618,7 @@ public type BigInt = record
     Self: BigInt;
     Other: BigInt;
     Budget: Limits
-  ): result of (BigInt, BigIntError);
+  ): result of [BigInt, BigIntError];
   begin
     if not Lim.IsValid(Budget) then
       return Error(BigIntError.InvalidLimit);
@@ -629,7 +629,7 @@ public type BigInt = record
 
   // Return quotient and remainder of Self divided by Other, truncated toward zero,
   // using the default limits.
-  public pure function DivRem(Self: BigInt; Other: BigInt): result of (DivRemResult, BigIntError);
+  public pure function DivRem(Self: BigInt; Other: BigInt): result of [DivRemResult, BigIntError];
   begin
     return Self.DivRemWithLimits(Other, Lim.DefaultLimits());
   end function;
@@ -640,7 +640,7 @@ public type BigInt = record
     Self: BigInt;
     Other: BigInt;
     Budget: Limits
-  ): result of (DivRemResult, BigIntError);
+  ): result of [DivRemResult, BigIntError];
   begin
     if not Lim.IsValid(Budget) then
       return Error(BigIntError.InvalidLimit);
@@ -662,7 +662,7 @@ public type BigInt = record
   end function;
 
   // Return quotient of Self divided by Other, truncated toward zero, using the default limits.
-  public pure function Divide(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  public pure function Divide(Self: BigInt; Other: BigInt): result of [BigInt, BigIntError];
   begin
     return Self.DivideWithLimits(Other, Lim.DefaultLimits());
   end function;
@@ -672,14 +672,14 @@ public type BigInt = record
     Self: BigInt;
     Other: BigInt;
     Budget: Limits
-  ): result of (BigInt, BigIntError);
+  ): result of [BigInt, BigIntError];
   begin
     const Parts: DivRemResult := try Self.DivRemWithLimits(Other, Budget);
     return Ok(Parts.Quotient);
   end function;
 
   // Return remainder of Self divided by Other, truncated toward zero, using the default limits.
-  public pure function Remainder(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  public pure function Remainder(Self: BigInt; Other: BigInt): result of [BigInt, BigIntError];
   begin
     return Self.RemainderWithLimits(Other, Lim.DefaultLimits());
   end function;
@@ -689,7 +689,7 @@ public type BigInt = record
     Self: BigInt;
     Other: BigInt;
     Budget: Limits
-  ): result of (BigInt, BigIntError);
+  ): result of [BigInt, BigIntError];
   begin
     const Parts: DivRemResult := try Self.DivRemWithLimits(Other, Budget);
     return Ok(Parts.Remainder);
@@ -697,8 +697,8 @@ public type BigInt = record
 
   // Return the non-negative greatest common divisor of Self and Other using the default limits.
   // Gcd(0, 0) returns 0.
-  public pure function Gcd(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
-  ensures (Result: result of (BigInt, BigIntError)): not Result.IsOk()
+  public pure function Gcd(Self: BigInt; Other: BigInt): result of [BigInt, BigIntError];
+  ensures (Result: result of [BigInt, BigIntError]): not Result.IsOk()
     or (not Result.Unwrap().IsNegative());
   begin
     return Self.GcdWithLimits(Other, Lim.DefaultLimits());
@@ -710,8 +710,8 @@ public type BigInt = record
     Self: BigInt;
     Other: BigInt;
     Budget: Limits
-  ): result of (BigInt, BigIntError);
-  ensures (Result: result of (BigInt, BigIntError)): not Result.IsOk()
+  ): result of [BigInt, BigIntError];
+  ensures (Result: result of [BigInt, BigIntError]): not Result.IsOk()
     or (not Result.Unwrap().IsNegative());
   begin
     const ResultWords: array of uint32 := try Mag.Gcd(Self.Words, Other.Words, Budget);

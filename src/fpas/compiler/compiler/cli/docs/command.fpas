@@ -26,10 +26,8 @@ procedure PrepareDiagnostics(Name: string; AsJson: boolean; Continuing: boolean)
 begin
   Diagnostics.BeginCompilation(1);
   if AsJson then
-    Diagnostics.OnError := procedure(
-      Problems: array of Diagnostics.Diagnostic;
-      Limited: boolean
-    ) begin
+    Diagnostics.OnError := procedure(Problems: array of Diagnostics.Diagnostic; Limited: boolean);
+    begin
       const Reason: Diagnostics.Diagnostic := Problems[0];
       Native.FailWithReport(
         Output.JsonReport(
@@ -56,7 +54,11 @@ begin
   end if;
 end procedure;
 
-function OpenSdk(Name: string; AsJson: boolean; Continuing: boolean): option of Workspace.Snapshot;
+function OpenSdk(
+  Name: string;
+  AsJson: boolean;
+  Continuing: boolean
+): option of [Workspace.Snapshot];
 begin
   PrepareDiagnostics(Name, AsJson, Continuing);
   const Snapshot: Workspace.Snapshot := Analysis.OpenSdk();

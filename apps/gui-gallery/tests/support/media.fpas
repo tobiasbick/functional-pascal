@@ -235,7 +235,7 @@ begin
   const Focus: Frame := Steps.Tap(var D, Terminal, Steps.Move(Terminal, 'shell', 0.5, 0.5));
   const Typed: Frame := Steps.Send(var D, Focus, [Input.EnterText('echo gallery')]);
   const Enter: Frame := Steps.Key(var D, Typed, 2);
-  Assert.ContainsText('echo gallery'#10'gallery'#10, Enter.After.Files.Output);
+  Assert.ContainsText('echo gallery' + #10 + 'gallery' + #10, Enter.After.Files.Output);
 end procedure;
 
 // Seek the clip without starting the recorder. Leaving removes the voice clock.

@@ -37,8 +37,6 @@ begin
       Console.WriteLn(Codes[Name]);
     end if;
   end for;
-end;
-
 end program;
 
 ```

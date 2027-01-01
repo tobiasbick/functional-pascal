@@ -99,7 +99,7 @@ begin
 end procedure;
 
 procedure WalkNesting(
-  var Controls: ArrayList.Buffer of Lint.ControlSite;
+  var Controls: ArrayList.Buffer of [Lint.ControlSite];
   Parsed: Pool.SyntaxFile;
   NodeId: int64;
   Depth: int64
@@ -172,7 +172,7 @@ begin
   end for;
 
   Inactive.Scan(var Summary, Parsed);
-  var Controls: ArrayList.Buffer of Lint.ControlSite := ArrayList.Empty();
+  var Controls: ArrayList.Buffer of [Lint.ControlSite] := ArrayList.Empty();
   WalkNesting(var Controls, Parsed, Parsed.Root, 0);
   Summary.Controls := ArrayList.Finish(Controls);
   return Summary;
@@ -185,8 +185,8 @@ type PendingSource = record
 end record;
 
 function Include(
-  var Pending: ArrayList.Buffer of PendingSource;
-  var Problems: ArrayList.Buffer of Diagnostics.Diagnostic;
+  var Pending: ArrayList.Buffer of [PendingSource];
+  var Problems: ArrayList.Buffer of [Diagnostics.Diagnostic];
   var State: Workspace.Snapshot;
   Path: string;
   Project: Projects.ProjectSpec
@@ -230,7 +230,8 @@ begin
     case Tasks.MapBounded(
       Items,
       8,
-      function(Item: PendingSource): result of (Lint.Source, Fs.IoError) begin
+      function(Item: PendingSource): result of [Lint.Source, Fs.IoError];
+      begin
         return Ok(Describe(Item.Parsed, Item.Project));
       end function
     ) of
@@ -241,7 +242,7 @@ begin
     end case;
   end if;
 
-  var Results: ArrayList.Buffer of Lint.Source := ArrayList.Empty();
+  var Results: ArrayList.Buffer of [Lint.Source] := ArrayList.Empty();
   ArrayList.Reserve(var Results, Items.Length());
   for Item: PendingSource in Items do
     ArrayList.Append(var Results, Describe(Item.Parsed, Item.Project));
@@ -253,9 +254,9 @@ end function;
 // Derive source facts from the invocation's syntax trees and select the first production owner.
 public function Collect(var State: Workspace.Snapshot): Report;
 begin
-  var Pending: ArrayList.Buffer of PendingSource := ArrayList.Empty();
-  var Problems: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
-  var Owners: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  var Pending: ArrayList.Buffer of [PendingSource] := ArrayList.Empty();
+  var Problems: ArrayList.Buffer of [Diagnostics.Diagnostic] := ArrayList.Empty();
+  var Owners: Maps.Table of [string, int64] := Maps.Empty(Maps.HashText);
   for Project: Projects.ProjectSpec in State.Projects do
     const Entries: array of string := if Project.Entry = '' then
       Project.Entries

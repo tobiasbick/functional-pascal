@@ -165,10 +165,9 @@ begin
 
   Assert.Equal(0, Island.Roads.Length());
   for Pos: Tm.Cell in [A, B] do
-    Island.Tiles[Pos.Id()] := Island.Tiles[Pos.Id()] with
-      Occupied := true;
-      Entrance := World.Door.Cottage;
-    end with;
+    Island.Tiles[
+      Pos.Id()
+    ] := Island.Tiles[Pos.Id()] with (Occupied := true, Entrance := World.Door.Cottage);
   end for;
 
   Paths.Rebuild(var Island);
@@ -212,9 +211,7 @@ begin
   const Other: Tm.Cell := Cell(0, -1);
   State.Keeper.Sites := [Site.Id(): Site];
   for Pos: Tm.Cell in [Site, Other] do
-    State.Island.Tiles[Pos.Id()] := State.Island.Tiles[Pos.Id()] with
-      Trees := World.Cover.Forest;
-    end with;
+    State.Island.Tiles[Pos.Id()] := State.Island.Tiles[Pos.Id()] with (Trees := World.Cover.Forest);
   end for;
 
   Run(var State, 300);
@@ -263,9 +260,7 @@ begin
   var State: M.Model := Village();
   const Site: Tm.Cell := Cell(0, 1);
   State.Keeper.Sites := [Site.Id(): Site];
-  State.Island.Tiles[Site.Id()] := State.Island.Tiles[Site.Id()] with
-    Trees := World.Cover.Tree;
-  end with;
+  State.Island.Tiles[Site.Id()] := State.Island.Tiles[Site.Id()] with (Trees := World.Cover.Tree);
   const Area: G.Viewport := G.Cover(
     G.Grid(Width := 1280, Height := 720),
     1280,

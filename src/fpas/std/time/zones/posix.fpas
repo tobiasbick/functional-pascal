@@ -40,7 +40,7 @@ begin
   return (Code >= 48) and (Code <= 57);
 end function;
 
-function Number(Text: string; var Cursor: int64; Limit: int64): result of (int64, ParseError);
+function Number(Text: string; var Cursor: int64; Limit: int64): result of [int64, ParseError];
 begin
   const Start: int64 := Cursor;
   var Value: int64 := 0;
@@ -65,7 +65,7 @@ begin
   return Ok(Value);
 end function;
 
-function Abbreviation(Text: string; var Cursor: int64): result of (string, ParseError);
+function Abbreviation(Text: string; var Cursor: int64): result of [string, ParseError];
 begin
   const Quoted: boolean := Consume(Text, var Cursor, '<');
   const Start: int64 := Cursor;
@@ -89,7 +89,7 @@ function ReadClock(
   Text: string;
   var Cursor: int64;
   MaximumHour: int64
-): result of (int64, ParseError);
+): result of [int64, ParseError];
 begin
   const Negative: boolean := Consume(Text, var Cursor, '-');
   if not Negative then
@@ -114,7 +114,7 @@ begin
   );
 end function;
 
-function ReadDay(Text: string; var Cursor: int64): result of (Rules.RuleDay, ParseError);
+function ReadDay(Text: string; var Cursor: int64): result of [Rules.RuleDay, ParseError];
 begin
   if Consume(Text, var Cursor, 'M') then
     const Month: int64 := try Number(Text, var Cursor, 12);
@@ -141,7 +141,7 @@ begin
   return Ok(Rules.RuleDay.Ordinal(Day));
 end function;
 
-function ReadRule(Text: string; var Cursor: int64): result of (Rules.Rule, ParseError);
+function ReadRule(Text: string; var Cursor: int64): result of [Rules.Rule, ParseError];
 begin
   const Day: Rules.RuleDay := try ReadDay(Text, var Cursor);
   var Seconds: int64 := 7200;
@@ -166,7 +166,7 @@ begin
 end function;
 
 // Parse a POSIX-style TZ string with optional explicit annual daylight rules.
-public function Parse(Text: string): result of (Rules.Recurrence, ParseError);
+public function Parse(Text: string): result of [Rules.Recurrence, ParseError];
 begin
   if Text.Length() > 1024 then
     return Error(ParseError.Invalid);

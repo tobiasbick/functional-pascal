@@ -224,7 +224,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Checksum}');
-end;
-
 end program;
 

@@ -74,9 +74,7 @@ begin
       );
       UnitData.Problems[I] := Issue;
       Model.SaveSymbol(
-        var State, Entry with
-          TypeId := Actual;
-        end with
+        var State, Entry with (TypeId := Actual)
       );
       return;
     end if;

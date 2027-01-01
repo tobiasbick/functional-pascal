@@ -44,7 +44,9 @@ function GetClipboardSequenceNumber(): uint32 external User name 'GetClipboardSe
 function GlobalAlloc(Flags: uint32; Bytes: uint64): uint64 external Kernel name 'GlobalAlloc';
 
 @C.SaveError
-function GlobalLock(Mem: uint64): option of cpointer of C.Untyped external Kernel name 'GlobalLock';
+function GlobalLock(
+  Mem: uint64
+): option of [cpointer of C.Untyped] external Kernel name 'GlobalLock';
 
 function GlobalUnlock(Mem: uint64): int32 external Kernel name 'GlobalUnlock';
 
@@ -106,7 +108,7 @@ begin
   end if;
 
   const ByteSize: uint64 := GlobalSize(Mem);
-  const Locked: option of cpointer of C.Untyped := GlobalLock(Mem);
+  const Locked: option of [cpointer of C.Untyped] := GlobalLock(Mem);
   if Locked is None then
     discard CloseClipboard();
     discard Clipboard.Fail(Data.Clipboard, Generation, Clipboard.Status.Unavailable);
@@ -147,7 +149,7 @@ begin
 end procedure;
 
 // Poll Win32 clipboard sequence changes and refresh the cached state outside frame callbacks.
-public function Poll(Data: Storage.View): option of Model.WindowError;
+public function Poll(Data: Storage.View): option of [Model.WindowError];
 begin
   const CurrentSeq: uint32 := GetClipboardSequenceNumber();
   const SavedSeq: uint32 := C.Load(Data.Clipboard.Sequence);
@@ -168,7 +170,7 @@ begin
 end function;
 
 // Refresh or request Win32 clipboard UTF-8 text and return the active selection generation.
-public function Request(Data: Storage.View): result of (uint64, Model.WindowError);
+public function Request(Data: Storage.View): result of [uint64, Model.WindowError];
 begin
   const CurrentSeq: uint32 := GetClipboardSequenceNumber();
   const SavedSeq: uint32 := C.Load(Data.Clipboard.Sequence);
@@ -194,8 +196,8 @@ end function;
 public function SetText(
   Data: Storage.View;
   TextValue: string
-): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   const Units: array of uint16 := Text.EncodeUtf16(TextValue);
   const Bytes: uint64 := cast (Units.Length() * 2) as uint64;
@@ -204,7 +206,7 @@ begin
     return Error(Model.WindowError.Native('GlobalAlloc', cast C.LastError() as int64));
   end if;
 
-  const Locked: option of cpointer of C.Untyped := GlobalLock(Mem);
+  const Locked: option of [cpointer of C.Untyped] := GlobalLock(Mem);
   if Locked is None then
     const Err: int64 := cast C.LastError() as int64;
     discard GlobalFree(Mem);

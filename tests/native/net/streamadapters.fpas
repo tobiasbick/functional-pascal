@@ -40,7 +40,7 @@ begin
   using const Peer: Net.TcpStream := Net.Accept(Server, 5000).Unwrap();
   const Limit: Transfer.Deadline := Deadline();
   var Data: array of uint8 := [0, 0, 0];
-  var State: Readers.Reader of (Net.TcpStream, Net.SocketError) := Readers.Create(
+  var State: Readers.Reader of [Net.TcpStream, Net.SocketError] := Readers.Create(
     1,
     Some(2),
     Net.PullTcp
@@ -69,11 +69,11 @@ begin
   );
 end procedure;
 
-function Serve(Channel: Net.ListenerChannel): result of (boolean, Net.SocketError);
+function Serve(Channel: Net.ListenerChannel): result of [boolean, Net.SocketError];
 begin
   using const Peer: Net.TcpStream := try Channel.Accept(5000);
   const Limit: Transfer.Deadline := Deadline();
-  var State: Readers.Reader of (Net.TcpStream, Net.SocketError) := Readers.Create(
+  var State: Readers.Reader of [Net.TcpStream, Net.SocketError] := Readers.Create(
     31,
     None,
     Net.PullTcp
@@ -85,18 +85,21 @@ begin
     Readers.ReadExactly(var State, Peer, var Body, 0, 3, Limit) is Ok(Readers.Exact.Complete)
   );
   Assert.IsTrue(Body = [1, 2, 3]);
-  const Reply: array of uint8 := 'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10#13#10'2'#13#10'ab'#13#10'1'#13#10'c'#13#10'0'#13#10#13#10.ToUtf8Bytes();
+  const Reply: array of uint8 := ('HTTP/1.1 200 OK' + #13 + #10 + 'Transfer-Encoding: chunked' +
+    #13 + #10 + #13 + #10 + '2' + #13 + #10 + 'ab' + #13 + #10 + '1' + #13 + #10 + 'c' + #13 + #10 +
+    '0' + #13 + #10 + #13 + #10).ToUtf8Bytes();
   discard Transfer.WriteAll(Peer, Reply, 0, Reply.Length(), Limit, Net.PushTcp).Unwrap();
   return Ok(true);
 end function;
 
-function RoundTrip(Scope: Tasks.Scope; Budget: int64): result of (boolean, Net.SocketError);
+function RoundTrip(Scope: Tasks.Scope; Budget: int64): result of [boolean, Net.SocketError];
 begin
   using const Listener: Net.TcpListener := try Net.ListenTcp(Loopback(0));
   const Channel: Net.ListenerChannel := try Net.ShareListener(Listener);
   const Port: uint16 := try Net.LocalPort(Listener);
-  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
-    Scope, function(): result of (boolean, Net.SocketError) begin
+  const Worker: Tasks.Handle of [boolean, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [boolean, Net.SocketError];
+    begin
       return Serve(Channel);
     end function
   );
@@ -106,7 +109,7 @@ begin
     cast Port as uint64,
     Format.Radix.Decimal
   ) + '/';
-  const Reply: result of (Http.ResponseHead, Http.StreamError of (Fs.IoError, Fs.IoError)) := Http.ExchangeStreams(
+  const Reply: result of [Http.ResponseHead, Http.StreamError of [Fs.IoError, Fs.IoError]] := Http.ExchangeStreams(
     Http.Request(Url := Url, Method := 'POST'),
     Http.BodyMode.Fixed(3),
     Source,
@@ -140,7 +143,8 @@ procedure HttpUsesBoundedUploadAndForwardsDecodedChunks(Budget: int64);
 begin
   Assert.IsTrue(
     Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
+      begin
         return RoundTrip(Scope, Budget);
       end function, 1
     ).Unwrap()
@@ -153,7 +157,8 @@ begin
   const Source: Memory.Source := Memory.Open([], 0, 0).Unwrap();
   const Sink: Memory.Sink := Memory.Create(0).Unwrap();
   const Cancelled: Transfer.Deadline := Transfer.Start(
-    1000, function(): boolean begin
+    1000, function(): boolean;
+    begin
       return true;
     end function
   ).Unwrap();

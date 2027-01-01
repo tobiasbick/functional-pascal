@@ -34,9 +34,9 @@ begin
   return Pool.Read(Source.Tree, NodeId).Tag = Nodes.Kind.Closure;
 end function;
 
-function CollectUsedSymbols(World: Model.WorkspaceSemantics): Maps.Table of (int64, boolean);
+function CollectUsedSymbols(World: Model.WorkspaceSemantics): Maps.Table of [int64, boolean];
 begin
-  var Used: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  var Used: Maps.Table of [int64, boolean] := Maps.Empty(Maps.HashInt64);
   for UnitData: Model.UnitSemantics in World.Units do
     for Page: array of Model.RefRecord in UnitData.References do
       for Ref: Model.RefRecord in Page do
@@ -68,8 +68,8 @@ begin
   for Path: string in Sources do
     Ids[Identity.Key(Path)] := Path;
   end for;
-  const Used: Maps.Table of (int64, boolean) := CollectUsedSymbols(World);
-  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  const Used: Maps.Table of [int64, boolean] := CollectUsedSymbols(World);
+  var Findings: ArrayList.Buffer of [Lint.Finding] := ArrayList.Empty();
   for UnitData: Model.UnitSemantics in World.Units do
     const PathKey: string := Identity.Key(UnitData.Source.Document.Path);
     if not (PathKey in Ids) then

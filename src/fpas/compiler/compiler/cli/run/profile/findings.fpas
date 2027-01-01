@@ -37,7 +37,7 @@ begin
   return Best;
 end function;
 
-function Measured(Row: Model.RoutineRow): option of Model.RoutineRow;
+function Measured(Row: Model.RoutineRow): option of [Model.RoutineRow];
 begin
   return if Row.Name <> '' then
     Some(Row)
@@ -46,7 +46,7 @@ begin
   end if;
 end function;
 
-function RoutinePlace(Row: Model.RoutineRow): option of Model.FindingLocation;
+function RoutinePlace(Row: Model.RoutineRow): option of [Model.FindingLocation];
 begin
   return Some(
     Model.FindingLocation(Routine := Row.Name, FilePath := Row.FilePath, Line := Row.Line)
@@ -92,13 +92,13 @@ begin
   var Items: array of Model.Finding := [];
   const IsSample: boolean := Data.Sampling <> 0;
   const Best: Leaders := TopCosts(Data.Routines);
-  const AllocLeader: option of Model.RoutineRow := Measured(Best.Allocator);
+  const AllocLeader: option of [Model.RoutineRow] := Measured(Best.Allocator);
   if ((Data.ArcCommits > 0) or (Data.ArcSettles > 0))
     and (Data.WallNs > 0)
     and (Data.ArcNs * 10 >= Data.WallNs)
   then
     const Share: string := Model.FormatPercent(Data.ArcNs, Data.WallNs);
-    const Place: option of Model.FindingLocation := case AllocLeader of
+    const Place: option of [Model.FindingLocation] := case AllocLeader of
       when Some(const Row: Model.RoutineRow): RoutinePlace(Row);
       when None: None;
     end case;
@@ -213,7 +213,7 @@ begin
 
   if (Data.HostCalls > 0) and (Data.WallNs > 0) and (Data.HostNs * 10 >= Data.WallNs * 3) then
     const Share: string := Model.FormatPercent(Data.HostNs, Data.WallNs);
-    const Place: option of Model.FindingLocation := case Measured(Best.Host) of
+    const Place: option of [Model.FindingLocation] := case Measured(Best.Host) of
       when Some(const Row: Model.RoutineRow): RoutinePlace(Row);
       when None: None;
     end case;

@@ -13,7 +13,8 @@ Inspect traces, requests, graphs, jobs or diagnostics. Edit headers, filters or 
     Dev.Scene(
       Id := 'backup',
       Content := Dev.Item.Schedule('30 9 * * 1-5', 1794211200, true, 3),
-      Changed := function(Value: Dev.Event): string begin
+      Changed := function(Value: Dev.Event): string;
+      begin
         return 'schedule changed';
       end function
     )
@@ -33,7 +34,8 @@ Hover over a day to inspect availability. Drag across time buckets to select a r
     Dev.Scene(
       Id := 'rx',
       Content := Dev.Item.Regex('[0-9]+', 'Order 42', 0),
-      Changed := function(Value: Dev.Event): string begin
+      Changed := function(Value: Dev.Event): string;
+      begin
         return 'regex changed';
       end function
     )

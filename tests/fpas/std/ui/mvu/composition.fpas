@@ -13,19 +13,19 @@ type JobFailure = error
   Failed;
 end error;
 
-type HostRequest = Mvu.HostRequest of string;
+type HostRequest = Mvu.HostRequest of [string];
 
-type Command = Mvu.Command of (int64, string);
+type Command = Mvu.Command of [int64, string];
 
-type Transition = Mvu.Transition of (string, int64, string);
+type Transition = Mvu.Transition of [string, int64, string];
 
-type BatchSession = Mvu.Session of (array of int64, int64, string, string);
+type BatchSession = Mvu.Session of [array of int64, int64, string, string];
 
-type BatchTransition = Mvu.Transition of (array of int64, int64, string);
+type BatchTransition = Mvu.Transition of [array of int64, int64, string];
 
-type ParentTransition = Mvu.Transition of (string, uint64, string);
+type ParentTransition = Mvu.Transition of [string, uint64, string];
 
-type ParentRequest = Mvu.HostRequest of string;
+type ParentRequest = Mvu.HostRequest of [string];
 
 var Runs: int64 := 0;
 
@@ -86,7 +86,7 @@ begin
     Model := 'child',
     Commands := [Start, Cancel, Show, Select]
   );
-  const Parent: Mvu.Transition of (string, uint64, string) := Composition.MapTransition(
+  const Parent: Mvu.Transition of [string, uint64, string] := Composition.MapTransition(
     Child, ParentMessage, ParentHost, 'section'
   );
 
@@ -130,7 +130,7 @@ procedure ChildScrollRequestsResolveBothPathsAndAreConsumedInOrder();
   end procedure;
 
 begin
-  var Session: Mvu.Session of (string, uint64, boolean, string) := Mvu.Start(
+  var Session: Mvu.Session of [string, uint64, boolean, string] := Mvu.Start(
     'model', Update, Notify, 1
   );
   const Input: uint64 := 0;
@@ -151,18 +151,19 @@ end procedure;
 
 @Test.Fact
 procedure CompositionLiftsStreamingCommandsAndSubscriptions();
-  function Produce(Emit: procedure(Value: int64)): option of int64;
+  function Produce(Emit: procedure(Value: int64)): option of [int64];
   begin
     Emit(1);
     Emit(2);
     return Some(3);
   end function;
 
-  procedure Check(Work: function(Emit: procedure(Value: uint64)): option of uint64);
+  procedure Check(Work: function(Emit: procedure(Value: uint64)): option of [uint64]);
   begin
-    const Values: Mailboxes.Mailbox of uint64 := Mailboxes.Open(2);
-    const Final: option of uint64 := Work(
-      procedure(Value: uint64) begin
+    const Values: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(2);
+    const Final: option of [uint64] := Work(
+      procedure(Value: uint64);
+      begin
         Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(Values, Value));
       end procedure
     );
@@ -174,21 +175,21 @@ procedure CompositionLiftsStreamingCommandsAndSubscriptions();
 
 begin
   const Child: Command := Command.StartStream('load', Produce);
-  const Mapped: Mvu.Command of (uint64, string) := Composition.MapCommand(
+  const Mapped: Mvu.Command of [uint64, string] := Composition.MapCommand(
     Child, ParentMessage, ParentHost, 'section'
   );
   case Mapped of
     when Mvu.Command.StartStream(const Id: string, const Work: function(
       Emit: procedure(Value: uint64)
-    ): option of uint64):
+    ): option of [uint64]):
       Assert.Equal('section/load', Id);
       Check(Work);
     when Mvu.Command.Start(_, _), Mvu.Command.Cancel(_), Mvu.Command.Host(_):
       panic('Expected mapped streaming work.');
   end case;
 
-  const Source: Mvu.Subscription of int64 := Mvu.Subscription(Id := 'watch', Work := Produce);
-  const Sources: array of Mvu.Subscription of uint64 := Composition.MapSubscriptions(
+  const Source: Mvu.Subscription of [int64] := Mvu.Subscription(Id := 'watch', Work := Produce);
+  const Sources: array of Mvu.Subscription of [uint64] := Composition.MapSubscriptions(
     [Source], ParentMessage, 'section'
   );
   Assert.Equal('section/watch', Sources[0].Id);
@@ -202,7 +203,7 @@ end procedure;
 
 @Test.Fact
 procedure NativeTaskBatchKeepsJobOrder();
-  function Execute(Work: Mvu.Job of int64): result of (int64, JobFailure);
+  function Execute(Work: Mvu.Job of [int64]): result of [int64, JobFailure];
   begin
     return Ok(Mvu.Run(Work));
   end function;
@@ -211,8 +212,8 @@ begin
   const Empty: array of int64 := [];
   var Session: BatchSession := Mvu.Start(Empty, BatchUpdate, ObserveBatch, 2);
   Mvu.Dispatch(var Session, 0);
-  const First: Mvu.Job of int64 := Mvu.TakeWork(var Session).Unwrap();
-  const Second: Mvu.Job of int64 := Mvu.TakeWork(var Session).Unwrap();
+  const First: Mvu.Job of [int64] := Mvu.TakeWork(var Session).Unwrap();
+  const Second: Mvu.Job of [int64] := Mvu.TakeWork(var Session).Unwrap();
   const Messages: array of int64 := Tasks.MapBounded([First, Second], 2, Execute).Unwrap();
   Assert.Equal([4, 9], Messages);
   Assert.Equal(Empty, Mvu.Model(Session));

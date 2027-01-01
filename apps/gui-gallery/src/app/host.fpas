@@ -26,7 +26,7 @@ begin
 end function;
 
 #if target.os <> 'web'
-procedure ReportDisplay(Display: option of cpointer of C.Untyped);
+procedure ReportDisplay(Display: option of [cpointer of C.Untyped]);
 begin
   if Process.Environment('FPAS_GALLERY_DISPLAY') is Ok('1') then
     Console.WriteLn(
@@ -61,7 +61,7 @@ begin
 end function;
 #endif
 // The gallery has no custom host requests.
-public procedure Observe(Model: Navigation.State; Request: Mvu.HostRequest of boolean);
+public procedure Observe(Model: Navigation.State; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 

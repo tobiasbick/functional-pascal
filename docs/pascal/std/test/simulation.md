@@ -101,8 +101,6 @@ begin
   Console.WriteLn(
     $'state={Sim.Exists(Files, 'store/state.bin')} next={Sim.Exists(Files, 'store/next.bin')}'
   );
-end;
-
 end program;
 
 ```

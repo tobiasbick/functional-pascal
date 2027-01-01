@@ -415,10 +415,10 @@ begin
   discard Phases.Switch('optimization');
 
   const EntryId: uint64 := Prog.Entry;
-  var GraphsVec: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
-  var HasGraphVec: ArrayList.Buffer of boolean := ArrayList.Empty();
-  var InlineVec: ArrayList.Buffer of boolean := ArrayList.Empty();
-  var CallCountsVec: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var GraphsVec: ArrayList.Buffer of [Ssa.Graph] := ArrayList.Empty();
+  var HasGraphVec: ArrayList.Buffer of [boolean] := ArrayList.Empty();
+  var InlineVec: ArrayList.Buffer of [boolean] := ArrayList.Empty();
+  var CallCountsVec: ArrayList.Buffer of [int64] := ArrayList.Empty();
   if not FastDev then
     for I: int64 := 0 to FnCount - 1 do
       ArrayList.Append(var CallCountsVec, 0);
@@ -485,7 +485,7 @@ begin
   const HasGraph: array of boolean := ArrayList.Finish(HasGraphVec);
   Code.ReleaseGraphs(HasGraph);
   if FastDev then
-    var Originals: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    var Originals: ArrayList.Buffer of [uint64] := ArrayList.Empty();
     ArrayList.Reserve(var Originals, FnCount);
     for I: int64 := 0 to FnCount - 1 do
       ArrayList.Append(var Originals, cast I as uint64);
@@ -552,7 +552,7 @@ begin
   // window after the execution cells, before the runtime archive adds storage.
   const TailEnabled: boolean := Frame.AllowsTailCalls(State) and not Prog.Debugging;
   var TailWords: int64 := 0;
-  var FinalGraphsVec: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
+  var FinalGraphsVec: ArrayList.Buffer of [Ssa.Graph] := ArrayList.Empty();
   var Index: uint64 := cast 0 as uint64;
   while Index < TotalFunctions do
     const I: int64 := cast Index as int64;

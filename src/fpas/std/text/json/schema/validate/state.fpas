@@ -33,7 +33,7 @@ public type Context = record
   public Active: array of ActivePair := [];
   public Issues: array of Model.ValidationIssue := [];
   public Truncated: boolean := false;
-  public LimitReached: option of string := None;
+  public LimitReached: option of [string] := None;
 end record;
 
 public procedure AddIssue(

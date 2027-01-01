@@ -102,7 +102,7 @@ end function;
 // Read a string field from the installed SDK's JSON output.
 public function Field(Doc: Json.JsonDocument; At: int64; Key: string): string;
 begin
-  const Index: option of int64 := Json.Field(Doc, At, Key);
+  const Index: option of [int64] := Json.Field(Doc, At, Key);
   if Index is Some(_) then
     case Doc.Nodes[Index.Unwrap()].Value of
       when Json.JsonValue.StringValue(const Value: string):
@@ -137,8 +137,8 @@ procedure Failure(
   Name: string
 );
 begin
-  const Assertion: option of int64 := Json.Field(Doc, Index, 'assertion');
-  const Code: option of int64 := Json.Field(Doc, Index, 'exitCode');
+  const Assertion: option of [int64] := Json.Field(Doc, Index, 'assertion');
+  const Code: option of [int64] := Json.Field(Doc, Index, 'exitCode');
   if Code is Some(_) then
     Line(Root, 'exit=' + Json.SerializeAt(Doc, Code.Unwrap()));
   end if;
@@ -146,7 +146,7 @@ begin
   if Assertion is Some(_) then
     const Position: int64 := Assertion.Unwrap();
     const Source: string := Paths.Name(Field(Doc, Position, 'file'), Paths.NativeStyle());
-    const Location: option of int64 := Json.Field(Doc, Position, 'line');
+    const Location: option of [int64] := Json.Field(Doc, Position, 'line');
     if Location is Some(_) then
       Line(Root, 'assertion=' + Source + ':' + Json.SerializeAt(Doc, Location.Unwrap()));
     end if;
@@ -169,12 +169,12 @@ public function Suite(
 ): Counts;
 begin
   var ResultCounts: Counts := Counts();
-  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(Data);
+  const Parsed: result of [Json.JsonDocument, Json.ParseError] := Json.Parse(Data);
   if Parsed is Error(_) then
     return Counts(Failed := 1);
   end if;
   const Doc: Json.JsonDocument := Parsed.Unwrap();
-  const Tests: option of int64 := Json.Field(Doc, Doc.Root, 'tests');
+  const Tests: option of [int64] := Json.Field(Doc, Doc.Root, 'tests');
   if Tests is None then
     return Counts(Failed := 1);
   end if;

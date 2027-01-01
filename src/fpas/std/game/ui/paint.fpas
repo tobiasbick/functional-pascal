@@ -99,9 +99,7 @@ begin
         end if
       );
     end if;
-    const Text: G.Rect := Box with
-      X := Box.X + 4;
-    end with;
+    const Text: G.Rect := Box with (X := Box.X + 4);
     WriteText(
       var Out, Style, Item.Spec.Rows[N], TextColor(Item, Style, Selected),
       Text, B.Intersect(Clip, Box), Item.Spec.Kind = M.Kind.Menu, 100
@@ -111,7 +109,7 @@ end procedure;
 
 procedure ScrollBar(var Out: Ink.Batch; Item: Geo.Node; Style: M.Theme; Local: I.State);
 begin
-  const Rail: option of Geo.Bar := Geo.ScrollBar(Item);
+  const Rail: option of [Geo.Bar] := Geo.ScrollBar(Item);
   if Rail is Some(_) then
     const Active: boolean := (Local.Capture = Item.Spec.Id) and (Local.ScrollGrip is Some(_));
     Ink.Fill(var Out, Rail.Unwrap().Track, Item.Clip, Style.Edge);
@@ -158,9 +156,7 @@ begin
   const Tint: G.Color := if Item.Enabled then
     Art.Tint
   else
-    Art.Tint with
-      Alpha := Art.Tint.Alpha * 0.4;
-    end with
+    Art.Tint with (Alpha := Art.Tint.Alpha * 0.4)
   end if;
   Ink.EmitNamed(
     var Out,
@@ -293,7 +289,7 @@ begin
   else
     Ink.Frame(var Out, Item.Box, Item.Clip, Edge, Face);
   end if;
-  const Header: option of G.Rect := Geo.HeaderRect(Item);
+  const Header: option of [G.Rect] := Geo.HeaderRect(Item);
   if Header is Some(_) then
     const Bar: G.Rect := Header.Unwrap();
     const TopWindow: boolean := (Spec.Kind = M.Kind.Window)
@@ -312,7 +308,7 @@ begin
       end if;
       Ink.Fill(var Out, Bar, Item.Clip, BarFace);
     end if;
-    const CloseBtn: option of G.Rect := Geo.CloseRect(Item);
+    const CloseBtn: option of [G.Rect] := Geo.CloseRect(Item);
     const TitleWidth: int32 := if CloseBtn is Some(_) then
       CloseBtn.Unwrap().X - Bar.X - 6
     else
@@ -408,7 +404,7 @@ begin
   else
     Local.Hover
   end if;
-  const At: option of G.Point := Screen.View.Pick(Local.X, Local.Y);
+  const At: option of [G.Point] := Screen.View.Pick(Local.X, Local.Y);
   if not Screen.Accepts(Id) or (At is None) or (not Drag and (Local.Capture <> '')) then
     return;
   end if;
@@ -485,8 +481,8 @@ public function Draw(
   World: S.Scene;
   Screen: Geo.Layout;
   Local: I.State
-): result of (S.Scene, M.UiError);
-ensures (Value: result of (S.Scene, M.UiError)): not Value.IsOk()
+): result of [S.Scene, M.UiError];
+ensures (Value: result of [S.Scene, M.UiError]): not Value.IsOk()
   or (Value.Unwrap().Hud.Length() >= World.Hud.Length());
 begin
   const Remaining: int64 := List.MaxLength - World.Hud.Length();
@@ -519,9 +515,7 @@ begin
   end if;
 
   return Ok(
-    World with
-      Hud := World.Hud + List.Finish(Out.Sprites);
-    end with
+    World with (Hud := World.Hud + List.Finish(Out.Sprites))
   );
 end function;
 

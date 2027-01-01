@@ -46,7 +46,7 @@ public type Delivery = record
   // True if the controls need another frame.
   public Redraw: boolean := false;
   // At most one application notification per input event.
-  public Message: option of Signal := None;
+  public Message: option of [Signal] := None;
 end record;
 
 // Owner-local presentation state. The simulation does not need to store this record.
@@ -80,7 +80,7 @@ public type State = record
   // Whether the window has supplied a pointer position since focus loss.
   public Pointed: boolean := false;
   // Distance from the top of a captured scroll handle in logical pixels.
-  public ScrollGrip: option of int32 := None;
+  public ScrollGrip: option of [int32] := None;
   // Captured list or menu row, or minus one.
   public PressedRow: int64 := -1;
   // Horizontal press position in drawable pixels.

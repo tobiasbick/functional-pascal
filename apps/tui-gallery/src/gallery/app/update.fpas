@@ -61,9 +61,7 @@ end function;
 function ApplyDialog(S: G.State; Input: D.Message): Transition;
 begin
   const Next: D.State := Dialogs.Update(S.Dialogs, Input);
-  const N: G.State := S with
-    Dialogs := Next;
-  end with;
+  const N: G.State := S with (Dialogs := Next);
   var Step: Transition := Transition(Model := N);
   if S.Dialogs.Open <> Next.Open then
     Step := Focused(N, Dialogs.Focus(Next));
@@ -76,8 +74,9 @@ begin
   elsif S.Dialogs.Request <> Next.Request then
     const Folder: string := Next.Folder;
     const Request: int64 := Next.Request;
-    const Read: Mvu.Command of (Msg, boolean) := Mvu.Command.Start(
-      'gallery.files', function(): Msg begin
+    const Read: Mvu.Command of [Msg, boolean] := Mvu.Command.Start(
+      'gallery.files', function(): Msg;
+      begin
         return Msg.Dialogs(Load.Snapshot(Folder, Request));
       end function
     );
@@ -182,7 +181,7 @@ begin
     when Msg.Dialogs(const Value: D.Message):
       return ApplyDialog(S, Value);
     when Msg.Feedback(const Value: F.Message):
-      const Step: Mvu.Transition of (F.State, Msg, boolean) := Compose.MapTransition(
+      const Step: Mvu.Transition of [F.State, Msg, boolean] := Compose.MapTransition(
         Feedback.Update(S.Feedback, Value),
         WrapFeedback,
         KeepHost,

@@ -31,7 +31,7 @@ function Pull(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, Tls.TlsError);
+): result of [Transfer.ReadStep, Tls.TlsError];
 begin
   Assert.IsTrue((WaitMs > 0) and (WaitMs <= 10000));
   if Mode = 0 then
@@ -85,7 +85,7 @@ function Push(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, Fs.IoError);
+): result of [int64, Fs.IoError];
 begin
   Assert.IsTrue(WaitMs > 0);
   Assert.Equal(4, Offset + Count);
@@ -183,7 +183,7 @@ function Slow(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, Fs.IoError);
+): result of [int64, Fs.IoError];
 begin
   Assert.Equal(0, Offset);
   discard Timers.Sleep(Time.FromMilliseconds(cast WaitMs as int64 + 5)).Unwrap();
@@ -211,7 +211,8 @@ procedure CancellationStopsTheNextWriteAndWait();
 begin
   const Checks: Atomics.I64 := Atomics.NewI64(0);
   const Limit: Transfer.Deadline := Transfer.Start(
-    10000, function(): boolean begin
+    10000, function(): boolean;
+    begin
       return Atomics.FetchAddI64(Checks, 1) > 0;
     end function
   ).Unwrap();
@@ -229,7 +230,7 @@ begin
   Assert.IsTrue(Transfer.Remaining(Limit) is Error(Transfer.Stop.Cancelled));
 end procedure;
 
-function Sync(Output: File.Writer; WaitMs: uint64): result of (boolean, Fs.IoError);
+function Sync(Output: File.Writer; WaitMs: uint64): result of [boolean, Fs.IoError];
 begin
   return File.Sync(Output);
 end function;
@@ -307,7 +308,7 @@ begin
   );
 end procedure;
 
-function RejectFlush(Output: Atomics.I64; WaitMs: uint64): result of (boolean, Fs.IoError);
+function RejectFlush(Output: Atomics.I64; WaitMs: uint64): result of [boolean, Fs.IoError];
 begin
   discard Atomics.FetchAddI64(Output, 1);
   return Error(Fs.IoError.DiskFull);

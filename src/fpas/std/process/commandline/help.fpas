@@ -138,7 +138,7 @@ begin
   end for;
 
   if Commands <> '' then
-    Text := Text + #10'       ' + Path + ' COMMAND';
+    Text := Text + #10 + '       ' + Path + ' COMMAND';
   end if;
 
   Text := Text + #10;
@@ -147,17 +147,17 @@ begin
   end if;
 
   if Commands <> '' then
-    Text := Text + #10'Commands:'#10 + Commands;
+    Text := Text + #10 + 'Commands:' + #10 + Commands;
   end if;
 
   if Spec.Arguments.Length() > 0 then
-    Text := Text + #10'Arguments:'#10;
+    Text := Text + #10 + 'Arguments:' + #10;
     for Positional: Model.ArgumentSpec in Spec.Arguments do
       Text := Text + Row(ArgumentLabel(Positional), Positional.Description, Width);
     end for;
   end if;
 
-  Text := Text + #10'Options:'#10 + Row('--help, -h', 'Show help.', Width);
+  Text := Text + #10 + 'Options:' + #10 + Row('--help, -h', 'Show help.', Width);
   if App.Version <> '' then
     Text := Text + Row('--version', 'Show version.', Width);
   end if;
@@ -184,7 +184,7 @@ begin
   end for;
 
   if Spec.Examples.Length() > 0 then
-    Text := Text + #10'Examples:'#10;
+    Text := Text + #10 + 'Examples:' + #10;
     for Example: string in Spec.Examples do
       Text := Text + '  ' + Example + #10;
     end for;

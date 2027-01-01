@@ -10,7 +10,8 @@ Show a setting that takes effect when the user changes it. Pass an ID, a label, 
 
 ```pascal fragment=gui-view
   const Sample: View := View.Switch(
-    'sync', 'Background sync', true, function(Enabled: boolean): string begin
+    'sync', 'Background sync', true, function(Enabled: boolean): string;
+    begin
       return if Enabled then
         'start-sync'
       else

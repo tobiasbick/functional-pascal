@@ -21,7 +21,7 @@ end function;
 procedure Push(Ui: Raw.Context; Parts: array of string);
 begin
   for Index: int64 := 0 to Parts.Length() - 2 do
-    using const Text: C.Block of C.Char := C.TextBlock('###' + Parts[Index]);
+    using const Text: C.Block of [C.Char] := C.TextBlock('###' + Parts[Index]);
     Raw.PushId(Ui, Text.Address());
   end for;
 end procedure;
@@ -39,7 +39,7 @@ begin
     return false;
   end if;
 
-  using const Name: C.Block of C.Char := C.TextBlock('###' + Parts[Parts.Length() - 1]);
+  using const Name: C.Block of [C.Char] := C.TextBlock('###' + Parts[Parts.Length() - 1]);
   case Request of
     when Mvu.ScrollRequest.To(_, const Offset: float32):
       Push(Ui, Parts);
@@ -51,7 +51,7 @@ begin
         return false;
       end if;
 
-      using const TargetName: C.Block of C.Char := C.TextBlock(
+      using const TargetName: C.Block of [C.Char] := C.TextBlock(
         '###' + TargetParts[TargetParts.Length() - 1]
       );
       Push(Ui, TargetParts);

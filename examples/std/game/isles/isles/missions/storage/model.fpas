@@ -54,7 +54,7 @@ begin
   return W.Object(Fields).Unwrap();
 end function;
 
-function Patrol(Doc: J.JsonDocument; Index: int64; Board: T.Board): option of Rules.Mission;
+function Patrol(Doc: J.JsonDocument; Index: int64; Board: T.Board): option of [Rules.Mission];
 begin
   const State: Watch.State := Watch.State(
     UnitCell := try V.ReadCell(Doc, Index, 'unit', Board.Config().Grid),
@@ -71,7 +71,7 @@ begin
   end if;
 end function;
 
-function Lamps(Doc: J.JsonDocument; Index: int64; Board: T.Board): option of Rules.Mission;
+function Lamps(Doc: J.JsonDocument; Index: int64; Board: T.Board): option of [Rules.Mission];
 begin
   var State: Relay.State := Relay.State(
     Stock := try V.ReadNumber(Doc, Index, 'stock'),
@@ -93,8 +93,8 @@ begin
 end function;
 
 // Read the model from Doc for Land. Reconstruct the workshop route and reject incompatible maps.
-public function Decode(Doc: J.JsonDocument; Land: World.Model): option of Rules.Model;
-ensures (Value: option of Rules.Model): (Value is None)
+public function Decode(Doc: J.JsonDocument; Land: World.Model): option of [Rules.Model];
+ensures (Value: option of [Rules.Model]): (Value is None)
   or (World.Hex(Value.Unwrap().Style) = World.Hex(Land.Style));
 begin
   const Index: int64 := try J.Field(Doc, Doc.Root, 'model');

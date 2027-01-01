@@ -36,7 +36,5 @@ begin
 
       Console.WriteLn('ranges ok');
   end case;
-end;
-
 end program;
 

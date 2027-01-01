@@ -12,7 +12,9 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type Bounds = record
@@ -43,11 +45,11 @@ procedure Mouse(
   Down: boolean
 ) external Cui name 'cui_input_mouse_button';
 
-type View = Gui.View of float32;
+type View = Gui.View of [float32];
 
 function Area(Ui: Raw.Context; Id: string): Bounds;
 begin
-  using const Name: C.Block of C.Char := C.TextBlock('###' + Id);
+  using const Name: C.Block of [C.Char] := C.TextBlock('###' + Id);
   return Rect(Ui, Raw.MakeId(Ui, Name.Address()));
 end function;
 
@@ -226,7 +228,7 @@ end function;
 
 function ScopedArea(Ui: Raw.Context; Scope: string; Id: string): Bounds;
 begin
-  using const Name: C.Block of C.Char := C.TextBlock('###' + Scope);
+  using const Name: C.Block of [C.Char] := C.TextBlock('###' + Scope);
   Raw.PushId(Ui, Name.Address());
   const Result: Bounds := Area(Ui, Id);
   Raw.PopId(Ui);

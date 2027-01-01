@@ -101,7 +101,8 @@ begin
   end for;
 
   const Rows: array of string := array.Generate(
-    3, function(I: int64): string begin
+    3, function(I: int64): string;
+    begin
       const Port: string := M.Island(I);
       return $'{I+1} {Port}  {M.Goods(State.Need(I))}';
     end function

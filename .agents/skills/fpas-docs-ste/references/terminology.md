@@ -48,8 +48,8 @@ full semantics.
 | `contract` (`requires`, `ensures`) | `assertion`, `guard clause` | Precondition and successful-return postcondition at a program or library entry point. |
 | `uses` alias | `import`, `using` | Explicit alias introduced by `uses Qualified.Name as Alias;`. |
 | `discard` | `ignore`, `void cast` | `discard Call();` drops a function result. |
-| `option of T` | `nullable`, `optional`, `maybe` | `Some(Value)` or `None`. |
-| `result of (T, E)` | `Outcome`, `Either` | `Ok(Value)` or `Error(Err)`. |
+| `option of [T]` | `nullable`, `optional`, `maybe` | `Some(Value)` or `None`. |
+| `result of [T, E]` | `Outcome`, `Either` | `Ok(Value)` or `Error(Err)`. |
 | `try` | `propagate`, `question-mark operator` | Unwraps `Ok` or `Some`, or returns the `Error` or `None` from the enclosing function. |
 | `panic` | `throw`, `crash` | `panic(Message)` aborts execution with a runtime diagnostic. |
 | `using const` | `await using`, `auto-dispose` | Binds a scoped resource and releases it in reverse order. |
@@ -60,8 +60,8 @@ See [tasks](../../../../docs/pascal/std/execution/tasks.md).
 
 | Canonical term | Avoid | Usage |
 | --- | --- | --- |
-| `task` | `future`, `promise` | A callable returning `result of (A, E)` that runs in a task scope or batch. |
-| `expected error` | `typed error`, `soft error`, `Outcome.Failure` | `Error(E)` returned by `result of (A, E)`. |
+| `task` | `future`, `promise` | A callable returning `result of [A, E]` that runs in a task scope or batch. |
+| `expected error` | `typed error`, `soft error`, `Outcome.Failure` | `Error(E)` returned by `result of [A, E]`. |
 | `runtime diagnostic` | `exception`, `crash` | Runtime failure, including a cleanup failure, reported separately from the task result. |
 | `cancellation` | `cancellation token`, `abort signal` | Request that stops further admission and asks running siblings to finish cleanup. |
 
@@ -95,7 +95,7 @@ See the [native compiler guide](../../../../docs/pascal/program-structure/compil
 
 **STE:**
 > `try` returns `Error(E)` from the enclosing function when the expression is
-> `Error`. The function must return `result of (U, E)` with the same `E`.
+> `Error`. The function must return `result of [U, E]` with the same `E`.
 
 **Verbose:**
 > This command allows you to easily compile a script into a binary via the

@@ -37,9 +37,9 @@ function ErrorCode(Display: uint64): int32 external Native name 'wl_display_get_
 function Flush(Display: uint64): int32 external Native name 'wl_display_flush';
 
 // Change the xdg_toplevel Title of Data. A full socket is flushed by the next wait.
-public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+public function SetTitle(Data: Storage.View; Title: string): result of [boolean, Model.WindowError];
 begin
-  using const Name: C.Block of C.Char := C.TextBlock(Title);
+  using const Name: C.Block of [C.Char] := C.TextBlock(Title);
   Client.Send(C.Load(Data.Wayland.Top), 2, [Protocol.Argument(Text := Some(Name.Address()))]);
   if (Flush(C.Load(Data.Instance)) < 0) and (C.LastError() <> ErrAgain) then
     return Error(Model.WindowError.Closed);
@@ -50,7 +50,7 @@ end function;
 
 // Bind the required globals for Settings, create the surface and toplevel in Data,
 // and wait for an acknowledged initial configure before allowing presentation.
-public function Open(Data: Storage.View; Settings: Model.Options): option of Model.WindowError;
+public function Open(Data: Storage.View; Settings: Model.Options): option of [Model.WindowError];
 begin
   if not C.Available(Connect) or not Client.Available() then
     return Some(Model.WindowError.Unavailable);
@@ -93,7 +93,7 @@ begin
   );
   C.Store(W.Sync, Sync);
   Client.Listen(Data, Sync, 2, Dispatch);
-  const Problem: option of Model.WindowError := Connection.Await(Data, true, Deadline);
+  const Problem: option of [Model.WindowError] := Connection.Await(Data, true, Deadline);
   if Problem is Some(_) then
     return Problem;
   end if;

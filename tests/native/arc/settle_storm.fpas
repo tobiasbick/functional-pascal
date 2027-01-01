@@ -45,7 +45,5 @@ begin
   end if;
 
   Console.WriteLn('settle-storm-ok');
-end;
-
 end program;
 

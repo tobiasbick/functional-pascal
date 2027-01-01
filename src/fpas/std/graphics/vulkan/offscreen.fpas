@@ -72,7 +72,7 @@ function Readback(
   Target: Destination;
   Width: uint32;
   Height: uint32
-): result of (boolean, V.VulkanError);
+): result of [boolean, V.VulkanError];
 begin
   const Sync: Barrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
   const Read: Copy := C.Assume(try Driver.Device(Data, 'vkCmdCopyImageToBuffer'));
@@ -110,17 +110,17 @@ public function Draw(
   W: int32;
   H: int32;
   NeedsSdf: boolean
-): result of (G.Image, V.VulkanError);
+): result of [G.Image, V.VulkanError];
 requires Context.Settings.IsValid() and View.IsValid() and (W > 0) and (H > 0)
   and (W <= 8192) and (H <= 8192);
-ensures (Shot: result of (G.Image, V.VulkanError)): (Shot is Error(_))
+ensures (Shot: result of [G.Image, V.VulkanError]): (Shot is Error(_))
   or ((Shot.Unwrap().Width = W) and (Shot.Unwrap().Height = H));
 begin
   const Session: Driver.Context := Context.Session;
   const Data: Driver.View := Session.Data;
   const Width: uint32 := cast W as uint32;
   const Height: uint32 := cast H as uint32;
-  using const Slots: C.Block of Targets := C.Allocate(1);
+  using const Slots: C.Block of [Targets] := C.Allocate(1);
   const Target: Destination := Slots.Address();
   using const Owned: Surface := Surface(Data := Data, Target := Target);
   discard try Images.Open(Session, Target.Image, 43, $11, Width, Height);
@@ -151,7 +151,8 @@ begin
     Width,
     Height,
     Quads.Background(Frame.Clear),
-    function(Device: Driver.View): result of (boolean, V.VulkanError) begin
+    function(Device: Driver.View): result of [boolean, V.VulkanError];
+    begin
       discard try Mesh.Paint(Context, View, Frame.Triangles);
       return Quads.Paint(Context, View, Frame.Quads, Frame.WindTime);
     end function

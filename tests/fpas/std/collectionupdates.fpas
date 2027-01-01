@@ -44,12 +44,12 @@ end function;
 @Test.Fact
 procedure ArrayListInsertsRemovesAndClearsWithSnapshots();
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Reserve(var Items, 128);
   for Index: int64 := 0 to 69 do
     ArrayList.Append(var Items, Index);
   end for;
-  const Snapshot: ArrayList.Buffer of int64 := Items;
+  const Snapshot: ArrayList.Buffer of [int64] := Items;
 
   ArrayList.Insert(var Items, 0, -1);
   const EndIndex: int64 := ArrayList.Length(Items);
@@ -77,11 +77,11 @@ end procedure;
 @Test.Fact
 procedure ArrayListEditsAcrossPageBoundariesKeepSnapshots();
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Index: int64 := 0 to 2049 do
     ArrayList.Append(var Items, Index);
   end for;
-  const Snapshot: ArrayList.Buffer of int64 := Items;
+  const Snapshot: ArrayList.Buffer of [int64] := Items;
 
   ArrayList.RemoveRange(var Items, 2048, 2);
   ArrayList.InsertAll(var Items, 2047, array.CreateFilled(65, -1));
@@ -104,24 +104,25 @@ end procedure;
 procedure InvalidCollectionIndicesFailTheirContracts();
 begin
   Harness.RunSource(
-    'program Bounds;'#10
-    'uses Std.Collections.ArrayList as List;'#10
-    'begin var Data: List.Buffer of int64 := List.Empty(); List.Insert(var Data, 1, 0); end;'#10
-    'end program;', 1, '', ['FP5104', 'Precondition failed']
+    'program Bounds;' + #10 +
+    'uses Std.Collections.ArrayList as List;' + #10 +
+    'begin var Data: List.Buffer of [int64] := List.Empty(); List.Insert(var Data, 1, 0); end program;',
+    1,
+    '',
+    ['FP5104', 'Precondition failed']
   );
   Harness.RunSource(
-    'program Bounds;'#10
-    'uses Std.Collections.ArrayView as Views;'#10
-    'begin const Part: Views.View of int64 := Views.View.Slice([1, 2], 1, 1);'#10
-    'discard Part.Get(1); end;'#10
-    'end program;', 1, '', ['FP5104', 'Precondition failed']
+    'program Bounds;' + #10 +
+    'uses Std.Collections.ArrayView as Views;' + #10 +
+    'begin const Part: Views.View of [int64] := Views.View.Slice([1, 2], 1, 1);' + #10 +
+    'discard Part.Get(1); end program;', 1, '', ['FP5104', 'Precondition failed']
   );
 end procedure;
 
 @Test.Fact
 procedure IndexedLoopsKeepSnapshotsAndRespectLoopControl();
 begin
-  var Part: ArrayView.View of string := ArrayView.View.Slice(['x', 'a', 'b', 'c', 'd'], 1, 4);
+  var Part: ArrayView.View of [string] := ArrayView.View.Slice(['x', 'a', 'b', 'c', 'd'], 1, 4);
   var Seen: string := '';
   for Word: string in Part do
     Part := ArrayView.View.Slice(['z'], 0, 0);
@@ -140,8 +141,8 @@ begin
     panic(Word);
   end for;
 
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Queue: ArrayDeque.Queue of int64 := ArrayDeque.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var Queue: ArrayDeque.Queue of [int64] := ArrayDeque.Empty();
   for I: int64 := 1 to 40 do
     ArrayList.Append(var Items, I);
   end for;
@@ -167,8 +168,8 @@ end procedure;
 procedure ArrayViewKeepsTheOriginalArrayAndUsesRelativeIndices();
 begin
   var Items: array of int64 := [10, 20, 30, 40];
-  const Part: ArrayView.View of int64 := ArrayView.View.Slice(Items, 1, 2);
-  const EmptyPart: ArrayView.View of int64 := ArrayView.View.Slice(Items, Items.Length(), 0);
+  const Part: ArrayView.View of [int64] := ArrayView.View.Slice(Items, 1, 2);
+  const EmptyPart: ArrayView.View of [int64] := ArrayView.View.Slice(Items, Items.Length(), 0);
   Items[1] := -1;
   Items := [];
 
@@ -177,20 +178,21 @@ begin
   Assert.Equal(30, Part.Get(1));
   Assert.Equal(
     50, Part.Fold(
-      0, function(Total: int64; Item: int64): int64 begin
+      0, function(Total: int64; Item: int64): int64;
+      begin
         return Total + Item;
       end function
     )
   );
   Assert.Equal(0, EmptyPart.Length());
-  const Words: ArrayView.View of string := ArrayView.View.Slice(['a', 'b'], 1, 1);
+  const Words: ArrayView.View of [string] := ArrayView.View.Slice(['a', 'b'], 1, 1);
   Assert.Equal('b', Words.Get(0));
 end procedure;
 
 @Test.Fact
 procedure LinkedHashMapUsesCustomEqualityDuringGrowthAndRemoval();
 begin
-  var Items: LinkedHashMap.Table of (int64, int64) := LinkedHashMap.EmptyWithEquality(
+  var Items: LinkedHashMap.Table of [int64, int64] := LinkedHashMap.EmptyWithEquality(
     LowByte,
     SameLowByte
   );
@@ -200,7 +202,7 @@ begin
   for Index: int64 := 1 to 139 do
     Assert.Equal(Index * 2, LinkedHashMap.ComputeIfAbsent(var Items, Index, Double));
   end for;
-  const Snapshot: LinkedHashMap.Table of (int64, int64) := Items;
+  const Snapshot: LinkedHashMap.Table of [int64, int64] := Items;
 
   LinkedHashMap.Set(var Items, 256, 7);
   Assert.Equal(Some(7), LinkedHashMap.TryGet(Items, 0));
@@ -214,13 +216,13 @@ end procedure;
 @Test.Fact
 procedure CollidingKeysKeepTheirOrderAcrossHolesAndCompaction();
 begin
-  var Items: LinkedHashMap.Table of (int64, int64) := LinkedHashMap.EmptyWithEquality(
+  var Items: LinkedHashMap.Table of [int64, int64] := LinkedHashMap.EmptyWithEquality(
     LastSlot, SameLowByte
   );
   for Key: int64 := 0 to 255 do
     LinkedHashMap.Set(var Items, Key, Key);
   end for;
-  const Snapshot: LinkedHashMap.Table of (int64, int64) := Items;
+  const Snapshot: LinkedHashMap.Table of [int64, int64] := Items;
 
   for Key: int64 := 0 to 191 do
     Assert.IsTrue(LinkedHashMap.Remove(var Items, Key + 256));
@@ -234,7 +236,7 @@ begin
     Assert.IsTrue(LinkedHashMap.PutIfAbsent(var Items, Key + 256, Key) is None);
   end for;
 
-  const Rows: array of LinkedHashMap.Entry of (int64, int64) := LinkedHashMap.Entries(Items);
+  const Rows: array of LinkedHashMap.Entry of [int64, int64] := LinkedHashMap.Entries(Items);
   Assert.Equal(256, Rows.Length());
   for Index: int64 := 0 to 255 do
     Assert.Equal(Index + 192, Rows[Index].Key);
@@ -249,9 +251,9 @@ end procedure;
 @Test.Fact
 procedure StoredNoneStillCountsAsAnExistingValue();
 begin
-  var Items: LinkedHashMap.Table of (int64, option of int64) := LinkedHashMap.Empty(LastSlot);
+  var Items: LinkedHashMap.Table of [int64, option of [int64]] := LinkedHashMap.Empty(LastSlot);
   LinkedHashMap.Set(var Items, 1, None);
-  const Existing: option of option of int64 := LinkedHashMap.PutIfAbsent(var Items, 1, Some(2));
+  const Existing: option of [option of [int64]] := LinkedHashMap.PutIfAbsent(var Items, 1, Some(2));
   Assert.IsTrue(Existing is Some(None));
   Assert.IsTrue(LinkedHashMap.TryGet(Items, 1) is Some(None));
   Assert.IsTrue(LinkedHashMap.TryGet(Items, 2) is None);
@@ -260,9 +262,9 @@ end procedure;
 @Test.Fact
 procedure LinkedHashSetComparesAndCombinesMembersInInsertionOrder();
 begin
-  var Left: LinkedHashSet.Set of int64 := LinkedHashSet.EmptyWithEquality(LowByte, SameLowByte);
-  var Right: LinkedHashSet.Set of int64 := LinkedHashSet.EmptyWithEquality(LowByte, SameLowByte);
-  const EmptySet: LinkedHashSet.Set of int64 := Left;
+  var Left: LinkedHashSet.Set of [int64] := LinkedHashSet.EmptyWithEquality(LowByte, SameLowByte);
+  var Right: LinkedHashSet.Set of [int64] := LinkedHashSet.EmptyWithEquality(LowByte, SameLowByte);
+  const EmptySet: LinkedHashSet.Set of [int64] := Left;
   LinkedHashSet.Add(var Left, 3);
   LinkedHashSet.Add(var Left, 1);
   LinkedHashSet.Add(var Left, 259);
@@ -283,7 +285,7 @@ end procedure;
 @Test.Fact
 procedure TreeMapNavigatesRangesAndComputesOnlyMissingValues();
 begin
-  var Items: TreeMap.Table of (int64, int64) := TreeMap.Empty();
+  var Items: TreeMap.Table of [int64, int64] := TreeMap.Empty();
   Assert.IsTrue(TreeMap.FirstEntry(Items) is None);
   Assert.IsTrue(TreeMap.LastEntry(Items) is None);
   Assert.IsTrue(TreeMap.PutIfAbsent(var Items, 20, 40) is None);
@@ -301,7 +303,7 @@ begin
   Assert.IsTrue(TreeMap.HigherEntry(Items, 40) is None);
   Assert.Equal(0, TreeMap.Range(Items, 30, 20).Length());
   Assert.Equal(0, TreeMap.Range(Items, 11, 19).Length());
-  const Entries: array of TreeMap.Entry of (int64, int64) := TreeMap.Range(Items, 20, 30);
+  const Entries: array of TreeMap.Entry of [int64, int64] := TreeMap.Range(Items, 20, 30);
   Assert.Equal(2, Entries.Length());
   Assert.Equal(20, Entries[0].Key);
   Assert.Equal(30, Entries[1].Key);
@@ -310,13 +312,13 @@ end procedure;
 @Test.Fact
 procedure TreeSetKeepsDistinctValuesInKeyOrder();
 begin
-  var Items: TreeSet.Set of int64 := TreeSet.Empty();
+  var Items: TreeSet.Set of [int64] := TreeSet.Empty();
   Assert.IsTrue(TreeSet.First(Items) is None);
   TreeSet.Add(var Items, 40);
   TreeSet.Add(var Items, 20);
   TreeSet.Add(var Items, 30);
   TreeSet.Add(var Items, 20);
-  const Snapshot: TreeSet.Set of int64 := Items;
+  const Snapshot: TreeSet.Set of [int64] := Items;
 
   Assert.Equal(3, TreeSet.Length(Items));
   Assert.IsTrue(TreeSet.Contains(Items, 20));
@@ -358,7 +360,7 @@ end procedure;
 @Test.Fact
 procedure LinkedListUpdatesEitherEndWithoutChangingSnapshot();
 begin
-  var Items: LinkedList.List of string := LinkedList.Empty();
+  var Items: LinkedList.List of [string] := LinkedList.Empty();
   Assert.IsTrue(LinkedList.RemoveFirst(var Items) is None);
   Assert.IsTrue(LinkedList.RemoveLast(var Items) is None);
   LinkedList.AddLast(var Items, 'only');
@@ -366,7 +368,7 @@ begin
   LinkedList.AddFirst(var Items, 'middle');
   LinkedList.AddFirst(var Items, 'first');
   LinkedList.AddLast(var Items, 'last');
-  const Snapshot: LinkedList.List of string := Items;
+  const Snapshot: LinkedList.List of [string] := Items;
 
   Assert.Equal(3, LinkedList.Length(Items));
   Assert.Equal(Some('first'), LinkedList.First(Items));
@@ -381,12 +383,12 @@ end procedure;
 @Test.Fact
 procedure ArrayDequePreservesOrderWhenPushFrontTriggersGrow();
 begin
-  var Queue: ArrayDeque.Queue of int64 := ArrayDeque.Empty();
+  var Queue: ArrayDeque.Queue of [int64] := ArrayDeque.Empty();
   // PushFront from empty grows 0 -> 16 -> 32 -> 64 while Head wraps backwards across capacity.
   for I: int64 := 1 to 40 do
     ArrayDeque.PushFront(var Queue, I);
   end for;
-  const Snapshot: ArrayDeque.Queue of int64 := Queue;
+  const Snapshot: ArrayDeque.Queue of [int64] := Queue;
   Assert.Equal(40, ArrayDeque.Length(Queue));
   Assert.Equal(Some(40), ArrayDeque.TryPeekFront(Queue));
   Assert.Equal(Some(1), ArrayDeque.TryPeekBack(Queue));

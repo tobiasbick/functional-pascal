@@ -125,28 +125,28 @@ public type Event = enum
 end enum;
 
 // Write `Text` to standard output without a trailing newline.
-public procedure Write of T(Text: T);
+public procedure Write of [T](Text: T);
 where T: Printable;
 begin
   Native.Write(Text);
 end procedure;
 
 // Write `Text` followed by a newline to standard output.
-public procedure WriteLn of T(Text: T);
+public procedure WriteLn of [T](Text: T);
 where T: Printable;
 begin
   Native.WriteLn(Text);
 end procedure;
 
 // Write `Text` to standard error without a trailing newline.
-public procedure WriteError of T(Text: T);
+public procedure WriteError of [T](Text: T);
 where T: Printable;
 begin
   Native.WriteError(Text);
 end procedure;
 
 // Write `Text` followed by a newline to standard error.
-public procedure WriteErrorLn of T(Text: T);
+public procedure WriteErrorLn of [T](Text: T);
 where T: Printable;
 begin
   Native.WriteErrorLn(Text);
@@ -155,7 +155,7 @@ end procedure;
 // Enter an interactive terminal session on standard input and output.
 // Return an owned session or an I/O error identifying any missing terminal attachments.
 // Release restores the terminal.
-public function OpenTerminal(): result of (Terminal, IoError);
+public function OpenTerminal(): result of [Terminal, IoError];
 begin
   return Native.Open();
 end function;
@@ -169,13 +169,13 @@ begin
 end function;
 
 // Return the visible size of `Session` or an I/O error.
-public function Size(Session: Terminal): result of (Dimensions, IoError);
+public function Size(Session: Terminal): result of [Dimensions, IoError];
 begin
   const Packed: uint64 := try Native.Size(Session);
   return Ok(DecodeSize(Packed));
 end function;
 
-function DecodeKey(Code: int64; Held: Modifiers): option of Event;
+function DecodeKey(Code: int64; Held: Modifiers): option of [Event];
 begin
   return case Code of
     when 1: Some(Event.KeyPressed(Key.Escape, Held));
@@ -208,7 +208,7 @@ begin
   end case;
 end function;
 
-function DecodeEvent(Packed: uint64): option of Event;
+function DecodeEvent(Packed: uint64): option of [Event];
 begin
   const Kind: uint64 := Packed mod 256;
   const Flags: uint64 := Packed div 256 mod 256;
@@ -274,27 +274,27 @@ end function;
 public function ReadEvent(
   Session: Terminal;
   TimeoutMs: uint64
-): result of (option of Event, IoError);
+): result of [option of [Event], IoError];
 begin
   const Packed: uint64 := try Native.Read(Session, TimeoutMs);
   return Ok(DecodeEvent(Packed));
 end function;
 
-function Position(Area: Dimensions; Column: int64; Row: int64): result of (boolean, IoError);
+function Position(Area: Dimensions; Column: int64; Row: int64): result of [boolean, IoError];
 begin
   if (Column < 0) or (Row < 0) or (Column >= Area.Columns) or (Row >= Area.Rows) then
     return Error(IoError.Limit);
   end if;
 
   Write(
-    #27'[' + Format.Int64(Row + 1, Format.Radix.Decimal) + ';' +
+    #27 + '[' + Format.Int64(Row + 1, Format.Radix.Decimal) + ';' +
     Format.Int64(Column + 1, Format.Radix.Decimal) + 'H'
   );
   return Ok(true);
 end function;
 
 // Move the cursor to a zero-based cell in Session. Return Limit outside the visible area.
-public function MoveTo(Session: Terminal; Column: int64; Row: int64): result of (boolean, IoError);
+public function MoveTo(Session: Terminal; Column: int64; Row: int64): result of [boolean, IoError];
 begin
   return Position(try Size(Session), Column, Row);
 end function;
@@ -304,7 +304,7 @@ public type TerminalOutput = record
   Token: uint64;
 
   // Return the current dimensions of the owner's terminal, or WrongType after release.
-  public function Size(Self: TerminalOutput): result of (Dimensions, IoError);
+  public function Size(Self: TerminalOutput): result of [Dimensions, IoError];
   begin
     return Ok(DecodeSize(try Native.SharedSize(Self.Token)));
   end function;
@@ -314,15 +314,15 @@ public type TerminalOutput = record
     Self: TerminalOutput;
     Column: int64;
     Row: int64
-  ): result of (boolean, IoError);
+  ): result of [boolean, IoError];
   begin
     return Position(try Self.Size(), Column, Row);
   end function;
 end record;
 
 // Borrow Session for output while its owner waits for input. Join the renderer before release.
-public function ShareOutput(Session: Terminal): result of (TerminalOutput, IoError);
-ensures (View: result of (TerminalOutput, IoError)): not View.IsOk() or View.Unwrap().Token <> 0;
+public function ShareOutput(Session: Terminal): result of [TerminalOutput, IoError];
+ensures (View: result of [TerminalOutput, IoError]): not View.IsOk() or View.Unwrap().Token <> 0;
 begin
   return Ok(TerminalOutput(Token := try Native.Share(Session)));
 end function;

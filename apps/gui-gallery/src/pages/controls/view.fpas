@@ -13,9 +13,9 @@ uses Pages.Controls.State as Local;
 uses Pages.Controls.Update as Changes;
 uses Shared.Screenshot as Screenshot;
 
-type View = Views.View of Local.Msg;
+type View = Views.View of [Local.Msg];
 
-procedure Notify(Model: Local.State; Request: Mvu.HostRequest of boolean);
+procedure Notify(Model: Local.State; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 

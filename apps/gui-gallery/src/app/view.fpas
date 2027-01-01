@@ -24,13 +24,13 @@ uses Pages.Overlays.View as Panels;
 uses Pages.Voice.State as VoiceState;
 uses Shared.Catalog as Pages;
 
-type View = Gui.View of Model.Message;
+type View = Gui.View of [Model.Message];
 
 // Caption shared by the system frame and the Windows title bar.
 public const WindowTitle: string := 'FPas GUI Gallery';
 
 // Sample at 20 Hz only while the voice page is visible.
-function VoiceTimers(Page: int64): array of Events.Timer of Model.Message;
+function VoiceTimers(Page: int64): array of Events.Timer of [Model.Message];
 begin
   if Page = 29 then
     return [
@@ -263,14 +263,15 @@ begin
 end function;
 #endif
 // Select the window command, timers, viewport messages and shortcuts for State.
-public function Subscribe(State: Model.State): Events.Subscriptions of Model.Message;
+public function Subscribe(State: Model.State): Events.Subscriptions of [Model.Message];
 begin
-  var Pending: option of Desktop.Command of Model.Message := None;
+  var Pending: option of [Desktop.Command of [Model.Message]] := None;
   if State.Desktop.Pending is Some(_) then
     Pending := Some(
       Desktop.Command(
         Operation := State.Desktop.Pending.Unwrap(),
-        Complete := function(Value: Desktop.Reply): Model.Message begin
+        Complete := function(Value: Desktop.Reply): Model.Message;
+        begin
           return Model.Message.Desktop(Desk.Message.Completed(Value));
         end function
       )
@@ -298,7 +299,8 @@ begin
       []
     end if),
     ViewportChanged := Some(
-      function(Size: Events.Viewport): Model.Message begin
+      function(Size: Events.Viewport): Model.Message;
+      begin
         return Model.Message.ViewportChanged(Size);
       end function
     ),

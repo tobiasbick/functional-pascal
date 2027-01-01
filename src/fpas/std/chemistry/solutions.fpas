@@ -9,7 +9,7 @@ uses Std.Units as Units;
 // Recoverable chemistry errors re-exported from Std.Chemistry.Model.
 public type ChemistryError = Model.ChemistryError;
 
-function RequirePositiveVolume(Volume: Units.Volume): result of (float64, ChemistryError);
+function RequirePositiveVolume(Volume: Units.Volume): result of [float64, ChemistryError];
 begin
   const CubicMeters: float64 := Volume.ToCubicMeters();
   if not Model.IsFiniteFloat64(CubicMeters) then
@@ -23,7 +23,7 @@ begin
   return Ok(CubicMeters);
 end function;
 
-function RequireNonnegative(Value: float64): result of (float64, ChemistryError);
+function RequireNonnegative(Value: float64): result of [float64, ChemistryError];
 begin
   if not Model.IsFiniteFloat64(Value) then
     return Error(Model.ChemistryError.OutOfRange);
@@ -36,7 +36,7 @@ begin
   return Ok(Value);
 end function;
 
-function RequirePositive(Value: float64): result of (float64, ChemistryError);
+function RequirePositive(Value: float64): result of [float64, ChemistryError];
 begin
   if not Model.IsFiniteFloat64(Value) then
     return Error(Model.ChemistryError.OutOfRange);
@@ -49,7 +49,7 @@ begin
   return Ok(Value);
 end function;
 
-function RequirePositiveDivisor(Value: float64): result of (float64, ChemistryError);
+function RequirePositiveDivisor(Value: float64): result of [float64, ChemistryError];
 begin
   if not Model.IsFiniteFloat64(Value) then
     return Error(Model.ChemistryError.OutOfRange);
@@ -66,7 +66,7 @@ begin
   return Ok(Value);
 end function;
 
-function CheckProduct(Left: float64; Right: float64): result of (float64, ChemistryError);
+function CheckProduct(Left: float64; Right: float64): result of [float64, ChemistryError];
 begin
   if Model.ProductOverflows(Left, Right) then
     return Error(Model.ChemistryError.OutOfRange);
@@ -83,7 +83,7 @@ end function;
 function CheckQuotient(
   Numerator: float64;
   Denominator: float64
-): result of (float64, ChemistryError);
+): result of [float64, ChemistryError];
 begin
   if (Denominator < 1.0) and (Math.FusedMultiplyAdd(
     Math.MaxFinite,
@@ -108,8 +108,8 @@ end function;
 public function AmountConcentration(
   Solute: Units.AmountOfSubstance;
   SolutionVolume: Units.Volume
-): result of (Units.AmountConcentration, ChemistryError);
-ensures (Output: result of (Units.AmountConcentration, ChemistryError)): not Output.IsOk()
+): result of [Units.AmountConcentration, ChemistryError];
+ensures (Output: result of [Units.AmountConcentration, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToMolesPerCubicMeter() >= 0.0);
 begin
   const Moles: float64 := try RequireNonnegative(Solute.ToMoles());
@@ -124,8 +124,8 @@ end function;
 public function SoluteAmount(
   Concentration: Units.AmountConcentration;
   SolutionVolume: Units.Volume
-): result of (Units.AmountOfSubstance, ChemistryError);
-ensures (Output: result of (Units.AmountOfSubstance, ChemistryError)): not Output.IsOk()
+): result of [Units.AmountOfSubstance, ChemistryError];
+ensures (Output: result of [Units.AmountOfSubstance, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToMoles() >= 0.0);
 begin
   const Molarity: float64 := try RequireNonnegative(Concentration.ToMolesPerCubicMeter());
@@ -140,8 +140,8 @@ end function;
 public function MassConcentration(
   Solute: Units.Mass;
   SolutionVolume: Units.Volume
-): result of (Units.MassConcentration, ChemistryError);
-ensures (Output: result of (Units.MassConcentration, ChemistryError)): not Output.IsOk()
+): result of [Units.MassConcentration, ChemistryError];
+ensures (Output: result of [Units.MassConcentration, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToKilogramsPerCubicMeter() >= 0.0);
 begin
   const Kilograms: float64 := try RequireNonnegative(Solute.ToKilograms());
@@ -156,8 +156,8 @@ end function;
 public function SoluteMass(
   Concentration: Units.MassConcentration;
   SolutionVolume: Units.Volume
-): result of (Units.Mass, ChemistryError);
-ensures (Output: result of (Units.Mass, ChemistryError)): not Output.IsOk()
+): result of [Units.Mass, ChemistryError];
+ensures (Output: result of [Units.Mass, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToKilograms() >= 0.0);
 begin
   const Density: float64 := try RequireNonnegative(Concentration.ToKilogramsPerCubicMeter());
@@ -172,8 +172,8 @@ end function;
 public function MassConcentrationFromAmount(
   Concentration: Units.AmountConcentration;
   MolarMass: Units.MolarMass
-): result of (Units.MassConcentration, ChemistryError);
-ensures (Output: result of (Units.MassConcentration, ChemistryError)): not Output.IsOk()
+): result of [Units.MassConcentration, ChemistryError];
+ensures (Output: result of [Units.MassConcentration, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToKilogramsPerCubicMeter() >= 0.0);
 begin
   const Molarity: float64 := try RequireNonnegative(Concentration.ToMolesPerCubicMeter());
@@ -188,8 +188,8 @@ end function;
 public function AmountConcentrationFromMass(
   Concentration: Units.MassConcentration;
   MolarMass: Units.MolarMass
-): result of (Units.AmountConcentration, ChemistryError);
-ensures (Output: result of (Units.AmountConcentration, ChemistryError)): not Output.IsOk()
+): result of [Units.AmountConcentration, ChemistryError];
+ensures (Output: result of [Units.AmountConcentration, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToMolesPerCubicMeter() >= 0.0);
 begin
   const Density: float64 := try RequireNonnegative(Concentration.ToKilogramsPerCubicMeter());
@@ -206,8 +206,8 @@ public function DiluteAmount(
   InitialConcentration: Units.AmountConcentration;
   InitialVolume: Units.Volume;
   FinalVolume: Units.Volume
-): result of (Units.AmountConcentration, ChemistryError);
-ensures (Output: result of (Units.AmountConcentration, ChemistryError)): not Output.IsOk()
+): result of [Units.AmountConcentration, ChemistryError];
+ensures (Output: result of [Units.AmountConcentration, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToMolesPerCubicMeter() >= 0.0);
 begin
   const C1: float64 := try RequireNonnegative(InitialConcentration.ToMolesPerCubicMeter());
@@ -230,8 +230,8 @@ public function DiluteMass(
   InitialConcentration: Units.MassConcentration;
   InitialVolume: Units.Volume;
   FinalVolume: Units.Volume
-): result of (Units.MassConcentration, ChemistryError);
-ensures (Output: result of (Units.MassConcentration, ChemistryError)): not Output.IsOk()
+): result of [Units.MassConcentration, ChemistryError];
+ensures (Output: result of [Units.MassConcentration, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToKilogramsPerCubicMeter() >= 0.0);
 begin
   const Rho1: float64 := try RequireNonnegative(InitialConcentration.ToKilogramsPerCubicMeter());
@@ -255,8 +255,8 @@ public function RequiredInitialVolumeForAmount(
   InitialConcentration: Units.AmountConcentration;
   TargetConcentration: Units.AmountConcentration;
   FinalVolume: Units.Volume
-): result of (Units.Volume, ChemistryError);
-ensures (Output: result of (Units.Volume, ChemistryError)): not Output.IsOk()
+): result of [Units.Volume, ChemistryError];
+ensures (Output: result of [Units.Volume, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToCubicMeters() >= 0.0);
 begin
   const C1: float64 := try RequirePositiveDivisor(InitialConcentration.ToMolesPerCubicMeter());
@@ -280,8 +280,8 @@ public function RequiredInitialVolumeForMass(
   InitialConcentration: Units.MassConcentration;
   TargetConcentration: Units.MassConcentration;
   FinalVolume: Units.Volume
-): result of (Units.Volume, ChemistryError);
-ensures (Output: result of (Units.Volume, ChemistryError)): not Output.IsOk()
+): result of [Units.Volume, ChemistryError];
+ensures (Output: result of [Units.Volume, ChemistryError]): not Output.IsOk()
   or (Output.Unwrap().ToCubicMeters() >= 0.0);
 begin
   const Rho1: float64 := try RequirePositiveDivisor(

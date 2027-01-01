@@ -16,7 +16,7 @@ uses Tests.Driver as H;
 
 type Key = Console.Key;
 
-type Job = Mvu.Job of G.Msg;
+type Job = Mvu.Job of [G.Msg];
 
 @Test.Theory
 @Test.InlineData(80)
@@ -86,7 +86,7 @@ begin
   return Work;
 end function;
 
-procedure Loaded(var S: H.Session; Folder: string; Entries: option of array of string);
+procedure Loaded(var S: H.Session; Folder: string; Entries: option of [array of string]);
 begin
   const Work: Job := Pending(var S);
   const Result: G.Msg := G.Msg.Dialogs(

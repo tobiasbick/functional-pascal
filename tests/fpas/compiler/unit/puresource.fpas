@@ -16,7 +16,7 @@ end function;
 @Test.Fact
 procedure ResolvesBytePositionsAroundAllLineEndings();
 begin
-  const Text: array of uint8 := 'a'#13'b'#10'c'#13#10'd'.ToUtf8Bytes();
+  const Text: array of uint8 := ('a' + #13 + 'b' + #10 + 'c' + #13 + #10 + 'd').ToUtf8Bytes();
   const Lines: array of int64 := [1, 1, 2, 2, 3, 3, 4, 4, 4];
   const Columns: array of int64 := [1, 2, 1, 2, 1, 2, 1, 1, 2];
   for Offset: int64 := 0 to Text.Length() do

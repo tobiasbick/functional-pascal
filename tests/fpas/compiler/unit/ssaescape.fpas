@@ -17,7 +17,8 @@ uses Runtime.Memory as Mem;
 function SummariesOf(Graphs: array of Ssa.Graph): array of array of boolean;
 begin
   return Escape.Summarize(
-    Program.Module(), Graphs, function(Graph: Ssa.Graph): boolean begin
+    Program.Module(), Graphs, function(Graph: Ssa.Graph): boolean;
+    begin
       return Graph.Blocks.Length() = 1;
     end function
   );

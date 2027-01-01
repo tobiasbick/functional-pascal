@@ -5,8 +5,8 @@ initializers form a dependency graph:
 
 ```pascal fragment=parallel-files
   parallel
-    const MapData: result of (array of uint8, Fs.IoError) := Fs.ReadBytes(MapPath);
-    const ConfigData: result of (array of uint8, Fs.IoError) := Fs.ReadBytes(ConfigPath);
+    const MapData: result of [array of uint8, Fs.IoError] := Fs.ReadBytes(MapPath);
+    const ConfigData: result of [array of uint8, Fs.IoError] := Fs.ReadBytes(ConfigPath);
     const BothOk: boolean := MapData.IsOk() and ConfigData.IsOk();
   end parallel;
 ```
@@ -32,8 +32,6 @@ begin
   if Left <> Right then
     panic('Unexpected result');
   end if;
-end;
-
 end program;
 
 ```
@@ -114,8 +112,6 @@ begin
   if (Total([]) = 0) and (Total(array.CreateFilled(130, 1)) = 130) then
     Console.WriteLn('130');
   end if;
-end;
-
 end program;
 
 ```

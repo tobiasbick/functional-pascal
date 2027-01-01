@@ -13,7 +13,8 @@ Find commands by title. Supply an ID, open flag, nonempty command array, choice 
     'commands',
     true,
     [Nav.Command(Title := 'New project', Group := 'Actions')],
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return 'create';
     end function,
     'cancel'

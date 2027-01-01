@@ -42,7 +42,5 @@ uses Native.Runtime.Wasi.Whole as WasiWhole;
 #endif
 begin
   null;
-end;
-
 end program;
 

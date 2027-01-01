@@ -96,7 +96,5 @@ begin
     else
       panic('unknown mode');
   end case;
-end;
-
 end program;
 

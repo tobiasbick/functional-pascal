@@ -16,7 +16,7 @@ uses Compiler.Cli.Test.Jobs as Jobs;
 
 const Stage: string := Layout.Tree + 'self-host/';
 
-function Compare(Name: string; Original: string; Rebuilt: string): result of (boolean, string);
+function Compare(Name: string; Original: string; Rebuilt: string): result of [boolean, string];
 begin
   const Expected: array of uint8 := try Storage.AtPath(File.ReadBytes(Original), Original);
   const Actual: array of uint8 := try Storage.AtPath(File.ReadBytes(Rebuilt), Rebuilt);
@@ -32,7 +32,7 @@ end function;
 public function Verify(
   Build: Inputs.Snapshot;
   Folder: string
-): result of (dict of string to string, string);
+): result of [dict of string to string, string];
 requires (Folder <> '') and (Build.HostKey <> '');
 begin
   const Stamp: string := Layout.State + 'verified';
@@ -64,7 +64,8 @@ begin
   discard try Compare('runtime', Folder + Layout.Runtime, Stage + Layout.Runtime);
 
   const Arguments: array of string := try Compiler.RebuildArguments(Stage);
-  const Prepare: function(): result of (dict of string to string, string) := function(): result of (dict of string to string, string) begin
+  const Prepare: function(): result of [dict of string to string, string] := function(): result of [dict of string to string, string];
+  begin
     return Assets.Prepare(Build, Folder);
   end function;
   const Serial: boolean := Jobs.AvailableCpus() < 2;

@@ -252,8 +252,8 @@ end error;
 public function RollbackAndFail(
   var Stage: Extract.Session;
   Cause: ZipError
-): result of (uint64, ZipError);
-ensures (Outcome: result of (uint64, ZipError)): Outcome is Error(_);
+): result of [uint64, ZipError];
+ensures (Outcome: result of [uint64, ZipError]): Outcome is Error(_);
 begin
   case Extract.Rollback(var Stage) of
     when Ok(_):
@@ -264,7 +264,7 @@ begin
 end function;
 
 // Add A and B without overflow, returning None if the sum exceeds uint64.
-public function CheckedAddU64(A: uint64; B: uint64): option of uint64;
+public function CheckedAddU64(A: uint64; B: uint64): option of [uint64];
 begin
   if A > (18446744073709551615 - B) then
     return None;
@@ -274,7 +274,7 @@ begin
 end function;
 
 // Convert Value to int64 if it fits in the non-negative signed 64-bit range.
-public function U64ToI64(Value: uint64): option of int64;
+public function U64ToI64(Value: uint64): option of [int64];
 begin
   if Value > MaxSignedI64 then
     return None;
@@ -295,7 +295,7 @@ begin
 end function;
 
 // Validate caller-supplied archive Limits.
-public function ValidateBudget(Budget: Limits): result of (boolean, ZipError);
+public function ValidateBudget(Budget: Limits): result of [boolean, ZipError];
 begin
   if (Budget.MaxCommentBytes > MaxCommentHardLimit) or (Budget.MaxNameBytes < 1)
     or (Budget.MaxPathDepth < 1) or (Budget.MaxWorkingBytes < 0)
@@ -347,7 +347,7 @@ begin
 end function;
 
 // Read a little-endian uint16 from Data at Offset.
-public function GetU16LE(Data: array of uint8; Offset: int64): result of (uint16, ZipError);
+public function GetU16LE(Data: array of uint8; Offset: int64): result of [uint16, ZipError];
 begin
   case Binary.GetU16(Data, Offset, Binary.ByteOrder.LittleEndian) of
     when Ok(const Value: uint16):
@@ -358,7 +358,7 @@ begin
 end function;
 
 // Read a little-endian uint32 from Data at Offset.
-public function GetU32LE(Data: array of uint8; Offset: int64): result of (uint32, ZipError);
+public function GetU32LE(Data: array of uint8; Offset: int64): result of [uint32, ZipError];
 begin
   case Binary.GetU32(Data, Offset, Binary.ByteOrder.LittleEndian) of
     when Ok(const Value: uint32):
@@ -369,7 +369,7 @@ begin
 end function;
 
 // Append a little-endian uint16 to W.
-public function WriteU16LE(var W: Binary.Writer; Value: uint16): result of (boolean, ZipError);
+public function WriteU16LE(var W: Binary.Writer; Value: uint16): result of [boolean, ZipError];
 begin
   case Binary.WriteU16(var W, Value, Binary.ByteOrder.LittleEndian) of
     when Ok(_):
@@ -380,7 +380,7 @@ begin
 end function;
 
 // Append a little-endian uint32 to W.
-public function WriteU32LE(var W: Binary.Writer; Value: uint32): result of (boolean, ZipError);
+public function WriteU32LE(var W: Binary.Writer; Value: uint32): result of [boolean, ZipError];
 begin
   case Binary.WriteU32(var W, Value, Binary.ByteOrder.LittleEndian) of
     when Ok(_):
@@ -394,7 +394,7 @@ end function;
 public function WriteRawBytes(
   var W: Binary.Writer;
   Items: array of uint8
-): result of (boolean, ZipError);
+): result of [boolean, ZipError];
 begin
   case Binary.WriteBytes(var W, Items) of
     when Ok(_):
@@ -409,7 +409,7 @@ public function ReadSliceBytes(
   Data: array of uint8;
   Offset: uint64;
   Count: uint64
-): result of (array of uint8, ZipError);
+): result of [array of uint8, ZipError];
 begin
   var Stop: uint64 := 0;
   case CheckedAddU64(Offset, Count) of
@@ -438,7 +438,7 @@ public function ReadExactAt(
   FileSize: uint64;
   Offset: uint64;
   Count: uint64
-): result of (array of uint8, ZipError);
+): result of [array of uint8, ZipError];
 begin
   var Stop: uint64 := 0;
   case CheckedAddU64(Offset, Count) of
@@ -511,7 +511,7 @@ public function HasZip64Extra(
   Data: array of uint8;
   Start: int64;
   ExtraLen: int64
-): result of (boolean, ZipError);
+): result of [boolean, ZipError];
 requires (Start >= 0) and (ExtraLen >= 0) and (Start <= Data.Length())
   and (ExtraLen <= Data.Length() - Start);
 begin

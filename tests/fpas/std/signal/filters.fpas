@@ -10,7 +10,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Units as Units;
 
-function ExpectSignalError of T(Outcome: result of (T, Signal.SignalError)): Signal.SignalError;
+function ExpectSignalError of [T](Outcome: result of [T, Signal.SignalError]): Signal.SignalError;
 begin
   case Outcome of
     when Ok(_):
@@ -236,17 +236,20 @@ begin
   for Width: int64 in [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65] do
     const Frames: int64 := 2 * Width + 3;
     var Taps: array of float64 := array.Generate(
-      Width, function(I: int64): float64 begin
+      Width, function(I: int64): float64;
+      begin
         return (cast (I mod 7 - 3) as float64) / 8.0;
       end function
     );
     const Input: array of float64 := array.Generate(
-      Frames, function(I: int64): float64 begin
+      Frames, function(I: int64): float64;
+      begin
         return cast (I mod 11 - 5) as float64;
       end function
     );
     const Input32: array of float32 := array.Generate(
-      Frames, function(I: int64): float32 begin
+      Frames, function(I: int64): float32;
+      begin
         return cast Input[I] as float32;
       end function
     );
@@ -583,12 +586,14 @@ begin
   var Expected: Signal.BiquadFilter := Signal.BiquadFilter.Prepare(Coeffs, Channels);
   var Actual: Signal.BiquadFilter := Signal.BiquadFilter.Prepare(Coeffs, Channels);
   const Input32: array of float32 := array.Generate(
-    17 * Channels, function(I: int64): float32 begin
+    17 * Channels, function(I: int64): float32;
+    begin
       return cast ((cast (I mod 13 - 6) as float64) / 7.0) as float32;
     end function
   );
   const Input64: array of float64 := array.Generate(
-    Input32.Length(), function(I: int64): float64 begin
+    Input32.Length(), function(I: int64): float64;
+    begin
       return cast Input32[I] as float64;
     end function
   );

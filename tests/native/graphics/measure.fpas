@@ -63,7 +63,7 @@ function ImageReply(
   Connection: uint64;
   Cookie: Properties.Cookie;
   Errors: uint64
-): option of cpointer of Image external Xcb name 'xcb_get_image_reply';
+): option of [cpointer of Image] external Xcb name 'xcb_get_image_reply';
 
 function Pixels(
   Header: cpointer of Image
@@ -124,7 +124,7 @@ end function;
 procedure Drain(Owner: Window.Handle);
 begin
   while true do
-    const Found: option of Window.Event := Window.Poll(Owner).Unwrap();
+    const Found: option of [Window.Event] := Window.Poll(Owner).Unwrap();
     if Found is None then
       return;
     end if;
@@ -166,7 +166,7 @@ begin
     Wakes := Wakes + 1;
     var Paint: boolean := false;
     while true do
-      const Found: option of Window.Event := Window.Poll(Owner).Unwrap();
+      const Found: option of [Window.Event] := Window.Poll(Owner).Unwrap();
       if Found is None then
         break;
       end if;
@@ -322,7 +322,7 @@ end procedure;
 procedure Report(Count: int64);
 begin
   const Id: uint64 := Current();
-  using const Block: C.Block of Memory := C.Allocate(1);
+  using const Block: C.Block of [Memory] := C.Allocate(1);
   const Length: uint32 := cast Block.ElementSize() as uint32;
   var Handles: uint32 := 0;
   C.Store(Block.Address().Size, Length);
@@ -347,7 +347,7 @@ end procedure;
 function Exercise(
   Owner: Window.Handle;
   View: Vulkan.Presenter
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   Draw(Owner, View, Vulkan.Color(Blue := 1.0));
 #if target.os = 'linux' or target.os = 'freebsd'
@@ -420,7 +420,5 @@ begin
     Cycle(Window.Backend.Win32);
   end if;
 #endif
-end;
-
 end program;
 

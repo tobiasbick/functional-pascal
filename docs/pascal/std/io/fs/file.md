@@ -89,7 +89,7 @@ This routine replaces an existing `state.bin` while holding `state.lock`.
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
 
-function UpdateState(Data: array of uint8): result of (uint64, Fs.IoError);
+function UpdateState(Data: array of uint8): result of [uint64, Fs.IoError];
 begin
   using const Held: File.Lock := try File.TryLock('state.lock');
   return File.ReplaceBytesDurable('state.bin', Data);
@@ -169,8 +169,6 @@ begin
   Assert.Equal(cast 1 as uint64, Channel.WriteAt(1, [42]).Unwrap());
   Assert.Equal([cast 42 as uint8], Channel.ReadAt(1, 1).Unwrap());
   Assert.Equal([cast 10 as uint8], File.ReadChunk(Output, 1).Unwrap());
-end;
-
 end program;
 
 ```
@@ -232,8 +230,6 @@ begin
   if Prefix.Length() = 0 then
     Console.WriteLn('Empty file');
   end if;
-end;
-
 end program;
 
 ```

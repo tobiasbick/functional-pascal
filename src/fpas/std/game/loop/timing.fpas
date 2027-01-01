@@ -41,7 +41,7 @@ public type Clock = record
   // Maximum ticks per timed pass.
   public Limit: int64;
   // Last nanosecond sample in the current run of clock readings.
-  public Baseline: option of uint64 := None;
+  public Baseline: option of [uint64] := None;
   // True while the simulation ignores elapsed time.
   public Paused: boolean := false;
   Credit: int128 := 0;
@@ -56,8 +56,8 @@ public type Clock = record
   end function;
 
   // Return the nanoseconds until the next tick of Self, rounded up, or None without a timer.
-  public function TickDelayNs(Self: Clock): option of uint64;
-  ensures (Delay: option of uint64): (Delay is None) or (Delay.Unwrap() <= 1000000000);
+  public function TickDelayNs(Self: Clock): option of [uint64];
+  ensures (Delay: option of [uint64]): (Delay is None) or (Delay.Unwrap() <= 1000000000);
   begin
     if Self.Paused or (Self.Rate = 0) then
       return None;
@@ -101,8 +101,8 @@ public type Clock = record
 end record;
 
 // Validate Settings and create an idle clock at step zero.
-public function Open(Settings: Mode): result of (Clock, GameError);
-ensures (Value: result of (Clock, GameError)): not Value.IsOk() or (Value.Unwrap().Rate >= 0);
+public function Open(Settings: Mode): result of [Clock, GameError];
+ensures (Value: result of [Clock, GameError]): not Value.IsOk() or (Value.Unwrap().Rate >= 0);
 begin
   case Settings of
     when Mode.TurnBased:
@@ -148,10 +148,10 @@ public function Schedule(
   var Timer: Clock;
   Completed: int64;
   Elapsed: Time.Duration;
-  Sample: option of uint64
-): result of (int64, GameError);
+  Sample: option of [uint64]
+): result of [int64, GameError];
 requires (Completed >= 0) and (Timer.Rate >= 0);
-ensures (Count: result of (int64, GameError)): not Count.IsOk()
+ensures (Count: result of [int64, GameError]): not Count.IsOk()
   or ((Count.Unwrap() >= 0) and (Count.Unwrap() <= Timer.Limit));
 begin
   if Timer.Rate = 0 then

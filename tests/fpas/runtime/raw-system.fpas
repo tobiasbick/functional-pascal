@@ -110,7 +110,7 @@ begin
 end function;
 
 begin
-  const Message: Mem.Address := Mem.Text('raw system'#10);
+  const Message: Mem.Address := Mem.Text('raw system' + #10);
   const Written: uint64 := WriteOut(Message, TextLength(Message));
   if Written <> cast 11 as uint64 then
     panic('raw system write failed');
@@ -119,7 +119,5 @@ begin
   if SystemValue() <= 0 then
     panic('raw system value failed');
   end if;
-end;
-
 end program;
 

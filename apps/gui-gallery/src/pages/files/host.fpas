@@ -11,7 +11,7 @@ uses Std.Io.Fs.Path as Paths;
 uses Std.Text.Strings as Strings;
 #endif
 // Return visible entries in Path. Append a slash to directory names.
-public function Entries(Path: string): option of array of string;
+public function Entries(Path: string): option of [array of string];
 begin
   var Items: array of string := [];
 #if target.os = 'web'

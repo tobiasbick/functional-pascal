@@ -137,7 +137,7 @@ begin
     return '';
   end if;
   var Count: int64 := Content.Length();
-  if Strings.EndsWith(Content, #13#10) then
+  if Strings.EndsWith(Content, #13 + #10) then
     Count := Count - 2;
   elsif Strings.EndsWith(Content, #10) then
     Count := Count - 1;
@@ -176,7 +176,7 @@ begin
     when 'RUN', 'STOP': '33';
     else '36';
   end case;
-  return #27'[' + Color + 'm' + LabelText + #27'[0m';
+  return #27 + '[' + Color + 'm' + LabelText + #27 + '[0m';
 end function;
 
 function PhaseName(LabelText: string): string;

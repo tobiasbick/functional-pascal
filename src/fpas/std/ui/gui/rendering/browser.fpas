@@ -11,7 +11,9 @@ uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Window.Web as Web;
 
-library Browser 'cui';
+library Browser
+  base 'cui';
+end library;
 
 function Context(): Raw.Context external Browser name 'web_context';
 
@@ -45,14 +47,14 @@ end function;
 
 // Render Tree and return messages of type TMsg. Apply Focus and Scroll once after layout submission.
 // OnDrop receives only the paths that remain after the widgets have handled this frame.
-public function Frame of TMsg(
-  Tree: Views.View of TMsg;
-  Focus: option of string;
+public function Frame of [TMsg](
+  Tree: Views.View of [TMsg];
+  Focus: option of [string];
   Scroll: array of Mvu.ScrollRequest;
-  OnDrop: option of function(Paths: array of string): TMsg
+  OnDrop: option of [function(Paths: array of string): TMsg]
 ): array of TMsg;
 begin
-  const Result: result of (array of TMsg, Paint.PaintError) := Paint.Paint(
+  const Result: result of [array of TMsg, Paint.PaintError] := Paint.Paint(
     Context(),
     Tree,
     var Buffers,

@@ -20,7 +20,8 @@ procedure LineBudgetCountsCrAcrossBlocks(BlockBytes: int64);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Path: string := Harness.Join(Work.Directory, 'lines');
-  const Content: array of uint8 := ('ü'#13#10'ü'#13#10#13#10#10'a'#13#13#10).ToUtf8Bytes() +
+  const Content: array of uint8 := ('ü' + #13 + #10 + 'ü' + #13 + #10 + #13 + #10 + #10 + 'a' +
+    #13 + #13 + #10).ToUtf8Bytes() +
     [255, 10, 13];
   discard File.WriteBytes(Path, Content).Unwrap();
   using const Input: File.Reader := File.OpenRead(Path).Unwrap();
@@ -30,7 +31,7 @@ begin
   Assert.Equal(Some('ü'), Streams.ReadLine(Input, var State, 3).Unwrap());
   Assert.IsTrue(Streams.ReadLine(Input, var State, 0) is Error(Fs.IoError.Limit));
   Assert.Equal(Some(''), Streams.ReadLine(Input, var State, 0).Unwrap());
-  Assert.Equal(Some('a'#13), Streams.ReadLine(Input, var State, 3).Unwrap());
+  Assert.Equal(Some('a' + #13), Streams.ReadLine(Input, var State, 3).Unwrap());
   Assert.IsTrue(Streams.ReadLine(Input, var State, 1) is Error(Fs.IoError.InvalidText));
   Assert.Equal(Some(#13), Streams.ReadLine(Input, var State, 1).Unwrap());
   Assert.IsTrue(Streams.ReadLine(Input, var State, 0).Unwrap() is None);
@@ -47,7 +48,7 @@ begin
   end for;
 
   const Limit: uint64 := cast Line.ToUtf8Bytes().Length() as uint64;
-  discard File.WriteText(Path, 'head'#10 + Line + #10 + Line + #13#10 + Line).Unwrap();
+  discard File.WriteText(Path, 'head' + #10 + Line + #10 + Line + #13 + #10 + Line).Unwrap();
   using const Input: File.Reader := File.OpenRead(Path).Unwrap();
   var State: Streams.Lines := Streams.NewLines(127).Unwrap();
   Assert.Equal(Some('head'), Streams.ReadLine(Input, var State, 4).Unwrap());

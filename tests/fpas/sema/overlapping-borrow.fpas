@@ -11,7 +11,5 @@ end procedure;
 begin
   var Value: int64 := 0;
   Update(var Value, var Value);
-end;
-
 end program;
 

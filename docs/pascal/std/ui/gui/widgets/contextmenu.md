@@ -15,7 +15,8 @@ Open a native command list on a secondary click.
       View.ContextMenu(
         'actions', [
           Nav.MenuEntry.Item('Copy', Icons.Copy, 'Ctrl C', false, false)
-        ], function(Index: int64): string begin
+        ], function(Index: int64): string;
+        begin
           return 'copy';
         end function
       )

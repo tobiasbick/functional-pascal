@@ -35,8 +35,8 @@ uses Compiler.Workspace.Store as Workspace;
 procedure Order(
   var State: Model.WorkspaceSemantics;
   Id: int64;
-  var Marks: ArrayList.Buffer of int64;
-  var Ordered: ArrayList.Buffer of int64;
+  var Marks: ArrayList.Buffer of [int64];
+  var Ordered: ArrayList.Buffer of [int64];
   var Cyclic: boolean
 );
 begin
@@ -151,12 +151,12 @@ begin
   if Main >= 0 then
     Inputs.OnPulse();
     const Before: int64 := Item.Problems.Length();
-    const Body: Scopes.Frame := Frame with
+    const Body: Scopes.Frame := Frame with (
       Returned := Model.Intern(
         var State,
         Types.TypeInfo(Tag := Types.Kind.VoidValue, Name := 'void')
-      );
-    end with;
+      )
+    );
     Statements.Block(var State, var Item, Body, Main);
     if Item.Problems.Length() = Before then
       Rules.Check(State, var Item, Main);
@@ -214,8 +214,8 @@ begin
   const Payloads: array of Model.RecordData := Sources.Load(var State, var Snapshot, ReadSource);
   RegisterInterfaces(var State);
 
-  var Ordered: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Marks: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Ordered: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var Marks: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Id: int64 := 0 to State.Units.Length() - 1 do
     ArrayList.Append(var Marks, 0);
   end for;
@@ -304,7 +304,7 @@ function ReadUncached(
   Path: string;
   Runtime: boolean;
   var Saved: Model.RecordData
-): option of Pool.SyntaxFile;
+): option of [Pool.SyntaxFile];
 begin
   return Workspace.Parse(var Snapshot, Path);
 end function;
@@ -378,7 +378,7 @@ end record;
 // Collect up to Limit diagnostics across all sources and manifest problems.
 public function Problems(World: Model.WorkspaceSemantics; Limit: int64): Report;
 begin
-  var ItemsBuf: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
+  var ItemsBuf: ArrayList.Buffer of [Diagnostics.Diagnostic] := ArrayList.Empty();
   ArrayList.InsertAll(var ItemsBuf, 0, World.Problems);
   for Source: Model.UnitSemantics in World.Units do
     if Source.Problems.Length() > 0 then

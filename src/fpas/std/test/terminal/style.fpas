@@ -13,9 +13,9 @@ end enum;
 // Visible attributes. None selects the terminal's default color.
 public type Appearance = record
   // Text color.
-  public Foreground: option of Color := None;
+  public Foreground: option of [Color] := None;
   // Background color.
-  public Background: option of Color := None;
+  public Background: option of [Color] := None;
   // Bold or increased intensity.
   public Bold: boolean := false;
   // Underlined text.
@@ -29,7 +29,7 @@ begin
   return (Value >= 0) and (Value <= 255);
 end function;
 
-procedure SetColor(var Current: Appearance; Foreground: boolean; Value: option of Color);
+procedure SetColor(var Current: Appearance; Foreground: boolean; Value: option of [Color]);
 begin
   if Foreground then
     Current.Foreground := Value;

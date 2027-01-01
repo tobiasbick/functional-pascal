@@ -63,7 +63,8 @@ begin
     end if;
   end if;
   var Costs: array of int64 := array.Generate(
-    Right.Length() + 1, function(Index: int64): int64 begin
+    Right.Length() + 1, function(Index: int64): int64;
+    begin
       return Index;
     end function
   );
@@ -212,12 +213,12 @@ begin
     return Issue;
   end if;
 
-  return Issue with
-    Help := DidYouMean(Choices);
+  return Issue with (
+    Help := DidYouMean(Choices),
     Expected := Some(
       Diagnostics.Expectation(Kind := 'identifier', Expected := Choices, Found := Written)
-    );
-  end with;
+    )
+  );
 end function;
 
 // Enrich Issue for Spelling with available Members and the optional Hint.
@@ -250,21 +251,19 @@ begin
 
   const Suggested: Diagnostics.Diagnostic := Suggest(Issue, Spelling, Choices);
   if Choices.Length() = 1 then
-    return Suggested with
-      Help := Help;
+    return Suggested with (
+      Help := Help,
       Fix := Some(
         Diagnostics.LocalFix(
           Title := 'Use ' + Choices[0],
           ExpectedText := Spelling,
           NewText := Choices[0]
         )
-      );
-    end with;
+      )
+    );
   end if;
 
-  return Suggested with
-    Help := Help;
-  end with;
+  return Suggested with (Help := Help);
 end function;
 
 end unit;

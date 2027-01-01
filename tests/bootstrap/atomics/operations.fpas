@@ -57,7 +57,7 @@ end procedure;
 procedure RejectsInvalidCalls(Statement: string; Diagnostic: string);
 begin
   Bootstrap.RejectSource(
-    'program Test; uses Runtime.Memory as Mem;'#10'begin ' + Statement + ' end; end program;',
+    'program Test; uses Runtime.Memory as Mem;' + #10 + 'begin ' + Statement + ' end program;',
     Diagnostic
   );
 end procedure;
@@ -68,7 +68,7 @@ end procedure;
   'Check(Mem.NullAddress);', 'FP3073: A contract clause cannot use the atomic operation'
 )
 @Test.InlineData(
-  'function Signal(): boolean; begin Mem.AtomicFence(); return true; end function;'#10 +
+  'function Signal(): boolean; begin Mem.AtomicFence(); return true; end function;' + #10 +
   'procedure Check(); requires Signal(); begin null; end procedure;',
   'Check();', 'FP3073: A contract clause cannot use the atomic operation'
 )
@@ -85,8 +85,8 @@ end procedure;
 procedure RejectsImpureUses(Declarations: string; Statement: string; Diagnostic: string);
 begin
   Bootstrap.RejectSource(
-    'program Test; uses Runtime.Memory as Mem;'#10 + Declarations + #10'begin ' + Statement +
-    ' end; end program;',
+    'program Test; uses Runtime.Memory as Mem;' + #10 + Declarations + #10 + 'begin ' + Statement +
+    ' end program;',
     Diagnostic
   );
 end procedure;

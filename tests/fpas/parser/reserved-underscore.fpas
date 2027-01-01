@@ -3,5 +3,4 @@
 program Wildcard;
 begin
   const _: int64 := 0;
-end;
 end program;

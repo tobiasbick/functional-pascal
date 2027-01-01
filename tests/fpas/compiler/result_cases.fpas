@@ -9,7 +9,7 @@ begin
   case Fs.ReadBytes('result-case.bin') of
     when Ok(const Payload: array of uint8) if Payload.Length() = 0:
       panic('unexpected empty file');
-    when Ok(Value := const Payload: array of uint8):
+    when Ok(const Payload: array of uint8):
       if Payload <> [65, 0, 66] then
         panic('wrong success payload');
       end if;
@@ -33,7 +33,5 @@ begin
   if Written <> 2 then
     panic('literal payload did not match');
   end if;
-end;
-
 end program;
 

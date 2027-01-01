@@ -58,7 +58,7 @@ begin
   return V;
 end function;
 
-function Info(Data: array of uint8; Size: int64): result of (Track, P.AudioError);
+function Info(Data: array of uint8; Size: int64): result of [Track, P.AudioError];
 begin
   const Small: int64 := Big(Data, 0, 2);
   const Large: int64 := Big(Data, 2, 2);
@@ -99,13 +99,13 @@ function Points(
   ReadAt: IO.Reader;
   At: int64;
   Bytes: int64
-): result of (array of Mark, P.AudioError);
+): result of [array of Mark, P.AudioError];
 begin
   if Bytes mod 18 <> 0 then
     return Error(P.AudioError.InvalidData);
   end if;
   const Stride: int64 := (Bytes div 18 + 65535) div 65536;
-  var Items: List.Buffer of Mark := List.Empty();
+  var Items: List.Buffer of [Mark] := List.Empty();
   var Last: int64 := -1;
   var Previous: int64 := -1;
   var Placeholder: boolean := false;
@@ -153,8 +153,8 @@ end function;
 
 // Read native FLAC metadata through ReadAt from a file of Size bytes.
 // Skip ancillary payloads by offset and retain only stream information and seek points.
-public function Open(Size: uint64; ReadAt: IO.Reader): result of (Track, P.AudioError);
-ensures (R: result of (Track, P.AudioError)): not R.IsOk() or (R.Unwrap().Start < R.Unwrap().Size);
+public function Open(Size: uint64; ReadAt: IO.Reader): result of [Track, P.AudioError];
+ensures (R: result of [Track, P.AudioError]): not R.IsOk() or (R.Unwrap().Start < R.Unwrap().Size);
 begin
   if Size > 4294967295 then
     return Error(P.AudioError.LimitExceeded);

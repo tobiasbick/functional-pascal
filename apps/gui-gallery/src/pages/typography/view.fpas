@@ -14,7 +14,7 @@ uses Shared.Catalog as Catalog;
 uses Shared.Landscape as Landscape;
 uses Shared.Sections as G;
 
-type Node = Gui.View of Nav.Accent;
+type Node = Gui.View of [Nav.Accent];
 
 function Row(Gap: float32; Items: array of Node): Node;
 begin

@@ -170,17 +170,14 @@ end function;
 
 // Return the rectangle at Dest after moving its origin by Pivot, or None for invalid geometry.
 // Scene culling and live quads use the same origin and overflow checks.
-public function SpriteBounds(Dest: Geometry.Rect; Pivot: Geometry.Point): option of Geometry.Rect;
+public function SpriteBounds(Dest: Geometry.Rect; Pivot: Geometry.Point): option of [Geometry.Rect];
 begin
   if not CanPlace(Dest, Pivot) then
     return None;
   end if;
 
   return Some(
-    Dest with
-      X := Dest.X - cast Pivot.X as int32;
-      Y := Dest.Y - cast Pivot.Y as int32;
-    end with
+    Dest with (X := Dest.X - cast Pivot.X as int32, Y := Dest.Y - cast Pivot.Y as int32)
   );
 end function;
 
@@ -205,14 +202,14 @@ public type Quad = record
   // Blend operation for this sprite.
   public Blend: Blend := Blend.Over;
   // Optional clip in logical grid pixels, independent of the camera.
-  public Clip: option of Geometry.Rect := None;
+  public Clip: option of [Geometry.Rect] := None;
   // Horizontal top-edge wind sway amplitude in world pixels (0 disables wind).
   public Sway: float32 := 0.0;
   // Phase offset in radians for wind waves across multiple sprites.
   public WindPhase: float32 := 0.0;
 
   // Return the world rectangle for Self or None for an invalid pivot or origin.
-  public function Bounds(Self: Quad): option of Geometry.Rect;
+  public function Bounds(Self: Quad): option of [Geometry.Rect];
   begin
     return SpriteBounds(Self.Destination, Self.Pivot);
   end function;
@@ -279,7 +276,7 @@ public type Report = record
   // Whether the frame was accepted, needs another attempt or needs new geometry.
   public Status: Vulkan.Frame;
   // Transform of a presented frame. None preserves the last displayed transform.
-  public View: option of Geometry.Viewport := None;
+  public View: option of [Geometry.Viewport] := None;
   // Number of submitted draw calls, after clipping.
   public DrawCalls: int64 := 0;
   // Visible sprite instances sent to the device.
@@ -327,8 +324,8 @@ public function Locate(
   WindowId: uint64;
   Session: uint64;
   Limit: int64
-): result of (int64, GraphicsError);
-ensures (Value: result of (int64, GraphicsError)): not Value.IsOk() or ((Value.Unwrap() >= 0)
+): result of [int64, GraphicsError];
+ensures (Value: result of [int64, GraphicsError]): not Value.IsOk() or ((Value.Unwrap() >= 0)
   and (Value.Unwrap() < Limit));
 begin
   if (Key.WindowId <> WindowId) or (Key.Session <> Session) then
@@ -367,9 +364,9 @@ begin
 end function;
 
 // Translate a checked backend Value of type T into a graphics result.
-public function Checked of T(
-  Value: result of (T, Vulkan.VulkanError)
-): result of (T, GraphicsError);
+public function Checked of [T](
+  Value: result of [T, Vulkan.VulkanError]
+): result of [T, GraphicsError];
 begin
   return case Value of
     when Ok(const Answer: T): Ok(Answer);

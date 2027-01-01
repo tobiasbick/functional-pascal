@@ -12,14 +12,17 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 const Project: string := '{"version":1,"name":"demo","kind":"program","entry":"demo.fpas",' +
   '"output":"example.exe","namespaces":["Tiny"]}';
-const Caller: string := 'program Demo;'#10'uses Tiny as K;'#10'begin'#10
-  '  if K.Get() <> 41 then'#10'    panic(''changed'');'#10'  end if;'#10'end;'#10'end program;'#10;
+const Caller: string := 'program Demo;' + #10 + 'uses Tiny as K;' + #10 + 'begin' + #10 +
+  '  if K.Get() <> 41 then' + #10 + '    panic(''changed'');' + #10 + '  end if;' + #10 +
+  'end program;' + #10;
 
 function Source(Value: string): string;
 begin
-  return 'unit Tiny;'#10'// Return a small constant.'#10'public function Get():uint64;'#10 +
-    'begin'#10'block entry:'#10'%a:uint64:=const<uint64> ' + Value + #10'return %a'#10 +
-    'end function;'#10'end unit;'#10;
+  return 'unit Tiny;' + #10 + '// Return a small constant.' + #10 +
+    'public function Get():uint64;' + #10 +
+    'begin' + #10 + 'block entry:' + #10 + '%a:uint64:=const<uint64> ' + Value + #10 + 'return %a' +
+    #10 +
+    'end function;' + #10 + 'end unit;' + #10;
 end function;
 
 procedure Files(Directory: string);
@@ -74,13 +77,15 @@ begin
   Files(Work.Directory);
   Harness.Write(
     Work.Directory, 'tiny.fpasm',
-    'unit Tiny;'#10'#if target.os = ''windows'''#10 + Strings.Replace(
+    'unit Tiny;' + #10 + '#if target.os = ''windows''' + #10 + Strings.Replace(
       Strings.Replace(Source('41'), 'unit Tiny;', ''),
       'end unit;',
       ''
-    ) + '#else'#10'// Return a signed value.'#10'public function Get():int64;'#10 +
-    'begin'#10'block entry:'#10'%a:int64:=const<int64> -1'#10'jump next(%a)'#10 +
-    'block next(%x:int64):'#10'return %x'#10'end function;'#10'#endif'#10'end unit;'#10
+    ) + '#else' + #10 + '// Return a signed value.' + #10 + 'public function Get():int64;' + #10 +
+    'begin' + #10 + 'block entry:' + #10 + '%a:int64:=const<int64> -1' + #10 + 'jump next(%a)' +
+    #10 +
+    'block next(%x:int64):' + #10 + 'return %x' + #10 + 'end function;' + #10 + '#endif' + #10 +
+    'end unit;' + #10
   );
   discard Harness.Compiler(Work.Directory, ['fmt', Input], 0);
   const Path: string := Harness.Join(Work.Directory, 'tiny.fpasm');

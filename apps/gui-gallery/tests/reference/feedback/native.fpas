@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Feedback as F;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI alert options in native field order.
 @C.Layout
@@ -15,11 +17,11 @@ public type AlertOptions = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Optional detail line.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Semantic color.
   public Tone: F.Tone := F.Tone.Neutral;
   // Optional glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Draw a close button.
   public Dismissible: boolean := false;
 end record;
@@ -36,7 +38,7 @@ public type ProgressOptions = record
   // Track thickness in points.
   public Height: float32 := 0.0;
   // Optional caption.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Display the percentage.
   public ShowValue: boolean := false;
   // Horizontal extent.
@@ -90,11 +92,11 @@ public type TimelineOptions = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Activity time.
-  public Time: option of cpointer of C.Char := None;
+  public Time: option of [cpointer of C.Char] := None;
   // Optional detail line.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Optional glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Semantic color.
   public Tone: F.Tone := F.Tone.Neutral;
   // Omit the connector.
@@ -111,7 +113,7 @@ public type AvatarOptions = record
   // Optional texture handle.
   public Image: uint64 := 0;
   // Presence text.
-  public Status: option of cpointer of C.Char := None;
+  public Status: option of [cpointer of C.Char] := None;
   // Use a rounded square.
   public Square: boolean := false;
 end record;
@@ -122,11 +124,11 @@ public type EmptyOptions = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Optional glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Optional detail line.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // undefined.
-  public Action: option of cpointer of C.Char := None;
+  public Action: option of [cpointer of C.Char] := None;
 end record;
 
 // Return false when the user has dismissed Title.

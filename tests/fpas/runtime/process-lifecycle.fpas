@@ -35,7 +35,5 @@ begin
   if Words[0] = 'fail' then
     panic('Intentional process failure');
   end if;
-end;
-
 end program;
 

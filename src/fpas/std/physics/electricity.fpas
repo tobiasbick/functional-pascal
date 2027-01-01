@@ -14,7 +14,7 @@ public type PhysicsError = Model.PhysicsError;
 public function OhmVoltage(
   Current: Units.ElectricCurrent;
   Load: Units.Resistance
-): result of (Units.Voltage, PhysicsError);
+): result of [Units.Voltage, PhysicsError];
 begin
   case Units.VoltageFromCurrentAndResistance(Current, Load) of
     when Ok(const Potential: Units.Voltage):
@@ -29,7 +29,7 @@ end function;
 public function OhmCurrent(
   Potential: Units.Voltage;
   Load: Units.Resistance
-): result of (Units.ElectricCurrent, PhysicsError);
+): result of [Units.ElectricCurrent, PhysicsError];
 begin
   const Ohms: float64 := Load.ToOhms();
   if Ohms = 0.0 then
@@ -50,7 +50,7 @@ end function;
 public function OhmResistance(
   Potential: Units.Voltage;
   Current: Units.ElectricCurrent
-): result of (Units.Resistance, PhysicsError);
+): result of [Units.Resistance, PhysicsError];
 begin
   case Units.ResistanceFromVoltageAndCurrent(Potential, Current) of
     when Ok(const Load: Units.Resistance):
@@ -65,7 +65,7 @@ end function;
 public function PowerFromVoltageAndCurrent(
   Potential: Units.Voltage;
   Current: Units.ElectricCurrent
-): result of (Units.Power, PhysicsError);
+): result of [Units.Power, PhysicsError];
 begin
   case Units.ElectricPower(Potential, Current) of
     when Ok(const Rate: Units.Power):
@@ -80,7 +80,7 @@ end function;
 public function PowerFromCurrentAndResistance(
   Current: Units.ElectricCurrent;
   Load: Units.Resistance
-): result of (Units.Power, PhysicsError);
+): result of [Units.Power, PhysicsError];
 begin
   const Amperes: float64 := Current.ToAmperes();
   const Ohms: float64 := Load.ToOhms();
@@ -97,7 +97,7 @@ end function;
 public function PowerFromVoltageAndResistance(
   Potential: Units.Voltage;
   Load: Units.Resistance
-): result of (Units.Power, PhysicsError);
+): result of [Units.Power, PhysicsError];
 begin
   const Ohms: float64 := Load.ToOhms();
   if Ohms = 0.0 then
@@ -117,7 +117,7 @@ end function;
 // Reject an empty array with `EmptyInput`, or return `OutOfRange` on bounds failure.
 public function SeriesResistance(
   Resistors: array of Units.Resistance
-): result of (Units.Resistance, PhysicsError);
+): result of [Units.Resistance, PhysicsError];
 begin
   if Resistors.Length() = 0 then
     return Error(PhysicsError.EmptyInput);
@@ -151,7 +151,7 @@ end function;
 // Otherwise return `1 / sum(1 / R_i)` or `OutOfRange` on bounds failure.
 public function ParallelResistance(
   Resistors: array of Units.Resistance
-): result of (Units.Resistance, PhysicsError);
+): result of [Units.Resistance, PhysicsError];
 begin
   if Resistors.Length() = 0 then
     return Error(PhysicsError.EmptyInput);
@@ -191,7 +191,7 @@ public function VoltageDivider(
   Source: Units.Voltage;
   Upper: Units.Resistance;
   Lower: Units.Resistance
-): result of (Units.Voltage, PhysicsError);
+): result of [Units.Voltage, PhysicsError];
 begin
   const UpperOhms: float64 := Upper.ToOhms();
   const LowerOhms: float64 := Lower.ToOhms();

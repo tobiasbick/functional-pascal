@@ -12,11 +12,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -31,7 +33,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -97,9 +99,9 @@ begin
   const Tree: View := View.Group(
     [Mapping.MapView(Zone, Lift, 'left'), Mapping.MapView(Zone, Lift, 'right')]
   );
-  using const Bad: C.Block of C.Char := C.TextBlock('ignored.txt');
-  using const Good: C.Block of C.Char := C.TextBlock('Büro.PDF');
-  using const Paths: C.Block of cpointer of C.Char := C.Allocate(2);
+  using const Bad: C.Block of [C.Char] := C.TextBlock('ignored.txt');
+  using const Good: C.Block of [C.Char] := C.TextBlock('Büro.PDF');
+  using const Paths: C.Block of [cpointer of C.Char] := C.Allocate(2);
   Paths.Store(0, Bad.Address());
   Paths.Store(1, Good.Address());
   var Received: array of int64 := [];
@@ -146,8 +148,9 @@ begin
   const Ui: Raw.Context := Create(None).Unwrap();
   Size(Ui, 800.0, 720.0, 1.0);
   var Buffers: Editors.Table := Editors.Open();
-  const Pad: Gui.View of Cap.Ink := Gui.View.SignaturePad(
-    'pad', Cap.Pad(), function(E: Cap.Ink): Cap.Ink begin
+  const Pad: Gui.View of [Cap.Ink] := Gui.View.SignaturePad(
+    'pad', Cap.Pad(), function(E: Cap.Ink): Cap.Ink;
+    begin
       return E;
     end function
   );

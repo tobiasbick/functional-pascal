@@ -38,7 +38,7 @@ const InvalidMessage: string := 'Invalid edit plan. Use fpas edit --dry-run --js
 
 function DiffLines(Data: array of uint8): array of string;
 begin
-  var Parts: ArrayList.Buffer of string := ArrayList.Empty();
+  var Parts: ArrayList.Buffer of [string] := ArrayList.Empty();
   var First: int64 := 0;
   for At: int64 := 0 to Data.Length() - 1 do
     if Data[At] = 10 then
@@ -79,7 +79,7 @@ begin
   Builder.Append(var Output, Marker);
   Builder.Append(var Output, Content);
   if Content[Content.Length() - 1] <> #10 then
-    Builder.Append(var Output, #10#92' No newline at end of file'#10);
+    Builder.Append(var Output, #10 + #92 + ' No newline at end of file' + #10);
   end if;
 end procedure;
 
@@ -115,10 +115,10 @@ begin
   const NewEnd: int64 := New.Length() - Tail;
   const FileLabel: string := DiffLabel(Path);
   var Output: Builder.Buffer := Builder.Empty();
-  Builder.Append(var Output, '--- ' + FileLabel + #10'+++ ' + FileLabel + #10);
+  Builder.Append(var Output, '--- ' + FileLabel + #10 + '+++ ' + FileLabel + #10);
   Builder.Append(
     var Output, '@@ -' + DiffRange(First, OldEnd + Context - First) + ' +' +
-      DiffRange(First, NewEnd + Context - First) + ' @@'#10
+      DiffRange(First, NewEnd + Context - First) + ' @@' + #10
   );
   for At: int64 := First to Prefix - 1 do
     DiffLine(var Output, ' ', Old[At]);
@@ -178,7 +178,7 @@ begin
     Json.Quote(PlanId(Payload)) + ',"files":' + Payload + '}';
 end function;
 
-function FieldAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of (int64, string);
+function FieldAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of [int64, string];
 begin
   const Index: int64 := Fields.Field(Doc, Parent, Name);
   if Index < 0 then
@@ -188,7 +188,7 @@ begin
   return Ok(Index);
 end function;
 
-function StringAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of (string, string);
+function StringAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of [string, string];
 begin
   const Index: int64 := try FieldAt(Doc, Parent, Name);
   case Doc.GetNode(Index).Value of
@@ -205,7 +205,7 @@ function ItemsAt(
   Doc: Json.JsonDocument;
   Parent: int64;
   Name: string
-): result of (array of int64, string);
+): result of [array of int64, string];
 begin
   const Index: int64 := try FieldAt(Doc, Parent, Name);
   case Doc.GetNode(Index).Value of
@@ -220,7 +220,7 @@ begin
   return Error(InvalidMessage);
 end function;
 
-function NumberAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of (int64, string);
+function NumberAt(Doc: Json.JsonDocument; Parent: int64; Name: string): result of [int64, string];
 begin
   const Index: int64 := try FieldAt(Doc, Parent, Name);
   case Json.TryToInt64(Doc.GetNode(Index).Value) of
@@ -236,7 +236,7 @@ function Rebuild(
   Entry: int64;
   Path: string;
   Data: array of uint8
-): result of (Edits.FilePlan, string);
+): result of [Edits.FilePlan, string];
 begin
   var Changes: array of Edits.Edit := [];
   const Nodes: array of int64 := try ItemsAt(Doc, Entry, 'edits');
@@ -442,7 +442,7 @@ begin
 end function;
 
 // Return the verified local edits from Path or the reason they cannot be applied.
-public function LoadEdits(Path: string): result of (array of Edits.FilePlan, string);
+public function LoadEdits(Path: string): result of [array of Edits.FilePlan, string];
 begin
   const Result: Loaded := LoadFile(Path, true, false);
   return case Result.State of
@@ -455,7 +455,7 @@ begin
 end function;
 
 // Read changed file paths from any unified edit, check --fix, or refactor plan.
-public function AffectedPaths(Path: string): result of (array of string, string);
+public function AffectedPaths(Path: string): result of [array of string, string];
 begin
   const Result: Loaded := LoadFile(Path, false, true);
   return case Result.State of

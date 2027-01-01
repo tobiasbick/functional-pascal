@@ -1,16 +1,16 @@
 # Std.Collections.Iterators
 
 Import with `uses Std.Collections.Iterators as Iterators;`.
-`Cursor of T` holds a position in a sequence of non-owning values of type `T`.
+`Cursor of [T]` holds a position in a sequence of non-owning values of type `T`.
 `Cursor.Next(var Source)` advances the cursor `Source` and returns `Some(Item)`
 or `None`. After the first `None`, later calls return `None`.
 Copy a cursor to save its position.
 
-`Iterable of T` is a [user-defined constraint](../../language/types/constraints.md)
-with one method, `Iterate(Self): Cursor of T`. Each standard collection and
-`Cursor of T` satisfy it. A record of your own satisfies it with
-`record is Iterators.Iterable of T` and a public `Iterate` method.
-For a routine with `of (Items, T)`, add `where Items: Iterators.Iterable of T;` after the heading.
+`Iterable of [T]` is a [user-defined constraint](../../language/types/constraints.md)
+with one method, `Iterate(Self): Cursor of [T]`. Each standard collection and
+`Cursor of [T]` satisfy it. A record of your own satisfies it with
+`record is Iterators.Iterable of [T]` and a public `Iterate` method.
+For a routine with `of [Items, T]`, add `where Items: Iterators.Iterable of [T];` after the heading.
 
 Call `Items.Iterate()` on an `Iterable` value or `FromArray(Items)`
 on an array. A standard collection cursor holds a snapshot of the contents.
@@ -40,7 +40,7 @@ stops reading at the last item it processed.
 - Use `Cursor.Positioned(Initial, Advance)` when an `int64` identifies the next
   step. `Advance(var At)` can skip gaps, as it does for bit sets and insertion-ordered
   hash tables. Copies share the reader but each stores its own position.
-- `Cursor.Linked(First)` follows an `option of Link of T` chain. Each link holds
+- `Cursor.Linked(First)` follows an `option of [Link of [T]]` chain. Each link holds
   an `Item` and an optional `Next`. Each cursor keeps its own next link and shares
   the rest of the chain with the [linked list](linkedlist.md).
 - Use `Cursor.Start(Initial, ReadNext)` for arbitrary state such as a tree

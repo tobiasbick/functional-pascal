@@ -53,7 +53,7 @@ public type State = record
   // Physical stores by cell ID.
   public Stores: dict of int64 to Depot := [:];
   // Cabin position after completion.
-  public Home: option of Tm.Cell := None;
+  public Home: option of [Tm.Cell] := None;
   // Last tile reached.
   public Pos: Tm.Cell := Tm.Cell(X := 0, Y := 0);
   // End of a stride.
@@ -114,7 +114,7 @@ begin
     and ((Tile.PlantedAt < 0) or (Tick - Tile.PlantedAt >= World.GrowthTicks));
 end function;
 
-function Storage(Work: State; Reach: Paths.Routes): option of Tm.Cell;
+function Storage(Work: State; Reach: Paths.Routes): option of [Tm.Cell];
 begin
   for Pos: Tm.Cell in Reach.Cells do
     if Pos.Id() in Work.Stores then
@@ -137,7 +137,7 @@ end procedure;
 procedure Plan(var Work: State; Island: World.State; Keeper: F.State; Tick: int64);
 begin
   const Reach: Paths.Routes := Paths.Search(Island, Work.Pos);
-  const Store: option of Tm.Cell := Storage(Work, Reach);
+  const Store: option of [Tm.Cell] := Storage(Work, Reach);
   Work.Blocked := Store is None;
   if Store is Some(_) then
     if Work.Carrying then
@@ -199,10 +199,7 @@ begin
     when World.Cover.Pair: World.Cover.Tree;
     when World.Cover.Tree, World.Cover.Bare: World.Cover.Bare;
   end case;
-  return Tile with
-    Trees := Left;
-    PlantedAt := -1;
-  end with;
+  return Tile with (Trees := Left, PlantedAt := -1);
 end function;
 
 // Advance Bruno's Work by one Tick on Island within Keeper's district.
@@ -236,9 +233,7 @@ begin
     when Phase.Unloading:
       if Work.Age >= 16 then
         const Store: Depot := Work.Stores[Id];
-        Work.Stores[Id] := Store with
-          Logs := Store.Logs + 1;
-        end with;
+        Work.Stores[Id] := Store with (Logs := Store.Logs + 1);
         Work.Carrying := false;
         BeginPhase(var Work, Phase.Waving);
       end if;

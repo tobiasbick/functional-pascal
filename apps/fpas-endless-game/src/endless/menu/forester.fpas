@@ -159,19 +159,14 @@ begin
       Text(De, 'Revier festlegen', 'Set district'),
       346,
       true
-    ) with
-      Art := Some(Art.Tool(11, 40, false));
-      Tip := Progress(Current, De);
-    end with,
+    ) with (Art := Some(Art.Tool(11, 40, false)), Tip := Progress(Current, De)),
     Art.Button(
       WindowId,
       'forester-plant',
       Text(De, 'Baum pflanzen', 'Plant a tree'),
       406,
       false
-    ) with
-      Art := Some(Art.Tool(10, 40, false));
-    end with,
+    ) with (Art := Some(Art.Tool(10, 40, false))),
     Art.Rule(WindowId, 470),
     Ui.Control(
       Id := 'orders', Parent := WindowId, Kind := Ui.Kind.Panel, Transparent := true,
@@ -246,7 +241,7 @@ begin
 end function;
 
 // Translate a button Id and the current Agent interaction into a game action.
-public function Activate(Id: string; Agent: F.State): option of M.Action;
+public function Activate(Id: string; Agent: F.State): option of [M.Action];
 begin
   if Id = 'build-forester' then
     if Agent.Placed then

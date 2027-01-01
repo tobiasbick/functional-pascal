@@ -99,8 +99,6 @@ begin
   const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View));
   const Display: S.Display := S.Presented(None, Batch.Mapping, Report).Unwrap();
   Console.WriteLn($'World {Display.Pick(100, 160).Unwrap().X}');
-end;
-
 end program;
 
 ```

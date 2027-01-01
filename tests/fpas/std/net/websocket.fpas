@@ -20,7 +20,7 @@ uses Std.Time as Time;
 
 uses Tests.Fpas.Std.Net.Http.Receiver as Callback;
 
-function Invalid(Scope: Tasks.Scope): result of (boolean, Ws.Failure);
+function Invalid(Scope: Tasks.Scope): result of [boolean, Ws.Failure];
 begin
   Assert.IsTrue(
     Ws.Open(Scope, 'ws://localhost/', Ws.Options(Capacity := 0)) is Error(Ws.Failure.Invalid)
@@ -36,7 +36,7 @@ begin
   Assert.IsTrue(Tasks.Run(Invalid, 2).Unwrap());
 end procedure;
 
-function ViaProxy(Scope: Tasks.Scope; Secure: boolean): result of (boolean, Net.SocketError);
+function ViaProxy(Scope: Tasks.Scope; Secure: boolean): result of [boolean, Net.SocketError];
 begin
   using const Listener: Net.TcpListener := try Net.ListenTcp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -51,33 +51,34 @@ begin
   else
     'ws://example.test/a'
   end if;
-  const Worker: Tasks.Handle of (Ws.Client, Ws.Failure) := Tasks.Start(
-    Scope, function(): result of (Ws.Client, Ws.Failure) begin
+  const Worker: Tasks.Handle of [Ws.Client, Ws.Failure] := Tasks.Start(
+    Scope, function(): result of [Ws.Client, Ws.Failure];
+    begin
       return Ws.Open(Scope, Url, Ws.Options(Proxy := Some(Proxy), OpenTimeoutMs := 3000));
     end function
   );
   using const Peer: Net.TcpStream := try Net.Accept(Listener, 4000);
   var Head: string := '';
-  while not Strings.EndsWith(Head, #13#10#13#10) do
+  while not Strings.EndsWith(Head, #13 + #10 + #13 + #10) do
     const Data: array of uint8 := try Net.Read(Peer, 4096, 3000);
     Assert.IsTrue(Data.Length() > 0);
     Head := Head + Utf8.Decode(Data).Unwrap();
   end while;
 
-  Assert.ContainsText('Proxy-Authorization: Test synthetic'#13#10, Head);
+  Assert.ContainsText('Proxy-Authorization: Test synthetic' + #13 + #10, Head);
   if Secure then
-    Assert.StartsWith('CONNECT example.test:443 HTTP/1.1'#13#10, Head);
+    Assert.StartsWith('CONNECT example.test:443 HTTP/1.1' + #13 + #10, Head);
     Assert.DoesNotContainText('Sec-WebSocket-Key', Head);
   else
-    Assert.StartsWith('GET http://example.test/a HTTP/1.1'#13#10, Head);
+    Assert.StartsWith('GET http://example.test/a HTTP/1.1' + #13 + #10, Head);
   end if;
 
   discard try Net.Write(
     Peer,
-    'HTTP/1.1 407 Proxy Authentication Required'#13#10#13#10.ToUtf8Bytes(),
+    ('HTTP/1.1 407 Proxy Authentication Required' + #13 + #10 + #13 + #10).ToUtf8Bytes(),
     3000
   );
-  const Answer: result of (Ws.Client, Ws.Failure) := Tasks.Join(Worker).Unwrap();
+  const Answer: result of [Ws.Client, Ws.Failure] := Tasks.Join(Worker).Unwrap();
   if Secure then
     Assert.IsTrue(Answer is Error(Ws.Failure.Transport(Http.HttpError.ProxyAuth)));
   else
@@ -94,7 +95,8 @@ procedure RoutesUpgradeThroughProxy(Secure: boolean);
 begin
   Assert.IsTrue(
     Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
+      begin
         return ViaProxy(Scope, Secure);
       end function, 3
     ).Unwrap()
@@ -174,8 +176,8 @@ function Client(
   Scope: Tasks.Scope;
   Port: uint16;
   Mode: string;
-  Blocked: Box.Mailbox of boolean
-): result of (boolean, Ws.Failure);
+  Blocked: Box.Mailbox of [boolean]
+): result of [boolean, Ws.Failure];
 begin
   const Url: string := 'ws://127.0.0.1:' + Format.UInt64(
     cast Port as uint64,
@@ -194,7 +196,7 @@ begin
     end if,
     CloseTimeoutMs := 100, Capacity := 4
   );
-  const Opened: result of (Ws.Client, Ws.Failure) := Ws.Open(Scope, Url, Config);
+  const Opened: result of [Ws.Client, Ws.Failure] := Ws.Open(Scope, Url, Config);
   if Mode in ['accept', 'protocol', 'extension', 'status'] then
     Assert.IsTrue(Opened is Error(Ws.Failure.Handshake));
     return Ok(true);
@@ -325,27 +327,28 @@ function Script(
   Scope: Tasks.Scope;
   Mode: string;
   Frame: array of uint8
-): result of (boolean, Net.SocketError);
+): result of [boolean, Net.SocketError];
 begin
   using const Listener: Net.TcpListener := try Net.ListenTcp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
   );
   const Port: uint16 := try Net.LocalPort(Listener);
-  const Blocked: Box.Mailbox of boolean := Box.Open(1);
-  const Worker: Tasks.Handle of (boolean, Ws.Failure) := Tasks.Start(
-    Scope, function(): result of (boolean, Ws.Failure) begin
+  const Blocked: Box.Mailbox of [boolean] := Box.Open(1);
+  const Worker: Tasks.Handle of [boolean, Ws.Failure] := Tasks.Start(
+    Scope, function(): result of [boolean, Ws.Failure];
+    begin
       return Client(Scope, Port, Mode, Blocked);
     end function
   );
   using const Peer: Net.TcpStream := try Net.Accept(Listener, 4000);
   var Request: string := '';
-  while not Strings.EndsWith(Request, #13#10#13#10) do
+  while not Strings.EndsWith(Request, #13 + #10 + #13 + #10) do
     const Chunk: array of uint8 := try Net.Read(Peer, 4096, 3000);
     Assert.IsTrue(Chunk.Length() > 0);
     Request := Request + Utf8.Decode(Chunk).Unwrap();
   end while;
 
-  Assert.StartsWith('GET /chat?q=1 HTTP/1.1'#13#10, Request);
+  Assert.StartsWith('GET /chat?q=1 HTTP/1.1' + #13 + #10, Request);
   const Key: string := Strings.Split(Strings.Split(Request, 'Sec-WebSocket-Key: ')[1], #13)[0];
   const Accepted: string := if Mode = 'accept' then
     'wrong'
@@ -358,7 +361,7 @@ begin
     'chat'
   end if;
   const Extra: string := if Mode = 'extension' then
-    'Sec-WebSocket-Extensions: unknown'#13#10
+    'Sec-WebSocket-Extensions: unknown' + #13 + #10
   else
     ''
   end if;
@@ -368,9 +371,10 @@ begin
     '101 Switching Protocols'
   end if;
   const Head: string := 'HTTP/1.1 ' + Status +
-    #13#10'Connection: keep-alive, Upgrade'#13#10'Upgrade: websocket'#13#10
-    'Sec-WebSocket-Protocol: ' + Protocol + #13#10'Sec-WebSocket-Accept: ' + Accepted + #13#10 +
-    Extra + #13#10;
+    #13 + #10 + 'Connection: keep-alive, Upgrade' + #13 + #10 + 'Upgrade: websocket' + #13 + #10 +
+    'Sec-WebSocket-Protocol: ' + Protocol + #13 + #10 + 'Sec-WebSocket-Accept: ' + Accepted + #13 +
+    #10 +
+    Extra + #13 + #10;
   if Mode = 'large' then
     Write(Peer, Head.ToUtf8Bytes());
     for Byte: uint8 in Frame do
@@ -455,7 +459,8 @@ procedure WebSocketPeer(Mode: string; Frame: array of uint8);
 begin
   Assert.IsTrue(
     Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
+      begin
         return Script(Scope, Mode, Frame);
       end function, 3
     ).Unwrap()

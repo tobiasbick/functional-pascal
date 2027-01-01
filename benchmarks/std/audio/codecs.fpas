@@ -120,7 +120,8 @@ function RunStreamSeek(Data: array of uint8; Seeks: int64): uint64;
 begin
   const Stream: Audio.Stream := Audio.Stream.Open(
     cast Data.Length() as uint64,
-    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+    function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+    begin
       const Total: uint64 := cast Data.Length() as uint64;
       if (Count = 0) or (At >= Total) then
         return Ok([]);
@@ -202,7 +203,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Checksum}');
-end;
-
 end program;
 

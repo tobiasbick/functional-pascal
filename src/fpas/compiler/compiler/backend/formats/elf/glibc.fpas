@@ -62,7 +62,9 @@ function Write(Machine: Mem.Address; Parts: array of Mem.Address; Dynamic: Mem.A
 begin
   const Output: Mem.Address := Code.Output(Machine);
   const Strings: uint64 := Buffer.Length(Output);
-  const Fixed: array of uint8 := (#0'libc.so.6'#0'libm.so.6'#0'$ORIGIN'#0'GLIBC_2.3'#0'GLIBC_2.3.2'#0'libssl.so.3'#0'libcrypto.so.3'#0).ToUtf8Bytes();
+  const Fixed: array of uint8 := (#0 + 'libc.so.6' + #0 + 'libm.so.6' + #0 + '$ORIGIN' + #0 +
+    'GLIBC_2.3' + #0 + 'GLIBC_2.3.2' + #0 + 'libssl.so.3' + #0 + 'libcrypto.so.3' +
+    #0).ToUtf8Bytes();
   Policy.AppendBytes(Output, Fixed);
 
   // The null symbol and its version.

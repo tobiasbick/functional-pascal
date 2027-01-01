@@ -135,7 +135,7 @@ begin
   return Math.CanonicalZero(Value);
 end function;
 
-function ValidateSystem(System: CoordinateReferenceSystem): result of (boolean, GeographyError);
+function ValidateSystem(System: CoordinateReferenceSystem): result of [boolean, GeographyError];
 begin
   case System of
     when CoordinateReferenceSystem.Wgs84:
@@ -193,7 +193,7 @@ public type Ellipsoid = record
   end function;
 
   // Construct an exact spherical reference model with positive finite Radius.
-  public static function Sphere(Radius: Units.Length): result of (Ellipsoid, GeographyError);
+  public static function Sphere(Radius: Units.Length): result of [Ellipsoid, GeographyError];
   begin
     const RadiusMeters: float64 := Radius.ToMeters();
     if (not IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
@@ -218,7 +218,7 @@ public type Ellipsoid = record
     Name: string;
     SemiMajorAxis: Units.Length;
     InverseFlattening: float64
-  ): result of (Ellipsoid, GeographyError);
+  ): result of [Ellipsoid, GeographyError];
   begin
     const AxisMeters: float64 := SemiMajorAxis.ToMeters();
     if (not IsFiniteFloat64(AxisMeters)) or (AxisMeters <= 0.0) then
@@ -289,7 +289,7 @@ public type GeographicCoordinate = record
     Height: Units.Length;
     HeightRef: HeightReference;
     System: CoordinateReferenceSystem
-  ): result of (GeographicCoordinate, GeographyError);
+  ): result of [GeographicCoordinate, GeographyError];
   begin
     const LatRad: float64 := Latitude.ToRadians();
     const LatDeg: float64 := Math.Degrees(LatRad);
@@ -340,7 +340,7 @@ public type GeographicCoordinate = record
     LatitudeDegrees: float64;
     LongitudeDegrees: float64;
     EllipsoidalHeightMeters: float64
-  ): result of (GeographicCoordinate, GeographyError);
+  ): result of [GeographicCoordinate, GeographyError];
   begin
     if (not IsFiniteFloat64(
       LatitudeDegrees
@@ -375,7 +375,7 @@ public type GeographicCoordinate = record
     LatitudeDegrees: float64;
     LongitudeDegrees: float64;
     Radius: Units.Length
-  ): result of (GeographicCoordinate, GeographyError);
+  ): result of [GeographicCoordinate, GeographyError];
   begin
     const RadiusMeters: float64 := Radius.ToMeters();
     if (not IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
@@ -490,7 +490,7 @@ end function;
 // Return the reference Ellipsoid matching System, or InvalidRadius for an invalid sphere radius.
 public function EllipsoidForSystem(
   System: CoordinateReferenceSystem
-): result of (Ellipsoid, GeographyError);
+): result of [Ellipsoid, GeographyError];
 begin
   return case System of
     when CoordinateReferenceSystem.Wgs84: Ok(Ellipsoid.Wgs84());
@@ -506,7 +506,7 @@ end function;
 public function ConvertSystem(
   Point: GeographicCoordinate;
   Target: CoordinateReferenceSystem
-): result of (GeographicCoordinate, GeographyError);
+): result of [GeographicCoordinate, GeographyError];
 begin
   if SameSystem(Point.System, Target) then
     return Ok(Point);
@@ -518,7 +518,7 @@ end function;
 // Convert geodetic or spherical coordinate Point into ECEF Cartesian Position3 in meters.
 public function ToEcefPosition(
   Point: GeographicCoordinate
-): result of (Vec.Position3, GeographyError);
+): result of [Vec.Position3, GeographyError];
 begin
   var SemiMajor: float64 := 0.0;
   var Flattening: float64 := 0.0;

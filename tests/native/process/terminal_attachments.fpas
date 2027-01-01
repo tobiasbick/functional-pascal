@@ -76,7 +76,5 @@ begin
     when Error(_), Ok(_):
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

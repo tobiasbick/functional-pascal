@@ -11,7 +11,8 @@ Choose a page. Supply an ID, the current page index, the page count and a handle
 ```pascal fragment=gui-view
   const Sample: View := View.Pagination(
     'pages', 0, 12,
-    function(Value: int64): string begin
+    function(Value: int64): string;
+    begin
       return 'changed';
     end function
   );

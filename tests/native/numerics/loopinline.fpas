@@ -19,7 +19,7 @@ begin
   discard Harness.Compiler(
     Work.Directory, ['build', '--release', Source, 'loops.exe'], 0
   );
-  Harness.Run(Work.Directory, 'loops.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'loops.exe', [], 0, 'ok' + #10, []);
 
   // The global table needs eight reads. Both calls before the loop also remain.
   const Report: Json.JsonDocument := CallProfile.Run(Work.Directory, 'loops.exe');

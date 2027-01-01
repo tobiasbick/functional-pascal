@@ -28,8 +28,8 @@ public type Device = record
   // Active measurement interval. An empty time buffer disables clock reads.
   public Counters: Metrics.Measurements := Metrics.Measurements();
   Mix: Engine.State;
-  Files: array of option of Streams.Active;
-  Waiting: option of Protocol.IdleReply := None;
+  Files: array of option of [Streams.Active];
+  Waiting: option of [Protocol.IdleReply] := None;
 
   // Return the current mixer boundary of Self.
   public function Clock(Self: Device): int64;
@@ -53,10 +53,10 @@ public type Device = record
 end record;
 
 // Return each slot before making its completion visible to the caller.
-procedure Collect(var Output: Device; Failure: option of Pcm.AudioError);
+procedure Collect(var Output: Device; Failure: option of [Pcm.AudioError]);
 begin
   while true do
-    const Next: option of Pool.Completion := Pool.Poll(var Output.Mix.Tracks);
+    const Next: option of [Pool.Completion] := Pool.Poll(var Output.Mix.Tracks);
     if Next is None then
       break;
     end if;
@@ -82,7 +82,7 @@ begin
   end while;
 end procedure;
 
-procedure Finish(var Output: Device; Slot: int64; Failure: option of Pcm.AudioError);
+procedure Finish(var Output: Device; Slot: int64; Failure: option of [Pcm.AudioError]);
 begin
   const At: int64 := Output.Mix.Clock;
   Pool.Complete(var Output.Mix.Tracks, Slot, At);
@@ -104,9 +104,7 @@ begin
       Protocol.Publish(Output.Link.Events, Protocol.Event.Started(Id, Output.Mix.Clock));
     when Protocol.Source.File(const Path: string):
       Keys.Start(
-        var Output.Mix.Tracks, Id, Pcm.Format(), [], Settings with
-          Repeat := None;
-        end with
+        var Output.Mix.Tracks, Id, Pcm.Format(), [], Settings with (Repeat := None)
       );
       Output.Files[Keys.Index(Id)] := Some(
         Streams.Active(
@@ -121,7 +119,7 @@ end procedure;
 procedure Decoded(var Output: Device; Id: Pool.Voice; Reply: Protocol.Packet);
 begin
   // A cancelled reader can still have a message in flight after its slot is reused.
-  const Found: result of (int64, Pcm.AudioError) := Pool.Lookup(Output.Mix.Tracks, Id);
+  const Found: result of [int64, Pcm.AudioError] := Pool.Lookup(Output.Mix.Tracks, Id);
   if not Found.IsOk() then
     return;
   end if;
@@ -150,7 +148,7 @@ function Control(
   var Output: Device;
   Id: Pool.Voice;
   Action: Model.Change
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 begin
   const Slot: int64 := try Pool.Lookup(Output.Mix.Tracks, Id);
   if Output.Files[Slot] is None then
@@ -170,8 +168,8 @@ begin
 end function;
 
 // Mix Frames for Output, collect completions and request more PCM. Return the stereo block.
-public function Render(var Output: Device; Frames: int64): result of (Model.Block, Pcm.AudioError);
-ensures (Value: result of (Model.Block, Pcm.AudioError)): not Value.IsOk()
+public function Render(var Output: Device; Frames: int64): result of [Model.Block, Pcm.AudioError];
+ensures (Value: result of [Model.Block, Pcm.AudioError]): not Value.IsOk()
   or (Value.Unwrap().Frames() = Frames);
 begin
   const Measuring: boolean := Output.Counters.MixNs.Length() > 0;
@@ -180,7 +178,7 @@ begin
   else
     0
   end if;
-  const Reply: result of (Model.Block, Pcm.AudioError) := Engine.Render(var Output.Mix, Frames);
+  const Reply: result of [Model.Block, Pcm.AudioError] := Engine.Render(var Output.Mix, Frames);
   if Measuring and Reply.IsOk() then
     const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Before;
     const Limit: int64 := Output.Link.Settings.BlockFrames;
@@ -221,7 +219,7 @@ begin
       discard Engine.SetBusGain(var Output.Mix, Group, Target, Frames).Unwrap();
       Reservations.Free(Link.Pending);
     when Protocol.Request.Pull(const Frames: int64):
-      const Reply: result of (Model.Block, Pcm.AudioError) := Render(var Output, Frames);
+      const Reply: result of [Model.Block, Pcm.AudioError] := Render(var Output, Frames);
       Protocol.Publish(Link.Output, Reply);
     when Protocol.Request.Measure(const Reply: Protocol.MeasurementReply):
       const Done: Metrics.Measurements := Metrics.Take(var Output.Counters);
@@ -292,7 +290,7 @@ begin
 end function;
 
 // Acknowledge a drained device or a terminal failure in Output. The owner might have timed out.
-public procedure Notify(var Output: Device; Value: result of (boolean, Pcm.AudioError));
+public procedure Notify(var Output: Device; Value: result of [boolean, Pcm.AudioError]);
 begin
   if Output.Waiting is Some(_) then
     discard Boxes.Offer(Output.Waiting.Unwrap(), Value);
@@ -302,7 +300,7 @@ end procedure;
 
 // Finish all active voices in Output with the optional device Failure.
 // Deliver one terminal event for every accepted command even when the device failed.
-public procedure Stop(var Output: Device; Failure: option of Pcm.AudioError);
+public procedure Stop(var Output: Device; Failure: option of [Pcm.AudioError]);
 begin
   if Failure is Some(_) then
     Boxes.Close(Output.Link.Inbox);
@@ -332,13 +330,13 @@ end procedure;
 public function Create(
   Within: Threads.Scope;
   Link: Protocol.Channels
-): result of (Device, Pcm.AudioError);
+): result of [Device, Pcm.AudioError];
 requires Link.Settings.IsValid();
-ensures (Value: result of (Device, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Clock() =
+ensures (Value: result of [Device, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap().Clock() =
   0);
 begin
   const Tracks: Pool.State := try Pool.Create(Link.Settings);
-  const Empty: option of Streams.Active := None;
+  const Empty: option of [Streams.Active] := None;
   return Ok(
     Device(
       Within := Within, Link := Link, Keys := Pool.Reservations.ForPool(Tracks),

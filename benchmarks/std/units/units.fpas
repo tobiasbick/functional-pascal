@@ -361,7 +361,5 @@ begin
     RunWorkload(Count, Detail)
   end if;
   Console.WriteLn($'checksum={Check}');
-end;
-
 end program;
 

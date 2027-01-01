@@ -24,14 +24,14 @@ type MapCall = cpointer of function(
   Offset: uint64;
   Size: uint64;
   Flags: uint32;
-  var Address: option of cpointer of uint8
+  var Address: option of [cpointer of uint8]
 ): int32;
 
 type CacheCall = cpointer of function(Device: uint64; Count: uint32; var Area: Range): int32;
 
 type UnmapCall = cpointer of procedure(Device: uint64; Handle: uint64);
 
-var Bytes: option of cpointer of uint8 := None;
+var Bytes: option of [cpointer of uint8] := None;
 var Trace: string := '';
 var ResultCode: int32 := 0;
 
@@ -41,7 +41,7 @@ function Map(
   Offset: uint64;
   Size: uint64;
   Flags: uint32;
-  var Address: option of cpointer of uint8
+  var Address: option of [cpointer of uint8]
 ): int32;
 begin
   if (Device <> 1) or (Handle <> 2) or (Offset <> 0) or (Size <> $ffffffffffffffff) or (Flags <>
@@ -76,7 +76,7 @@ begin
   return ResultCode;
 end function;
 
-function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+function Resolve(Object: uint64; Name: string): option of [cpointer of C.Untyped];
 begin
   case Name of
     when 'vkMapMemory':
@@ -103,7 +103,7 @@ end procedure;
 procedure Expect(Data: Driver.View; Slot: Memory.Slot; Readback: boolean; Events: string);
 begin
   Trace := '';
-  const Outcome: result of (boolean, V.VulkanError) := Mapping.Access(Data, Slot, Readback, Use);
+  const Outcome: result of [boolean, V.VulkanError] := Mapping.Access(Data, Slot, Readback, Use);
   if Trace <> Events then
     panic('Mapping order ' + Trace);
   end if;
@@ -122,9 +122,9 @@ begin
 end procedure;
 
 begin
-  using const Block: C.Block of Driver.State := C.Allocate(1);
-  using const Storage: C.Block of Memory.Allocation := C.Allocate(1);
-  using const Buffer: C.Block of uint8 := C.Allocate(1);
+  using const Block: C.Block of [Driver.State] := C.Allocate(1);
+  using const Storage: C.Block of [Memory.Allocation] := C.Allocate(1);
+  using const Buffer: C.Block of [uint8] := C.Allocate(1);
   const Lookup: Driver.Resolver := C.Callback(Resolve);
   const Data: Driver.View := Block.Address();
   const Slot: Memory.Slot := Storage.Address();
@@ -169,7 +169,5 @@ begin
 
   Expect(Data, Slot, true, 'map vkInvalidateMappedMemoryRanges sync unmap');
   Console.WriteLn('texture mapping checks passed');
-end;
-
 end program;
 

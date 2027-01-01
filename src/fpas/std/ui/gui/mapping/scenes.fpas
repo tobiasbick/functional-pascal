@@ -14,11 +14,11 @@ uses Std.Ui.Gui.Mapping.Handlers as H;
 uses Std.Ui.Gui.Motion as Mo;
 
 // Translate panel views and lift events from Input to the parent.
-public function Desktop of (A, B, X, Y)(
-  Input: Desk.Scene of (A, X);
+public function Desktop of [A, B, X, Y](
+  Input: Desk.Scene of [A, X];
   Translate: function(Value: X): Y;
   Lift: escaping function(Value: A): B
-): Desk.Scene of (B, Y);
+): Desk.Scene of [B, Y];
 begin
   return Desk.Scene(
     Id := Input.Id,
@@ -29,22 +29,22 @@ begin
 end function;
 
 // Convert the index messages of Input through Lift.
-public function Figure of (A, B)(
-  Input: Charts.Figure of A;
+public function Figure of [A, B](
+  Input: Charts.Figure of [A];
   Lift: escaping function(Value: A): B
-): Charts.Figure of B;
+): Charts.Figure of [B];
 begin
   return Charts.Figure(Id := Input.Id, Plot := Input.Plot, Hit := H.SelectRow(Input.Hit, Lift));
 end function;
 
 // Convert Input with Translate for children and Lift for messages.
-public function MotionScene of (A, B, X, Y)(
-  Input: Mo.Scene of (A, X);
+public function MotionScene of [A, B, X, Y](
+  Input: Mo.Scene of [A, X];
   Translate: function(Value: X): Y;
   Lift: escaping function(Value: A): B
-): Mo.Scene of (B, Y);
+): Mo.Scene of [B, Y];
 begin
-  var Change: option of function(Value: Mo.Event): B := None;
+  var Change: option of [function(Value: Mo.Event): B] := None;
   if Input.Changed is Some(_) then
     Change := Some(H.Map(Input.Changed.Unwrap(), Lift));
   end if;
@@ -58,13 +58,13 @@ begin
 end function;
 
 // Convert Input with Translate for children and Lift for messages.
-public function AiScene of (A, B, X, Y)(
-  Input: AI.Scene of (A, X);
+public function AiScene of [A, B, X, Y](
+  Input: AI.Scene of [A, X];
   Translate: function(Value: X): Y;
   Lift: escaping function(Value: A): B
-): AI.Scene of (B, Y);
+): AI.Scene of [B, Y];
 begin
-  var Change: option of function(Value: AI.Event): B := None;
+  var Change: option of [function(Value: AI.Event): B] := None;
   if Input.Changed is Some(_) then
     Change := Some(H.Map(Input.Changed.Unwrap(), Lift));
   end if;
@@ -78,12 +78,12 @@ begin
 end function;
 
 // Translate events in Input with Lift and preserve the control identity.
-public function AudioScene of (A, B)(
-  Input: Au.Scene of A;
+public function AudioScene of [A, B](
+  Input: Au.Scene of [A];
   Lift: escaping function(Value: A): B
-): Au.Scene of B;
+): Au.Scene of [B];
 begin
-  var Change: option of function(Value: Au.Event): B := None;
+  var Change: option of [function(Value: Au.Event): B] := None;
   if Input.Changed is Some(_) then
     Change := Some(H.Map(Input.Changed.Unwrap(), Lift));
   end if;
@@ -92,28 +92,28 @@ begin
 end function;
 
 // Map Input events to B with Lift.
-public function FileScene of (A, B)(
-  Input: Fs.Scene of A;
+public function FileScene of [A, B](
+  Input: Fs.Scene of [A];
   Lift: escaping function(Value: A): B
-): Fs.Scene of B;
+): Fs.Scene of [B];
 begin
   return Fs.Scene(Id := Input.Id, Content := Input.Content, Changed := H.Map(Input.Changed, Lift));
 end function;
 
 // Map Input events to B with Lift.
-public function DevScene of (A, B)(
-  Input: Dev.Scene of A;
+public function DevScene of [A, B](
+  Input: Dev.Scene of [A];
   Lift: escaping function(Value: A): B
-): Dev.Scene of B;
+): Dev.Scene of [B];
 begin
   return Dev.Scene(Id := Input.Id, Content := Input.Content, Changed := H.Map(Input.Changed, Lift));
 end function;
 
 // Convert the creative control callback from A to B through Lift.
-public function Creative of (A, B)(
-  Input: Art.Scene of A;
+public function Creative of [A, B](
+  Input: Art.Scene of [A];
   Lift: escaping function(Value: A): B
-): Art.Scene of B;
+): Art.Scene of [B];
 begin
   return Art.Scene(
     Id := Input.Id,

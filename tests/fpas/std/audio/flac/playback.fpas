@@ -29,7 +29,7 @@ begin
   panic('No decoder event');
 end function;
 
-function Exercise(Within: Threads.Scope): result of (int64, A.AudioError);
+function Exercise(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'song-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -76,7 +76,7 @@ begin
   Assert.Equal(1, Threads.Run(Exercise, 2).Unwrap());
 end procedure;
 
-function FailOne(Within: Threads.Scope): result of (int64, A.AudioError);
+function FailOne(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'broken-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -101,7 +101,7 @@ begin
   Assert.Equal(2, Threads.Run(FailOne, 2).Unwrap());
 end procedure;
 
-function Drain(Within: Threads.Scope): result of (int64, A.AudioError);
+function Drain(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'flac-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();

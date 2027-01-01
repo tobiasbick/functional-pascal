@@ -10,7 +10,7 @@ uses Std.Ui.Gui.Developer.Rows as Rows;
 uses Std.Ui.Gui.Instruments as I;
 uses Std.Ui.Gui.Instruments.Native as N;
 
-function Optional(Ui: Raw.Context; Value: string): option of cpointer of C.Char;
+function Optional(Ui: Raw.Context; Value: string): option of [cpointer of C.Char];
 begin
   if Value = '' then
     return None;
@@ -85,11 +85,11 @@ begin
   end case;
 end function;
 
-function Draw(Ui: Raw.Context; Key: cpointer of C.Char; Item: I.Item): option of I.Event;
+function Draw(Ui: Raw.Context; Key: cpointer of C.Char; Item: I.Item): option of [I.Event];
 begin
   case Item of
     when I.Item.Readout(const Label: string, const Value: string, const Suffix: string, const Detail: string, const Size: int32, const Accent: boolean):
-      using const O: C.Block of N.Reading := C.Allocate(1);
+      using const O: C.Block of [N.Reading] := C.Allocate(1);
       O.Store(
         0,
         N.Reading(
@@ -106,7 +106,7 @@ begin
         O.Address()
       );
     when I.Item.DotDisplay(const Value: string, const Pitch: float32, const Accent: boolean, const Marquee: boolean):
-      using const O: C.Block of N.Display := C.Allocate(1);
+      using const O: C.Block of [N.Display] := C.Allocate(1);
       O.Store(0, N.Display(Pitch := Pitch, Accent := Accent, Marquee := Marquee));
       N.Matrix(Ui, Raw.FrameText(Ui, Value).Unwrap(), O.Address());
     when I.Item.DotChart(const A: I.Axis, const Layers: array of I.Series, const Count: int32, const Maximum: float32, const Height: float32, const Suffix: string, const Lines: array of I.Note):
@@ -147,7 +147,7 @@ begin
         );
       end for;
 
-      using const O: C.Block of N.ChartOptions := C.Allocate(1);
+      using const O: C.Block of [N.ChartOptions] := C.Allocate(1);
       O.Store(
         0, N.ChartOptions(
           First := A.First,
@@ -171,10 +171,10 @@ begin
         return Some(I.Event.Activated(Hit.Hovered, Hit.X, Hit.Value));
       end if;
     when I.Item.EventTrack(const A: I.Axis, const Current: I.Timeline, const Capacity: int32, const Step: float64):
-      using const Data: C.Block of float64 := C.Allocate(cast Capacity as int64);
-      using const Count: C.Block of int32 := C.Allocate(1);
-      using const Selected: C.Block of int32 := C.Allocate(1);
-      using const O: C.Block of N.TrackOptions := C.Allocate(1);
+      using const Data: C.Block of [float64] := C.Allocate(cast Capacity as int64);
+      using const Count: C.Block of [int32] := C.Allocate(1);
+      using const Selected: C.Block of [int32] := C.Allocate(1);
+      using const O: C.Block of [N.TrackOptions] := C.Allocate(1);
       for J: int64 := 0 to Current.Times.Length() - 1 do
         Data.Store(J, Current.Times[J]);
       end for;
@@ -215,15 +215,15 @@ begin
 end function;
 
 // Draw Item in F under Scope and Id. Send committed input through Change.
-public procedure Paint of M(
-  var F: W.FrameState of M;
+public procedure Paint of [M](
+  var F: W.FrameState of [M];
   Scope: string;
   Id: string;
   Item: I.Item;
   Change: function(Value: I.Event): M
 );
 begin
-  const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+  const Key: option of [cpointer of C.Char] := W.IdText(var F, Id);
   if Key is None then
     return;
   end if;
@@ -232,7 +232,7 @@ begin
     F.Failure := Some('Invalid instrument data.');
     return;
   end if;
-  const Event: option of I.Event := Draw(F.Ui, Key.Unwrap(), Item);
+  const Event: option of [I.Event] := Draw(F.Ui, Key.Unwrap(), Item);
   if (Item is I.Item.DotChart(_, _, _, _, _, _, _)) or (Item is I.Item.EventTrack(_, _, _, _)) then
     W.Focus(var F, Scope, Id);
   end if;

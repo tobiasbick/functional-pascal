@@ -69,7 +69,7 @@ begin
   end for;
 
   At := AfterComment(Doc, At);
-  Changes.Put(var Work, Doc, At, At, #10'uses ' + UnitName + ' as ' + Alias + ';');
+  Changes.Put(var Work, Doc, At, At, #10 + 'uses ' + UnitName + ' as ' + Alias + ';');
   return '';
 end function;
 
@@ -86,14 +86,14 @@ begin
   end while;
 
   At := AfterComment(Doc, At);
-  Changes.Put(var Work, Doc, At, At, #10#10 + Code + #10);
+  Changes.Put(var Work, Doc, At, At, #10 + #10 + Code + #10);
 end procedure;
 
 // Check for one declaration in Code. RoutineOnly restricts it to a function or procedure.
 public function Single(Code: string; RoutineOnly: boolean): boolean;
 begin
   const File: Pool.SyntaxFile := Parser.ParseFile(
-    Directives.Read('<stdin>', ('unit Preview;'#10 + Code + #10'end unit;').ToUtf8Bytes())
+    Directives.Read('<stdin>', ('unit Preview;' + #10 + Code + #10 + 'end unit;').ToUtf8Bytes())
   );
   if (File.Document.Failure <> None) or (File.ParseDiagnostics.Length() > 0)
     or ((File.Heading.UsesItems.Length() <> 0) and not File.Heading.UsesItems[0].Implicit)

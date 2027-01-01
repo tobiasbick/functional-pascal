@@ -96,7 +96,8 @@ begin
   const Step: int64 := SourceRate * Phases div Rate;
   const Omega: float64 := Math.Tau * Tone / (cast SourceRate as float64);
   const Input: array of float64 := array.Generate(
-    SourceRate div 10 + Taps, function(I: int64): float64 begin
+    SourceRate div 10 + Taps, function(I: int64): float64;
+    begin
       return Math.Sin(Omega * (cast (I - Half + 1) as float64));
     end function
   );
@@ -133,7 +134,5 @@ begin
   Measure(44100, 160, 12000.0, 15900.0, 0.0);
   Measure(96000, 1, 12000.0, 12000.0, 1.0);
   Measure(96000, 1, 30000.0, 18000.0, 0.0);
-end;
-
 end program;
 

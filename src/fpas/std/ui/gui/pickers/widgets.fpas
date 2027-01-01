@@ -16,14 +16,14 @@ begin
   return Widgets.Finite32(V);
 end function;
 
-function ItemTable of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+function ItemTable of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Items: array of string
-): option of cpointer of cpointer of C.Char;
+): option of [cpointer of cpointer of C.Char];
 begin
   const Count: int64 := Items.Length();
   // The wheel painter reads the pointer array after this procedure returns.
-  const Storage: option of cpointer of C.Untyped := Raw.FrameAlloc(Frame.Ui, C.ToSize(Count * 8));
+  const Storage: option of [cpointer of C.Untyped] := Raw.FrameAlloc(Frame.Ui, C.ToSize(Count * 8));
   if Storage is None then
     Frame.Failure := Some('Could not allocate picker labels.');
     return None;
@@ -31,7 +31,7 @@ begin
   const Labels: cpointer of cpointer of C.Char := C.Assume(Storage.Unwrap());
 
   for I: int64 := 0 to Count - 1 do
-    const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Items[I]);
+    const Name: option of [cpointer of C.Char] := Widgets.Text(var Frame, Items[I]);
     if Name is None then
       return None;
     end if;
@@ -43,8 +43,8 @@ begin
 end function;
 
 // Choose several items with chips and checkboxes. Use Id for identity, Items for data, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure MultiSelect of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure MultiSelect of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Items: array of string;
@@ -58,22 +58,22 @@ begin
     Frame.Failure := Some('Invalid MultiSelect value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Key is None then
     return;
   end if;
 
-  const Labels: option of cpointer of cpointer of C.Char := ItemTable(var Frame, Items);
+  const Labels: option of [cpointer of cpointer of C.Char] := ItemTable(var Frame, Items);
   if Labels is None then
     return;
   end if;
 
-  using const Flags: C.Block of boolean := C.Allocate(Count);
+  using const Flags: C.Block of [boolean] := C.Allocate(Count);
   for I: int64 := 0 to Count - 1 do
     Flags.Store(I, Value[I]);
   end for;
 
-  using const Options: C.Block of Native.MultiOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.MultiOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.MultiOptions(
@@ -114,8 +114,8 @@ begin
 end procedure;
 
 // Select an item on a wheel. Use Id for identity, Items for data, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure WheelPicker of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure WheelPicker of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Items: array of string;
@@ -131,17 +131,17 @@ begin
     Frame.Failure := Some('Invalid WheelPicker value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Key is None then
     return;
   end if;
 
-  const Labels: option of cpointer of cpointer of C.Char := ItemTable(var Frame, Items);
+  const Labels: option of [cpointer of cpointer of C.Char] := ItemTable(var Frame, Items);
   if Labels is None then
     return;
   end if;
 
-  using const Options: C.Block of Native.WheelOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.WheelOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.WheelOptions(
@@ -171,8 +171,8 @@ begin
 end procedure;
 
 // Set hours and minutes on a clock face. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure TimeDial of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure TimeDial of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: P.Clock;
@@ -188,7 +188,7 @@ begin
     Frame.Failure := Some('Invalid TimeDial value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Key is None then
     return;
   end if;
@@ -207,8 +207,8 @@ begin
 end procedure;
 
 // Measure a value on a graduated scale. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure RulerSlider of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure RulerSlider of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: float32;
@@ -228,7 +228,7 @@ begin
     Frame.Failure := Some('Invalid RulerSlider value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Style.Label);
+  const Key: option of [cpointer of C.Char] := Widgets.Caption(var Frame, Id, Style.Label);
   if Key is None then
     return;
   end if;
@@ -244,7 +244,7 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of Native.RulerOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.RulerOptions] := C.Allocate(1);
   Options.Store(
     0, Native.RulerOptions(
       Step := Style.Step,
@@ -281,8 +281,8 @@ begin
 end procedure;
 
 // Filter a distribution with two handles. Use Id for identity, Bins for data, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure HistogramSlider of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure HistogramSlider of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Bins: array of float32;
@@ -302,12 +302,12 @@ begin
     Frame.Failure := Some('Invalid HistogramSlider value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Style.Label);
+  const Key: option of [cpointer of C.Char] := Widgets.Caption(var Frame, Id, Style.Label);
   if Key is None then
     return;
   end if;
 
-  using const Data: C.Block of float32 := C.Allocate(Count);
+  using const Data: C.Block of [float32] := C.Allocate(Count);
   for I: int64 := 0 to Count - 1 do
     if not Finite(Bins[I]) or (Bins[I] < 0.0) then
       Frame.Failure := Some('Invalid histogram bin.');
@@ -317,7 +317,7 @@ begin
     Data.Store(I, Bins[I]);
   end for;
 
-  using const Options: C.Block of Native.HistogramOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.HistogramOptions] := C.Allocate(1);
   Options.Store(
     0, Native.HistogramOptions(
       Height := Style.Height, Format := if Style.Dollars then

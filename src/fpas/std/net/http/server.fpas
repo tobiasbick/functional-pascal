@@ -34,7 +34,7 @@ public type Options = record
   // Maximum graceful shutdown wait.
   public DrainMs: uint64 := 5000;
   // Server certificate selector. None accepts plaintext.
-  public Credential: option of string := None;
+  public Credential: option of [string] := None;
   // Maximum duration of an incoming TLS handshake.
   public HandshakeMs: uint64 := 5000;
 end record;
@@ -72,7 +72,7 @@ begin
   return Fields.Values(Message.Headers, Name);
 end function;
 
-function Parse(Link: Transport.Channel; Policy: Options): result of (Request, Model.HttpError);
+function Parse(Link: Transport.Channel; Policy: Options): result of [Request, Model.HttpError];
 begin
   const Now: uint64 := try Transport.Now();
   var Limit: Transport.Deadline := Transport.Deadline(
@@ -84,7 +84,7 @@ begin
   );
   var Input: Wire.Input := Wire.Input();
   var Room: uint64 := Policy.MaxHeaderBytes;
-  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Ops: Transport.Operations of [Transport.Channel] := Transport.Shared();
   const Line: array of uint8 := try Wire.ReadLine(Link, Ops, var Limit, var Input, var Room);
   for Byte: uint8 in Line do
     if (Byte < 32) or (Byte > 126) then
@@ -99,7 +99,7 @@ begin
     return Error(Model.HttpError.Protocol);
   end if;
 
-  var Items: List.Buffer of Model.Header := List.Empty();
+  var Items: List.Buffer of [Model.Header] := List.Empty();
   while true do
     const Field: array of uint8 := try Wire.ReadLine(Link, Ops, var Limit, var Input, var Room);
     if Field.Length() = 0 then
@@ -148,9 +148,9 @@ begin
   );
 end function;
 
-function Next(var Message: Request): result of (array of uint8, Model.HttpError);
+function Next(var Message: Request): result of [array of uint8, Model.HttpError];
 begin
-  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Ops: Transport.Operations of [Transport.Channel] := Transport.Shared();
   const Link: Transport.Channel := Message.Link;
   if Message.Chunked and (Message.Left = 0) then
     var Room: uint64 := Message.Horizon.Limits.MaxHeaderBytes;
@@ -198,17 +198,17 @@ begin
 end function;
 
 // Consume up to 65536 original body bytes from Message. Empty means validated end of body.
-public function Read(var Message: Request): result of (array of uint8, Model.HttpError);
+public function Read(var Message: Request): result of [array of uint8, Model.HttpError];
 begin
   if Message.Failed then
     return Error(Model.HttpError.Protocol);
   end if;
-  const Part: result of (array of uint8, Model.HttpError) := Next(var Message);
+  const Part: result of [array of uint8, Model.HttpError] := Next(var Message);
   Message.Failed := not Part.IsOk();
   return Part;
 end function;
 
-function Reply(Data: Response): result of (array of uint8, Model.HttpError);
+function Reply(Data: Response): result of [array of uint8, Model.HttpError];
 begin
   const Empty: boolean := Data.Status in [cast 204 as uint16, 205, 304];
   if (Data.Status < 200) or (Data.Status > 599) or (Empty and (Data.Body.Length() <> 0)) then
@@ -217,12 +217,12 @@ begin
   var Text: string := 'HTTP/1.1 ' + Format.UInt64(
     cast Data.Status as uint64,
     Format.Radix.Decimal
-  ) + ' '#13#10'Connection: close'#13#10;
+  ) + ' ' + #13 + #10 + 'Connection: close' + #13 + #10;
   if (Data.Status <> 204) and (Data.Status <> 304) then
     Text := Text + 'Content-Length: ' + Format.Int64(
       Data.Body.Length(),
       Format.Radix.Decimal
-    ) + #13#10;
+    ) + #13 + #10;
   end if;
   var Output: Bytes.Buffer := Bytes.Empty();
   Bytes.Reserve(var Output, Text.Length() + 64);
@@ -244,11 +244,11 @@ end function;
 function Exchange(
   Link: Transport.Channel;
   Policy: Options;
-  Handle: function(var Message: Request): result of (Response, Model.HttpError)
-): result of (boolean, Model.HttpError);
+  Handle: function(var Message: Request): result of [Response, Model.HttpError]
+): result of [boolean, Model.HttpError];
 begin
   var Message: Request := try Parse(Link, Policy);
-  const Answer: result of (Response, Model.HttpError) := Handle(var Message);
+  const Answer: result of [Response, Model.HttpError] := Handle(var Message);
   if Message.Failed then
     return Error(Model.HttpError.Protocol);
   end if;
@@ -258,7 +258,7 @@ begin
   end if;
   const Header: array of uint8 := try Reply(Data);
   Message.Horizon.During := Model.Stage.Upload;
-  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Ops: Transport.Operations of [Transport.Channel] := Transport.Shared();
   discard try Wire.WriteAll(Link, Ops, var Message.Horizon, Header);
   if Message.Method <> 'HEAD' then
     discard try Wire.WriteAll(Link, Ops, var Message.Horizon, Data.Body);
@@ -269,24 +269,24 @@ end function;
 
 type Pool = record
   public Listener: Net.ListenerChannel;
-  public Gate: Boxes.Mailbox of boolean;
-  public Done: Boxes.Mailbox of option of Net.SocketError;
+  public Gate: Boxes.Mailbox of [boolean];
+  public Done: Boxes.Mailbox of [option of [Net.SocketError]];
   public Policy: Options;
-  public Handle: function(var Message: Request): result of (Response, Model.HttpError);
+  public Handle: function(var Message: Request): result of [Response, Model.HttpError];
 end record;
 
 function Secure(
   Client: Net.TcpStream;
   Name: string;
   Group: Pool
-): result of (boolean, Tls.TlsError);
+): result of [boolean, Tls.TlsError];
 begin
   using const Session: Tls.TlsStream := try Tls.Accept(Client, Name, Group.Policy.HandshakeMs);
   const Link: Transport.Channel := Transport.Channel.SecureTls(try Tls.Share(Session));
   return Ok(Exchange(Link, Group.Policy, Group.Handle).IsOk());
 end function;
 
-function Accept(Group: Pool): result of (boolean, Net.SocketError);
+function Accept(Group: Pool): result of [boolean, Net.SocketError];
 begin
   using const Client: Net.TcpStream := try Group.Listener.Accept(100);
   if Boxes.Send(Group.Gate, true) = Boxes.Admission.Closed then
@@ -308,7 +308,7 @@ begin
   return Ok(true);
 end function;
 
-function Worker(Group: Pool): result of (boolean, Net.SocketError);
+function Worker(Group: Pool): result of [boolean, Net.SocketError];
 begin
   while true do
     case Boxes.Receive(Group.Gate, 1000) of
@@ -345,12 +345,13 @@ end function;
 function Run(
   Scope: Tasks.Scope;
   Group: Pool;
-  Stop: Boxes.Mailbox of boolean
-): result of (boolean, Net.SocketError);
+  Stop: Boxes.Mailbox of [boolean]
+): result of [boolean, Net.SocketError];
 begin
   for I: int64 := 1 to Group.Policy.Workers do
     discard Tasks.Start(
-      Scope, function(): result of (boolean, Net.SocketError) begin
+      Scope, function(): result of [boolean, Net.SocketError];
+      begin
         return Worker(Group);
       end function
     );
@@ -396,10 +397,10 @@ end function;
 // Handle runs concurrently up to Policy.Workers times. Return after all workers stop.
 public function Serve(
   Listener: Net.TcpListener;
-  Stop: Boxes.Mailbox of boolean;
-  Handle: escaping function(var Message: Request): result of (Response, Model.HttpError);
+  Stop: Boxes.Mailbox of [boolean];
+  Handle: escaping function(var Message: Request): result of [Response, Model.HttpError];
   Policy: Options
-): result of (boolean, Net.SocketError);
+): result of [boolean, Net.SocketError];
 requires (Policy.Workers > 0) and (Policy.IdleMs > 0) and (Policy.TotalMs > 0)
   and (Policy.HandshakeMs > 0) and (Policy.MaxHeaderBytes > 0);
 begin
@@ -409,7 +410,8 @@ begin
   );
   discard Boxes.Send(Group.Gate, true);
   return Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+    function(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
+    begin
       return Run(Scope, Group, Stop);
     end function, Policy.Workers
   );

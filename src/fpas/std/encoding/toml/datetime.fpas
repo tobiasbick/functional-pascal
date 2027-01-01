@@ -50,7 +50,7 @@ begin
   return (Symbol >= '0') and (Symbol <= '9');
 end function;
 
-function CheckTime(Text: string; Start: int64; Stop: int64): result of (string, DateTimeError);
+function CheckTime(Text: string; Start: int64; Stop: int64): result of [string, DateTimeError];
 begin
   const Length: int64 := Stop - Start;
   if (Length < 8) or (Text[Start + 2] <> ':') or (Text[Start + 5] <> ':') then
@@ -88,7 +88,7 @@ begin
   return Ok(Strings.Slice(Text, Start, Length));
 end function;
 
-function ParseDatePart(Text: string): result of (Calendar.Date, DateTimeError);
+function ParseDatePart(Text: string): result of [Calendar.Date, DateTimeError];
 begin
   if (Text.Length() <> 10) or (Text[4] <> '-') or (Text[7] <> '-') then
     return Error(DateTimeError.InvalidSyntax('Expected YYYY-MM-DD calendar date'));
@@ -112,7 +112,7 @@ begin
 end function;
 
 // Parse a TOML 1.0 local time (HH:MM:SS or HH:MM:SS.frac with 1..9 fractional digits).
-public function ParseLocalTime(Text: string): result of (Calendar.TimeOfDay, DateTimeError);
+public function ParseLocalTime(Text: string): result of [Calendar.TimeOfDay, DateTimeError];
 requires Text <> '';
 begin
   const Checked: string := try CheckTime(Text, 0, Text.Length());
@@ -127,7 +127,7 @@ begin
 end function;
 
 // Parse a TOML 1.0 local date (YYYY-MM-DD) in supported years 0001..9999.
-public function ParseLocalDate(Text: string): result of (Calendar.Date, DateTimeError);
+public function ParseLocalDate(Text: string): result of [Calendar.Date, DateTimeError];
 requires Text <> '';
 begin
   return ParseDatePart(Text);
@@ -135,7 +135,7 @@ end function;
 
 // Parse a TOML 1.0 date, local date-time, or offset date-time.
 // Accepts T, t, or a single space between date and time, and Z, z, -00:00, or +/-HH:MM offsets.
-public function ParseDateOrDateTime(Text: string): result of (ParsedDateTime, DateTimeError);
+public function ParseDateOrDateTime(Text: string): result of [ParsedDateTime, DateTimeError];
 requires Text <> '';
 begin
   const Length: int64 := Text.Length();
@@ -231,7 +231,7 @@ end function;
 // Format an offset date-time preserving Z, -00:00, and +/-HH:MM offsets.
 public function FormatOffsetDateTime(
   Value: Zones.OffsetDateTime
-): result of (string, DateTimeError);
+): result of [string, DateTimeError];
 begin
   case Zones.FormatRfc3339(Value) of
     when Ok(const Text: string):

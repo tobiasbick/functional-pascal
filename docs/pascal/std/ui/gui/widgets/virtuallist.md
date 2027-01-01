@@ -10,7 +10,8 @@ Build only the rows near the viewport.
 
 ```pascal fragment=gui-view
   const Sample: View := View.VirtualList(
-    'invoices', 10000, 36.0, Layout.Extent.Fixed(220.0), function(Index: int64): View begin
+    'invoices', 10000, 36.0, Layout.Extent.Fixed(220.0), function(Index: int64): View;
+    begin
       return View.Container(
         Layout.BoxOptions(Height := Layout.Extent.Fixed(36.0)),
         [View.Text('Invoice')]

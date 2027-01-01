@@ -139,7 +139,7 @@ public function Send(
   FromEndpoint: int64;
   Data: array of uint8;
   NowNs: uint64
-): result of (int64, NetError);
+): result of [int64, NetError];
 begin
   if not ValidEndpoint(FromEndpoint) then
     return Error(NetError.InvalidEndpoint);
@@ -234,7 +234,7 @@ begin
 end function;
 
 // Return the earliest scheduled delivery timestamp, or None when no packets are in flight.
-public function NextDeliveryNs(Net: SimNetwork): option of uint64;
+public function NextDeliveryNs(Net: SimNetwork): option of [uint64];
 begin
   var Found: boolean := false;
   var Earliest: uint64 := MaxUInt64;
@@ -258,7 +258,7 @@ public function ScheduleReset(
   FromEndpoint: int64;
   DelayNs: uint64;
   NowNs: uint64
-): result of (boolean, NetError);
+): result of [boolean, NetError];
 begin
   if not ValidEndpoint(FromEndpoint) then
     return Error(NetError.InvalidEndpoint);
@@ -287,7 +287,7 @@ public function Receive(
   MaxBytes: int64;
   NowNs: uint64;
   DeadlineNs: uint64
-): result of (array of uint8, NetError);
+): result of [array of uint8, NetError];
 begin
   if not ValidEndpoint(Endpoint) then
     return Error(NetError.InvalidEndpoint);
@@ -335,7 +335,7 @@ end function;
 public function ShutdownWrite(
   var Net: SimNetwork;
   FromEndpoint: int64
-): result of (boolean, NetError);
+): result of [boolean, NetError];
 begin
   if not ValidEndpoint(FromEndpoint) then
     return Error(NetError.InvalidEndpoint);
@@ -349,7 +349,7 @@ end function;
 public function ResetConnection(
   var Net: SimNetwork;
   FromEndpoint: int64
-): result of (boolean, NetError);
+): result of [boolean, NetError];
 begin
   if not ValidEndpoint(FromEndpoint) then
     return Error(NetError.InvalidEndpoint);

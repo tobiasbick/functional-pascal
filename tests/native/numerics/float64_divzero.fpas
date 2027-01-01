@@ -9,7 +9,5 @@ end function;
 
 begin
   discard DivideByNegated(0.0);
-end;
-
 end program;
 

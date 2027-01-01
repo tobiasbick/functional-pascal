@@ -113,9 +113,7 @@ end procedure;
 
 procedure CheckCompactHelp(App: Cli.Application);
 begin
-  const Compact: Cli.Application := App with
-    ShowGlobalOptionsInSubcommandHelp := false;
-  end with;
+  const Compact: Cli.Application := App with (ShowGlobalOptionsInSubcommandHelp := false);
   case Cli.Parse(Compact, ['build', 'run', '--help']) of
     when Ok(Cli.Outcome.Help(const Help: string)):
       if not ('--jobs, -j N' in Help) or ('--trace-log FILE' in Help)
@@ -179,7 +177,5 @@ begin
   Console.WriteLn('command line ok');
   Console.WriteError('standard error ');
   Console.WriteErrorLn('ok');
-end;
-
 end program;
 

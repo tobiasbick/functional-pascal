@@ -30,7 +30,7 @@ public type Snapshot = record
 end record;
 
 // Check the executable, runtime and metadata against the receipt written last by bootstrap.
-public function HostKey(): result of (string, string);
+public function HostKey(): result of [string, string];
 begin
   const Key: string := try Storage.Read(Layout.Host + 'ready');
   if (Key.Length() <> 64) or (Key <> (try Inventory.Receipt(
@@ -83,7 +83,7 @@ begin
   ];
 end function;
 
-function SameUnit(Path: string): result of (boolean, string);
+function SameUnit(Path: string): result of [boolean, string];
 begin
   if not S.EndsWith(Path, '.fpas') then
     return Ok(false);
@@ -106,7 +106,7 @@ begin
 end function;
 
 // Return the build inputs for Guides, using checkout-relative paths as keys.
-public function Collect(Guides: array of string): result of (dict of string to string, string);
+public function Collect(Guides: array of string): result of [dict of string to string, string];
 begin
   var Names: array of string := ['bootstrap.sh', 'bootstrap.ps1', 'LICENSE.md'] +
     (try Inventory.Files('src/web', [])) +
@@ -133,7 +133,7 @@ begin
 end function;
 
 // Compare the checkout with the validated Host. For Distribution, rebuild any changed library.
-public function Inspect(Host: string; Distribution: boolean): result of (Snapshot, string);
+public function Inspect(Host: string; Distribution: boolean): result of [Snapshot, string];
 requires Host <> '';
 begin
   const Base: dict of string to string := try Inventory.Parse(

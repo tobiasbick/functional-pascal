@@ -20,7 +20,7 @@ end record;
 
 // Retain the last grid for one terminal, independent of the application's messages.
 public type Buffer = record
-  Window: option of Console.Dimensions := None;
+  Window: option of [Console.Dimensions] := None;
   Area: Console.Dimensions := Console.Dimensions(Columns := 0, Rows := 0);
   Grid: array of Cell := [];
 end record;

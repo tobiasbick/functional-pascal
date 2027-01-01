@@ -103,7 +103,5 @@ begin
         panic('missing write denial');
     end case;
   end if;
-end;
-
 end program;
 

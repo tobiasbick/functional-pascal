@@ -22,7 +22,7 @@ function Premature(
   Dependencies: Graphs.EdgeMap
 ): int64;
 begin
-  var Pending: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Pending: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Id: int64 in Graphs.Adjacent(Dependencies, Initializer.Id) do
     ArrayList.Append(var Pending, Id);
   end for;

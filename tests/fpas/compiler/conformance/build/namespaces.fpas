@@ -9,8 +9,8 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const MainSource: string := 'program App; uses Lib.Api as Api; uses Std.Console as Console; '
-  'begin Console.WriteLn(Api.Text()); end; end program;';
+const MainSource: string := 'program App; uses Lib.Api as Api; uses Std.Console as Console; ' +
+  'begin Console.WriteLn(Api.Text()); end program;';
 
 // Write a library that claims Lib and a program that calls it.
 procedure WriteProjects(Folder: string);
@@ -69,7 +69,7 @@ begin
   WriteProjects(Work.Directory);
   const Build: array of string := ['build', 'app.fpasproj'];
   discard Harness.Compiler(Work.Directory, Build, 0);
-  Harness.Run(Work.Directory, 'app.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'app.exe', [], 0, 'ok' + #10, []);
 
   Harness.Write(
     Work.Directory, 'lib/inner/words.fpas',
@@ -77,11 +77,11 @@ begin
   );
   Harness.Write(
     Work.Directory, 'lib/api.fpas',
-    'unit Lib.Api; uses Lib.Inner.Words as Words; '
+    'unit Lib.Api; uses Lib.Inner.Words as Words; ' +
     'public function Text(): string; begin return Words.Reply; end function; end unit;'
   );
   discard Harness.Compiler(Work.Directory, Build, 0);
-  Harness.Run(Work.Directory, 'app.exe', [], 0, 'added'#10, []);
+  Harness.Run(Work.Directory, 'app.exe', [], 0, 'added' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -95,7 +95,7 @@ begin
   );
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program App; uses Lib.Inner.Words as Words; begin discard Words.Reply; end; end program;'
+    'program App; uses Lib.Inner.Words as Words; begin discard Words.Reply; end program;'
   );
   const Report: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 1);
   Harness.ExpectText(Report.Diagnostic, ['Unit Lib.Inner.Words is internal to project lib']);
@@ -108,7 +108,7 @@ begin
   WriteProjects(Work.Directory);
   Harness.Write(
     Work.Directory, 'lib/inner/demo.fpas',
-    'program Demo; begin discard Missing; end; end program;'
+    'program Demo; begin discard Missing; end program;'
   );
   discard Harness.Compiler(Work.Directory, ['check', 'lib.fpasproj'], 0);
   discard Harness.Compiler(Work.Directory, ['build', 'app.fpasproj'], 0);

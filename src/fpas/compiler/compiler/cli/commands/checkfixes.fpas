@@ -25,7 +25,7 @@ var JsonOutput: boolean := false;
 function MakePlans(
   Problems: array of Diagnostics.Diagnostic;
   Snapshot: Inputs.Snapshot
-): result of (array of TextEdits.FilePlan, string);
+): result of [array of TextEdits.FilePlan, string];
 begin
   var ByPath: dict of string to array of TextEdits.Edit := [:];
   for Issue: Diagnostics.Diagnostic in Problems do
@@ -149,7 +149,7 @@ end procedure;
 
 function OpenChecked(
   Context: string;
-  Member: option of Workspace.Snapshot;
+  Member: option of [Workspace.Snapshot];
   Overrides: dict of string to array of uint8
 ): Analysis.Snapshot;
 begin
@@ -171,7 +171,7 @@ end function;
 // Overrides supplies in-memory file replacements (for --stdin checks).
 public procedure Run(
   Context: string;
-  Member: option of Workspace.Snapshot;
+  Member: option of [Workspace.Snapshot];
   Fix: boolean;
   DryRun: boolean;
   UseJson: boolean;

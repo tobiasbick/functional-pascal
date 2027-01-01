@@ -271,7 +271,8 @@ function FoldOperations(
 begin
   return array.Generate(
     Steps.Length(),
-    function(I: int64): Ssa.Instruction begin
+    function(I: int64): Ssa.Instruction;
+    begin
       const Step: Ssa.Instruction := Steps[I];
       if not Foldable(State, Types, Step) then
         return Step;

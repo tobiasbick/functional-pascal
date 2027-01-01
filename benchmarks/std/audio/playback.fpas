@@ -28,7 +28,7 @@ begin
 end procedure;
 
 // Read the loop boundary once. Close this handle before the decoder threads start.
-function MusicLoop(Path: string): result of (result of (A.Loop, A.AudioError), Fs.IoError);
+function MusicLoop(Path: string): result of [result of [A.Loop, A.AudioError], Fs.IoError];
 requires Path <> '';
 begin
   using const Input: File.Reader := try File.OpenRead(Path);
@@ -44,7 +44,7 @@ begin
   end case;
 end function;
 
-function Started(Audio: A.Session): result of (boolean, A.AudioError);
+function Started(Audio: A.Session): result of [boolean, A.AudioError];
 begin
   case Audio.Poll() of
     when None:
@@ -58,16 +58,16 @@ begin
   end case;
 end function;
 
-function Start(Audio: A.Session; Path: string): result of (boolean, A.AudioError);
+function Start(Audio: A.Session; Path: string): result of [boolean, A.AudioError];
 requires Path <> '';
-ensures (Value: result of (boolean, A.AudioError)): not Value.IsOk() or Value.Unwrap();
+ensures (Value: result of [boolean, A.AudioError]): not Value.IsOk() or Value.Unwrap();
 begin
   // Silence the device before admitting any voice. The mixer still computes every sample.
   discard try Audio.SetBusGain(A.Bus.Master, 0.0, 0);
   case MusicLoop(Path) of
     when Error(const Cause: Fs.IoError):
       return Error(A.AudioError.Io(Cause));
-    when Ok(const Loop: result of (A.Loop, A.AudioError)):
+    when Ok(const Loop: result of [A.Loop, A.AudioError]):
       const Music: A.Playback := A.Playback(
         Group := A.Bus.Music,
         Gain := 0.05,
@@ -104,7 +104,7 @@ begin
   return Ok(true);
 end function;
 
-function ChangeGain(Audio: A.Session; Step: int64): result of (boolean, A.AudioError);
+function ChangeGain(Audio: A.Session; Step: int64): result of [boolean, A.AudioError];
 begin
   const Target: float64 := if Step mod 2 = 0 then
     1.0
@@ -122,7 +122,7 @@ begin
   Console.WriteLn($'wall_ns={Wall} cpu_ns={Used} peak_resident_bytes={Peak}');
 end procedure;
 
-function Simulate(Within: Threads.Scope; Path: string): result of (boolean, A.AudioError);
+function Simulate(Within: Threads.Scope; Path: string): result of [boolean, A.AudioError];
 requires Path <> '';
 begin
   using const Audio: A.Session := try A.Session.OpenSimulated(
@@ -170,7 +170,7 @@ function Native(
   Within: Threads.Scope;
   Path: string;
   Seconds: int64
-): result of (boolean, A.AudioError);
+): result of [boolean, A.AudioError];
 requires (Path <> '') and (Seconds in [10, 600]);
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(BlockFrames := Frames));
@@ -265,8 +265,9 @@ begin
     Console.WriteErrorLn('Usage: playback FILE.wav [--device | --steady]');
     Process.SetExitCode(2);
   else
-    const Result: result of (boolean, A.AudioError) := Threads.Run(
-      function(Within: Threads.Scope): result of (boolean, A.AudioError) begin
+    const Result: result of [boolean, A.AudioError] := Threads.Run(
+      function(Within: Threads.Scope): result of [boolean, A.AudioError];
+      begin
         if Args.Length() = 1 then
           return Simulate(Within, Args[0]);
         end if;
@@ -290,7 +291,5 @@ begin
         Process.SetExitCode(1);
     end case;
   end if;
-end;
-
 end program;
 

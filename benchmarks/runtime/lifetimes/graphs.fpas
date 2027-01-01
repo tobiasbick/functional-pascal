@@ -26,7 +26,8 @@ begin
   elsif Mode = 'release-wide' then
     Root := Node.Branch(
       array.Generate(
-        Size, function(I: int64): Node begin
+        Size, function(I: int64): Node;
+        begin
           return Node.Leaf(I + 1);
         end function
       )

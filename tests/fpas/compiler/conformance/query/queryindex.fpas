@@ -55,8 +55,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Work.Directory;
   Harness.Write(
-    Folder, 'main.fpas', '// [Documentation](README.md)'#10
-    'program Demo; begin null; end; end program;'
+    Folder, 'main.fpas', '// [Documentation](README.md)' + #10 +
+      'program Demo; begin null; end program;'
   );
   Harness.Write(
     Folder, 'app.fpasproj',
@@ -111,14 +111,14 @@ procedure SharesQuerySnapshotsAndPreservesPartialResults();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Work.Directory;
-  const Second: string := 'program Second; uses Std.Console as Console;'#10
-    'function SnapshotProbeOther(): int64; begin return 2; end function;'#10'begin Console.';
+  const Second: string := 'program Second; uses Std.Console as Console;' + #10 +
+    'function SnapshotProbeOther(): int64; begin return 2; end function;' + #10 + 'begin Console.';
   WriteProgram(
-    Folder, 'first', 'program First;'#10'// Returns one.'#10
-    'function SnapshotProbe(): int64; begin return 1; end function;'#10
-    'begin discard SnapshotProbe(); discard SnapshotProbe(); end; end program;', '[]'
+    Folder, 'first', 'program First;' + #10 + '// Returns one.' + #10 +
+      'function SnapshotProbe(): int64; begin return 1; end function;' + #10 +
+      'begin discard SnapshotProbe(); discard SnapshotProbe(); end program;', '[]'
   );
-  WriteProgram(Folder, 'second', Second + 'WriteLn(''ok''); end; end program;', '[]');
+  WriteProgram(Folder, 'second', Second + 'WriteLn(''ok''); end program;', '[]');
   Harness.Write(
     Folder,
     'suite.workspace',
@@ -166,7 +166,7 @@ begin
   Assert.Equal(TextField(Cold, 'snapshotId'), TextField(Refs, 'snapshotId'));
   Assert.ContainsText('"name":"SnapshotProbeOther"', NextPage.Output);
 
-  Harness.Write(Folder, 'second.fpas', Second + 'WriteLine(''typo''); end; end program;');
+  Harness.Write(Folder, 'second.fpas', Second + 'WriteLine(''typo''); end program;');
   const Partial: Harness.Execution := Query(Folder, 'inspect', ['--symbol', 'SnapshotProbe'], 1);
   Harness.ExpectText(
     Partial.Output, [
@@ -210,10 +210,10 @@ begin
   WriteProgram(
     Folder,
     'app',
-    'program Main; uses Shared as Lib; begin discard Lib.Answer(); end; end program;',
+    'program Main; uses Shared as Lib; begin discard Lib.Answer(); end program;',
     '["lib.fpasproj"]'
   );
-  WriteProgram(Folder, 'other', 'program Other; begin null; end; end program;', '[]');
+  WriteProgram(Folder, 'other', 'program Other; begin null; end program;', '[]');
   Harness.Write(
     Folder,
     'suite.workspace',

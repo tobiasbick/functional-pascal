@@ -41,8 +41,6 @@ begin
   const Link: Uri.Reference := Uri.Parse('../image%20one?q=small#preview').Unwrap();
   const Target: Uri.Reference := Uri.Resolve(Base, Link).Unwrap();
   Console.WriteLn(Uri.Format(Target));
-end;
-
 end program;
 
 ```

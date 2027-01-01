@@ -103,8 +103,6 @@ begin
   const Code: int64 := cast Letter as int64;
   Console.WriteLn(Code);
   Console.WriteLn(string.FromCodePoint(Code));
-end;
-
 end program;
 
 ```

@@ -15,24 +15,24 @@ end library;
 function RawZeroed(
   Count: uint64;
   Size: uint64
-): option of cpointer of uint8 external Memory name 'calloc';
+): option of [cpointer of uint8] external Memory name 'calloc';
 
-function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+function RawAlloc(Bytes: uint64): option of [cpointer of uint8] external Memory name 'malloc';
 
 procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
 
 // Deferred platform commands recorded during one CUI frame and applied after Core.EndFrame.
 public type PendingCommands = record
   // Last cursor shape requested during the frame, or None when unchanged.
-  public Cursor: option of Core.Cursor := None;
+  public Cursor: option of [Core.Cursor] := None;
   // Last IME caret rectangle in logical points requested during the frame.
-  public CaretRect: option of Core.Rect := None;
+  public CaretRect: option of [Core.Rect] := None;
   // Latest editor snapshot. None disables text input.
-  public Document: option of Events.Document := None;
+  public Document: option of [Events.Document] := None;
   // Last UTF-8 clipboard text copied synchronously during set_clipboard.
-  public ClipboardText: option of string := None;
+  public ClipboardText: option of [string] := None;
   // Last custom title-bar window button clicked during the frame.
-  public WindowButton: option of Core.WindowButton := None;
+  public WindowButton: option of [Core.WindowButton] := None;
 end record;
 
 // Counters recorded by the built-in recording renderer callbacks.
@@ -91,7 +91,7 @@ public type Mailbox = record
   // Whether a clipboard write is pending for post-frame application.
   public HasPendingClipboard: boolean;
   // Owned heap UTF-8 bytes copied synchronously inside set_clipboard.
-  public PendingClipboardPtr: option of cpointer of uint8;
+  public PendingClipboardPtr: option of [cpointer of uint8];
   // Byte length of PendingClipboardPtr.
   public PendingClipboardLen: int64;
   // Total get_clipboard callbacks observed.
@@ -101,7 +101,7 @@ public type Mailbox = record
   // True only when cached clipboard text is ready for ClipboardGeneration.
   public ClipboardReady: boolean;
   // Kept-alive NUL-terminated UTF-8 buffer returned by get_clipboard when ClipboardReady is true.
-  public ReadyClipboardPtr: option of cpointer of C.Char;
+  public ReadyClipboardPtr: option of [cpointer of C.Char];
   // Permanent NUL byte returned by get_clipboard when clipboard text is absent or pending.
   public EmptyClip: array of C.Char length 1;
   // Total window_frame callbacks observed.
@@ -130,7 +130,7 @@ end record;
 
 procedure FreePendingClipboard(Box: cpointer of Mailbox);
 begin
-  const PendingPtr: option of cpointer of uint8 := C.Load(Box.PendingClipboardPtr);
+  const PendingPtr: option of [cpointer of uint8] := C.Load(Box.PendingClipboardPtr);
   if PendingPtr is Some(_) then
     RawFree(PendingPtr.Unwrap());
     C.Store(Box.PendingClipboardPtr, None);
@@ -141,7 +141,7 @@ end procedure;
 
 procedure FreeReadyClipboard(Box: cpointer of Mailbox);
 begin
-  const ReadyPtr: option of cpointer of C.Char := C.Load(Box.ReadyClipboardPtr);
+  const ReadyPtr: option of [cpointer of C.Char] := C.Load(Box.ReadyClipboardPtr);
   if ReadyPtr is Some(_) then
     RawFree(C.Assume(C.Erase(ReadyPtr.Unwrap())));
     C.Store(Box.ReadyClipboardPtr, None);
@@ -153,7 +153,7 @@ function OnTextureCreate(
   Width: int32;
   Height: int32;
   Format: Core.TextureFormat;
-  Pixels: option of cpointer of C.Untyped
+  Pixels: option of [cpointer of C.Untyped]
 ): uint64;
 begin
   discard Format;
@@ -174,7 +174,7 @@ procedure OnTextureUpdate(
   Y: int32;
   Width: int32;
   Height: int32;
-  Pixels: option of cpointer of C.Untyped;
+  Pixels: option of [cpointer of C.Untyped];
   Stride: int32
 );
 begin
@@ -204,7 +204,7 @@ begin
   const Bytes: array of uint8 := Copied.ToUtf8Bytes();
   const Length: int64 := Bytes.Length();
   if Length > 0 then
-    const Found: option of cpointer of uint8 := RawAlloc(cast Length as uint64);
+    const Found: option of [cpointer of uint8] := RawAlloc(cast Length as uint64);
     if Found is None then
       C.Store(Box.HasPendingClipboard, false);
       return;
@@ -223,12 +223,12 @@ begin
   C.Store(Box.SetClipboardCount, C.Load(Box.SetClipboardCount) + 1);
 end procedure;
 
-function OnGetClipboard(User: cpointer of C.Untyped): option of cpointer of C.Char;
+function OnGetClipboard(User: cpointer of C.Untyped): option of [cpointer of C.Char];
 begin
   const Box: cpointer of Mailbox := C.Assume(User);
   C.Store(Box.GetClipboardCount, C.Load(Box.GetClipboardCount) + 1);
   if C.Load(Box.ClipboardReady) then
-    const ReadyPtr: option of cpointer of C.Char := C.Load(Box.ReadyClipboardPtr);
+    const ReadyPtr: option of [cpointer of C.Char] := C.Load(Box.ReadyClipboardPtr);
     if ReadyPtr is Some(_) then
       return ReadyPtr;
     end if;
@@ -287,11 +287,11 @@ end procedure;
 
 procedure OnEditDoc(
   User: cpointer of C.Untyped;
-  Text: option of cpointer of C.Char;
+  Text: option of [cpointer of C.Char];
   StartCp: int32;
   EndCp: int32;
   Password: boolean;
-  Edit: option of cpointer of C.Untyped
+  Edit: option of [cpointer of C.Untyped]
 );
 begin
   const Box: cpointer of Mailbox := C.Assume(User);
@@ -319,7 +319,7 @@ end procedure;
 
 procedure InstallPlatform(Ui: Core.Context; Box: cpointer of Mailbox);
 begin
-  using const Platform: C.Block of Core.PlatformIface := C.Allocate(1);
+  using const Platform: C.Block of [Core.PlatformIface] := C.Allocate(1);
   Platform.Store(
     0,
     Core.PlatformIface(
@@ -338,10 +338,10 @@ begin
 end procedure;
 
 // Allocate and initialize a heap-owned callback bridge. Release with Dispose after CUI teardown.
-public function Open(): option of State;
+public function Open(): option of [State];
 begin
-  using const Probe: C.Block of Mailbox := C.Allocate(1);
-  const Found: option of cpointer of uint8 := RawZeroed(1, cast Probe.ElementSize() as uint64);
+  using const Probe: C.Block of [Mailbox] := C.Allocate(1);
+  const Found: option of [cpointer of uint8] := RawZeroed(1, cast Probe.ElementSize() as uint64);
   if Found is None then
     return None;
   end if;
@@ -362,7 +362,7 @@ end function;
 // Bind platform callbacks and the built-in recording renderer texture callbacks to Ui.
 public procedure Bind(Ui: Core.Context; Bridge: State);
 begin
-  using const Renderer: C.Block of Core.RendererIface := C.Allocate(1);
+  using const Renderer: C.Block of [Core.RendererIface] := C.Allocate(1);
   Renderer.Store(
     0,
     Core.RendererIface(
@@ -379,7 +379,7 @@ end procedure;
 // Bind platform callbacks and a caller-supplied Renderer texture interface to Ui.
 public procedure BindWithRenderer(Ui: Core.Context; Bridge: State; Renderer: Core.RendererIface);
 begin
-  using const Slot: C.Block of Core.RendererIface := C.Allocate(1);
+  using const Slot: C.Block of [Core.RendererIface] := C.Allocate(1);
   Slot.Store(0, Renderer);
   Core.SetRenderer(Ui, Some(Slot.Address()));
   InstallPlatform(Ui, Bridge.Box);
@@ -427,7 +427,7 @@ begin
     return;
   end if;
 
-  const Found: option of cpointer of uint8 := RawAlloc(cast (Length + 1) as uint64);
+  const Found: option of [cpointer of uint8] := RawAlloc(cast (Length + 1) as uint64);
   if Found is None then
     C.Store(Box.ClipboardReady, false);
     return;
@@ -470,7 +470,7 @@ begin
 
   if C.Load(Box.HasPendingClipboard) then
     const Length: int64 := C.Load(Box.PendingClipboardLen);
-    const Ptr: option of cpointer of uint8 := C.Load(Box.PendingClipboardPtr);
+    const Ptr: option of [cpointer of uint8] := C.Load(Box.PendingClipboardPtr);
     if (Length > 0) and (Ptr is Some(_)) then
       ResultCommands.ClipboardText := Some(
         C.CopyTextBytes(C.Assume(C.Erase(Ptr.Unwrap())), Length)

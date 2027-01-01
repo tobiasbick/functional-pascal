@@ -29,7 +29,7 @@ type Problem = error
   OutsideAlphabet(Code: int64);
 end error;
 
-function Letter(Code: int64): result of (string, Problem);
+function Letter(Code: int64): result of [string, Problem];
 begin
   if (Code < 65) or (Code > 90) then
     return Error(Problem.OutsideAlphabet(Code));
@@ -42,8 +42,6 @@ begin
   var Letters: dict of int64 to string := [:];
   Console.WriteLn(Memo.GetOrCompute(var Letters, 65, Letter).Unwrap());
   Console.WriteLn(Memo.GetOrCompute(var Letters, 65, Letter).Unwrap());
-end;
-
 end program;
 
 ```

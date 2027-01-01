@@ -49,7 +49,5 @@ begin
   end if;
 
   Console.WriteLn('raw call');
-end;
-
 end program;
 

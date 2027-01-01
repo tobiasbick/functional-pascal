@@ -13,7 +13,8 @@ Measure a value on a graduated scale.
     'height',
     172.0,
     P.RulerStyle(Label := 'Height', Minimum := 120.0, Maximum := 220.0, Suffix := 'cm'),
-    function(Value: float32): string begin
+    function(Value: float32): string;
+    begin
       return 'changed';
     end function
   );

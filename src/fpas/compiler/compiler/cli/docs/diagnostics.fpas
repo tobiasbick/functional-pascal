@@ -158,6 +158,12 @@ begin
       '`Combine(1, Left := 2)` binds the first parameter `Left` twice.',
       'Pass each parameter once, for example `Combine(1, Right := 2)`.'
     );
+    when Codes.ArgumentOrder: Semantic.Describe(
+      'Argument order',
+      'The call uses positional arguments after a named argument or changes the declared order.',
+      '`Combine(Right := 2, Left := 1)` reverses the parameters of `Combine(Left: int64; Right: int64)`.',
+      'Pass arguments in declaration order. After the first named argument, name all remaining arguments.'
+    );
     when Codes.PassingMode: Semantic.Describe(
       'Argument passing mode mismatch',
       'A call supplies the wrong passing mode for a parameter.',

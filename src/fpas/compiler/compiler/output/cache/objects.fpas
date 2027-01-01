@@ -63,10 +63,10 @@ var VerifiedBundleRoutines: dict of string to boolean := [:];
 var BundleOwnedExpanded: dict of int64 to boolean := [:];
 var EmittedExternals: dict of string to boolean := [:];
 var CLocalVisited: dict of string to boolean := [:];
-var CLocalQueue: ArrayList.Buffer of Manifest.RoutineRef := ArrayList.Empty();
+var CLocalQueue: ArrayList.Buffer of [Manifest.RoutineRef] := ArrayList.Empty();
 var CLocalOwnedExpanded: dict of int64 to boolean := [:];
 var CLocalExternalSeen: dict of string to boolean := [:];
-var CLocalExternal: ArrayList.Buffer of string := ArrayList.Empty();
+var CLocalExternal: ArrayList.Buffer of [string] := ArrayList.Empty();
 
 procedure ResetClosureState();
 begin
@@ -97,7 +97,7 @@ begin
   ResetClosureState();
 end procedure;
 
-function LocalCacheRoot(EntryPath: string; Project: option of Workspace.Snapshot): string;
+function LocalCacheRoot(EntryPath: string; Project: option of [Workspace.Snapshot]): string;
 begin
   case Project of
     when Some(const Graph: Workspace.Snapshot):
@@ -115,7 +115,7 @@ begin
   end case;
 end function;
 
-function Directory(EntryPath: string; Project: option of Workspace.Snapshot): string;
+function Directory(EntryPath: string; Project: option of [Workspace.Snapshot]): string;
 begin
   const Settings: Policy.Settings := Policy.Current();
   if Settings.MaxMb = 0 then
@@ -146,8 +146,8 @@ end function;
 
 function WriteUnitSections(
   Stamp: UnitStamp;
-  CodeBytes: option of array of uint8;
-  SpecsBytes: option of array of uint8
+  CodeBytes: option of [array of uint8];
+  SpecsBytes: option of [array of uint8]
 ): boolean;
 begin
   if (CodeBytes is None) and (SpecsBytes is None) then
@@ -446,7 +446,7 @@ begin
     TextBuilder.Append(var Out, 'builtin');
   else
     const RawTemplate: string := DecodeSlice(Bytes, 2, OpenPos);
-    const HashPos: option of int64 := Strings.IndexOf(RawTemplate, '#');
+    const HashPos: option of [int64] := Strings.IndexOf(RawTemplate, '#');
     const BaseTemplate: string := case HashPos of
       when Some(const At: int64): Strings.Slice(RawTemplate, 0, At);
       when None: RawTemplate;
@@ -492,7 +492,7 @@ end function;
 function VerifiedSpecs(Stamp: UnitStamp; Group: array of Parts.Part): array of Parts.Part;
 begin
   const Key: string := Stamp.Key + Active.SpecContext;
-  var Valid: ArrayList.Buffer of Parts.Part := ArrayList.Empty();
+  var Valid: ArrayList.Buffer of [Parts.Part] := ArrayList.Empty();
   for Item: Parts.Part in Group do
     if Item.Bundle.Digest = Key then
       ArrayList.Append(var Valid, Item);
@@ -654,13 +654,13 @@ begin
   else
     0
   end if;
-  const OpenParen: option of int64 := Strings.IndexOf(ScopedName, '(');
+  const OpenParen: option of [int64] := Strings.IndexOf(ScopedName, '(');
   const Stop: int64 := case OpenParen of
     when Some(const At: int64) if At >= Start: At;
     when Some(_), None: ScopedName.Length();
   end case;
   const Prefix: string := Strings.Slice(ScopedName, Start, Stop - Start);
-  const HashPos: option of int64 := Strings.IndexOf(Prefix, '#');
+  const HashPos: option of [int64] := Strings.IndexOf(Prefix, '#');
   const Base: string := case HashPos of
     when Some(const At: int64): Strings.Slice(Prefix, 0, At);
     when None: Prefix;
@@ -697,7 +697,7 @@ begin
   end if;
 end procedure;
 
-function FindCompatibleRoutine(Standard: boolean; Name: string): option of Manifest.RoutineRef;
+function FindCompatibleRoutine(Standard: boolean; Name: string): option of [Manifest.RoutineRef];
 begin
   if Parts.CursorState(Name) then
     return None;
@@ -752,7 +752,7 @@ end function;
 function ResolveBundleClosure(
   RootRef: Manifest.RoutineRef;
   RootObj: UnitObject.RoutineObject
-): option of Lower.PrebuiltHit;
+): option of [Lower.PrebuiltHit];
 begin
 
   if RootObj.Name in VerifiedBundleRoutines then
@@ -983,7 +983,7 @@ end function;
 public procedure PrepareDev(
   var World: Model.WorkspaceSemantics;
   EntryPath: string;
-  Project: option of Workspace.Snapshot
+  Project: option of [Workspace.Snapshot]
 );
 begin
   Active := Candidates();
@@ -1013,7 +1013,7 @@ begin
   end if;
 
   var SpecInputs: TextBuilder.Buffer := TextBuilder.Empty();
-  var Local: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
+  var Local: ArrayList.Buffer of [UnitStamp] := ArrayList.Empty();
   for Item: Model.UnitSemantics in World.Units do
     const IsProgram: boolean := Item.Source.Heading.Kind = Nodes.FileKind.ProgramFile;
     if (not IsProgram and (Item.Source.Heading.Kind <> Nodes.FileKind.UnitFile))
@@ -1082,9 +1082,7 @@ begin
 
   return Parts.Part(
     RoutineStamps := Stamps,
-    Bundle := Bundle with
-      Digest := Stamp.Key + Active.SpecContext;
-    end with
+    Bundle := Bundle with (Digest := Stamp.Key + Active.SpecContext)
   );
 end function;
 
@@ -1097,9 +1095,9 @@ procedure SaveMissingUnits(
   Prog: SsaProgram.Module
 );
 begin
-  var Missing: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
-  var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
-  var ConcreteDigests: ArrayList.Buffer of string := ArrayList.Empty();
+  var Missing: ArrayList.Buffer of [UnitStamp] := ArrayList.Empty();
+  var Prefixes: ArrayList.Buffer of [string] := ArrayList.Empty();
+  var ConcreteDigests: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Stamp: UnitStamp in Active.Local do
     const Prefix: string := Stamp.Prefix;
     const NeedSpecs: boolean := Prefix in DirtySpecs;
@@ -1160,7 +1158,7 @@ begin
       for I: int64 := 0 to Todo.Length() - 1 do
         const Split: ObjectBuilder.UnitBundles := Built[I];
         const Prefix: string := Todo[I].Prefix;
-        var NewCode: option of array of uint8 := None;
+        var NewCode: option of [array of uint8] := None;
         if DigestList[I] <> '' then
           const Fresh: Parts.Part := Parts.Part(Bundle := Split.Concrete);
           NewCode := Some(ObjectCodec.Encode(Parts.Merge(LoadedUnits[Prefix], Fresh)));
@@ -1169,7 +1167,7 @@ begin
           end if;
         end if;
 
-        var NewSpecs: option of array of uint8 := None;
+        var NewSpecs: option of [array of uint8] := None;
         if Split.Specs.Routines.Length() > 0 then
           ObjectLink.AddBundle(Split.Specs);
           const Fresh: Parts.Part := Specializations(Todo[I], Split.Specs);

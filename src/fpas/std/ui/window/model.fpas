@@ -125,7 +125,7 @@ public type NativeDisplay = record
   // Protocol family describing Handle.
   public Kind: NativeDisplayKind;
   // Borrowed native connection or window pointer, or None when unavailable.
-  public Handle: option of cpointer of C.Untyped := None;
+  public Handle: option of [cpointer of C.Untyped] := None;
 end record;
 
 // Requested client geometry and desktop protocol.
@@ -189,7 +189,7 @@ public type Snapshot = record
   // Active window protocol.
   public Desktop: Backend;
   // The Wayland failure that caused automatic selection to retry with X11.
-  public Fallback: option of WindowError := None;
+  public Fallback: option of [WindowError] := None;
   // Logical client width, independent of the monitor scale.
   public ClientWidth: int32;
   // Logical client height, independent of the monitor scale.

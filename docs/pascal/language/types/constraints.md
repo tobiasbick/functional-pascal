@@ -24,7 +24,7 @@ type Square = record is Shape
   end function;
 end record;
 
-function TotalArea of Item(Items: array of Item): int64;
+function TotalArea of [Item](Items: array of Item): int64;
 where Item: Shape;
 begin
   var Total: int64 := 0;
@@ -41,8 +41,6 @@ begin
   end if;
 
   Console.WriteLn('area verified');
-end;
-
 end program;
 
 ```
@@ -53,11 +51,11 @@ area verified
 
 ## Declarations
 
-- Write `type Name = constraint ... end constraint;`. Add `of T` or
-  `of (K, V)` to declare type parameters.
+- Write `type Name = constraint ... end constraint;`. Add `of [T]` or
+  `of [K, V]` to declare type parameters.
 - A constraint contains signatures only. It has no fields, method bodies or annotations.
 - Each instance method takes `Self` as its first parameter. Its type is the constraint
-  with its own type parameters, such as `Self: Name of T`.
+  with its own type parameters, such as `Self: Name of [T]`.
 - Use `static function` or `static procedure` for a method without a receiver.
   Call it through the type parameter. The constraint name as a direct parameter
   or result type stands for the implementing record.
@@ -69,7 +67,7 @@ type Factory = constraint
   static function Create(Amount: int64): Factory;
 end constraint;
 
-function NewLike of T(Value: T): T;
+function NewLike of [T](Value: T): T;
 where T: Factory, Equatable;
 begin
   const Empty: T := T.Create(0);
@@ -84,7 +82,7 @@ end function;
 ## Satisfy a constraint
 
 - List the constraints after `record is`. Separate them with commas:
-  `type Buffer of T = record is Iterators.Iterable of T`.
+  `type Buffer of [T] = record is Iterators.Iterable of [T]`.
 - Implement each method with the same name and static or instance form.
   It must be public and non-generic.
 - The method signature must match the constraint signature. The record type
@@ -96,14 +94,15 @@ end function;
 
 ## Constrain a type parameter
 
-- Put one `where` clause per constrained parameter after the routine heading and before contracts.
+- Write one `where` clause per constrained parameter. Start each clause on a new line and end it with a semicolon.
   Separate requirements with commas, as in `where T: Shape, Equatable;`. All requirements must hold.
-- A constraint can refer to another type parameter. For example, use
-  `function Collect of (Items, T)(Source: Items): array of T; where Items: Iterators.Iterable of T;`.
+- In a routine, put the clauses after the heading and before `requires` and `ensures`.
+- In a [generic type](generics.md#type-constraints), put the clauses inside the `record`, `enum`, `error`, or `constraint` block.
+  Put them after any `is` list and before the first member.
+- A constraint can refer to another type parameter.
+  For `of [Items, T]`, use `where Items: Iterators.Iterable of [T];`.
   The compiler infers `T` from the argument type’s `is` clause.
-- On a type, put the clause before `=`, as in `type Box of T where T: Shape = record`.
 - List each constraint once per type parameter.
-  An operator counts as its built-in family. For example, `Numeric` and `operator +` repeat the same constraint.
   Different parameters can each require `Numeric`.
 - A generic body can call only the constraint methods on a value of a type
   parameter with a user-defined constraint. Operators such as `=` need a
@@ -111,25 +110,32 @@ end function;
 - A call through a constraint has no dynamic dispatch. The compiler
   specializes each generic routine for its type arguments.
 
-## Operator requirements
+## Operators in generic code
 
-`where T: operator +;` selects the built-in numeric family. It allows all
-operations of that family. It does not declare a custom operator on a record.
+Name the [built-in constraint](generics.md#type-constraints) in the `where` clause.
+Use the operator in the routine body.
 
-| Operator after `operator` | Required constraint |
+```pascal fragment=declarations
+function Add of [T](A: T; B: T): T;
+where T: Numeric;
+begin
+  return A + B;
+end function;
+```
+
+| Operator in the body | Constraint on the operands |
 | --- | --- |
 | `+`, `-`, `*` | `Numeric` |
 | `div`, `mod`, `and`, `or`, `xor`, `shl`, `shr` | `Integral` |
 | `=`, `<>` | `Equatable` |
 | `<`, `>`, `<=`, `>=` | `Comparable` |
 
-Use `div` for integer division. FPAS has no operator requirement for `/`.
-The `Numeric` family includes integers, which cannot use `/`.
+Use `div` for integer division. The `Numeric` constraint includes integers, so it cannot guarantee support for `/`.
 
 ## Iteration
 
 A [`for in` loop](../control-flow/loops.md#for-in) accepts a record or a type
-parameter that satisfies `Std.Collections.Iterators.Iterable of T`.
+parameter that satisfies `Std.Collections.Iterators.Iterable of [T]`.
 The loop calls `Iterate` once and advances the cursor that it returns.
 See [Std.Collections.Iterators](../../std/collections/iterators.md).
 

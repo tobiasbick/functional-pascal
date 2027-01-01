@@ -29,7 +29,7 @@ end error;
 // Limits for incremental gzip decoding.
 public type DecoderOptions = record
   // Maximum total decoded output bytes across all concatenated members. None disables the limit.
-  public MaxOutputBytes: option of uint64 := Some(16777216);
+  public MaxOutputBytes: option of [uint64] := Some(16777216);
 end record;
 
 type MemberPhase = enum
@@ -83,7 +83,7 @@ begin
   return Encoder(Inner := DeflateEncode.Start(DeflateEncode.Mode.Default));
 end function;
 
-function Fail(var State: Decoder; Cause: GzipError): result of (array of uint8, GzipError);
+function Fail(var State: Decoder; Cause: GzipError): result of [array of uint8, GzipError];
 begin
   State.Phase := MemberPhase.Failed;
   return Error(Cause);
@@ -120,9 +120,9 @@ public function DecodeStep(
   Input: array of uint8;
   var Pos: int64;
   MaxBytes: int64
-): result of (array of uint8, GzipError);
+): result of [array of uint8, GzipError];
 requires (Pos >= 0) and (Pos <= Input.Length()) and (MaxBytes > 0);
-ensures (Part: result of (array of uint8, GzipError)): (Pos <= Input.Length())
+ensures (Part: result of [array of uint8, GzipError]): (Pos <= Input.Length())
   and (not Part.IsOk() or (Part.Unwrap().Length() <= MaxBytes));
 begin
   if (State.Phase = MemberPhase.Finished) or (State.Phase = MemberPhase.Failed) then
@@ -272,7 +272,7 @@ end function;
 public function DecodeChunk(
   var State: Decoder;
   Input: array of uint8
-): result of (array of uint8, GzipError);
+): result of [array of uint8, GzipError];
 begin
   var Output: ByteBuf.Buffer := ByteBuf.Empty();
   var Pos: int64 := 0;
@@ -289,7 +289,7 @@ begin
 end function;
 
 // Verify that at least one complete gzip member was decoded and no partial member remains.
-public function FinishDecoder(var State: Decoder): result of (array of uint8, GzipError);
+public function FinishDecoder(var State: Decoder): result of [array of uint8, GzipError];
 begin
   if (State.Phase = MemberPhase.Finished) or (State.Phase = MemberPhase.Failed) then
     return Error(GzipError.InvalidState);
@@ -307,7 +307,7 @@ end function;
 public function EncodeChunk(
   var State: Encoder;
   Input: array of uint8
-): result of (array of uint8, GzipError);
+): result of [array of uint8, GzipError];
 begin
   if State.Closed then
     return Error(GzipError.InvalidState);
@@ -344,7 +344,7 @@ begin
 end procedure;
 
 // Finish the gzip member and return the final DEFLATE block and trailer bytes.
-public function FinishEncoder(var State: Encoder): result of (array of uint8, GzipError);
+public function FinishEncoder(var State: Encoder): result of [array of uint8, GzipError];
 begin
   if State.Closed then
     return Error(GzipError.InvalidState);
@@ -364,7 +364,7 @@ begin
 end function;
 
 // Compress Data into a single RFC 1952 gzip member.
-public function Compress(Data: array of uint8): result of (array of uint8, GzipError);
+public function Compress(Data: array of uint8): result of [array of uint8, GzipError];
 begin
   var Enc: Encoder := StartEncoder();
   const Head: array of uint8 := try EncodeChunk(var Enc, Data);
@@ -376,8 +376,8 @@ end function;
 public function Decompress(
   Data: array of uint8;
   MaxOutputBytes: uint64
-): result of (array of uint8, GzipError);
-ensures (Result: result of (array of uint8, GzipError)): not Result.IsOk()
+): result of [array of uint8, GzipError];
+ensures (Result: result of [array of uint8, GzipError]): not Result.IsOk()
   or (cast Result.Unwrap().Length() as uint64 <= MaxOutputBytes);
 begin
   var Dec: Decoder := StartDecoder(DecoderOptions(MaxOutputBytes := Some(MaxOutputBytes)));

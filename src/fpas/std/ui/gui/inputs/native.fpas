@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Inputs as Inputs;
 uses Std.Ui.Gui.Navigation as Nav;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Layout of cui_input_opts. Text pointers live until the frame ends.
 @C.Layout
@@ -16,15 +18,15 @@ public type FieldOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Caption above the editor.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Empty editor hint.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Leading glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Help text below the editor.
-  public Hint: option of cpointer of C.Char := None;
+  public Hint: option of [cpointer of C.Char] := None;
   // Error text below the editor.
-  public Validation: option of cpointer of C.Char := None;
+  public Validation: option of [cpointer of C.Char] := None;
   // Mask a password.
   public Password: boolean := false;
   // Suppress input.
@@ -42,11 +44,11 @@ public type FieldOptions = record
   // Text area height in points.
   public Height: float32 := 0.0;
   // Leading text.
-  public Prefix: option of cpointer of C.Char := None;
+  public Prefix: option of [cpointer of C.Char] := None;
   // Trailing text.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
   // Optional trailing badge. The frame owns the UTF-8 bytes.
-  public Badge: option of cpointer of C.Char := None;
+  public Badge: option of [cpointer of C.Char] := None;
   // Color of the trailing badge.
   public BadgeTone: Feedback.Tone := Feedback.Tone.Neutral;
 end record;
@@ -57,9 +59,9 @@ public type TagOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Field caption.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Empty input hint.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Optional tag limit.
   public MaxTags: int32 := 0;
   // Horizontal extent.
@@ -72,11 +74,11 @@ public type SelectOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Trigger caption.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Unselected hint.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Optional native glyph array.
-  public Icons: option of cpointer of cpointer of C.Char := None;
+  public Icons: option of [cpointer of cpointer of C.Char] := None;
   // Allow filtering.
   public Searchable: boolean := false;
   // Suppress interaction.
@@ -91,9 +93,9 @@ public type DateOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Field caption.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Empty date hint.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Horizontal extent.
   public Width: Raw.Extent := Raw.Extent();
 end record;
@@ -104,7 +106,7 @@ public type NumberOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Field caption.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Increment size.
   public Step: float64 := 0.0;
   // Display precision.
@@ -114,7 +116,7 @@ public type NumberOptions = record
   // Horizontal extent.
   public Width: Raw.Extent := Raw.Extent();
   // Unit text.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
 end record;
 
 // Edit the comma-separated Buffer within Capacity bytes. Return true on change.
@@ -185,7 +187,7 @@ public type InlineOptions = record
   // Native Points field.
   public Points: float32 := 0.0;
   // Native Placeholder field.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Native Width field.
   public Width: Raw.Extent := Raw.Extent();
 end record;
@@ -198,11 +200,11 @@ public type ScrubOptions = record
   // Native Step field.
   public Step: float32 := 0.0;
   // Native Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Native Suffix field.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
   // Native Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Native Width field.
   public Width: Raw.Extent := Raw.Extent();
 end record;
@@ -213,17 +215,17 @@ public type MoneyOptions = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Native Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Native Symbol field.
-  public Symbol: option of cpointer of C.Char := None;
+  public Symbol: option of [cpointer of C.Char] := None;
   // Native Code field.
-  public Code: option of cpointer of C.Char := None;
+  public Code: option of [cpointer of C.Char] := None;
   // Native Decimals field.
   public Decimals: int32 := 0;
   // Native Width field.
   public Width: Raw.Extent := Raw.Extent();
   // Native Hint field.
-  public Hint: option of cpointer of C.Char := None;
+  public Hint: option of [cpointer of C.Char] := None;
 end record;
 
 // Native RecorderOptions layout.
@@ -232,7 +234,7 @@ public type RecorderOptions = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Native Placeholder field.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Native Width field.
   public Width: Raw.Extent := Raw.Extent();
 end record;
@@ -249,19 +251,19 @@ public type EmojiOptions = record
   // Native Points field.
   public Points: float32 := 0.0;
   // Native Recent field.
-  public Recent: option of cpointer of C.Char := None;
+  public Recent: option of [cpointer of C.Char] := None;
   // Native Capacity field.
   public Capacity: C.Size;
   // Native Tone field.
-  public Tone: option of cpointer of int32 := None;
+  public Tone: option of [cpointer of int32] := None;
   // Native Placeholder field.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Native EmptyText field.
-  public EmptyText: option of cpointer of C.Char := None;
+  public EmptyText: option of [cpointer of C.Char] := None;
   // Native Hint field.
-  public Hint: option of cpointer of C.Char := None;
+  public Hint: option of [cpointer of C.Char] := None;
   // Native Groups field.
-  public Groups: option of cpointer of cpointer of C.Char := None;
+  public Groups: option of [cpointer of cpointer of C.Char] := None;
   // Native NoSearch field.
   public NoSearch: boolean := false;
   // Native NoPreview field.
@@ -310,7 +312,7 @@ public function Emoji(
   Ui: Raw.Context;
   Id: cpointer of C.Char;
   Options: cpointer of EmojiOptions
-): option of cpointer of C.Char external Cui name 'cui_emoji_picker_ex';
+): option of [cpointer of C.Char] external Cui name 'cui_emoji_picker_ex';
 
 end unit;
 

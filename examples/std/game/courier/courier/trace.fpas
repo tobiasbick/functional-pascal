@@ -15,11 +15,11 @@ uses Courier.Footsteps as Feet;
 uses Courier.Route as Route;
 uses Courier.View as View;
 
-type Session = Host.Session of (Route.Walker, Route.Action, Feet.Contact, Route.Picture);
+type Session = Host.Session of [Route.Walker, Route.Action, Feet.Contact, Route.Picture];
 
-type Batch = Host.Pass of Feet.Contact;
+type Batch = Host.Pass of [Feet.Contact];
 
-type Outcome = result of (boolean, Host.HostError);
+type Outcome = result of [boolean, Host.HostError];
 
 function Matches(Frame: Route.Picture; Port: G.Viewport; Gait: A.Sequence; Sheet: S.Asset): boolean;
 begin
@@ -102,7 +102,7 @@ end function;
 
 // Run a round trip without devices. Check each displayed pose, picked point, step and contact.
 // Return true when the views are consistent and the replay matches.
-public function Run(): result of (boolean, Host.HostError);
+public function Run(): result of [boolean, Host.HostError];
 begin
   return Threads.Run(Walk, 2);
 end function;

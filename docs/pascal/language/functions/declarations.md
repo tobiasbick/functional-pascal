@@ -41,20 +41,20 @@ end procedure;
 
 ## Positional and named calls
 
-Separate arguments with `,`. Use positional arguments, named arguments, or
-both in the same call.
+Pass arguments in declaration order. Separate them with commas.
+You can omit names at the start of the list. After the first named argument, name each remaining argument.
 
 ```pascal fragment=add
   const A: int64 := Add(1, 2);
-  const B: int64 := Add(Right := 2, Left := 1);
+  const B: int64 := Add(Left := 1, Right := 2);
   const C: int64 := Add(1, Right := 2);
 ```
 
-- A named argument selects its parameter. A positional argument selects the
-  first parameter that has no argument yet.
+- Each label must match the parameter at that position. Use labels to distinguish similar values.
 - Arguments evaluate in written order. Each parameter can receive one argument.
 - A call through a callable value uses the names from its static callable type.
   See [callable types](closures.md#callable-types).
+- A direct call to [`Some`, `Ok`, or `Error`](../error-handling/option-result.md) takes one positional argument.
 
 The [call fixture](../../../../tests/fpas/compiler/named-arguments.fpas) checks mixed calls,
 callable parameter names, and evaluation order. See [functions and procedures](README.md)
@@ -62,7 +62,7 @@ for parameter modes and contracts.
 
 ## Call a function by name
 
-The first argument selects the second parameter. The positional argument fills the remaining slot.
+Both labels identify the strings in declaration order.
 
 ```pascal run
 program Address;
@@ -75,9 +75,7 @@ begin
 end function;
 
 begin
-  Console.WriteLn(Join(Last := 'Smith', 'Ada'));
-end;
-
+  Console.WriteLn(Join(First := 'Ada', Last := 'Smith'));
 end program;
 
 ```

@@ -51,11 +51,12 @@ begin
   for Round: int64 := 1 to PromotionRounds do
     const Sources: array of Ssa.Graph := Current;
     const Leaves: array of boolean := array.Generate(
-      Sources.Length(), function(I: int64): boolean begin
+      Sources.Length(), function(I: int64): boolean;
+      begin
         return not Fixed[I] and SsaInline.CanInlineRuntime(Sources[I]);
       end function
     );
-    var Next: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
+    var Next: ArrayList.Buffer of [Ssa.Graph] := ArrayList.Empty();
     var Progress: boolean := false;
     for I: int64 := 0 to Sources.Length() - 1 do
       const Source: Ssa.Graph := Sources[I];

@@ -11,26 +11,28 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Game.Counter as Counter;
 
-type Session = Host.Session of (int64, string, string, Counter.Frame);
+type Session = Host.Session of [int64, string, string, Counter.Frame];
 
-type Command = Host.Command of string;
+type Command = Host.Command of [string];
 
-type Batch = Host.Pass of string;
+type Batch = Host.Pass of [string];
 
-type Outcome = result of (boolean, Host.HostError);
+type Outcome = result of [boolean, Host.HostError];
 
-type Signal = Boxes.Mailbox of boolean;
+type Signal = Boxes.Mailbox of [boolean];
 
 function Notify(Inbox: Signal): procedure();
 begin
-  return procedure() begin
+  return procedure();
+  begin
     discard Boxes.Offer(Inbox, true);
   end procedure;
 end function;
 
 function Blocked(Gate: Signal; Value: string): function(): string;
 begin
-  return function(): string begin
+  return function(): string;
+  begin
     if Boxes.Receive(Gate, 10000) is Boxes.Delivery.Received(true) then
       return Value;
     end if;
@@ -77,7 +79,8 @@ begin
   discard try Host.Send(var State, Command.Defer('delayed', Late, Blocked(Slow, Last)));
   discard try Host.Send(
     var State, Command.Defer(
-      'ready', Early, function(): string begin
+      'ready', Early, function(): string;
+      begin
         return First;
       end function
     )
@@ -143,14 +146,16 @@ procedure DeferredActionsUseSequenceOrderWithEitherJobCompletingFirst();
 begin
   Assert.IsTrue(
     Threads.Run(
-      function(Within: Threads.Scope): Outcome begin
+      function(Within: Threads.Scope): Outcome;
+      begin
         return Ordered(Within, false);
       end function, 2
     ).Unwrap()
   );
   Assert.IsTrue(
     Threads.Run(
-      function(Within: Threads.Scope): Outcome begin
+      function(Within: Threads.Scope): Outcome;
+      begin
         return Ordered(Within, true);
       end function, 2
     ).Unwrap()

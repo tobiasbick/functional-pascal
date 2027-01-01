@@ -15,7 +15,8 @@ end record;
 function Build(Count: int64; Shared: array of int64; Fail: boolean): array of Pair;
 begin
   return array.Generate(
-    Count, function(I: int64): Pair begin
+    Count, function(I: int64): Pair;
+    begin
       if Fail and (I = 19) then
         panic('incomplete array');
       end if;
@@ -48,7 +49,5 @@ begin
   end for;
 
   Console.WriteLn('initialized');
-end;
-
 end program;
 

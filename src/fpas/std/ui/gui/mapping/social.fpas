@@ -7,11 +7,11 @@ uses Std.Ui.Gui.Mapping.Handlers as H;
 uses Std.Ui.Gui.Social as S;
 
 // Translate the children of Input with Draw and messages with Lift.
-public function Convert of (A, B, X, Y)(
-  Input: S.Item of (A, X);
+public function Convert of [A, B, X, Y](
+  Input: S.Item of [A, X];
   Draw: function(V: X): Y;
   Lift: escaping function(M: A): B
-): S.Item of (B, Y);
+): S.Item of [B, Y];
 begin
   case Input of
     when S.Item.ChatDivider(const Label: string):
@@ -36,7 +36,7 @@ begin
       Value: int32
     ): A):
       return S.Item.CardStack(Style, Arrays.Map(Cards, Draw), H.Map(Change, Lift));
-    when S.Item.ImageCanvas(const Id: string, const Pic: S.Image, const Start: option of S.Point, const Area: boolean, const Change: function(
+    when S.Item.ImageCanvas(const Id: string, const Pic: S.Image, const Start: option of [S.Point], const Area: boolean, const Change: function(
       Value: S.Gesture
     ): A):
       return S.Item.ImageCanvas(Id, Pic, Start, Area, H.Map(Change, Lift));

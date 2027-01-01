@@ -89,7 +89,8 @@ begin
     end if;
   end for;
   const Deviations: array of uint64 := Arrays.Map(
-    Samples, function(Value: uint64): uint64 begin
+    Samples, function(Value: uint64): uint64;
+    begin
       return if Value >= Center then
         Value - Center
       else
@@ -119,7 +120,8 @@ begin
   const Count: int64 := Ordered.Length();
   const Center: float64 := MedianF64(Ordered);
   const Deviations: array of float64 := Arrays.Map(
-    Samples, function(Value: float64): float64 begin
+    Samples, function(Value: float64): float64;
+    begin
       return if Value >= Center then
         Value - Center
       else

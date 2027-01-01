@@ -6,8 +6,8 @@ uses Std.Ui.Mvu as Mvu;
 
 // Deliver Items of TMsg to State in order. Stop after a close and return whether the model changed.
 // TModel and THost identify the session model and host request type.
-public function Send of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+public function Send of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost];
   Items: array of TMsg
 ): boolean;
 begin

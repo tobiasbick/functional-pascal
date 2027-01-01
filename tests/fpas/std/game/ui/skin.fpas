@@ -75,51 +75,37 @@ begin
   Assert.IsFalse(
     U.Theme(
       Skin := Some(MakeSkin()), Typeface := Some(
-        MakeTypeface() with
-          Asset := 'test-skin';
-        end with
+        MakeTypeface() with (Asset := 'test-skin')
       )
     ).IsValid()
   );
 
   const BadSkin: U.Theme := U.Theme(
     Skin := Some(
-      MakeSkin() with
-        Asset := '';
-      end with
+      MakeSkin() with (Asset := '')
     )
   );
   Assert.IsFalse(BadSkin.IsValid());
   Assert.IsFalse(
     U.Theme(
       Skin := Some(
-        MakeSkin() with
-          Asset := U.Bitmap.Atlas().Name;
-        end with
+        MakeSkin() with (Asset := U.Bitmap.Atlas().Name)
       )
     ).IsValid()
   );
 
   const BadSlice: U.Theme := U.Theme(
     Skin := Some(
-      MakeSkin() with
-        Panel := MakeSlice(0, 0) with
-          Left := 20;
-        end with;
-      end with
+      MakeSkin() with (Panel := MakeSlice(0, 0) with (Left := 20))
     )
   );
   Assert.IsFalse(BadSlice.IsValid());
-  const Huge: U.NineSlice := MakeSlice(0, 0) with
-    Left := 2147483647;
-  end with;
+  const Huge: U.NineSlice := MakeSlice(0, 0) with (Left := 2147483647);
   Assert.IsFalse(Huge.IsValid());
 
   const BadFont: U.Theme := U.Theme(
     Typeface := Some(
-      MakeTypeface() with
-        LineHeight := 0;
-      end with
+      MakeTypeface() with (LineHeight := 0)
     )
   );
   Assert.IsFalse(BadFont.IsValid());
@@ -193,17 +179,13 @@ begin
   Assert.Equal(F.Box(16, 18, 24, 24), Drawn.Hud[0].Destination);
   Assert.Equal(Some(Item.Box), Drawn.Hud[0].Clip);
   Assert.Equal('', Screen.Hit(25, 25));
-  const Broken: U.Control := Item with
+  const Broken: U.Control := Item with (
     Art := Some(
-      Art with
-        Size := 41;
-      end with
-    );
-  end with;
+      Art with (Size := 41)
+    )
+  );
   Assert.IsFalse(U.Arrange(U.Page(Controls := [Broken]), View, Local).IsOk());
-  const Other: U.Control := Item with
-    Id := 'other';
-  end with;
+  const Other: U.Control := Item with (Id := 'other');
   const Small: U.Layout := U.Arrange(
     U.Page(Controls := [Item, Other], MaxSprites := 1),
     View,
@@ -217,15 +199,15 @@ procedure AShortTooltipReservesBothDialogBorders();
 begin
   const View: G.Viewport := F.View(320, 200);
   const Local: U.State := U.State(Pointed := true, X := 56, Y := 60);
-  const Style: U.Skin := MakeSkin() with
+  const Style: U.Skin := MakeSkin() with (
     Dialog := U.NineSlice(
       Source := F.Box(0, 0, 48, 48),
       Left := 18,
       Right := 18,
       Top := 18,
       Bottom := 18
-    );
-  end with;
+    )
+  );
   const Page: U.Page := U.Page(
     Theme := U.Theme(Skin := Some(Style), Typeface := Some(MakeTypeface())),
     Controls := [

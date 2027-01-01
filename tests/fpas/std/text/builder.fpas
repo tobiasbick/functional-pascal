@@ -28,7 +28,7 @@ end procedure;
 procedure CopiesKeepTheirOwnSuffixAcrossGrowth();
 begin
   var Left: Builder.Buffer := Builder.Empty();
-  var Expected: string := 'a'#0'🙂';
+  var Expected: string := 'a' + #0 + '🙂';
   for I: int64 := 1 to 10 do
     Expected := Expected + Expected;
   end for;

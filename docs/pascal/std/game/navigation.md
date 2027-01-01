@@ -29,7 +29,7 @@ begin
   return (Place.Tile.Terrain > 0) and (Place.Tile.Object is None);
 end function;
 
-function Price(Origin: N.Location; Destination: N.Location): option of int32;
+function Price(Origin: N.Location; Destination: N.Location): option of [int32];
 begin
   return Some(cast Destination.Tile.Terrain as int32);
 end function;
@@ -54,8 +54,6 @@ begin
     const Next: N.Route := N.FindPath(Board, Start, Goal, Policy).Unwrap();
     Console.WriteLn($'New cost {Next.Cost().Unwrap()}');
   end if;
-end;
-
 end program;
 
 ```

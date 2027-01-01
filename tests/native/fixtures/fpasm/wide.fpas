@@ -114,7 +114,5 @@ begin
     CheckCycles();
     Console.WriteLn('wide ok');
   end if;
-end;
-
 end program;
 

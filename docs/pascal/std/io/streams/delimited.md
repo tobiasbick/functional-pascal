@@ -41,10 +41,10 @@ begin
 end function;
 
 begin
-  const Data: array of uint8 := 'one'#13#10'two'.ToUtf8Bytes();
+  const Data: array of uint8 := ('one' + #13 + #10 + 'two').ToUtf8Bytes();
   const Input: Memory.Source := Memory.Open(Data, 0, Data.Length()).Unwrap();
   const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
-  var Reader: Readers.Reader of (Memory.Source, Fs.IoError) := Readers.Create(
+  var Reader: Readers.Reader of [Memory.Source, Fs.IoError] := Readers.Create(
     4, None, Memory.Pull
   ).Unwrap();
   var State: Lines.Scanner := Lines.Lines(10).Unwrap();
@@ -58,8 +58,6 @@ begin
         panic('Unexpected input');
     end case;
   end while;
-end;
-
 end program;
 
 ```

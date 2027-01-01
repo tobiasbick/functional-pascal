@@ -2,8 +2,11 @@
 
 unit Compiler.Syntax.Pool;
 
+uses Std.Collections.ArrayList as List;
+
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Syntax.Nodes as Nodes;
 
 // A file's nodes stored in a flat array. A node ID stays valid for the life of the tree.
@@ -52,6 +55,48 @@ end record;
 public function Read(Tree: Pool; Id: int64): Nodes.Node;
 begin
   return Tree.Nodes[Id];
+end function;
+
+// Decode a text literal or a sum of text literals at Id in Tree from Document.
+// Return None for any other expression, including a call or an indexed operand.
+public function ConstantText(
+  Tree: Pool;
+  Id: int64;
+  Document: Directives.Document
+): option of [array of uint8];
+requires (Id >= 0) and (Id < Tree.Count);
+begin
+  var Pending: List.Buffer of [int64] := List.Empty();
+  var Chunks: List.Buffer of [array of uint8] := List.Empty();
+  List.Append(var Pending, Id);
+  while Pending.Count > 0 do
+    const Current: int64 := List.Pop(var Pending).Unwrap();
+    const Part: Nodes.Node := Read(Tree, Current);
+    if (Part.Tag = Nodes.Kind.Binary) and (Part.Name = '+') then
+      List.Append(var Pending, Part.LastChild);
+      List.Append(var Pending, Part.FirstChild);
+    elsif Part.Tag = Nodes.Kind.Group then
+      List.Append(var Pending, Part.FirstChild);
+    elsif (Part.Tag = Nodes.Kind.Literal) and (Part.StartByte < Document.Tokens.Length())
+      and ((Document.Tokens[Part.StartByte] = 39) or (Document.Tokens[Part.StartByte] = 35))
+    then
+      const Literal: Lexeme.TextScan := Lexeme.ScanText(
+        Document.Tokens,
+        Document.Path,
+        Part.StartByte,
+        true
+      );
+      if Literal.Failure <> None then
+        return None;
+      end if;
+
+      List.Append(var Chunks, Literal.Bytes);
+    else
+      return None;
+    end if;
+  end while;
+
+  return Some(Lexeme.JoinTextChunks(List.Finish(Chunks), 0, Chunks.Count));
 end function;
 
 // Return the first child of Item of the requested Kind, or -1 when absent.

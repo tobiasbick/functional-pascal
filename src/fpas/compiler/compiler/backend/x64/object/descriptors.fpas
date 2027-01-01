@@ -181,7 +181,7 @@ begin
 end function;
 
 // Replace the lengths with the exclusive end offset of each text in Input.
-function ReadTextEnds(var Input: Stream.Reader): result of (array of int64, string);
+function ReadTextEnds(var Input: Stream.Reader): result of [array of int64, string];
 begin
   var Ends: array of int64 := Stream.ReadNumbers(var Input);
   if not Input.Valid or (Ends.Length() = 0) or (Ends[0] <> 0) then
@@ -259,7 +259,7 @@ function ReadTypeBody(
   var Input: Stream.Reader;
   Key: string;
   BodyEnd: int64
-): result of (UnitObject.ManifestType, string);
+): result of [UnitObject.ManifestType, string];
 begin
   const PayloadEnd: int64 := Input.Past;
   Input.Past := BodyEnd;
@@ -418,7 +418,7 @@ public function DecodeManifestInto(
   var OwnedGlobalByInitOut: dict of string to string;
   var CLibsOut: dict of string to UnitObject.ManifestCLibrary;
   var CImportsOut: dict of string to UnitObject.ManifestCImport
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   if Data.Length() = 0 then
     return Ok(true);

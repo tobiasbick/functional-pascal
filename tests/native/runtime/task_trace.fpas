@@ -11,11 +11,10 @@ end error;
 begin
   const Inputs: array of int64 := [0, 1];
   discard Tasks.MapBounded(
-    Inputs, 1, function(Value: int64): result of (int64, Fault) begin
+    Inputs, 1, function(Value: int64): result of [int64, Fault];
+    begin
       return Ok(6 div Value);
     end function
   ).Unwrap();
-end;
-
 end program;
 

@@ -73,7 +73,5 @@ begin
   end if;
 
   Console.WriteLn('9 18 9223372036854775807 0 0 6');
-end;
-
 end program;
 

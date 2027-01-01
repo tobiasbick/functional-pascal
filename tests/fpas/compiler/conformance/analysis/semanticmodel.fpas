@@ -79,163 +79,163 @@ begin
 end procedure;
 
 @Test.Theory
-@Test.InlineData('program Demo; begin discard Missing; end; end program;', 'Unknown name')
+@Test.InlineData('program Demo; begin discard Missing; end program;', 'Unknown name')
 @Test.InlineData(
-  'program Demo; begin const Item: int64 := true; discard Item; end; end program;',
+  'program Demo; begin const Item: int64 := true; discard Item; end program;',
   'Initializer has a different type'
 )
 @Test.InlineData(
-  'program Demo; begin discard 1 / 2; end; end program;',
+  'program Demo; begin discard 1 / 2; end program;',
   'Use div to divide integers'
 )
 @Test.InlineData(
-  'program Demo; type Small = int64 range 3..5; begin const Item: Small := 6; discard Item; end; end program;',
+  'program Demo; type Small = int64 range 3..5; begin const Item: Small := 6; discard Item; end program;',
   'Integer literal outside subrange bounds'
 )
 @Test.InlineData(
-  'program Demo; function Compute(): int64; begin null; end function; begin discard Compute(); end; end program;',
+  'program Demo; function Compute(): int64; begin null; end function; begin discard Compute(); end program;',
   'without returning'
 )
 @Test.InlineData(
-  'program Demo; begin case true of when true: null; end case; end; end program;',
+  'program Demo; begin case true of when true: null; end case; end program;',
   'must cover true and false'
 )
 @Test.InlineData(
-  'program Demo; type Small = int64 range 3..5; begin const Item: Small := 3; case Item of when 3..4: null; end case; end; end program;',
+  'program Demo; type Small = int64 range 3..5; begin const Item: Small := 3; case Item of when 3..4: null; end case; end program;',
   'Subrange case must cover every value'
 )
 @Test.InlineData(
-  'program Demo; begin case 2 of when (1 + 1): null; when 2: null; else null; end case; end; end program;',
+  'program Demo; begin case 2 of when (1 + 1): null; when 2: null; else null; end case; end program;',
   'Case label is already covered'
 )
 @Test.InlineData(
-  'program Demo; begin const Item: uint128 := 18446744073709551616; case Item of when 18446744073709551616..18446744073709551620: null; when $10000000000000002: null; else null; end case; end; end program;',
+  'program Demo; begin const Item: uint128 := 18446744073709551616; case Item of when 18446744073709551616..18446744073709551620: null; when $10000000000000002: null; else null; end case; end program;',
   'Case label is already covered'
 )
 @Test.InlineData(
-  'program Demo; begin const Item: int128 := -18446744073709551616; case Item of when -18446744073709551616..-18446744073709551618: null; else null; end case; end; end program;',
+  'program Demo; begin const Item: int128 := -18446744073709551616; case Item of when -18446744073709551616..-18446744073709551618: null; else null; end case; end program;',
   'Inverted case range'
 )
 @Test.InlineData(
-  'program Demo; begin const Item: uint128 := 0; case Item of when 0..340282366920938463463374607431768211456: null; else null; end case; end; end program;',
+  'program Demo; begin const Item: uint128 := 0; case Item of when 0..340282366920938463463374607431768211456: null; else null; end case; end program;',
   'Integer literal out of range'
 )
 @Test.InlineData(
-  'program Demo; type Pair = enum Data(Left: boolean; Right: boolean); Empty; end enum; function Pick(Item: Pair): int64; begin return case Item of when Pair.Data(true, true), Pair.Data(false, false): 1; when Pair.Empty: 0; end case; end function; begin discard Pick(Pair.Empty); end; end program;',
+  'program Demo; type Pair = enum Data(Left: boolean; Right: boolean); Empty; end enum; function Pick(Item: Pair): int64; begin return case Item of when Pair.Data(true, true), Pair.Data(false, false): 1; when Pair.Empty: 0; end case; end function; begin discard Pick(Pair.Empty); end program;',
   'must cover every variant and all payload combinations'
 )
 @Test.InlineData(
-  'program Demo; procedure Touch(var Left: int64; var Right: int64); begin null; end procedure; begin var Item: int64 := 1; Touch(var Item, var Item); end; end program;',
+  'program Demo; procedure Touch(var Left: int64; var Right: int64); begin null; end procedure; begin var Item: int64 := 1; Touch(var Item, var Item); end program;',
   'overlapping exclusive borrows'
 )
 @Test.InlineData(
-  'program Demo; procedure Touch(var Whole: array of int64; var Part: int64); begin null; end procedure; begin var Items: array of int64 := [1, 2]; const Index: int64 := 1; Touch(var Items, var Items[Index]); end; end program;',
+  'program Demo; procedure Touch(var Whole: array of int64; var Part: int64); begin null; end procedure; begin var Items: array of int64 := [1, 2]; const Index: int64 := 1; Touch(var Items, var Items[Index]); end program;',
   'overlapping exclusive borrows'
 )
 @Test.InlineData(
-  'program Demo; function Twice of T(X: T): T; where T: Numeric; begin return X + X; end function; begin discard Twice(true); end; end program;',
+  'program Demo; function Twice of [T](X: T): T; where T: Numeric; begin return X + X; end function; begin discard Twice(true); end program;',
   'does not satisfy the constraint'
 )
 @Test.InlineData(
-  'program Demo; procedure Go(); requires 1; begin null; end procedure; begin Go(); end; end program;',
+  'program Demo; procedure Go(); requires 1; begin null; end procedure; begin Go(); end program;',
   'clause needs a boolean'
 )
 @Test.InlineData(
-  'program Demo; uses Std.Process as Process; procedure Go(); requires Process.Platform() = ''linux''; begin null; end procedure; begin Go(); end; end program;',
+  'program Demo; uses Std.Process as Process; procedure Go(); requires Process.Platform() = ''linux''; begin null; end procedure; begin Go(); end program;',
   'Host I/O is not allowed'
 )
 @Test.InlineData(
-  'program Demo; var Count: int64 := 1; begin parallel const Next: int64 := Count; end parallel; discard Next; end; end program;',
+  'program Demo; var Count: int64 := 1; begin parallel const Next: int64 := Count; end parallel; discard Next; end program;',
   'read of a mutable global'
 )
 @Test.InlineData(
-  'program Demo; procedure Consume(Callback: escaping function(): int64); begin parallel const Next: int64 := Callback(); end parallel; discard Next; end procedure; begin null; end; end program;',
+  'program Demo; procedure Consume(Callback: escaping function(): int64); begin parallel const Next: int64 := Callback(); end parallel; discard Next; end procedure; begin null; end program;',
   'unresolved indirect call'
 )
 @Test.InlineData(
-  'program Demo; uses Std.Console as Console; function Read(): boolean; begin Console.WriteLn(''called''); return true; end function; procedure Check(Callback: function(): boolean); requires Callback(); begin null; end procedure; begin Check(Read); end; end program;',
+  'program Demo; uses Std.Console as Console; function Read(): boolean; begin Console.WriteLn(''called''); return true; end function; procedure Check(Callback: function(): boolean); requires Callback(); begin null; end procedure; begin Check(Read); end program;',
   'Host I/O is not allowed'
 )
 @Test.InlineData(
-  'program Demo; uses Std.Console as Console; function Render(Index: int64): int64; begin Console.WriteLn(''output''); return Index; end function; begin parallel const Values: array of int64 := array.Generate(3, Render); end parallel; discard Values; end; end program;',
+  'program Demo; uses Std.Console as Console; function Render(Index: int64): int64; begin Console.WriteLn(''output''); return Index; end function; begin parallel const Values: array of int64 := array.Generate(3, Render); end parallel; discard Values; end program;',
   'console.write'
 )
 @Test.InlineData(
-  'program Demo; const First: int64 := Read(); const Later: int64 := 1; function Read(): int64; begin return Later; end function; begin discard First; end; end program;',
+  'program Demo; const First: int64 := Read(); const Later: int64 := 1; function Read(): int64; begin return Later; end function; begin discard First; end program;',
   'depends on an uninitialized global'
 )
 @Test.InlineData(
-  'program Demo; const First: int64 := Invoke(Read); const Later: int64 := 1; function Invoke(Callback: function(): int64): int64; begin return Callback(); end function; function Read(): int64; begin return Later; end function; begin discard First; end; end program;',
+  'program Demo; const First: int64 := Invoke(Read); const Later: int64 := 1; function Invoke(Callback: function(): int64): int64; begin return Callback(); end function; function Read(): int64; begin return Later; end function; begin discard First; end program;',
   'depends on an uninitialized global'
 )
 @Test.InlineData(
-  'program Demo; procedure Touch(Item: int64); begin null; end procedure; begin Touch(true); end; end program;',
+  'program Demo; procedure Touch(Item: int64); begin null; end procedure; begin Touch(true); end program;',
   'Argument has a different type'
 )
 @Test.InlineData(
-  'program Demo; procedure Touch(var Item: int64); begin null; end procedure; begin var Value: int64 := 1; Touch(Value); end; end program;',
+  'program Demo; procedure Touch(var Item: int64); begin null; end procedure; begin var Value: int64 := 1; Touch(Value); end program;',
   'Expected var before argument'
 )
 @Test.InlineData(
-  'program Demo; procedure Touch(Item: int64); begin discard Item; end procedure; begin Touch(Unlisted := 1); end; end program;',
+  'program Demo; procedure Touch(Item: int64); begin discard Item; end procedure; begin Touch(Unlisted := 1); end program;',
   'Unknown parameter'
 )
 @Test.InlineData(
-  'program Demo; procedure Touch(Item: int64; Other: int64); begin discard Item + Other; end procedure; begin Touch(1, Item := 2); end; end program;',
+  'program Demo; procedure Touch(Item: int64; Other: int64); begin discard Item + Other; end procedure; begin Touch(1, Item := 2); end program;',
   'Duplicate argument Item'
 )
 @Test.InlineData(
-  'program Demo; begin const Item: int64 = 1; discard Item; end; end program;',
+  'program Demo; begin const Item: int64 = 1; discard Item; end program;',
   'in a binding declaration'
 )
 @Test.InlineData(
-  'program Demo; begin if true&&false then null; end if; end; end program;',
+  'program Demo; begin if true&&false then null; end if; end program;',
   'Unexpected operator'
 )
-@Test.InlineData('program Demo; begin null end; end program;', 'Expected ; before end')
-@Test.InlineData('program Demo; begin null; end.', 'Expected ;, found .')
+@Test.InlineData('program Demo; begin null end program;', 'Expected ; before end')
+@Test.InlineData('program Demo; begin null; end.', 'Expected program, found .')
 @Test.InlineData(
-  'program Demo; uses Std.Console Console; begin null; end; end program;',
+  'program Demo; uses Std.Console Console; begin null; end program;',
   'Expected as'
 )
 @Test.InlineData(
-  'program Demo; uses Std.Process as Process; begin discard Process.Platfrom(); end; end program;',
+  'program Demo; uses Std.Process as Process; begin discard Process.Platfrom(); end program;',
   'Unknown routine'
 )
 @Test.InlineData(
-  'program Demo; @Unknown procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'program Demo; @Unknown procedure Check(); begin null; end procedure; begin Check(); end program;',
   'Unknown annotation'
 )
 @Test.InlineData(
-  'program Demo; type Note = annotation Caption: string; end annotation; @Note procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'program Demo; type Note = annotation Caption: string; end annotation; @Note procedure Check(); begin null; end procedure; begin Check(); end program;',
   'Missing annotation element'
 )
 @Test.InlineData(
-  'program Demo; type Note = annotation Caption: string; end annotation; @Note(true) procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'program Demo; type Note = annotation Caption: string; end annotation; @Note(true) procedure Check(); begin null; end procedure; begin Check(); end program;',
   'Expected an annotation literal'
 )
 @Test.InlineData(
-  'program Demo; type Note = annotation Caption: string := ''''; end annotation; @Note @Note procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'program Demo; type Note = annotation Caption: string := ''''; end annotation; @Note @Note procedure Check(); begin null; end procedure; begin Check(); end program;',
   'Duplicate annotation'
 )
 @Test.InlineData(
-  'program Demo; uses Std.Reflection as Reflect; @Reflect.Target([Reflect.ElementType.Field]) type Note = annotation end annotation; @Note procedure Check(); begin null; end procedure; begin Check(); end; end program;',
+  'program Demo; uses Std.Reflection as Reflect; @Reflect.Target([Reflect.ElementType.Field]) type Note = annotation end annotation; @Note procedure Check(); begin null; end procedure; begin Check(); end program;',
   'Annotation is not allowed'
 )
 @Test.InlineData(
-  'program Demo; uses Std.Test as Test; @Test.InlineData(true) procedure Check(Value: int64); begin discard Value; end procedure; begin null; end; end program;',
+  'program Demo; uses Std.Test as Test; @Test.InlineData(true) procedure Check(Value: int64); begin discard Value; end procedure; begin null; end program;',
   'Argument has a different type'
 )
 @Test.InlineData(
-  'program Demo; begin const Value: uint8 := 1; discard Value[8]; end; end program;',
+  'program Demo; begin const Value: uint8 := 1; discard Value[8]; end program;',
   'Bit index is outside the integer width'
 )
 @Test.InlineData(
-  'program Demo; begin const Value: uint8 := 1; discard Value[4..2]; end; end program;',
+  'program Demo; begin const Value: uint8 := 1; discard Value[4..2]; end program;',
   'Bit range is empty'
 )
 @Test.InlineData(
-  'program Demo; begin const Value: option of int64 := Some(2); discard try Value; end; end program;',
+  'program Demo; begin const Value: option of [int64] := Some(2); discard try Value; end program;',
   'try on an option requires a routine returning an option'
 )
 procedure MatchesLegacyDiagnosticRange(Source: string; Description: string);
@@ -259,16 +259,16 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'program Demo; procedure Touch(var Left: int64; var Right: int64); begin null; end procedure; begin var Items: array of int64 := [1, 2]; const Index: int64 := 0; Touch(var Items[Index], var Items[Index + 1]); end; end program;'
+  'program Demo; procedure Touch(var Left: int64; var Right: int64); begin null; end procedure; begin var Items: array of int64 := [1, 2]; const Index: int64 := 0; Touch(var Items[Index], var Items[Index + 1]); end program;'
 )
 @Test.InlineData(
-  'program Demo; uses Std.Io.Fs as Fs; uses Std.Io.Fs.File as File; begin parallel const Data: result of (array of uint8, Fs.IoError) := File.ReadBytes(''example.txt''); end parallel; discard Data; end; end program;'
+  'program Demo; uses Std.Io.Fs as Fs; uses Std.Io.Fs.File as File; begin parallel const Data: result of [array of uint8, Fs.IoError] := File.ReadBytes(''example.txt''); end parallel; discard Data; end program;'
 )
 @Test.InlineData(
-  'program Demo; function Increment(Value: int64): int64; begin return Value + 1; end function; begin const Callback: function(Value: int64): int64 := Increment; parallel const Values: array of int64 := array.Generate(3, Callback); end parallel; discard Values; end; end program;'
+  'program Demo; function Increment(Value: int64): int64; begin return Value + 1; end function; begin const Callback: function(Value: int64): int64 := Increment; parallel const Values: array of int64 := array.Generate(3, Callback); end parallel; discard Values; end program;'
 )
 @Test.InlineData(
-  'program Demo; begin const Value: uint8 := 1; const Flag: boolean := Value[0]; const Bits: uint8 := Value[0..1]; discard Flag; discard Bits; end; end program;'
+  'program Demo; begin const Value: uint8 := 1; const Flag: boolean := Value[0]; const Bits: uint8 := Value[0..1]; discard Flag; discard Bits; end program;'
 )
 procedure AcceptsDynamicBorrowsAndPermittedParallelEffects(Source: string);
 begin
@@ -322,7 +322,7 @@ begin
   Harness.Write(
     Root,
     'main.fpas',
-    'program Demo; uses Api as Api; begin discard Api.Read(); end; end program;'
+    'program Demo; uses Api as Api; begin discard Api.Read(); end program;'
   );
   Harness.Write(
     Root, 'app.fpasproj',
@@ -355,7 +355,7 @@ begin
   Harness.Write(
     Root,
     'main.fpas',
-    'program Demo; uses Api as Api; begin discard Api.Hidden(); end; end program;'
+    'program Demo; uses Api as Api; begin discard Api.Hidden(); end program;'
   );
   const HiddenWorld: Model.WorkspaceSemantics := Open(Context);
   const Legacy: Harness.Execution := Harness.Compiler(
@@ -368,7 +368,7 @@ begin
   Harness.Write(
     Root,
     'main.fpas',
-    'program Demo; uses Api as Api; begin discard Api.Rread(); end; end program;'
+    'program Demo; uses Api as Api; begin discard Api.Rread(); end program;'
   );
   const TypoWorld: Model.WorkspaceSemantics := Open(Context);
   const Checked: Harness.Execution := Harness.Compiler(
@@ -386,14 +386,15 @@ begin
   const Name: string := 'generics.fpas';
   Harness.Write(
     Work.Directory, Name,
-    'program GenericValues;'#10 +
-    'function Identity of T(Item: T): T; begin return Item; end function;'#10 +
-    'function First of T(Left: T; Right: T): T; where T: Numeric; begin return Left; end function;'#10 +
-    'begin'#10 +
-    '  const Transform: function(Value: uint8): uint8 := Identity;'#10 +
-    '  const Answer: uint8 := First(1, cast 2 as uint8);'#10 +
-    '  const Number: uint8 := Transform(Answer);'#10 +
-    'end; end program;'
+    'program GenericValues;' + #10 +
+    'function Identity of [T](Item: T): T; begin return Item; end function;' + #10 +
+    'function First of [T](Left: T; Right: T): T; where T: Numeric; begin return Left; end function;' +
+    #10 +
+    'begin' + #10 +
+    '  const Transform: function(Value: uint8): uint8 := Identity;' + #10 +
+    '  const Answer: uint8 := First(1, cast 2 as uint8);' + #10 +
+    '  const Number: uint8 := Transform(Answer);' + #10 +
+    'end program;'
   );
 
   AssertHealthy(Open(Harness.Join(Work.Directory, Name)));
@@ -415,7 +416,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'demo.fpas',
-    'program Demo; function Value(): int64; begin return 3; end function; begin discard Value(); end; end program;'
+    'program Demo; function Value(): int64; begin return 3; end function; begin discard Value(); end program;'
   );
   const World: Model.WorkspaceSemantics := Open(Harness.Join(Work.Directory, 'demo.fpas'));
   AssertHealthy(World);
@@ -520,7 +521,7 @@ begin
     Harness.Write(
       Work.Directory, 'demo.fpas',
       'program Demo; function Twice(Value: ' + Name + '): ' + Name +
-      '; begin return Value + Value; end function; begin discard Twice(2); end; end program;'
+      '; begin return Value + Value; end function; begin discard Twice(2); end program;'
     );
     const World: Model.WorkspaceSemantics := Open(Path);
     AssertHealthy(World);

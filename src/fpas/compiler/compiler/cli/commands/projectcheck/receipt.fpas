@@ -43,7 +43,7 @@ begin
 end function;
 
 // Decode a saved report. Return None if Data is corrupt.
-function Decode(Data: array of uint8): option of Report.Summary;
+function Decode(Data: array of uint8): option of [Report.Summary];
 begin
   var Input: Wire.Reader := Wire.Reader(Data := Data);
   const Failed: boolean := Wire.ReadFlag(var Input);
@@ -89,7 +89,7 @@ begin
   );
 end function;
 
-function Load(Location: string; Owner: string; ToolKey: string): option of Report.Summary;
+function Load(Location: string; Owner: string; ToolKey: string): option of [Report.Summary];
 begin
   case Artifacts.Load(Location) of
     when Some(const Entry: Artifacts.Entry):
@@ -101,7 +101,7 @@ begin
         return None;
       end if;
 
-      const Outcome: option of Report.Summary := Decode(Entry.Image);
+      const Outcome: option of [Report.Summary] := Decode(Entry.Image);
       if Outcome <> None then
         Inputs.OnReuse(Entry.Files);
       end if;

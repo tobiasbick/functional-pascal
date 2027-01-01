@@ -98,7 +98,7 @@ begin
   end if;
 
   const Packed: array of uint8 := Mem.CopyBytes(CopyTarget, cast 9 as uint64);
-  const Empty: array of uint8 := Mem.CopyBytes(Bytes := cast 0 as uint64, Source := CopyTarget);
+  const Empty: array of uint8 := Mem.CopyBytes(Source := CopyTarget, Bytes := cast 0 as uint64);
   Mem.Zero(CopyTarget, cast 16 as uint64);
   Mem.Free(CopyTarget);
   if (Packed <> [cast 71 as uint8, 0, 0, 0, 0, 0, 0, 0, 80]) or (Empty.Length() <> 0) then
@@ -119,7 +119,5 @@ begin
   if (First <> cast 42 as uint64) or (Second <> cast 7 as uint64) or (Marker <> 'live') then
     panic('raw memory mismatch');
   end if;
-end;
-
 end program;
 

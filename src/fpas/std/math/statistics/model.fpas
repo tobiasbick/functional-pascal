@@ -41,7 +41,7 @@ public type Summary = record
   // Population variance divided by Count (nonnegative).
   public PopulationVariance: float64;
   // Sample variance divided by Count - 1, or None when Count = 1.
-  public SampleVariance: option of float64;
+  public SampleVariance: option of [float64];
 end record;
 
 // Result of ordinary least-squares simple linear regression y = Intercept + Slope * x.
@@ -59,7 +59,7 @@ public type RegressionResult = record
   // Coefficient of determination R^2 in [0, 1] (1.0 when y is constant and fit is exact).
   public RSquared: float64;
   // Unbiased residual standard error sqrt(RSS / (Count - 2)), or None when Count = 2.
-  public ResidualStdError: option of float64;
+  public ResidualStdError: option of [float64];
 end record;
 
 // Result of multiple linear regression y = Design * Coefficients solved via Householder QR.
@@ -71,7 +71,7 @@ public type MultipleRegressionResult = record
   // Sum of squared residuals (nonnegative).
   public ResidualSumOfSquares: float64;
   // Unbiased residual standard error sqrt(RSS / (M - N)), or None when M = N.
-  public ResidualStdError: option of float64;
+  public ResidualStdError: option of [float64];
 end record;
 
 // Closed measurement interval [Lower, Upper] preserved separately from probability distributions.
@@ -83,7 +83,7 @@ public type MeasurementInterval = record
   public static function Create(
     Lower: float64;
     Upper: float64
-  ): result of (MeasurementInterval, StatsError);
+  ): result of [MeasurementInterval, StatsError];
   begin
     if Lower > Upper then
       return Error(StatsError.InvalidBound(Lower, Upper));
@@ -96,7 +96,7 @@ public type MeasurementInterval = record
   public static function FromCenterHalfWidth(
     Center: float64;
     HalfWidth: float64
-  ): result of (MeasurementInterval, StatsError);
+  ): result of [MeasurementInterval, StatsError];
   begin
     if HalfWidth < 0.0 then
       return Error(StatsError.InvalidBound(0.0, HalfWidth));

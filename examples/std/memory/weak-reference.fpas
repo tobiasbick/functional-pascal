@@ -8,7 +8,7 @@ uses Std.Memory as Memory;
 procedure Run();
 begin
   const Names: array of string := ['Ada', 'Grace'];
-  const Cached: Memory.Weak of array of string := Memory.Weaken(Names);
+  const Cached: Memory.Weak of [array of string] := Memory.Weaken(Names);
   case Memory.Target(Cached) of
     when Some(const Found: array of string):
       Console.WriteLn(Found[0]);
@@ -19,7 +19,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

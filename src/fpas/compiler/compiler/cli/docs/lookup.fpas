@@ -29,10 +29,10 @@ end record;
 function LoadCatalog(Snapshot: Workspace.Snapshot): SdkCatalog;
 begin
   var Sdk: SdkCatalog := SdkCatalog(Snapshot := Snapshot);
-  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  var Keys: ArrayList.Buffer of [string] := ArrayList.Empty();
   const Index: UnitIndex.Index := Workspace.StandardIndex(var Sdk.Snapshot);
   Diagnostics.Reject(Index.Problems);
-  for Row: Maps.Entry of (string, array of UnitIndex.Candidate) in Maps.Entries(Index.Units) do
+  for Row: Maps.Entry of [string, array of UnitIndex.Candidate] in Maps.Entries(Index.Units) do
     const Source: UnitIndex.Candidate := Row.Value[0];
     const Owner: ProjectModel.ProjectSpec := Sdk.Snapshot.StandardProjects[Source.Project];
     if Workspace.StandardExport(Sdk.Snapshot, Owner.Path, Source.InternalOnly) then
@@ -62,7 +62,7 @@ end record;
 
 const MaxProposals: int64 := 8;
 
-function ParseQuery(Name: string): option of Query;
+function ParseQuery(Name: string): option of [Query];
 begin
   const Parts: array of string := Strings.Split(Name, '.');
   var Keys: array of string := array.CreateFilled(Parts.Length(), '');
@@ -119,7 +119,8 @@ begin
   const Builtins: dict of string to boolean := Sdk.BuiltinUnits;
   return Arrays.FilterMap(
     Sdk.Keys,
-    function(Key: string): option of Output.UnitRef begin
+    function(Key: string): option of [Output.UnitRef];
+    begin
       if (Prefix = '') or Strings.StartsWith(Key, QualifiedPrefix) then
         return Some(Output.UnitRef(Name := Key, Builtin := Key in Builtins));
       end if;
@@ -155,7 +156,7 @@ begin
     Parts[I] := Catalog.LastPart(Known[I]);
   end for;
 
-  var Proposals: ArrayList.Buffer of string := ArrayList.Empty();
+  var Proposals: ArrayList.Buffer of [string] := ArrayList.Empty();
   ArrayList.Reserve(var Proposals, MaxProposals);
   for Part: string in Suggestions.Closest(Name, Parts) do
     for Item: string in Known do
@@ -192,14 +193,15 @@ begin
     end for;
 
     if Next = '' then
-      var Found: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+      var Found: ArrayList.Buffer of [Catalog.Entry] := ArrayList.Empty();
       for Item: Catalog.Entry in Listing.Members do
         if Catalog.WithoutLastPart(Item.QualifiedName) = Target then
           ArrayList.Append(
-            var Found, Item with
-              QualifiedName := Owner.QualifiedName + '.' + Item.Name;
-              ImportClause := Owner.ImportClause;
-            end with
+            var Found,
+            Item with (
+              QualifiedName := Owner.QualifiedName + '.' +
+                Item.Name, ImportClause := Owner.ImportClause
+            )
           );
         end if;
       end for;
@@ -216,7 +218,7 @@ end function;
 
 function Declaration(Item: Catalog.Entry; var Sdk: SdkCatalog): Output.Outcome;
 begin
-  var Entries: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+  var Entries: ArrayList.Buffer of [Catalog.Entry] := ArrayList.Empty();
   ArrayList.Append(var Entries, Item);
   var Seen: dict of string to boolean := [:];
   Seen[Item.QualifiedName] := true;
@@ -248,7 +250,7 @@ begin
   return Output.Outcome(Declarations := ArrayList.Finish(Entries));
 end function;
 
-function Nested(Owner: string; Member: string; var Sdk: SdkCatalog): option of Output.Outcome;
+function Nested(Owner: string; Member: string; var Sdk: SdkCatalog): option of [Output.Outcome];
 begin
   const Key: string := Catalog.WithoutLastPart(Owner);
   if not (Key in Sdk.Keys) then
@@ -257,7 +259,7 @@ begin
   const Listing: Catalog.UnitListing := ReadListing(Key, var Sdk, true);
   for Parent: Catalog.Entry in Listing.Entries do
     if (Parent.QualifiedName = Owner) and (Parent.Kind = 'type') then
-      var Known: ArrayList.Buffer of string := ArrayList.Empty();
+      var Known: ArrayList.Buffer of [string] := ArrayList.Empty();
       for Item: Catalog.Entry in Members(Parent, var Sdk) do
         if Item.Name = Member then
           return Some(Output.Outcome(Declarations := [Item]));
@@ -319,7 +321,7 @@ begin
   end if;
 
   const Listing: Catalog.UnitListing := ReadListing(Target.UnitKey, var Sdk, true);
-  var Known: ArrayList.Buffer of string := ArrayList.Empty();
+  var Known: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Item: Catalog.Entry in Listing.Entries do
     if Item.Name = Target.MemberKey then
       return Declaration(Item, var Sdk);
@@ -333,7 +335,7 @@ begin
   end for;
 
   // A caller can omit the type in a name such as Std.Ui.Gui.Views.View.Button.
-  var NestedNames: ArrayList.Buffer of string := ArrayList.Empty();
+  var NestedNames: ArrayList.Buffer of [string] := ArrayList.Empty();
   ArrayList.Reserve(var NestedNames, MaxProposals);
   for Item: Catalog.Entry in Listing.Members do
     if Item.Name = Target.MemberKey then
@@ -361,10 +363,10 @@ end function;
 
 function ShortName(Name: string; MemberKey: string; var Sdk: SdkCatalog): Output.Outcome;
 begin
-  var Matches: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
-  var UnitMatches: ArrayList.Buffer of Output.UnitRef := ArrayList.Empty();
-  var UnitMatchKeys: ArrayList.Buffer of string := ArrayList.Empty();
-  var Known: ArrayList.Buffer of string := ArrayList.Empty();
+  var Matches: ArrayList.Buffer of [Catalog.Entry] := ArrayList.Empty();
+  var UnitMatches: ArrayList.Buffer of [Output.UnitRef] := ArrayList.Empty();
+  var UnitMatchKeys: ArrayList.Buffer of [string] := ArrayList.Empty();
+  var Known: ArrayList.Buffer of [string] := ArrayList.Empty();
 
   for UnitKey: string in Sdk.Keys do
     const Listing: Catalog.UnitListing := ReadListing(UnitKey, var Sdk, false);
@@ -445,7 +447,7 @@ end function;
 public function Searchable(Snapshot: Workspace.Snapshot; Scope: string): array of Catalog.Entry;
 begin
   var Sdk: SdkCatalog := LoadCatalog(Snapshot);
-  var Items: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [Catalog.Entry] := ArrayList.Empty();
   for Key: string in Sdk.Keys do
     if (Scope <> '') and (Key <> Scope) and not Strings.StartsWith(Key, Scope + '.')
       and not Strings.StartsWith(Scope, Key + '.')
@@ -453,7 +455,7 @@ begin
       continue;
     end if;
     const Listing: Catalog.UnitListing := ReadListing(Key, var Sdk, true);
-    var Aliases: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+    var Aliases: ArrayList.Buffer of [Catalog.Entry] := ArrayList.Empty();
     for Parent: Catalog.Entry in Listing.Entries do
       if (Parent.AliasTarget <> '') and ((Scope = '') or (Parent.QualifiedName = Scope)
         or Strings.StartsWith(Parent.QualifiedName, Scope + '.')

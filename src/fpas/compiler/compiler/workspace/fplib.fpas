@@ -85,7 +85,7 @@ public type ArchiveIndex = record
   // Backing archive bytes for zero-copy slicing.
   public Raw: array of uint8 := [];
   // Digest function bound to the file identity observed before the SDK read.
-  public Fingerprint: option of ArchiveDigest := None;
+  public Fingerprint: option of [ArchiveDigest] := None;
 end record;
 
 // Encode ManifestBytes and embedded .fpunit Units into a checksummed .fplib archive.
@@ -135,7 +135,7 @@ begin
 end function;
 
 // Validate the header, outer checksum, and unit index of Data without decoding unit payloads.
-public function Open(Data: array of uint8): option of ArchiveIndex;
+public function Open(Data: array of uint8): option of [ArchiveIndex];
 begin
   if Data.Length() < Magic.Length() + 4 then
     return None;
@@ -246,7 +246,7 @@ begin
 end function;
 
 // Return the encoded manifest graph slice, or None when absent.
-public function SliceManifest(Index: ArchiveIndex): option of array of uint8;
+public function SliceManifest(Index: ArchiveIndex): option of [array of uint8];
 begin
   if Index.ManifestLength <= 0 then
     return None;
@@ -261,7 +261,7 @@ begin
 end function;
 
 // Check the selected header against both the library and its table of contents.
-function OpenLocation(Index: ArchiveIndex; Loc: UnitLocation): option of FpUnit.PackageHeader;
+function OpenLocation(Index: ArchiveIndex; Loc: UnitLocation): option of [FpUnit.PackageHeader];
 begin
   case FpUnit.OpenRange(Index.Raw, Index.Base + Loc.Offset, Loc.Length, true) of
     when Some(const Header: FpUnit.PackageHeader) if (Header.UnitName = Loc.UnitName)
@@ -274,7 +274,7 @@ begin
 end function;
 
 // Open the embedded .fpunit header for UnitName without decoding its sections.
-public function OpenUnit(Index: ArchiveIndex; UnitName: string): option of FpUnit.PackageHeader;
+public function OpenUnit(Index: ArchiveIndex; UnitName: string): option of [FpUnit.PackageHeader];
 begin
   if not (UnitName in Index.ByName) then
     return None;
@@ -287,7 +287,7 @@ end function;
 public function OpenUnitByPath(
   Index: ArchiveIndex;
   RelPosixPath: string
-): option of FpUnit.PackageHeader;
+): option of [FpUnit.PackageHeader];
 begin
   if not (RelPosixPath in Index.ByPath) then
     return None;
@@ -298,13 +298,13 @@ end function;
 
 var CachedStdPath: string := '';
 var CachedStdLoaded: boolean := false;
-var CachedStdIndex: option of ArchiveIndex := None;
+var CachedStdIndex: option of [ArchiveIndex] := None;
 
 // Let the host compiler capture file metadata for Path before reading the SDK.
-public var BeforeStdRead: option of function(Path: string): ArchiveDigest := None;
+public var BeforeStdRead: option of [function(Path: string): ArchiveDigest] := None;
 
 // Open and validate StandardRoot/std.fplib once per process.
-public function OpenStd(StandardRoot: string): option of ArchiveIndex;
+public function OpenStd(StandardRoot: string): option of [ArchiveIndex];
 begin
   if Target.Wasm() then
     return None;
@@ -323,7 +323,7 @@ begin
   CachedStdPath := ArchivePath;
   CachedStdLoaded := true;
   CachedStdIndex := None;
-  const Fingerprint: option of ArchiveDigest := case BeforeStdRead of
+  const Fingerprint: option of [ArchiveDigest] := case BeforeStdRead of
     when Some(const Start: function(Path: string): ArchiveDigest): Some(Start(ArchivePath));
     when None: None;
   end case;
@@ -332,9 +332,7 @@ begin
       case Open(Data) of
         when Some(const Index: ArchiveIndex):
           CachedStdIndex := Some(
-            Index with
-              Fingerprint := Fingerprint;
-            end with
+            Index with (Fingerprint := Fingerprint)
           );
         when None:
           null;

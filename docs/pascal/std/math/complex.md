@@ -13,8 +13,6 @@ begin
   const Z: C.Value := C.Create(3.0, 4.0);
   const W: C.Value := C.Create(1.0, -2.0);
   Console.WriteLn($'{Z / W:F1}');
-end;
-
 end program;
 
 ```

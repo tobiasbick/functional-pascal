@@ -16,7 +16,7 @@ procedure AddNames(
   Names: dict of string to int64;
   TypesOnly: boolean;
   Prefix: string;
-  var Items: List.Buffer of string
+  var Items: List.Buffer of [string]
 );
 begin
   for Key: string in Names do
@@ -57,7 +57,7 @@ public procedure Unknown(
   TypesOnly: boolean
 );
 begin
-  var Items: List.Buffer of string := List.Empty();
+  var Items: List.Buffer of [string] := List.Empty();
   const Parts: Scopes.PathName := Scopes.Split(Node.Name);
   if Parts.Rest = '' then
     AddNames(State, Scope.Names, TypesOnly, '', var Items);

@@ -24,13 +24,13 @@ public type State = record
   // Spelling of the current identifier or symbol.
   public Word: string;
   // Diagnostic to report when the parser consumes this token.
-  public Failure: option of Diagnostics.Diagnostic;
+  public Failure: option of [Diagnostics.Diagnostic];
   // Node table and token offsets borrowed for one parse.
   public Edges: Mem.Address;
   // Dynamic names referenced by index from Edges.
-  public Names: ArrayList.Buffer of string := ArrayList.Empty();
+  public Names: ArrayList.Buffer of [string] := ArrayList.Empty();
   // Dynamic modifier spellings referenced by index from Edges.
-  public Modifiers: ArrayList.Buffer of string := ArrayList.Empty();
+  public Modifiers: ArrayList.Buffer of [string] := ArrayList.Empty();
   // Diagnostics for tokens and syntax in source order.
   public Problems: array of Diagnostics.Diagnostic := [];
   // Current control flow nesting depth.
@@ -115,6 +115,13 @@ begin
   Mem.StoreU64(Header, Links.Consumed, cast Offset as uint64);
   Mem.StoreU64(Header, Links.TokenStart, cast Next.At as uint64);
   Mem.StoreU64(Header, Links.TokenEnd, cast Next.Past as uint64);
+  if (Input.Tag = Tokens.Kind.Text) and (Next.Tag = Tokens.Kind.Text) and (Next.Failure = None) then
+    Problem(
+      var Input,
+      'Join string literals and character codes with + or separate arguments with a comma.'
+    );
+  end if;
+
   Input.Tag := Next.Tag;
   Input.Word := Next.Word;
   if Next.Failure <> None then
@@ -266,7 +273,7 @@ begin
   end if;
 
   const EndByte: int64 := NextPast(Input);
-  const Failure: option of Diagnostics.Diagnostic := Input.Failure;
+  const Failure: option of [Diagnostics.Diagnostic] := Input.Failure;
   Advance(var Input);
   return Tokens.Token(
     Tag := Tokens.Kind.Identifier, Word := Word, At := StartByte, Past := EndByte,
@@ -295,7 +302,7 @@ begin
   return QualifiedName(First := Initial, Spelling := Spelling);
 end function;
 
-function AppendText(var Buffer: ArrayList.Buffer of string; Value: string): int64;
+function AppendText(var Buffer: ArrayList.Buffer of [string]; Value: string): int64;
 begin
   if Value = '' then
     return 0;
@@ -327,7 +334,7 @@ begin
     if (Input.Failure <> None)
       or ((Input.Tag <> Tokens.Kind.Identifier) and (Input.Tag <> Tokens.Kind.Symbol))
     then
-      var Names: ArrayList.Buffer of string := Input.Names;
+      var Names: ArrayList.Buffer of [string] := Input.Names;
       NameIdx := AppendText(var Names, Input.Word) + Links.DynamicNameBase - 1;
       Input.Names := Names;
     end if;
@@ -352,7 +359,7 @@ begin
     then
       NameIdx := Links.SourceNameCode;
     else
-      var Names: ArrayList.Buffer of string := Input.Names;
+      var Names: ArrayList.Buffer of [string] := Input.Names;
       NameIdx := AppendText(var Names, Spelling) + Links.DynamicNameBase - 1;
       Input.Names := Names;
     end if;
@@ -368,7 +375,7 @@ begin
   if Value <> '' then
     ModIdx := Links.StaticModifierCode(Value);
     if ModIdx = 0 then
-      var Modifiers: ArrayList.Buffer of string := Input.Modifiers;
+      var Modifiers: ArrayList.Buffer of [string] := Input.Modifiers;
       ModIdx := AppendText(var Modifiers, Value) + Links.DynamicModifierBase - 1;
       Input.Modifiers := Modifiers;
     end if;

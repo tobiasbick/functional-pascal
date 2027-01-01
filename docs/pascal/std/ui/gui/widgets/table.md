@@ -13,13 +13,15 @@ Sort columns and select a row.
     'people',
     [D.Column(Title := 'Name', Sortable := true)],
     D.Sort(Column := 0),
-    function(Value: D.Sort): string begin
+    function(Value: D.Sort): string;
+    begin
       return 'sort';
     end function,
     [[View.Text('Aiko Tanaka')]],
     0,
     Some(
-      function(Index: int64): string begin
+      function(Index: int64): string;
+      begin
         return 'select';
       end function
     )

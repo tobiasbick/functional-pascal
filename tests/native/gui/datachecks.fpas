@@ -15,11 +15,13 @@ uses Gui.Cui.Editors as Editors;
 uses Gui.Data.Native as Api;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -54,7 +56,7 @@ procedure Scroll(Ui: Raw.Context; X: float32; Y: float32) external Cui name 'cui
 function ListRow(
   Ui: Raw.Context;
   Caption: cpointer of C.Char;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_list_item_ex';
 
 type Kind = enum
@@ -67,7 +69,7 @@ type Kind = enum
   Tasks;
 end enum;
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Sort(Value: D.Sort): int64;
 begin
@@ -134,7 +136,7 @@ end function;
 function Direct(Ui: Raw.Context; K: Kind; State: int64): array of int64;
 begin
   const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Box.Store(0, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 16.0, Gap := 8.0));
   discard Raw.Box(Ui, Box.Address());
   const Label: cpointer of C.Char := Raw.FrameText(Ui, 'Target').Unwrap();
@@ -143,14 +145,14 @@ begin
   var Expected: array of int64 := [];
   case K of
     when Kind.Header, Kind.Row:
-      using const Header: C.Block of Api.Column := C.Allocate(1);
+      using const Header: C.Block of [Api.Column] := C.Allocate(1);
       Header.Store(
         0,
         Api.Column(Title := Raw.FrameText(Ui, 'Name').Unwrap(), Width := Fill, Sortable := true)
       );
-      using const Order: C.Block of Api.Sort := C.Allocate(1);
+      using const Order: C.Block of [Api.Sort] := C.Allocate(1);
       Order.Store(0, Api.Sort(Column := 0, Descending := Active));
-      using const Style: C.Block of Api.Options := C.Allocate(1);
+      using const Style: C.Block of [Api.Options] := C.Allocate(1);
       Style.Store(0, Api.Options(Sort := Order.Address()));
       if Api.Table(
         Ui,
@@ -172,12 +174,12 @@ begin
         Api.EndTable(Ui);
       end if;
     when Kind.Folder, Kind.Leaf:
-      using const Options: C.Block of Api.TreeOptions := C.Allocate(1);
+      using const Options: C.Block of [Api.TreeOptions] := C.Allocate(1);
       Options.Store(
         0,
         Api.TreeOptions(Leaf := K = Kind.Leaf, Selected := (K = Kind.Leaf) and Active)
       );
-      using const Open: C.Block of boolean := C.Allocate(1);
+      using const Open: C.Block of [boolean] := C.Allocate(1);
       Open.Store(0, Active);
       if Api.Tree(Ui, Label, Some(Open.Address()), Options.Address()) then
         Raw.Label(Ui, Item);
@@ -190,7 +192,7 @@ begin
         Expected := [11];
       end if;
     when Kind.Question:
-      using const Open: C.Block of boolean := C.Allocate(1);
+      using const Open: C.Block of [boolean] := C.Allocate(1);
       Open.Store(0, Active);
       if Api.Accordion(Ui, Label, Open.Address()) then
         Raw.Label(Ui, Item);
@@ -205,7 +207,7 @@ begin
         Expected := [11];
       end if;
     when Kind.Tasks:
-      using const Order: C.Block of int32 := C.Allocate(2);
+      using const Order: C.Block of [int32] := C.Allocate(2);
       Order.Store(0, cast State as int32);
       Order.Store(1, cast (1 - State) as int32);
       Api.Reorder(Ui, Raw.FrameText(Ui, 'tasks').Unwrap(), Order.Address(), 2);
@@ -357,14 +359,14 @@ begin
   var Buffers: Editors.Table := Editors.Open();
   const DirectUi: Raw.Context := Create(None).Unwrap();
   Size(DirectUi, 760.0, 480.0, 1.0);
-  using const First: C.Block of int32 := C.Allocate(1);
-  using const Last: C.Block of int32 := C.Allocate(1);
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const First: C.Block of [int32] := C.Allocate(1);
+  using const Last: C.Block of [int32] := C.Allocate(1);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
   const Height: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 220.0);
   Box.Store(0, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 16.0, Gap := 8.0));
-  using const Calls: C.Block of int64 := C.Allocate(1);
-  using const Start: C.Block of int64 := C.Allocate(1);
+  using const Calls: C.Block of [int64] := C.Allocate(1);
+  using const Start: C.Block of [int64] := C.Allocate(1);
   Calls.Store(0, 0);
   const Tree: View := Mapping.MapView(Invoices(Calls.Address(), Start.Address()), Lift, 'billing');
   Assert.Equal(0, Calls.Load(0));
@@ -389,7 +391,7 @@ begin
       First.Address(),
       Last.Address()
     );
-    using const Row: C.Block of Raw.BoxOptions := C.Allocate(1);
+    using const Row: C.Block of [Raw.BoxOptions] := C.Allocate(1);
     Row.Store(0, Raw.BoxOptions(Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 36.0)));
     for Index: int32 := First.Load(0) to Last.Load(0) - 1 do
       discard Raw.Box(DirectUi, Row.Address());
@@ -435,7 +437,8 @@ begin
     View.ReorderList('tasks', [0, 0], [View.Empty, View.Empty], Reorder, Nav.Notice()),
     View.ReorderList('tasks', [-1], [View.Empty], Reorder, Nav.Notice()),
     View.VirtualList(
-      'list', 42, 0.0, Layout.Extent.Fill, function(Index: int64): View begin
+      'list', 42, 0.0, Layout.Extent.Fill, function(Index: int64): View;
+      begin
         return View.Empty;
       end function
     )

@@ -1,7 +1,7 @@
 # Std.Collections.ArrayList
 
 Import with `uses Std.Collections.ArrayList as ArrayList;`.
-Use `var Items: ArrayList.Buffer of int64 := ArrayList.Empty();` for an empty buffer.
+Use `var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();` for an empty buffer.
 Add a value with `Append(var Items, Item)`.
 `Length` returns the number of values. `Get` and `Set` take zero-based
 indices smaller than `Length`.

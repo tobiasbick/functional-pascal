@@ -153,7 +153,7 @@ begin
 end function;
 
 // Return the action for a palette button Id in Current, or None for other controls.
-public function Activate(Id: string; Current: M.Model): option of M.Action;
+public function Activate(Id: string; Current: M.Model): option of [M.Action];
 begin
   if Id = ToggleId then
     return Some(M.Action.ToggleGodMode);

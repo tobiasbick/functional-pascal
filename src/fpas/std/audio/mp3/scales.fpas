@@ -116,7 +116,8 @@ const PreEmphasis: array of int64 := [
 const GainOffset: int64 := 384;
 const GainTableSize: int64 := 512;
 const GainTable: array of float64 := array.Generate(
-  GainTableSize, function(Index: int64): float64 begin
+  GainTableSize, function(Index: int64): float64;
+  begin
     return Math.Exp2((cast (Index - GainOffset) as float64) * 0.25);
   end function
 );

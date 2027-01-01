@@ -16,7 +16,7 @@ uses Compiler.Workspace.ProjectModel as Model;
 
 const Full: string := ' Run fpas sdk test --all for a full check.';
 
-function HasSuite(Items: ArrayList.Buffer of Suites.Suite; Target: Suites.Suite): boolean;
+function HasSuite(Items: ArrayList.Buffer of [Suites.Suite]; Target: Suites.Suite): boolean;
 begin
   for I: int64 := 0 to ArrayList.Length(Items) - 1 do
     if ArrayList.Get(Items, I) = Target then
@@ -30,11 +30,11 @@ end function;
 function Targets(
   Selection: Consumers.Selection;
   Files: dict of string to string
-): result of (array of Suites.Suite, string);
+): result of [array of Suites.Suite, string];
 begin
   const Projects: array of Model.ProjectSpec := try Suites.Projects(Files);
-  var Selected: ArrayList.Buffer of Suites.Suite := ArrayList.Empty();
-  var Groups: dict of string to ArrayList.Buffer of string := [:];
+  var Selected: ArrayList.Buffer of [Suites.Suite] := ArrayList.Empty();
+  var Groups: dict of string to ArrayList.Buffer of [string] := [:];
   for Path: string in Selection.Programs do
     var Target: string := Path;
     for Project: Model.ProjectSpec in Projects do
@@ -53,7 +53,7 @@ begin
       return Error('Cannot identify the test project for ' + Path + '.' + Full);
     end if;
 
-    var Group: ArrayList.Buffer of string := if Owner in Groups then
+    var Group: ArrayList.Buffer of [string] := if Owner in Groups then
       Groups[Owner]
     else
       ArrayList.Empty()
@@ -84,9 +84,9 @@ end function;
 public function Select(
   Before: dict of string to string;
   After: dict of string to string
-): result of (array of Suites.Suite, string);
+): result of [array of Suites.Suite, string];
 begin
-  var Selected: ArrayList.Buffer of Suites.Suite := ArrayList.Empty();
+  var Selected: ArrayList.Buffer of [Suites.Suite] := ArrayList.Empty();
   var Sources: dict of string to boolean := [:];
   const Commands: string := TestInputs.Commands;
   for Name: string in Inventory.Changes(Before, After) do
@@ -164,7 +164,7 @@ begin
       ArrayList.Append(var Selected, Item);
     end for;
   end if;
-  var Unique: ArrayList.Buffer of Suites.Suite := ArrayList.Empty();
+  var Unique: ArrayList.Buffer of [Suites.Suite] := ArrayList.Empty();
   for I: int64 := 0 to ArrayList.Length(Selected) - 1 do
     const Item: Suites.Suite := ArrayList.Get(Selected, I);
     if not HasSuite(Unique, Item) then

@@ -40,7 +40,7 @@ pure function Scan(
   Start: int64;
   Stop: int64;
   Single: boolean
-): result of (Scalar, DecodeError);
+): result of [Scalar, DecodeError];
 begin
   const Base: int64 := if Single then
     0
@@ -134,7 +134,7 @@ end function;
 public pure function DecodeAt(
   Bytes: array of uint8;
   Offset: int64
-): result of (Scalar, DecodeError);
+): result of [Scalar, DecodeError];
 begin
   if (Offset < 0) or (Offset >= Bytes.Length()) then
     return Error(DecodeError.InvalidSequence(Offset));
@@ -154,7 +154,7 @@ public pure function DecodeSlice(
   Bytes: array of uint8;
   Start: int64;
   Count: int64
-): result of (string, DecodeError);
+): result of [string, DecodeError];
 requires (Start >= 0) and (Count >= 0) and (Start <= Bytes.Length())
   and (Count <= Bytes.Length() - Start);
 begin
@@ -172,7 +172,7 @@ begin
 end function;
 
 // Decode the complete array `Bytes`. Return its string or the first UTF-8 decode error.
-public pure function Decode(Bytes: array of uint8): result of (string, DecodeError);
+public pure function Decode(Bytes: array of uint8): result of [string, DecodeError];
 begin
   return DecodeSlice(Bytes, 0, Bytes.Length());
 end function;

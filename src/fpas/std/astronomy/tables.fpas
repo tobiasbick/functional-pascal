@@ -32,7 +32,7 @@ public type EarthOrientation = record
   public Predicted: boolean;
 end record;
 
-function Number(Text: string): result of (float64, TableError);
+function Number(Text: string): result of [float64, TableError];
 begin
   return case Parse.Float64(S.Trim(Text)) of
     when Ok(const Value: float64): Ok(Value);
@@ -42,7 +42,7 @@ end function;
 
 // Read the exact UTC modified Julian Day from IERS finals2000A Text.
 // Return no coverage for gaps or blank future rows. Do not interpolate across leap seconds.
-public function ReadDaily(Text: string; Day: int64): result of (EarthOrientation, TableError);
+public function ReadDaily(Text: string; Day: int64): result of [EarthOrientation, TableError];
 requires (Day >= 0) and (Day <= 99999);
 begin
   for Line: string in S.Split(Text, #10) do
@@ -91,7 +91,7 @@ end function;
 const SecondsPerDay: int64 := 86400;
 const NtpOrigin: float64 := 2415020.5;
 
-function IntegerField(Text: string): result of (int64, TableError);
+function IntegerField(Text: string): result of [int64, TableError];
 begin
   return case Parse.Int64(S.Trim(Text), Format.Radix.Decimal) of
     when Ok(const Value: int64): Ok(Value);
@@ -101,7 +101,7 @@ end function;
 
 // Read TAI minus UTC in seconds at AtEpoch from an IERS/IANA leap-seconds.list in Text.
 // Require a single exclusive expiry marker and strictly increasing midnight transitions.
-public function LeapSecondsAt(Text: string; AtEpoch: Model.Epoch): result of (int64, TableError);
+public function LeapSecondsAt(Text: string; AtEpoch: Model.Epoch): result of [int64, TableError];
 begin
   if AtEpoch.Scale <> Model.TimeScale.Utc then
     return Error(TableError.RequiresUtc);

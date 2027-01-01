@@ -14,19 +14,20 @@ type Fault = error
   Timeout;
 end error;
 
-type Worker = Threads.Handle of (int64, Fault);
+type Worker = Threads.Handle of [int64, Fault];
 
 const Capacity: int64 := 257;
 
-function Compete(Within: Threads.Scope): result of (int64, Fault);
+function Compete(Within: Threads.Scope): result of [int64, Fault];
 begin
   const Used: Atoms.I64 := Atoms.NewI64(0);
-  const Start: Boxes.Mailbox of boolean := Boxes.Open(4);
+  const Start: Boxes.Mailbox of [boolean] := Boxes.Open(4);
   var Jobs: array of Worker := [];
   for I: int64 := 1 to 4 do
     const Job: Worker := Threads.Start(
       Within,
-      function(): result of (int64, Fault) begin
+      function(): result of [int64, Fault];
+      begin
         if Boxes.Receive(Start, 10000) <> Boxes.Delivery.Received(true) then
           return Error(Fault.Timeout);
         end if;
@@ -93,7 +94,5 @@ begin
   end if;
 
   Console.WriteLn('reservations ok');
-end;
-
 end program;
 

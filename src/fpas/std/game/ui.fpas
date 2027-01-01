@@ -85,8 +85,8 @@ public type Bitmap = Font.Bitmap;
 // Convert Baked into a linearly filtered image and a typeface for the application asset Name.
 // Match the coverage or distance shader and retain logical glyph destinations.
 // The desktop checks that all supplied asset names are unique before upload.
-public function FromAtlas(Baked: T.Atlas; Name: string): result of (FontAsset, UiError);
-ensures (Value: result of (FontAsset, UiError)): not Value.IsOk()
+public function FromAtlas(Baked: T.Atlas; Name: string): result of [FontAsset, UiError];
+ensures (Value: result of [FontAsset, UiError]): not Value.IsOk()
   or (Value.Unwrap().Asset.Image.IsValid() and (Value.Unwrap().Asset.Filter = G.Filter.Linear)
   and (Value.Unwrap().Typeface.Shader = Baked.Image.Shader)
   and Value.Unwrap().Typeface.IsValid());
@@ -95,16 +95,16 @@ begin
 end function;
 
 // Return a validated screen layout for Content at View using the scroll and selection state in Local.
-public function Arrange(Content: Page; View: G.Viewport; Local: State): result of (Layout, UiError);
-ensures (Value: result of (Layout, UiError)): not Value.IsOk()
+public function Arrange(Content: Page; View: G.Viewport; Local: State): result of [Layout, UiError];
+ensures (Value: result of [Layout, UiError]): not Value.IsOk()
   or (Value.Unwrap().Order.Length() = Content.Controls.Length());
 begin
   return L.Arrange(Content, View, Local);
 end function;
 
 // Append Screen in front of World with the current Local feedback. Return a scene without device handles.
-public function Draw(World: S.Scene; Screen: Layout; Local: State): result of (S.Scene, UiError);
-ensures (Value: result of (S.Scene, UiError)): not Value.IsOk()
+public function Draw(World: S.Scene; Screen: Layout; Local: State): result of [S.Scene, UiError];
+ensures (Value: result of [S.Scene, UiError]): not Value.IsOk()
   or (Value.Unwrap().Hud.Length() >= World.Hud.Length());
 begin
   return Paint.Draw(World, Screen, Focus.Match(Local, Screen));
@@ -150,17 +150,17 @@ begin
 end procedure;
 
 // The application's decision for one signal. TAction belongs to the game.
-public type Reply of TAction = record
+public type Reply of [TAction] = record
   // Local requests in commit order, independent of the simulation.
   public Changes: array of Change := [];
   // Optional accepted simulation command.
-  public Action: option of TAction := None;
+  public Action: option of [TAction] := None;
   // Close the owner window after applying local requests.
   public Close: boolean := false;
 end record;
 
 // View and update callbacks for a game with model TModel and input TAction.
-public type Binding of (TModel, TAction) = record
+public type Binding of [TModel, TAction] = record
   // Local state for the first frame.
   public Initial: State := State();
   // Optional dialog ID that follows the desktop pause. Dismissing it resumes the game.
@@ -173,17 +173,17 @@ public type Binding of (TModel, TAction) = record
     Local: State;
     Model: TModel;
     Display: S.Display
-  ): Reply of TAction;
+  ): Reply of [TAction];
 end record;
 
 // Result of dispatching one UI event, with an ordered action of type TAction when accepted.
-public type Decision of TAction = record
+public type Decision of [TAction] = record
   // Suppress world input for this event.
   public Consumed: boolean;
   // Request one screen refresh.
   public Redraw: boolean;
   // Optional accepted action with its replay position.
-  public Input: option of Game.Action of TAction := None;
+  public Input: option of [Game.Action of [TAction]] := None;
   // The application requested a window close.
   public Close: boolean := false;
 end record;
@@ -191,26 +191,26 @@ end record;
 // Dispatch Event to Owner with Controls for the current Model and displayed scene Display.
 // Give the accepted TAction the simulation Target and Sequence supplied by the caller.
 // TModel is the committed game model. Return the decision before mapping world input.
-public function Dispatch of (TModel, TAction)(
+public function Dispatch of [TModel, TAction](
   var Owner: Session;
-  Controls: Binding of (TModel, TAction);
+  Controls: Binding of [TModel, TAction];
   Event: W.Event;
   Model: TModel;
-  Display: option of S.Display;
+  Display: option of [S.Display];
   Target: int64;
   Sequence: int64
-): Decision of TAction;
+): Decision of [TAction];
 requires Owner.IsOpen() and (Target > 0) and (Sequence >= 0);
-ensures (Value: Decision of TAction): (Value.Input is None) or Value.Consumed;
+ensures (Value: Decision of [TAction]): (Value.Input is None) or Value.Consumed;
 begin
   const Sent: Delivery := Route(var Owner, Event);
-  var Result: Decision of TAction := Decision(Consumed := Sent.Consumed, Redraw := Sent.Redraw);
+  var Result: Decision of [TAction] := Decision(Consumed := Sent.Consumed, Redraw := Sent.Redraw);
   if (Sent.Message is None) or (Display is None) or (Owner.Displayed() is None)
     or (Owner.Displayed().Unwrap().View <> Display.Unwrap().View)
   then
     return Result;
   end if;
-  const Response: Reply of TAction := Controls.Update(
+  const Response: Reply of [TAction] := Controls.Update(
     Sent.Message.Unwrap(),
     Owner.Snapshot(),
     Model,

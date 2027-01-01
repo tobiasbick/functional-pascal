@@ -10,7 +10,7 @@ library Memory
   freebsd 'libc.so.7';
 end library;
 
-function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+function RawAlloc(Bytes: uint64): option of [cpointer of uint8] external Memory name 'malloc';
 
 procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
 
@@ -66,17 +66,17 @@ public type State = record
   // Byte limit for the active transfer.
   public MaxBytes: int64;
   // Heap-owned UTF-8 bytes of Ready clipboard text.
-  public DataPtr: option of cpointer of uint8;
+  public DataPtr: option of [cpointer of uint8];
   // Length in bytes of DataPtr.
   public DataLen: int64;
   // Heap-owned growable buffer for chunked X11 INCR or Wayland pipe reads.
-  public PendingPtr: option of cpointer of uint8;
+  public PendingPtr: option of [cpointer of uint8];
   // Valid byte count accumulated in PendingPtr.
   public PendingLen: int64;
   // Allocated capacity of PendingPtr in bytes.
   public PendingCap: int64;
   // Heap-owned UTF-8 bytes served when this window owns the selection.
-  public OwnedPtr: option of cpointer of uint8;
+  public OwnedPtr: option of [cpointer of uint8];
   // Length in bytes of OwnedPtr.
   public OwnedLen: int64;
   // Encoded Linux pipe descriptor (fd + 1) while reading a Wayland selection, or zero.
@@ -113,7 +113,7 @@ end function;
 
 procedure FreeData(Box: cpointer of State);
 begin
-  const Ptr: option of cpointer of uint8 := C.Load(Box.DataPtr);
+  const Ptr: option of [cpointer of uint8] := C.Load(Box.DataPtr);
   if Ptr is Some(_) then
     RawFree(Ptr.Unwrap());
     C.Store(Box.DataPtr, None);
@@ -124,7 +124,7 @@ end procedure;
 
 procedure FreePending(Box: cpointer of State);
 begin
-  const Ptr: option of cpointer of uint8 := C.Load(Box.PendingPtr);
+  const Ptr: option of [cpointer of uint8] := C.Load(Box.PendingPtr);
   if Ptr is Some(_) then
     RawFree(Ptr.Unwrap());
     C.Store(Box.PendingPtr, None);
@@ -136,7 +136,7 @@ end procedure;
 
 procedure FreeOwned(Box: cpointer of State);
 begin
-  const Ptr: option of cpointer of uint8 := C.Load(Box.OwnedPtr);
+  const Ptr: option of [cpointer of uint8] := C.Load(Box.OwnedPtr);
   if Ptr is Some(_) then
     RawFree(Ptr.Unwrap());
     C.Store(Box.OwnedPtr, None);
@@ -145,14 +145,14 @@ begin
   C.Store(Box.OwnedLen, cast 0 as int64);
 end procedure;
 
-function AllocCopy(Bytes: array of uint8): option of cpointer of uint8;
+function AllocCopy(Bytes: array of uint8): option of [cpointer of uint8];
 begin
   const Count: int64 := Bytes.Length();
   if Count = 0 then
     return None;
   end if;
 
-  const Found: option of cpointer of uint8 := RawAlloc(cast Count as uint64);
+  const Found: option of [cpointer of uint8] := RawAlloc(cast Count as uint64);
   if Found is None then
     return None;
   end if;
@@ -288,7 +288,7 @@ begin
 
   const Needed: int64 := CurrentLen + Count;
   var CurrentCap: int64 := C.Load(Box.PendingCap);
-  var Buffer: option of cpointer of uint8 := C.Load(Box.PendingPtr);
+  var Buffer: option of [cpointer of uint8] := C.Load(Box.PendingPtr);
   if (Buffer is None) or (Needed > CurrentCap) then
     var NextCap: int64 := if CurrentCap > 0 then
       CurrentCap
@@ -308,7 +308,7 @@ begin
       NextCap := Limit;
     end if;
 
-    const Fresh: option of cpointer of uint8 := RawAlloc(cast NextCap as uint64);
+    const Fresh: option of [cpointer of uint8] := RawAlloc(cast NextCap as uint64);
     if Fresh is None then
       FreePending(Box);
       C.Store(Box.StatusCode, cast 5 as int32);
@@ -365,7 +365,7 @@ begin
   FreePending(Box);
   FreeData(Box);
   if Raw.Length() > 0 then
-    const Stored: option of cpointer of uint8 := AllocCopy(Raw);
+    const Stored: option of [cpointer of uint8] := AllocCopy(Raw);
     if Stored is None then
       C.Store(Box.StatusCode, cast 5 as int32);
       C.Store(Box.Deadline, cast 0 as uint64);
@@ -391,7 +391,7 @@ begin
   end if;
 
   const Len: int64 := C.Load(Box.PendingLen);
-  const Ptr: option of cpointer of uint8 := C.Load(Box.PendingPtr);
+  const Ptr: option of [cpointer of uint8] := C.Load(Box.PendingPtr);
   if Len > 0 then
     if (Ptr is None) or not ValidUtf8(Ptr.Unwrap(), Len) then
       FreePending(Box);
@@ -453,8 +453,8 @@ begin
   FreeOwned(Box);
   const Raw: array of uint8 := Text.ToUtf8Bytes();
   if Raw.Length() > 0 then
-    const OwnedBuf: option of cpointer of uint8 := AllocCopy(Raw);
-    const DataBuf: option of cpointer of uint8 := AllocCopy(Raw);
+    const OwnedBuf: option of [cpointer of uint8] := AllocCopy(Raw);
+    const DataBuf: option of [cpointer of uint8] := AllocCopy(Raw);
     if (OwnedBuf is None) or (DataBuf is None) then
       if OwnedBuf is Some(_) then
         RawFree(OwnedBuf.Unwrap());
@@ -489,7 +489,7 @@ begin
   const CurrentStatus: Status := StatusFromCode(C.Load(Box.StatusCode));
   var Text: string := '';
   if (CurrentStatus = Status.Ready) and (C.Load(Box.DataLen) > 0) then
-    const Ptr: option of cpointer of uint8 := C.Load(Box.DataPtr);
+    const Ptr: option of [cpointer of uint8] := C.Load(Box.DataPtr);
     if Ptr is Some(_) then
       Text := C.CopyTextBytes(C.Assume(C.Erase(Ptr.Unwrap())), C.Load(Box.DataLen));
     end if;

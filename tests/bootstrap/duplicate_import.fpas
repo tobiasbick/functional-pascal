@@ -6,7 +6,5 @@ uses Std.Io.Fs as Fs;
 uses Std.Io.Fs as Other;
 
 begin
-end;
-
 end program;
 

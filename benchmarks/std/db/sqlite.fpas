@@ -71,10 +71,10 @@ function RunOpenClose(Rounds: int64): uint64;
 begin
   using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-db-bench-open').Unwrap();
   const DbPath: string := Path.Join(Temp.Path(Dir).Unwrap(), 'open.db', Path.NativeStyle());
-  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-    Journal := Sqlite.JournalMode.Wal;
-    BusyTimeoutMs := 5000;
-  end with;
+  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with (
+    Journal := Sqlite.JournalMode.Wal,
+    BusyTimeoutMs := 5000
+  );
 
   begin
     using const InitConn: Sqlite.Connection := Sqlite.OpenWithOptions(
@@ -116,12 +116,14 @@ begin
 
   return Sqlite.WithTransaction(
     Conn,
-    function(Tx: Sqlite.Transaction): result of (uint64, Sqlite.SqliteError) begin
+    function(Tx: Sqlite.Transaction): result of [uint64, Sqlite.SqliteError];
+    begin
       discard Tx;
       return Sqlite.WithStatement(
         Conn,
         'INSERT INTO items (id, label, score) VALUES (?, ?, ?);',
-        function(Stmt: Sqlite.Statement): result of (uint64, Sqlite.SqliteError) begin
+        function(Stmt: Sqlite.Statement): result of [uint64, Sqlite.SqliteError];
+        begin
           var Sum: uint64 := 0;
           for I: int64 := 1 to RowCount do
             const Meta: Sqlite.ExecResult := try Stmt.Execute(
@@ -147,10 +149,10 @@ begin
   const RowsPerBatch: int64 := 50;
   using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-db-bench-tx').Unwrap();
   const DbPath: string := Path.Join(Temp.Path(Dir).Unwrap(), 'tx.db', Path.NativeStyle());
-  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-    Journal := Sqlite.JournalMode.Wal;
-    BusyTimeoutMs := 5000;
-  end with;
+  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with (
+    Journal := Sqlite.JournalMode.Wal,
+    BusyTimeoutMs := 5000
+  );
 
   using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
     DbPath,
@@ -166,12 +168,14 @@ begin
   for Batch: int64 := 0 to Batches - 1 do
     const BatchSum: uint64 := Sqlite.WithTransaction(
       Conn,
-      function(Tx: Sqlite.Transaction): result of (uint64, Sqlite.SqliteError) begin
+      function(Tx: Sqlite.Transaction): result of [uint64, Sqlite.SqliteError];
+      begin
         discard Tx;
         return Sqlite.WithStatement(
           Conn,
           'INSERT INTO batch_items (id, batch_id, val) VALUES (?, ?, ?);',
-          function(Stmt: Sqlite.Statement): result of (uint64, Sqlite.SqliteError) begin
+          function(Stmt: Sqlite.Statement): result of [uint64, Sqlite.SqliteError];
+          begin
             var Local: uint64 := 0;
             for Offset: int64 := 1 to RowsPerBatch do
               const RowId: int64 := Batch * RowsPerBatch + Offset;
@@ -206,12 +210,14 @@ begin
 
   discard Sqlite.WithTransaction(
     Conn,
-    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+    function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+    begin
       discard Tx;
       return Sqlite.WithStatement(
         Conn,
         'INSERT INTO stream_items (id, label, score) VALUES (?, ?, ?);',
-        function(Stmt: Sqlite.Statement): result of (int64, Sqlite.SqliteError) begin
+        function(Stmt: Sqlite.Statement): result of [int64, Sqlite.SqliteError];
+        begin
           for I: int64 := 1 to RowCount do
             discard try Stmt.Execute(
               [
@@ -234,7 +240,8 @@ begin
     const Seen: int64 := Conn.QueryEach(
       'SELECT id, label, score FROM stream_items ORDER BY id;',
       [],
-      function(Item: Sqlite.Row): boolean begin
+      function(Item: Sqlite.Row): boolean;
+      begin
         const IdVal: int64 := Item.GetInt64(0).Unwrap();
         const ScoreVal: int64 := Item.GetInt64(2).Unwrap();
         var Current: uint64 := Atomics.LoadU64(Acc);
@@ -354,7 +361,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

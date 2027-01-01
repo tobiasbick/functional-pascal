@@ -72,7 +72,7 @@ end function;
 public function BuildArchive(
   RuntimeProg: Program.Module;
   Units: dict of string to string
-): result of (array of uint8, string);
+): result of [array of uint8, string];
 requires RuntimeProg.Routines.Length() > 0;
 begin
   var Failure: string := ModuleVerify.Check(RuntimeProg);
@@ -85,7 +85,7 @@ begin
   end if;
 
   const State: Mem.Address := Code.Create(RuntimeProg);
-  var Built: result of (Archive.Contents, string) := Error('cannot allocate runtime archive state');
+  var Built: result of [Archive.Contents, string] := Error('cannot allocate runtime archive state');
   if (State <> Mem.NullAddress) and not Code.HasFailed(State) then
     Built := ArchiveBuilder.Build(State);
   end if;

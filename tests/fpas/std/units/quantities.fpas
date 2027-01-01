@@ -9,7 +9,7 @@ uses Std.Units as Units;
 
 procedure ExpectLengthError(
   Expected: Units.UnitError;
-  Actual: result of (Units.Length, Units.UnitError)
+  Actual: result of [Units.Length, Units.UnitError]
 );
 begin
   case Actual of
@@ -22,7 +22,7 @@ end procedure;
 
 procedure ExpectMassError(
   Expected: Units.UnitError;
-  Actual: result of (Units.Mass, Units.UnitError)
+  Actual: result of [Units.Mass, Units.UnitError]
 );
 begin
   case Actual of
@@ -35,7 +35,7 @@ end procedure;
 
 procedure ExpectSpeedError(
   Expected: Units.UnitError;
-  Actual: result of (Units.Speed, Units.UnitError)
+  Actual: result of [Units.Speed, Units.UnitError]
 );
 begin
   case Actual of
@@ -46,7 +46,7 @@ begin
   end case;
 end procedure;
 
-procedure ExpectFloatError(Expected: Units.UnitError; Actual: result of (float64, Units.UnitError));
+procedure ExpectFloatError(Expected: Units.UnitError; Actual: result of [float64, Units.UnitError]);
 begin
   case Actual of
     when Ok(_):
@@ -58,7 +58,7 @@ end procedure;
 
 procedure ExpectDurationError(
   Expected: Units.UnitError;
-  Actual: result of (Units.Duration, Units.UnitError)
+  Actual: result of [Units.Duration, Units.UnitError]
 );
 begin
   case Actual of
@@ -71,7 +71,7 @@ end procedure;
 
 procedure ExpectElectricCurrentError(
   Expected: Units.UnitError;
-  Actual: result of (Units.ElectricCurrent, Units.UnitError)
+  Actual: result of [Units.ElectricCurrent, Units.UnitError]
 );
 begin
   case Actual of
@@ -84,7 +84,7 @@ end procedure;
 
 procedure ExpectAmountError(
   Expected: Units.UnitError;
-  Actual: result of (Units.AmountOfSubstance, Units.UnitError)
+  Actual: result of [Units.AmountOfSubstance, Units.UnitError]
 );
 begin
   case Actual of
@@ -97,7 +97,7 @@ end procedure;
 
 procedure ExpectLuminousError(
   Expected: Units.UnitError;
-  Actual: result of (Units.LuminousIntensity, Units.UnitError)
+  Actual: result of [Units.LuminousIntensity, Units.UnitError]
 );
 begin
   case Actual of

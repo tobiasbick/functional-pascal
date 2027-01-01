@@ -13,7 +13,7 @@ uses Tests.Support.Evidence as Evidence;
 
 type Input = Gui.Input;
 
-type Shot = Gui.Snapshot of Disclosure.Message;
+type Shot = Gui.Snapshot of [Disclosure.Message];
 
 function Exercise(var Driver: Gui.Driver; Timer: boolean): array of Shot;
   function Frame(var Device: Gui.Driver; var Page: Model.State; Events: array of Input): Shot;
@@ -149,7 +149,8 @@ begin
     end if
   );
   const Held: array of Shot := Gui.Run(
-    1080.0, 1100.0, function(var Driver: Gui.Driver): array of Shot begin
+    1080.0, 1100.0, function(var Driver: Gui.Driver): array of Shot;
+    begin
       return Exercise(var Driver, Timer);
     end function
   );

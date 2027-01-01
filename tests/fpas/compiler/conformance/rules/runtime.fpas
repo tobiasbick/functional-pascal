@@ -14,9 +14,10 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'raw.fpas',
-    'program Raw; uses Runtime as Rt; uses Runtime.Layout as Layout;'#10 +
-    '@Rt.Routine function Offset(): uint64; begin const Value: uint64 := Layout.ObjectHeader; return Value; end function;'#10 +
-    'begin discard Offset(); end; end program;'
+    'program Raw; uses Runtime as Rt; uses Runtime.Layout as Layout;' + #10 +
+    '@Rt.Routine function Offset(): uint64; begin const Value: uint64 := Layout.ObjectHeader; return Value; end function;' +
+    #10 +
+    'begin discard Offset(); end program;'
   );
   Harness.Compile(Work.Directory, 'raw.fpas', 'raw.exe');
   Harness.Run(Work.Directory, 'raw.exe', [], 0, '', []);

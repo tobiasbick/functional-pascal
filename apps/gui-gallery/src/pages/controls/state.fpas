@@ -9,7 +9,8 @@ public type State = record
   // Query displayed in the search example.
   public Search: string := 'Release notes';
   // Body shared with the notes tab and review dialog.
-  public Notes: string := 'Prepare the release checklist.'#10'Review the build with the team.';
+  public Notes: string := 'Prepare the release checklist.' + #10 +
+    'Review the build with the team.';
   // Email notification preference.
   public Mail: boolean := true;
   // Background synchronization preference.

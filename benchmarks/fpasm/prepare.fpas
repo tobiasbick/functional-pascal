@@ -25,7 +25,5 @@ begin
   for Name: string in ['pairs.fpas', 'timing.fpas', 'rows.fpas'] do
     discard File.Copy('benchmarks/fpasm/' + Name, Output + Name).Unwrap();
   end for;
-end;
-
 end program;
 

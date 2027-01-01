@@ -13,9 +13,9 @@ type Model = record
   public History: array of int64;
 end record;
 
-type Transition = Mvu.Transition of (Model, int64, string);
+type Transition = Mvu.Transition of [Model, int64, string];
 
-type Session = Mvu.Session of (Model, int64, int64, string);
+type Session = Mvu.Session of [Model, int64, int64, string];
 
 function Update(Before: Model; Value: int64): Transition;
 begin
@@ -25,7 +25,7 @@ begin
   return Transition(Model := After);
 end function;
 
-procedure Observe(Current: Model; Request: Mvu.HostRequest of string);
+procedure Observe(Current: Model; Request: Mvu.HostRequest of [string]);
 begin
   panic('Unexpected host request');
 end procedure;
@@ -50,7 +50,7 @@ begin
     for Index: int64 := 1 to 4 do
       const N: int64 := Batch * 4 + Index;
       const Start: uint64 := Observations.Now(Details);
-      const Step: Mvu.Step of int64 := Mvu.Advance(var State);
+      const Step: Mvu.Step of [int64] := Mvu.Advance(var State);
       if Details then
         Samples[N - 1] := Observations.Now(true) - Start;
       end if;

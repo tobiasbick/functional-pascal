@@ -73,7 +73,7 @@ See [example diagnostics and corrections](../../tools/corrections.md).
 ## Check a local binding
 
 With `uses Std.Io.Fs as Fs;`, the initializer in `const Found: boolean := Fs.Exists('x');` returns a result.
-The compiler reports `FP3100` with `expected boolean, found result of (boolean, Fs.IoError)`.
+The compiler reports `FP3100` with `expected boolean, found result of [boolean, Fs.IoError]`.
 In JSON, read `expectation.expected` for the list of expected types and `expectation.found` for the expression type.
 
 If you pass this binding directly to a generic parameter, type inference can also report `FP3021`.
@@ -84,7 +84,7 @@ If you omit the type in `const Found := Fs.Exists('x');`, the compiler still rep
 When it can determine a type that you can write in this file, it shows the corrected declaration in `help`.
 
 ```text
-const Found: result of (boolean, Fs.IoError) := Fs.Exists('x');
+const Found: result of [boolean, Fs.IoError] := Fs.Exists('x');
 ```
 
 The `binding-type` expectation lists the suggested type. The edit in `fixes` inserts only the missing annotation.
@@ -220,6 +220,7 @@ Compiler and CLI diagnostic codes are listed here. See the
 | `FP3102` | `compile` | Missing required arguments or payload fields |
 | `FP3103` | `compile` | Extra arguments |
 | `FP3104` | `compile` | Duplicate argument or payload field |
+| `FP3105` | `compile` | Arguments must follow declaration order. Put positional arguments before named arguments. |
 | `FP3107` | `check` | Argument passing mode mismatch |
 | `FP3108` | `check` | Unknown named argument |
 | `FP3201` | `check` | Invalid [FPASM](../compiler/fpasm.md) declaration, feature set or signature |

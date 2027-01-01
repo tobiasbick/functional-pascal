@@ -126,11 +126,11 @@ public type TraceEntry = record
   // Presentation outcome for the frame or step.
   public PresentationOutcome: Presenter.PresentationOutcome;
   // Next monotonic wakeup deadline in milliseconds, or None when idle indefinitely.
-  public NextDeadlineMs: option of uint64;
+  public NextDeadlineMs: option of [uint64];
 end record;
 
 // Outcome of running one bounded contract frame.
-public type FrameReport of TMsg = record
+public type FrameReport of [TMsg] = record
   // Executed frame number.
   public FrameNumber: int64;
   // Widget messages emitted in draw order.
@@ -138,7 +138,7 @@ public type FrameReport of TMsg = record
   // Unclaimed dropped file paths delivered to host FilesDropped.
   public FilesDropped: array of string;
   // Explicit drop-limit failure when a drop batch exceeds 64 paths.
-  public DropLimitExceeded: option of DropFailure;
+  public DropLimitExceeded: option of [DropFailure];
   // Presenter outcome for this frame.
   public Presentation: Presenter.PresentationOutcome;
   // Whether CUI requested another redraw.
@@ -146,7 +146,7 @@ public type FrameReport of TMsg = record
   // Seconds until CUI's next internal wakeup, or negative when none.
   public NextWakeup: float32;
   // Computed host monotonic deadline in milliseconds, or None when idle.
-  public NextDeadlineMs: option of uint64;
+  public NextDeadlineMs: option of [uint64];
   // Native focused widget ID after cui_end_frame.
   public FocusedId: uint32;
   // Latest CUI geometry revision after this frame.
@@ -200,7 +200,7 @@ public type ProbeHost = record
   // Next monotonic deferred paste request identifier.
   public NextPasteRequestId: int64 := 1;
   // Active pending deferred paste request, if any.
-  public PendingPaste: option of DeferredPaste := None;
+  public PendingPaste: option of [DeferredPaste] := None;
   // Active pointer press gesture tracking.
   public Gesture: PointerGesture := PointerGesture();
   // True when the previous frame ended with a mouse release so CUI needs a non-press frame to clear active.
@@ -224,9 +224,9 @@ public type ProbeHost = record
   // Repeat flag observed inside the last key route callback.
   public LastKeyRepeated: boolean := false;
   // Optional simulated clipboard transfer deadline in milliseconds.
-  public ActiveClipboardDeadlineMs: option of uint64 := None;
+  public ActiveClipboardDeadlineMs: option of [uint64] := None;
   // Optional host timer deadline in milliseconds.
-  public HostTimerDeadlineMs: option of uint64 := None;
+  public HostTimerDeadlineMs: option of [uint64] := None;
 end record;
 
 const RouteDestCuiDefault: int32 := 0;
@@ -373,7 +373,7 @@ begin
   return Utf8Split(Head := Head, Tail := Tail);
 end function;
 
-function MinDeadline(Current: option of uint64; Candidate: uint64): option of uint64;
+function MinDeadline(Current: option of [uint64]; Candidate: uint64): option of [uint64];
 begin
   return case Current of
     when None: Some(Candidate);
@@ -390,7 +390,7 @@ public function ComputeDeadline(
   Host: ProbeHost;
   NeedsRedraw: boolean;
   NextWakeup: float32
-): option of uint64;
+): option of [uint64];
 begin
   if Host.PresenterState.Pending is Some(_) then
     return Some(Host.ClockMs + RefreshIntervalMs);
@@ -400,7 +400,7 @@ begin
     return Some(Host.ClockMs + RefreshIntervalMs);
   end if;
 
-  var Best: option of uint64 := None;
+  var Best: option of [uint64] := None;
   if NextWakeup >= 0.0 then
     const Scaled: float64 := (cast NextWakeup as float64) * 1000.0;
     const DelayMs: uint64 := cast (cast Math.Ceiling(Scaled) as int64) as uint64;
@@ -430,7 +430,7 @@ procedure AppendTrace(
   Dest: Destination;
   Consumed: boolean;
   Outcome: Presenter.PresentationOutcome;
-  Deadline: option of uint64
+  Deadline: option of [uint64]
 );
 begin
   const Entry: TraceEntry := TraceEntry(
@@ -449,7 +449,7 @@ begin
 end procedure;
 
 // Run Exercise inside a clean CUI core context with the recording presenter attached.
-public function Run of T(
+public function Run of [T](
   Width: float32;
   Height: float32;
   Scale: float32;
@@ -457,9 +457,9 @@ public function Run of T(
 ): T;
 requires (Width > 0.0) and (Height > 0.0) and (Scale > 0.0);
 begin
-  using const Box: C.Block of Presenter.Mailbox := C.Allocate(1);
-  using const EmptyClip: C.Block of C.Char := C.TextBlock('');
-  using const ReadyClip: C.Block of C.Char := C.Allocate(Presenter.MaxClipboardBytes + 1);
+  using const Box: C.Block of [Presenter.Mailbox] := C.Allocate(1);
+  using const EmptyClip: C.Block of [C.Char] := C.TextBlock('');
+  using const ReadyClip: C.Block of [C.Char] := C.Allocate(Presenter.MaxClipboardBytes + 1);
   using const Owner: ContextOwner := ContextOwner(Ui := Cui.Create(None).Unwrap());
 
   Presenter.Attach(Owner.Ui, Box.Address(), EmptyClip.Address());
@@ -526,7 +526,7 @@ end function;
 
 function CaptureSnapshot(Host: ProbeHost): Presenter.DisplayedFrame;
 begin
-  var ControlsBuf: ArrayList.Buffer of Presenter.ControlBound := ArrayList.Empty();
+  var ControlsBuf: ArrayList.Buffer of [Presenter.ControlBound] := ArrayList.Empty();
   for Name: string in Host.ObservedControls do
     const Id: uint32 := Cui.WidgetId(Host.Ui, Name);
     ArrayList.Append(
@@ -535,7 +535,7 @@ begin
     );
   end for;
 
-  var CaptionsBuf: ArrayList.Buffer of Presenter.CaptionSample := ArrayList.Empty();
+  var CaptionsBuf: ArrayList.Buffer of [Presenter.CaptionSample] := ArrayList.Empty();
   for Point: Cui.Vec2 in Host.CaptionProbes do
     ArrayList.Append(
       var CaptionsBuf,
@@ -582,7 +582,7 @@ begin
   end if;
 
   var Remaining: array of InputEvent := [];
-  const PendingDeadline: option of uint64 := Some(Host.ClockMs + RefreshIntervalMs);
+  const PendingDeadline: option of [uint64] := Some(Host.ClockMs + RefreshIntervalMs);
   for Event: InputEvent in Host.Queue do
     case Event of
       when InputEvent.CloseRequested:
@@ -653,7 +653,7 @@ public function RetryPresent(var Host: ProbeHost): Presenter.PresentationOutcome
 requires Host.PresenterState.Pending is Some(_);
 begin
   const Outcome: Presenter.PresentationOutcome := Presenter.RetryPresent(var Host.PresenterState);
-  const Deadline: option of uint64 := ComputeDeadline(
+  const Deadline: option of [uint64] := ComputeDeadline(
     Host, Cui.NeedsRedraw(Host.Ui), Cui.NextWakeup(Host.Ui)
   );
   AppendTrace(var Host, 'RetryPresent', Destination.HostLifecycle, false, Outcome, Deadline);
@@ -676,7 +676,7 @@ end record;
 type Batch = record
   public PreEvents: array of InputEvent := [];
   public DispatchEvents: array of InputEvent := [];
-  public ResizeEvent: option of InputEvent := None;
+  public ResizeEvent: option of [InputEvent] := None;
   public HasDrop: boolean := false;
   public DropCount: int64 := 0;
 end record;
@@ -692,7 +692,7 @@ begin
   var HasKey: boolean := false;
   var LastKeyCode: Cui.Key := Cui.Key.NoneKey;
   var ConsumedCount: int64 := 0;
-  var ReplacementHead: option of InputEvent := None;
+  var ReplacementHead: option of [InputEvent] := None;
 
   for Index: int64 := 0 to Host.Queue.Length() - 1 do
     const Ev: InputEvent := Host.Queue[Index];
@@ -830,15 +830,15 @@ begin
   return Out;
 end function;
 
-function StepInternal of TMsg(
+function StepInternal of [TMsg](
   var Host: ProbeHost;
-  Tree: Views.View of TMsg;
+  Tree: Views.View of [TMsg];
   IsReplayPaste: boolean
-): FrameReport of TMsg;
+): FrameReport of [TMsg];
 begin
   if Presenter.HasLayoutMismatch(Host.PresenterState, Host.GeometryRevision) then
     ServiceSignalsDuringMismatch(var Host);
-    const HeldDeadline: option of uint64 := ComputeDeadline(
+    const HeldDeadline: option of [uint64] := ComputeDeadline(
       Host, Cui.NeedsRedraw(Host.Ui), Cui.NextWakeup(Host.Ui)
     );
     return FrameReport(
@@ -864,7 +864,7 @@ begin
   end if;
 
   const Selected: Batch := TakeBatch(var Host);
-  var DropExceeded: option of DropFailure := None;
+  var DropExceeded: option of [DropFailure] := None;
   var ActiveDropSubmitted: boolean := false;
   var ResizeApplied: boolean := false;
   var ReleasedMouseThisFrame: boolean := false;
@@ -939,8 +939,8 @@ begin
 
   var DispatchTraces: array of DispatchTrace := [];
 
-  using const RouteBlock: C.Block of RouteBox := C.Allocate(1);
-  using const EventBlock: C.Block of Cui.InputEvent := C.Allocate(1);
+  using const RouteBlock: C.Block of [RouteBox] := C.Allocate(1);
+  using const EventBlock: C.Block of [Cui.InputEvent] := C.Allocate(1);
   const RouteFn: Cui.InputRouteFn := C.Callback(OnRouteInput);
   const ClipPending: boolean := case Host.PresenterState.Clipboard of
     when Presenter.ClipboardState.Pending(_): true;
@@ -994,7 +994,7 @@ begin
           DispatchTrace(Kind := InputName(Ev), Dest := Dest, Consumed := OutBox.Consumed)
         ];
       when InputEvent.Text(const Value: string):
-        using const TextBuf: C.Block of C.Char := C.TextBlock(Value);
+        using const TextBuf: C.Block of [C.Char] := C.TextBlock(Value);
         EventBlock.Store(
           0,
           Cui.InputEvent(Kind := Cui.InputEventKind.Text, Text := Some(TextBuf.Address()))
@@ -1056,7 +1056,7 @@ begin
   );
   const Redraw: boolean := Cui.NeedsRedraw(Host.Ui);
   const Wakeup: float32 := Cui.NextWakeup(Host.Ui);
-  const Deadline: option of uint64 := ComputeDeadline(Host, Redraw, Wakeup);
+  const Deadline: option of [uint64] := ComputeDeadline(Host, Redraw, Wakeup);
 
   if ResizeApplied then
     AppendTrace(var Host, 'Resize', Destination.HostLifecycle, false, Outcome, Deadline);
@@ -1105,18 +1105,21 @@ begin
 end function;
 
 // Execute one bounded contract frame consuming the next compatible input batch from Host.Queue.
-public function Step of TMsg(var Host: ProbeHost; Tree: Views.View of TMsg): FrameReport of TMsg;
+public function Step of [TMsg](
+  var Host: ProbeHost;
+  Tree: Views.View of [TMsg]
+): FrameReport of [TMsg];
 begin
   return StepInternal(var Host, Tree, false);
 end function;
 
 // Complete an asynchronous clipboard transfer for Generation and replay or cancel any pending paste.
-public function CompleteClipboardTransfer of TMsg(
+public function CompleteClipboardTransfer of [TMsg](
   var Host: ProbeHost;
-  Tree: Views.View of TMsg;
+  Tree: Views.View of [TMsg];
   Generation: int64;
   Text: string
-): option of FrameReport of TMsg;
+): option of [FrameReport of [TMsg]];
 requires (Generation > 0) and not (#0 in Text);
 begin
   const BoxHandle: cpointer of Presenter.Mailbox := Host.Mailbox;
@@ -1140,7 +1143,7 @@ begin
         and (Host.PresenterState.SelectionGeneration = Pending.SelectionGeneration)
         and (CurrentFocus <> 0) and (CurrentFocus = Pending.TargetId);
       if not Valid then
-        const CancelDeadline: option of uint64 := ComputeDeadline(
+        const CancelDeadline: option of [uint64] := ComputeDeadline(
           Host, Cui.NeedsRedraw(Host.Ui), Cui.NextWakeup(Host.Ui)
         );
         AppendTrace(
@@ -1161,7 +1164,7 @@ begin
       end if;
 
       Host.Queue := [InputEvent.Key(Cui.Key.KeyV, true, Cui.ModPrimary)] + Host.Queue;
-      const Replayed: FrameReport of TMsg := StepInternal(var Host, Tree, true);
+      const Replayed: FrameReport of [TMsg] := StepInternal(var Host, Tree, true);
       Host.Queue := [InputEvent.Key(Cui.Key.KeyV, false, Cui.ModPrimary)] + Host.Queue;
       discard StepInternal(var Host, Tree, false);
       return Some(Replayed);

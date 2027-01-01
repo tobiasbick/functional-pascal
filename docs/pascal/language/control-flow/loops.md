@@ -43,7 +43,7 @@
   `dict of K to V` in insertion order.
 - `for Letter: char in Text do` iterates the Unicode scalars of a string in order.
 - A record or type parameter that satisfies
-  [`Iterable of T`](../types/constraints.md#iteration) yields items of type `T`.
+  [`Iterable of [T]`](../types/constraints.md#iteration) yields items of type `T`.
   The loop calls `Iterate` once and advances the returned cursor. For the standard
   `ArrayView`, `ArrayList` and `ArrayDeque`, the native compiler can read the
   snapshot by index in the same order.
@@ -53,7 +53,7 @@
 - The collection expression is evaluated once before iteration begins.
 - The loop variable is immutable and scoped to the loop body.
 
-## `while` and `repeat ... until`
+## `while` and `repeat ... end repeat until`
 
 ```pascal fragment=loop-state
   while Remaining > 0 do
@@ -62,12 +62,12 @@
 
   repeat
     Step := Step + 1;
-  until Step >= Limit;
+  end repeat until Step >= Limit;
 ```
 
 - `while` tests its `boolean` condition before each iteration and closes with
   `end while;`.
-- `repeat ... until` executes its body at least once and stops when the
+- `repeat ... end repeat until` executes its body at least once and stops when the
   `boolean` condition becomes `true`.
 
 ## `break`, `continue`, `null`, and `begin ... end;`
@@ -104,8 +104,6 @@ begin
   end for;
 
   Console.WriteLn(Total);
-end;
-
 end program;
 
 ```

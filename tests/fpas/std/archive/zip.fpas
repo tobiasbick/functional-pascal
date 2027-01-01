@@ -477,9 +477,9 @@ begin
   );
 
   // Size mismatch & truncated EntryInfo.
-  const BadSizeInfo: Zip.EntryInfo := Arch.Entries[0] with
-    UncompressedSize := Arch.Entries[0].UncompressedSize + 1;
-  end with;
+  const BadSizeInfo: Zip.EntryInfo := Arch.Entries[
+    0
+  ] with (UncompressedSize := Arch.Entries[0].UncompressedSize + 1);
   Assert.IsTrue(
     Zip.ReadEntryBytes(Good, BadSizeInfo, Opts) is Error(Zip.ZipError.SizeMismatch)
   );

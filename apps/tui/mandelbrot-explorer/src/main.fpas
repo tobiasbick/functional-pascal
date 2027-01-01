@@ -14,9 +14,9 @@ uses Explorer.Model as Model;
 uses Explorer.Update as Actions;
 uses Explorer.View as View;
 
-type Session = Mvu.Session of (Model.State, Actions.Message, Console.Event, boolean);
+type Session = Mvu.Session of [Model.State, Actions.Message, Console.Event, boolean];
 
-procedure Notify(Current: Model.State; Request: Mvu.HostRequest of boolean);
+procedure Notify(Current: Model.State; Request: Mvu.HostRequest of [boolean]);
 begin
   discard Current;
   discard Request;
@@ -43,8 +43,8 @@ end function;
 function Pump(
   Terminal: Console.Terminal;
   var State: Session;
-  var Work: Runner.Runner of Actions.Message
-): result of (boolean, Console.IoError);
+  var Work: Runner.Runner of [Actions.Message]
+): result of [boolean, Console.IoError];
 begin
   var Front: Frames.Buffer := Frames.Buffer();
   var Dirty: boolean := true;
@@ -66,7 +66,7 @@ begin
       1000
     end if;
     for Pending: int64 := 0 to 200 do
-      const Event: option of Console.Event := try Console.ReadEvent(Terminal, Timeout);
+      const Event: option of [Console.Event] := try Console.ReadEvent(Terminal, Timeout);
       case Event of
         when None:
           if Busy and (Pending = 0) then
@@ -95,8 +95,8 @@ begin
 end function;
 
 // Run the terminal session inside Scope and settle all render jobs before closing it.
-function Explore(Scope: Tasks.Scope): result of (boolean, Console.IoError);
-ensures (Outcome: result of (boolean, Console.IoError)): not (Outcome is Ok(false));
+function Explore(Scope: Tasks.Scope): result of [boolean, Console.IoError];
+ensures (Outcome: result of [boolean, Console.IoError]): not (Outcome is Ok(false));
 begin
   using const Terminal: Console.Terminal := try Console.OpenTerminal();
   const Area: Console.Dimensions := try Console.Size(Terminal);
@@ -105,9 +105,9 @@ begin
   end if;
 
   var State: Session := Mvu.Start(Model.State(), Actions.Update, Notify, 1);
-  var Work: Runner.Runner of Actions.Message := Runner.Open(Scope, 1, None);
+  var Work: Runner.Runner of [Actions.Message] := Runner.Open(Scope, 1, None);
   Mvu.Dispatch(var State, Actions.Message.Input(Console.Event.Resized(Area)));
-  const Output: result of (boolean, Console.IoError) := Pump(Terminal, var State, var Work);
+  const Output: result of [boolean, Console.IoError] := Pump(Terminal, var State, var Work);
   Runner.Close(var Work, var State);
   return Output;
 end function;
@@ -123,7 +123,5 @@ begin
       Console.WriteErrorLn('Terminalfehler (' + Fs.ErrorName(Failure) + ').');
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

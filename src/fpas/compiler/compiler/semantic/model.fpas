@@ -97,7 +97,7 @@ public type Symbol = record
   // Enclosing bindings required to construct this callable.
   public Captures: array of CapturedBinding := NoCaptures;
   // Ordinal of a fieldless enum variant, when the declaration is valid.
-  public EnumBacking: option of int64 := None;
+  public EnumBacking: option of [int64] := None;
   // Routine form, such as function, pure function, static procedure, or release procedure.
   public Modifier: string := '';
   // True when declared `pure function` or inferred as a pure-typed closure.
@@ -326,7 +326,7 @@ public type UnitSemantics = record
   public TopLevel: dict of string to int64 := [:];
   // Specialized FPASM bodies by baseline name, most specific first.
   public KernelVariants: dict of string to array of KernelVariant := [:];
-  public Declarations: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public Declarations: Maps.Table of [int64, int64] := Maps.Empty(Maps.HashInt64);
   // Alias names mapped to source unit IDs or intrinsic catalog names.
   public Imports: dict of string to int64 := [:];
   public BuiltinImports: dict of string to string := [:];
@@ -339,12 +339,12 @@ public type UnitSemantics = record
   // Page currently being resolved. Flush before iterating the complete Expressions table.
   public ActivePage: ExpressionPage := ExpressionPage();
   // Writable places indexed by the syntax node of their complete designator.
-  public Places: Maps.Table of (int64, Place) := Maps.Empty(Maps.HashInt64);
+  public Places: Maps.Table of [int64, Place] := Maps.Empty(Maps.HashInt64);
   // References in source traversal order, in pages of 32.
   public References: array of array of RefRecord := [];
   public ReferenceTail: array of RefRecord := [];
   public ReferenceTailCount: int64 := 0;
-  public SymbolBuffer: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public SymbolBuffer: ArrayList.Buffer of [int64] := ArrayList.Empty();
   // Direct host effects, parameter writes, var-borrow call mappings, and contract calls.
   public HostEffects: array of EffectUse := [];
   // Resolved intrinsic uses that require a service missing from this build target.

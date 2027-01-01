@@ -83,14 +83,14 @@ public function FromGregorian(
   Minute: int64;
   Second: float64;
   Scale: TimeScale
-): result of (Epoch, AstronomyError);
+): result of [Epoch, AstronomyError];
 begin
   return TimeScales.FromGregorian(Year, Month, Day, Hour, Minute, Second, Scale);
 end function;
 
 // Convert a host Unix UTC `Time.Instant` into an `Epoch` on `TimeScale.Utc`.
 // Returns `Ok(Epoch)` on UTC, or `Error(OutOfRange)` if `Instant` is outside the representable range.
-public function FromUnixInstant(Instant: Time.Instant): result of (Epoch, AstronomyError);
+public function FromUnixInstant(Instant: Time.Instant): result of [Epoch, AstronomyError];
 begin
   return TimeScales.FromUnixInstant(Instant);
 end function;
@@ -98,7 +98,7 @@ end function;
 // Convert a UTC `Epoch` into a host Unix `Time.Instant`.
 // Requires `AtEpoch.Scale = TimeScale.Utc`; returns `Error(IncompatibleTimeScale)` otherwise,
 // or `Error(OutOfRange)` when outside the representable host range.
-public function ToUnixInstant(AtEpoch: Epoch): result of (Time.Instant, AstronomyError);
+public function ToUnixInstant(AtEpoch: Epoch): result of [Time.Instant, AstronomyError];
 begin
   return TimeScales.ToUnixInstant(AtEpoch);
 end function;
@@ -107,7 +107,7 @@ end function;
 // Requires `UtcEpoch.Scale = TimeScale.Utc` and validity within `[LeapSecondValidStartJd, LeapSecondValidEndJd)`.
 // Returns `Ok(LeapSeconds)`, or `Error(IncompatibleTimeScale)`, `Error(EpochBeforeValidityRange)`,
 // `Error(LeapSecondTableExpired)`, or `Error(OutOfRange)`.
-public function LeapSecondsAtUtc(UtcEpoch: Epoch): result of (int64, AstronomyError);
+public function LeapSecondsAtUtc(UtcEpoch: Epoch): result of [int64, AstronomyError];
 begin
   return TimeScales.LeapSecondsAtUtc(UtcEpoch);
 end function;
@@ -115,7 +115,7 @@ end function;
 // Convert `AtEpoch` to International Atomic Time (`TAI`).
 // Rejects TDB without an external time model. Rejects `UT1` with `Error(IncompatibleTimeScale)` because converting `UT1` requires an explicit `UT1 - UTC` offset.
 // Returns `Ok(Epoch)` on `TimeScale.Tai` or an `AstronomyError`.
-public function ToTai(AtEpoch: Epoch): result of (Epoch, AstronomyError);
+public function ToTai(AtEpoch: Epoch): result of [Epoch, AstronomyError];
 begin
   return TimeScales.ToTai(AtEpoch);
 end function;
@@ -123,7 +123,7 @@ end function;
 // Convert `AtEpoch` to Terrestrial Time (`TT`).
 // Rejects TDB without an external time model. Rejects `UT1` with `Error(IncompatibleTimeScale)` because converting `UT1` requires an explicit `UT1 - UTC` offset.
 // Returns `Ok(Epoch)` on `TimeScale.Tt` or an `AstronomyError`.
-public function ToTt(AtEpoch: Epoch): result of (Epoch, AstronomyError);
+public function ToTt(AtEpoch: Epoch): result of [Epoch, AstronomyError];
 begin
   return TimeScales.ToTt(AtEpoch);
 end function;
@@ -131,7 +131,7 @@ end function;
 // Convert `AtEpoch` to Coordinated Universal Time (`UTC`) using the embedded IERS Bulletin C leap-second table.
 // Rejects UT1 and TDB. Also rejects `TAI`/`TT` epochs outside the table's validity window.
 // Returns `Ok(Epoch)` on `TimeScale.Utc` or an `AstronomyError`.
-public function ToUtc(AtEpoch: Epoch): result of (Epoch, AstronomyError);
+public function ToUtc(AtEpoch: Epoch): result of [Epoch, AstronomyError];
 begin
   return TimeScales.ToUtc(AtEpoch);
 end function;
@@ -142,7 +142,7 @@ end function;
 public function ToUt1(
   UtcEpoch: Epoch;
   Ut1MinusUtcSeconds: float64
-): result of (Epoch, AstronomyError);
+): result of [Epoch, AstronomyError];
 begin
   return TimeScales.ToUt1(UtcEpoch, Ut1MinusUtcSeconds);
 end function;
@@ -152,7 +152,7 @@ end function;
 public function AdvanceSeconds(
   AtEpoch: Epoch;
   DeltaSeconds: float64
-): result of (Epoch, AstronomyError);
+): result of [Epoch, AstronomyError];
 begin
   return TimeScales.AdvanceSeconds(AtEpoch, DeltaSeconds);
 end function;
@@ -163,7 +163,7 @@ end function;
 public function DifferenceSeconds(
   Later: Epoch;
   Earlier: Epoch
-): result of (float64, AstronomyError);
+): result of [float64, AstronomyError];
 begin
   return TimeScales.DifferenceSeconds(Later, Earlier);
 end function;
@@ -171,7 +171,7 @@ end function;
 // Compute the IAU 2000 Earth Rotation Angle (`iauEra00`) in `[0, 2*pi)` radians for a `UT1` `Epoch`.
 // Requires `Ut1Epoch.Scale = TimeScale.Ut1`; returns `Error(IncompatibleTimeScale)` otherwise,
 // or `Error(OutOfRange)` on non-finite input.
-public function EarthRotationAngle(Ut1Epoch: Epoch): result of (Units.Angle, AstronomyError);
+public function EarthRotationAngle(Ut1Epoch: Epoch): result of [Units.Angle, AstronomyError];
 begin
   return TimeScales.EarthRotationAngle(Ut1Epoch);
 end function;
@@ -192,7 +192,7 @@ end function;
 public function CartesianToSpherical(
   Position: Vec.Position3;
   Frame: CelestialFrame
-): result of (SphericalPosition, AstronomyError);
+): result of [SphericalPosition, AstronomyError];
 begin
   return Frames.CartesianToSpherical(Position, Frame);
 end function;
@@ -202,7 +202,7 @@ end function;
 // `DirectionResult.Origin`, or any component is non-finite.
 public function SphericalToCartesian(
   Coords: SphericalPosition
-): result of (Vec.Position3, AstronomyError);
+): result of [Vec.Position3, AstronomyError];
 begin
   return Frames.SphericalToCartesian(Coords);
 end function;
@@ -228,7 +228,7 @@ end function;
 // `State.Frame` is not `CelestialFrame.IcrsEquatorialJ2000`.
 public function EquatorialToEclipticState(
   State: CartesianState
-): result of (CartesianState, AstronomyError);
+): result of [CartesianState, AstronomyError];
 begin
   return Frames.EquatorialToEclipticState(State);
 end function;
@@ -238,7 +238,7 @@ end function;
 // `State.Frame` is not `CelestialFrame.EclipticJ2000`.
 public function EclipticToEquatorialState(
   State: CartesianState
-): result of (CartesianState, AstronomyError);
+): result of [CartesianState, AstronomyError];
 begin
   return Frames.EclipticToEquatorialState(State);
 end function;
@@ -250,7 +250,7 @@ end function;
 public function EquatorialToTerrestrialPosition(
   Position: Vec.Position3;
   Ut1Epoch: Epoch
-): result of (Vec.Position3, AstronomyError);
+): result of [Vec.Position3, AstronomyError];
 begin
   return Frames.EquatorialToTerrestrialPosition(Position, Ut1Epoch);
 end function;
@@ -262,7 +262,7 @@ end function;
 public function TerrestrialToEquatorialPosition(
   Position: Vec.Position3;
   Ut1Epoch: Epoch
-): result of (Vec.Position3, AstronomyError);
+): result of [Vec.Position3, AstronomyError];
 begin
   return Frames.TerrestrialToEquatorialPosition(Position, Ut1Epoch);
 end function;
@@ -274,7 +274,7 @@ end function;
 public function OrbitalPeriodSeconds(
   SemiMajorAxis: Units.Length;
   GravitationalParameter: float64
-): result of (float64, AstronomyError);
+): result of [float64, AstronomyError];
 begin
   return Orbit.OrbitalPeriodSeconds(SemiMajorAxis, GravitationalParameter);
 end function;
@@ -286,7 +286,7 @@ end function;
 public function SpecificOrbitalEnergy(
   State: CartesianState;
   GravitationalParameter: float64
-): result of (float64, AstronomyError);
+): result of [float64, AstronomyError];
 begin
   return Orbit.SpecificOrbitalEnergy(State, GravitationalParameter);
 end function;
@@ -298,7 +298,7 @@ end function;
 public function SolveKeplerEquation(
   MeanAnomalyRadians: float64;
   Eccentricity: float64
-): result of (float64, AstronomyError);
+): result of [float64, AstronomyError];
 begin
   return Orbit.SolveKeplerEquation(MeanAnomalyRadians, Eccentricity);
 end function;
@@ -312,7 +312,7 @@ public function StateFromElements(
   AtEpoch: Epoch;
   Frame: CelestialFrame;
   GravitationalParameter: float64
-): result of (CartesianState, AstronomyError);
+): result of [CartesianState, AstronomyError];
 begin
   return Orbit.StateFromElements(Elements, AtEpoch, Frame, GravitationalParameter);
 end function;
@@ -324,7 +324,7 @@ end function;
 public function ElementsFromState(
   State: CartesianState;
   GravitationalParameter: float64
-): result of (KeplerElements, AstronomyError);
+): result of [KeplerElements, AstronomyError];
 begin
   return Orbit.ElementsFromState(State, GravitationalParameter);
 end function;
@@ -336,7 +336,7 @@ public function PropagateKepler(
   Initial: CartesianState;
   ElapsedSeconds: float64;
   GravitationalParameter: float64
-): result of (CartesianState, AstronomyError);
+): result of [CartesianState, AstronomyError];
 begin
   return Orbit.PropagateKepler(Initial, ElapsedSeconds, GravitationalParameter);
 end function;
@@ -350,7 +350,7 @@ public function PropagateRk4(
   ElapsedSeconds: float64;
   GravitationalParameter: float64;
   Steps: int64
-): result of (PropagationResult, AstronomyError);
+): result of [PropagationResult, AstronomyError];
 begin
   return Orbit.PropagateRk4(Initial, ElapsedSeconds, GravitationalParameter, Steps);
 end function;
@@ -367,7 +367,7 @@ public function PropagateRk45(
   RelativeTolerance: float64;
   AbsoluteTolerance: float64;
   MaxSteps: int64
-): result of (PropagationResult, AstronomyError);
+): result of [PropagationResult, AstronomyError];
 begin
   return Orbit.PropagateRk45(
     Initial,

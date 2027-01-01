@@ -16,7 +16,7 @@ begin
   return false;
 end function;
 
-type Reader = Readers.Reader of (Memory.Source, Fs.IoError);
+type Reader = Readers.Reader of [Memory.Source, Fs.IoError];
 
 procedure CheckField(Item: Fields.Step; Expected: string; Terminated: boolean);
 begin
@@ -42,7 +42,8 @@ end procedure;
 @Test.Fact
 procedure LinesStripOnlyTheTerminatorAndSkipOneOversizeField();
 begin
-  const Data: array of uint8 := ('ab'#13#10#10'abc'#10'x'#13#13#10'z'#13).ToUtf8Bytes();
+  const Data: array of uint8 := ('ab' + #13 + #10 + #10 + 'abc' + #10 + 'x' + #13 + #13 + #10 +
+    'z' + #13).ToUtf8Bytes();
   const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
   for Size: int64 := 1 to Data.Length() do
     const Input: Memory.Source := Memory.Open(Data, 0, Data.Length()).Unwrap();
@@ -51,8 +52,8 @@ begin
     CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'ab', true);
     CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), '', true);
     Assert.IsTrue(Fields.Next(var Scan, var State, Input, Limit) is Ok(Fields.Step.TooLong));
-    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'x'#13, true);
-    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'z'#13, false);
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'x' + #13, true);
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'z' + #13, false);
     Assert.IsTrue(Fields.Next(var Scan, var State, Input, Limit) is Ok(Fields.Step.EndOfStream));
   end for;
 end procedure;
@@ -78,7 +79,7 @@ function Interrupted(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, Fs.IoError);
+): result of [Transfer.ReadStep, Fs.IoError];
 begin
   const I: int64 := Atomics.FetchAddI64(Calls, 1);
   if I = 2 then
@@ -104,7 +105,7 @@ procedure AStopInsideTheDelimiterCanResume();
 begin
   const Calls: Atomics.I64 := Atomics.NewI64(0);
   const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
-  var State: Readers.Reader of (Atomics.I64, Fs.IoError) := Readers.Create(
+  var State: Readers.Reader of [Atomics.I64, Fs.IoError] := Readers.Create(
     1,
     None,
     Interrupted
@@ -128,7 +129,7 @@ procedure ExactReadCountsOnlyBytesBeforeEachStop();
 begin
   const Calls: Atomics.I64 := Atomics.NewI64(0);
   const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
-  var State: Readers.Reader of (Atomics.I64, Fs.IoError) := Readers.Create(
+  var State: Readers.Reader of [Atomics.I64, Fs.IoError] := Readers.Create(
     1,
     None,
     Interrupted

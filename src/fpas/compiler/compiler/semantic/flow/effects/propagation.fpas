@@ -101,7 +101,7 @@ begin
   var ParameterSeeds: Graphs.FlagSet := [:];
   var Forwarded: Graphs.EdgeMap := [:];
   var Reasons: Graphs.LabelMap := Implied.Exclusions;
-  var GlobalReads: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  var GlobalReads: Maps.Table of [int64, int64] := Maps.Empty(Maps.HashInt64);
   var NextCleanNode: int64 := if Implied.NextNode > State.SymbolCount then
     Implied.NextNode
   else

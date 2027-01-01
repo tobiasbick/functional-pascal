@@ -31,7 +31,7 @@ begin
 end function;
 
 // Read the session command source and configure its output from Call and JsonMode.
-public function Read(Call: Cli.Invocation; JsonMode: boolean): result of (Session, string);
+public function Read(Call: Cli.Invocation; JsonMode: boolean): result of [Session, string];
 begin
   const FromFile: boolean := Call.IsSupplied('--commands');
   const CommandFile: string := if FromFile then

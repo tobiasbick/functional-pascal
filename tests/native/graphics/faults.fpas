@@ -70,7 +70,7 @@ function Formats(
   Physical: uint64;
   Surface: uint64;
   var Count: uint32;
-  Values: option of Words
+  Values: option of [Words]
 ): int32;
 begin
   Count := 1;
@@ -86,7 +86,7 @@ function Modes(
   Physical: uint64;
   Surface: uint64;
   var Count: uint32;
-  Values: option of Words
+  Values: option of [Words]
 ): int32;
 begin
   Count := 1;
@@ -97,7 +97,7 @@ begin
   return 0;
 end function;
 
-function Images(Device: uint64; Chain: uint64; var Count: uint32; Values: option of Ids): int32;
+function Images(Device: uint64; Chain: uint64; var Count: uint32; Values: option of [Ids]): int32;
 begin
   Count := 4;
   if Values is Some(_) then
@@ -175,7 +175,7 @@ begin
   return PresentStatus;
 end function;
 
-function Resolve(Object: uint64; Name: string): option of Pointer;
+function Resolve(Object: uint64; Name: string): option of [Pointer];
 begin
   if 'vkCreate' in Name then
     const Address: cpointer of function(
@@ -207,7 +207,7 @@ begin
         Physical: uint64;
         Surface: uint64;
         var Count: uint32;
-        Values: option of Words
+        Values: option of [Words]
       ): int32 := if Name = 'vkGetPhysicalDeviceSurfaceFormatsKHR' then
         C.Callback(Formats)
       else
@@ -219,7 +219,7 @@ begin
         Device: uint64;
         Chain: uint64;
         var Count: uint32;
-        Values: option of Ids
+        Values: option of [Ids]
       ): int32 := C.Callback(Images);
       return Some(C.Erase(Address));
     when 'vkDeviceWaitIdle', 'vkEndCommandBuffer':
@@ -427,8 +427,8 @@ end procedure;
 
 begin
   Selection();
-  using const Block: C.Block of Driver.State := C.Allocate(1);
-  using const Owner: C.Block of Storage.State := C.Allocate(1);
+  using const Block: C.Block of [Driver.State] := C.Allocate(1);
+  using const Owner: C.Block of [Storage.State] := C.Allocate(1);
   const Lookup: Driver.Resolver := C.Callback(Resolve);
   const Session: Driver.Context := Driver.Context(
     Root := Lookup,
@@ -445,7 +445,5 @@ begin
   Partial(Session);
   Submission(Session);
   Console.WriteLn('Vulkan contracts passed');
-end;
-
 end program;
 

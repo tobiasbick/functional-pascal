@@ -7,7 +7,7 @@ and waits for cleanup before it returns.
 | Routine | Behavior |
 | --- | --- |
 | `Run(Body, Limit)` | Call `Body(Scope)` in a new scope and return its result. |
-| `Start(Scope, Work)` | Start a function of type `function(): result of (A, E)` in the scope and return its handle. |
+| `Start(Scope, Work)` | Start a function of type `function(): result of [A, E]` in the scope and return its handle. |
 | `Cancel(Task)` | Request cancellation and return before the task finishes its cleanup. |
 | `Poll(Task)` | Return the `Status` of the task without waiting. |
 | `Join(Task)` | Wait until the task stops. Return `Some` with its outcome, or `None` after cancellation. |
@@ -32,7 +32,7 @@ Each `WaitSource` provides `PollReady`, `Register(Notify, Token)`, and an idempo
 
 ### `Race`
 
-Pass a live `Tasks.Scope` and an array of zero-argument functions returning `result of (A, E)`.
+Pass a live `Tasks.Scope` and an array of zero-argument functions returning `result of [A, E]`.
 
 - `Race` starts every task in `Tasks` and waits for the first `Status.Finished` outcome (`Ok` or `Error`).
 - If multiple tasks finish together, the lowest index wins.
@@ -49,10 +49,10 @@ thread, such as a native GUI event loop or blocking C calls. Pass
 ## Bounded batches
 
 `Tasks.RunBatch(Work, Limit)` runs a fixed array of zero-argument functions
-that return `result of (A, E)`. Pass a positive `int64` limit.
+that return `result of [A, E]`. Pass a positive `int64` limit.
 
-`Tasks.MapBounded(Inputs, Limit, Operation)` runs one operation per input and returns `result of (array of A, E)`.
-The operation takes one input and returns `result of (A, E)`. Pass a positive `int64` limit.
+`Tasks.MapBounded(Inputs, Limit, Operation)` runs one operation per input and returns `result of [array of A, E]`.
+The operation takes one input and returns `result of [A, E]`. Pass a positive `int64` limit.
 A successful batch returns values in input order. Empty input returns an empty array without calling the operation.
 
 Use a separate limit for files and for child processes. Each limit bounds active operations in that call, independently of the CPU budget. Inputs, successes, and errors must be non-owning values. Acquire file or process handles inside the operation.
@@ -126,8 +126,8 @@ type Fault = error
   Refused;
 end error;
 
-function Square(Value: int64): function(): result of (int64, Fault);
-  function Execute(): result of (int64, Fault);
+function Square(Value: int64): function(): result of [int64, Fault];
+  function Execute(): result of [int64, Fault];
   begin
     return Ok(Value * Value);
   end function;
@@ -136,14 +136,14 @@ begin
   return Execute;
 end function;
 
-function Sum(Within: Tasks.Scope): result of (int64, Fault);
+function Sum(Within: Tasks.Scope): result of [int64, Fault];
 begin
-  const First: Tasks.Handle of (int64, Fault) := Tasks.Start(Within, Square(3));
-  const Second: Tasks.Handle of (int64, Fault) := Tasks.Start(Within, Square(4));
+  const First: Tasks.Handle of [int64, Fault] := Tasks.Start(Within, Square(3));
+  const Second: Tasks.Handle of [int64, Fault] := Tasks.Start(Within, Square(4));
   var Total: int64 := 0;
-  for Task: Tasks.Handle of (int64, Fault) in [First, Second] do
+  for Task: Tasks.Handle of [int64, Fault] in [First, Second] do
     case Tasks.Join(Task) of
-      when Some(const Outcome: result of (int64, Fault)):
+      when Some(const Outcome: result of [int64, Fault]):
         Total := Total + try Outcome;
       when None:
         null;
@@ -157,8 +157,6 @@ begin
   if Tasks.Run(Sum, 2) = Ok(25) then
     Console.WriteLn('25');
   end if;
-end;
-
 end program;
 
 ```

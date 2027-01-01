@@ -48,22 +48,22 @@ end record;
 @C.Layout
 type RawAddress = union
   Bits: uint64;
-  Ptr: option of cpointer of C.Untyped;
+  Ptr: option of [cpointer of C.Untyped];
 end union;
 
 const MaxInt64: int64 := 9223372036854775807;
 
-function BitsToOptionalPtr(Bits: uint64): option of cpointer of C.Untyped;
+function BitsToOptionalPtr(Bits: uint64): option of [cpointer of C.Untyped];
 begin
   return RawAddress(Bits := Bits).Ptr;
 end function;
 
-function OptionalPtrToBits(Ptr: option of cpointer of C.Untyped): uint64;
+function OptionalPtrToBits(Ptr: option of [cpointer of C.Untyped]): uint64;
 begin
   return RawAddress(Ptr := Ptr).Bits;
 end function;
 
-function BytePointerAt(ViewBits: uint64; Offset: int64): option of cpointer of uint8;
+function BytePointerAt(ViewBits: uint64; Offset: int64): option of [cpointer of uint8];
 begin
   case BitsToOptionalPtr(ViewBits) of
     when Some(const Base: cpointer of C.Untyped):
@@ -114,8 +114,8 @@ end record;
 type SystemInfo = record
   OemId: uint32;
   PageSize: uint32;
-  MinAppAddress: option of cpointer of C.Untyped;
-  MaxAppAddress: option of cpointer of C.Untyped;
+  MinAppAddress: option of [cpointer of C.Untyped];
+  MaxAppAddress: option of [cpointer of C.Untyped];
   ActiveProcessorMask: uint64;
   NumberOfProcessors: uint32;
   ProcessorType: uint32;
@@ -129,11 +129,11 @@ function WinCreateFileW(
   Path: C.WString;
   DesiredAccess: uint32;
   ShareMode: uint32;
-  SecurityAttrs: option of cpointer of C.Untyped;
+  SecurityAttrs: option of [cpointer of C.Untyped];
   CreationDisposition: uint32;
   FlagsAndAttributes: uint32;
-  TemplateFile: option of cpointer of C.Untyped
-): option of cpointer of C.Untyped external Kernel32 name 'CreateFileW';
+  TemplateFile: option of [cpointer of C.Untyped]
+): option of [cpointer of C.Untyped] external Kernel32 name 'CreateFileW';
 
 @C.SaveError
 function WinGetFileType(
@@ -159,12 +159,12 @@ procedure WinGetSystemInfo(var Info: SystemInfo) external Kernel32 name 'GetSyst
 @C.SaveError
 function WinCreateFileMappingW(
   FileHandle: cpointer of C.Untyped;
-  SecurityAttrs: option of cpointer of C.Untyped;
+  SecurityAttrs: option of [cpointer of C.Untyped];
   Protect: uint32;
   MaxSizeHigh: uint32;
   MaxSizeLow: uint32;
-  Name: option of C.WString
-): option of cpointer of C.Untyped external Kernel32 name 'CreateFileMappingW';
+  Name: option of [C.WString]
+): option of [cpointer of C.Untyped] external Kernel32 name 'CreateFileMappingW';
 
 @C.SaveError
 function WinMapViewOfFile(
@@ -173,7 +173,7 @@ function WinMapViewOfFile(
   OffsetHigh: uint32;
   OffsetLow: uint32;
   BytesToMap: C.Size
-): option of cpointer of C.Untyped external Kernel32 name 'MapViewOfFile';
+): option of [cpointer of C.Untyped] external Kernel32 name 'MapViewOfFile';
 
 function WinUnmapViewOfFile(
   BaseAddress: cpointer of C.Untyped
@@ -249,7 +249,7 @@ public function Open(
   Offset: int64;
   Length: int64;
   WholeFile: boolean
-): result of (RawView, MappingError);
+): result of [RawView, MappingError];
 begin
   if (Path = '') or (#0 in Path) then
     return Error(MappingError.InvalidPath);
@@ -269,7 +269,7 @@ begin
   else
     FileShareRead
   end if;
-  const MaybeFile: option of cpointer of C.Untyped := WinCreateFileW(
+  const MaybeFile: option of [cpointer of C.Untyped] := WinCreateFileW(
     cast Path as C.WString,
     Access,
     Share,
@@ -366,7 +366,7 @@ begin
       else
         PageReadOnly
       end if;
-      const MaybeMap: option of cpointer of C.Untyped := WinCreateFileMappingW(
+      const MaybeMap: option of [cpointer of C.Untyped] := WinCreateFileMappingW(
         FilePtr,
         None,
         Protect,
@@ -391,7 +391,7 @@ begin
           else
             FileMapRead
           end if;
-          const MaybeView: option of cpointer of C.Untyped := WinMapViewOfFile(
+          const MaybeView: option of [cpointer of C.Untyped] := WinMapViewOfFile(
             MapPtr,
             ViewAccess,
             OffsetHigh,
@@ -432,7 +432,7 @@ public function Flush(
   LogicalLength: int64;
   MapLength: int64;
   FileHandle: uint64
-): result of (boolean, MappingError);
+): result of [boolean, MappingError];
 begin
   discard MapLength;
   if (LogicalLength = 0) or (ViewBits = 0) then
@@ -517,13 +517,13 @@ function PosixFlock(Fd: int32; Operation: int32): int32 external LibC name 'floc
 
 @C.SaveError
 function PosixMmap(
-  Addr: option of cpointer of C.Untyped;
+  Addr: option of [cpointer of C.Untyped];
   Length: C.Size;
   Prot: int32;
   Flags: int32;
   Fd: int32;
   Offset: int64
-): option of cpointer of C.Untyped external LibC name 'mmap';
+): option of [cpointer of C.Untyped] external LibC name 'mmap';
 
 function PosixMunmap(
   Addr: cpointer of C.Untyped;
@@ -601,7 +601,7 @@ public function Open(
   Offset: int64;
   Length: int64;
   WholeFile: boolean
-): result of (RawView, MappingError);
+): result of [RawView, MappingError];
 begin
   if (Path = '') or (#0 in Path) then
     return Error(MappingError.InvalidPath);
@@ -622,7 +622,7 @@ begin
   end if;
 
   const FileBits: uint64 := EncodeFd(Fd);
-  using const StatBlock: C.Block of uint8 := C.Allocate(StatSize);
+  using const StatBlock: C.Block of [uint8] := C.Allocate(StatSize);
   if PosixFstat(Fd, C.Erase(StatBlock.Address())) <> 0 then
     const Code: int32 := C.LastError();
     Release(0, 0, FileBits, 0);
@@ -706,7 +706,7 @@ begin
   else
     ProtRead
   end if;
-  const MaybeView: option of cpointer of C.Untyped := PosixMmap(
+  const MaybeView: option of [cpointer of C.Untyped] := PosixMmap(
     None,
     C.ToSize(MapLength),
     Prot,
@@ -741,7 +741,7 @@ public function Flush(
   LogicalLength: int64;
   MapLength: int64;
   FileHandle: uint64
-): result of (boolean, MappingError);
+): result of [boolean, MappingError];
 begin
   discard Adjust;
   if (LogicalLength = 0) or (ViewBits = 0) or (MapLength <= 0) then

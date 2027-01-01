@@ -42,7 +42,7 @@ begin
     ProgramPath, ['child'],
     Children.StartOptions(InteractiveStdin := true)
   ).Unwrap();
-  const First: array of uint8 := ('Grüße'#13#10).ToUtf8Bytes();
+  const First: array of uint8 := ('Grüße' + #13 + #10).ToUtf8Bytes();
   Check(
     Children.WriteStdin(Tasks, First, 10000).Unwrap() = cast First.Length() as uint64,
     'Send a single short stdin block'
@@ -55,7 +55,7 @@ begin
     when None:
       panic('The stdin reader did not consume the first line');
   end case;
-  const Rest: array of uint8 := (#10'last').ToUtf8Bytes();
+  const Rest: array of uint8 := (#10 + 'last').ToUtf8Bytes();
   Check(
     Children.WriteStdin(Tasks, Rest, 10000).Unwrap() = cast Rest.Length() as uint64,
     'Write the remaining stdin bytes'
@@ -85,7 +85,5 @@ begin
   else
     DriveChild(Process.ExecutablePath());
   end if;
-end;
-
 end program;
 

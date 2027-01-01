@@ -18,7 +18,7 @@ uses Std.Text.Strings as Strings;
 // Inspect a parsed JSON document as a JSON Schema Draft 2020-12 document.
 public function InspectDocument(
   Doc: Json.JsonDocument
-): result of (Model.SchemaDocument, Model.SchemaError);
+): result of [Model.SchemaDocument, Model.SchemaError];
 begin
   return Core.InspectDocument(Doc);
 end function;
@@ -32,7 +32,7 @@ function CompileSubschemaArray(
   Location: string;
   Keyword: string;
   Depth: int64
-): result of (array of int64, Model.SchemaError);
+): result of [array of int64, Model.SchemaError];
 begin
   const Doc: Json.JsonDocument := State.Documents[DocIndex];
   case Doc.GetNode(JsonIdx).Value of
@@ -43,7 +43,7 @@ begin
         );
       end if;
 
-      var Out: ArrayList.Buffer of int64 := ArrayList.Empty();
+      var Out: ArrayList.Buffer of [int64] := ArrayList.Empty();
       for I: int64 := 0 to Items.Length() - 1 do
         const ChildLoc: string := Pointer.AppendToken(
           Location,
@@ -72,12 +72,12 @@ function CompileObjectMap(
   Location: string;
   Keyword: string;
   Depth: int64
-): result of (array of Model.PropertyEntry, Model.SchemaError);
+): result of [array of Model.PropertyEntry, Model.SchemaError];
 begin
   const Doc: Json.JsonDocument := State.Documents[DocIndex];
   case Doc.GetNode(JsonIdx).Value of
     when Json.JsonValue.ObjectValue(const PKeys: array of string, const PVals: array of int64):
-      var Props: ArrayList.Buffer of Model.PropertyEntry := ArrayList.Empty();
+      var Props: ArrayList.Buffer of [Model.PropertyEntry] := ArrayList.Empty();
       for P: int64 := 0 to PKeys.Length() - 1 do
         const PropNode: int64 := try CompileNode(
           var State,
@@ -107,7 +107,7 @@ function CompileNode(
   ParentResIndex: int64;
   Location: string;
   Depth: int64
-): result of (int64, Model.SchemaError);
+): result of [int64, Model.SchemaError];
 begin
   if Depth > State.Options.Limits.MaxDepth then
     return Error(Model.SchemaError.LimitExceeded(Location, 'Schema nesting depth exceeded limit'));
@@ -226,7 +226,7 @@ begin
           const Mapped: array of Model.PropertyEntry := try CompileObjectMap(
             var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'patternProperties', Depth
           );
-          var Pats: ArrayList.Buffer of Model.PatternEntry := ArrayList.Empty();
+          var Pats: ArrayList.Buffer of [Model.PatternEntry] := ArrayList.Empty();
           for Entry: Model.PropertyEntry in Mapped do
             const PatLoc: string := Pointer.AppendToken(KeyLoc, Entry.Name);
             const CompiledPat: Regex.Pattern := try Kw.CompileRegex(
@@ -255,7 +255,7 @@ begin
           const Mapped: array of Model.PropertyEntry := try CompileObjectMap(
             var State, DocIndex, ValIdx, CurrentBase, CurrentRes, KeyLoc, 'dependentSchemas', Depth
           );
-          var Deps: ArrayList.Buffer of Model.DependentSchemaEntry := ArrayList.Empty();
+          var Deps: ArrayList.Buffer of [Model.DependentSchemaEntry] := ArrayList.Empty();
           for Entry: Model.PropertyEntry in Mapped do
             ArrayList.Append(
               var Deps,
@@ -288,7 +288,7 @@ function EnsureRefCompiled(
   var State: CState.BuildState;
   FromNodeIndex: int64;
   RefText: string
-): result of (int64, Model.SchemaError);
+): result of [int64, Model.SchemaError];
 begin
   const FromNode: Model.CompiledNode := State.Nodes[FromNodeIndex];
   var ResolvedUri: string := '';
@@ -369,7 +369,7 @@ end function;
 public function Compile(
   SchemaDoc: Model.SchemaDocument;
   Options: Model.CompileOptions
-): result of (Model.CompiledSchema, Model.SchemaError);
+): result of [Model.CompiledSchema, Model.SchemaError];
 begin
   if (Options.Limits.MaxDepth <= 0) or (Options.Limits.MaxRefHops <= 0)
     or (Options.Limits.MaxDiagnostics <= 0) or (Options.Limits.MaxExponentSpan <= 0)

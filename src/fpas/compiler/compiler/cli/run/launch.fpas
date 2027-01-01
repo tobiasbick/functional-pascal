@@ -30,7 +30,7 @@ uses Compiler.Source.Target as Target;
 uses Compiler.Workspace.ProjectModel as Projects;
 uses Compiler.Workspace.Store as Workspace;
 
-function LoaderEnvironment(Exe: string): result of (dict of string to string, Fs.IoError);
+function LoaderEnvironment(Exe: string): result of [dict of string to string, Fs.IoError];
 begin
   const Windows: boolean := Process.Platform() = 'windows';
   const Variable: string := if Windows then
@@ -83,11 +83,11 @@ var TimeoutMs: uint64 := 0;
 var Inherit: boolean := true;
 var TimedOut: boolean := false;
 
-var Stdout: List.Buffer of uint8 := List.Empty();
-var Stderr: List.Buffer of uint8 := List.Empty();
+var Stdout: List.Buffer of [uint8] := List.Empty();
+var Stderr: List.Buffer of [uint8] := List.Empty();
 var Truncated: boolean := false;
 
-procedure Capture(var Buffer: List.Buffer of uint8; Data: array of uint8);
+procedure Capture(var Buffer: List.Buffer of [uint8]; Data: array of uint8);
 begin
   const Used: int64 := List.Length(Buffer);
   const Room: int64 := 1048576 - Used;
@@ -114,7 +114,7 @@ function Launch(
   Arguments: array of string;
   Exe: string;
   JsonMode: boolean
-): result of (uint8, Fs.IoError);
+): result of [uint8, Fs.IoError];
 begin
   const Environment: dict of string to string := try LoaderEnvironment(Exe);
   using const Interrupts: Signals.Subscription := try Signals.Subscribe();
@@ -131,7 +131,7 @@ begin
   end if);
   const Started: uint64 := (try Clock.Clock());
   var Closed: boolean := not JsonMode;
-  var Code: option of uint8 := None;
+  var Code: option of [uint8] := None;
   while (Code = None) or not Closed do
     if (TimeoutMs > 0) and ((try Clock.Clock()) - Started >= TimeoutMs) then
       discard try Child.Stop(Running);
@@ -167,11 +167,11 @@ end function;
 function BuildAndRun(
   Words: array of string;
   Exe: string;
-  Project: option of Workspace.Snapshot;
+  Project: option of [Workspace.Snapshot];
   Seed: Inputs.Snapshot;
   JsonMode: boolean;
   Optimize: boolean
-): result of (uint8, Fs.IoError);
+): result of [uint8, Fs.IoError];
 begin
   const Input: string := Words[0];
   using const Scratch: Temp.Entry := try Temp.CreateDirectory('', '.fpas-run-');
@@ -227,7 +227,7 @@ begin
   TimeoutMs := cast Limit as uint64;
   Inherit := Interactive;
   const Input: string := Words[0];
-  var Project: option of Workspace.Snapshot := None;
+  var Project: option of [Workspace.Snapshot] := None;
   var Seed: Inputs.Snapshot := Inputs.Snapshot();
   case Paths.Extension(Input, Paths.NativeStyle()) of
     when '.fpas':

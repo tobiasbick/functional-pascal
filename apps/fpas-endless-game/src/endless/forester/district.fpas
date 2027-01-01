@@ -63,7 +63,7 @@ public function Destination(
   Sites: Area;
   Island: World.State;
   Reach: Paths.Routes
-): option of Tm.Cell;
+): option of [Tm.Cell];
 begin
   for Pos: Tm.Cell in Reach.Cells do
     if not Island.Tiles[

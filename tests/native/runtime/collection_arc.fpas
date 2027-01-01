@@ -151,7 +151,8 @@ procedure CheckPacing();
 begin
   const Padding: array of int64 := array.CreateFilled(2100000, 7);
   const Rows: array of array of string := array.Generate(
-    160000, function(I: int64): array of string begin
+    160000, function(I: int64): array of string;
+    begin
       return ['row', string.FromCodePoint(65 + I mod 26)];
     end function
   );
@@ -177,12 +178,12 @@ begin
   CheckPackedKeys();
   CheckVersions();
   CheckRemovals();
-  var Names: List.Buffer of string := List.Empty();
+  var Names: List.Buffer of [string] := List.Empty();
   for I: int64 := 0 to 66 do
     List.Append(var Names, 'item-' + string.FromCodePoint(65 + I));
   end for;
 
-  const Snapshot: List.Buffer of string := Names;
+  const Snapshot: List.Buffer of [string] := Names;
   for I: int64 := 0 to 66 do
     List.Set(var Names, I, 'new-' + string.FromCodePoint(65 + I));
   end for;
@@ -213,7 +214,5 @@ begin
     when None:
       panic('Dictionary lookup lost a managed value');
   end case;
-end;
-
 end program;
 

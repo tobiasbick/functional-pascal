@@ -11,7 +11,7 @@ uses Std.Test.Assert as Assert;
 @Test.InlineData('')
 @Test.InlineData('127.0.0.1')
 @Test.InlineData('::1')
-@Test.InlineData('localhost' #0 'other.test')
+@Test.InlineData('localhost' + #0 + 'other.test')
 @Test.InlineData('a..test')
 @Test.InlineData('-host.test')
 @Test.InlineData('host-.test')
@@ -41,7 +41,7 @@ begin
   Assert.IsTrue(Tls.Connect(At, 'localhost', 40) is Error(Tls.TlsError.Timeout));
 end procedure;
 
-function AcceptWith(Peer: Net.TcpStream; Credential: string): result of (boolean, Tls.TlsError);
+function AcceptWith(Peer: Net.TcpStream; Credential: string): result of [boolean, Tls.TlsError];
 begin
   using const Link: Tls.TlsStream := try Tls.Accept(Peer, Credential, 500);
   return Ok(true);
@@ -49,7 +49,7 @@ end function;
 
 @Test.Theory
 @Test.InlineData('')
-@Test.InlineData('invalid'#0'selector')
+@Test.InlineData('invalid' + #0 + 'selector')
 @Test.InlineData('no-such-certificate.pem')
 procedure RejectsInvalidCredentials(Credential: string);
 begin
@@ -78,7 +78,7 @@ function UpgradeAndClose(
   Peer: Net.TcpStream;
   ServerName: string;
   TimeoutMs: uint64
-): result of (boolean, Tls.TlsError);
+): result of [boolean, Tls.TlsError];
 begin
   using const Link: Tls.TlsStream := try Tls.Upgrade(Peer, ServerName, TimeoutMs);
   return Ok(true);
@@ -160,7 +160,7 @@ begin
       using const Peer: Net.TcpStream := Net.Accept(CloseListener, 1000).Unwrap();
     end;
 
-    const CloseRes: result of (boolean, Tls.TlsError) := UpgradeAndClose(Client, 'localhost', 1000);
+    const CloseRes: result of [boolean, Tls.TlsError] := UpgradeAndClose(Client, 'localhost', 1000);
     case CloseRes of
       when Error(const Cause: Tls.TlsError):
         Assert.IsTrue(

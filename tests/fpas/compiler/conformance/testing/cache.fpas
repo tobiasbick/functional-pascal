@@ -21,7 +21,7 @@ begin
   );
   Harness.Write(
     Work.Directory, 'example.fpas',
-    'program Example; uses Value as Value; uses Std.Console as Console; begin Console.WriteLn(Value.Text()); end; end program;'
+    'program Example; uses Value as Value; uses Std.Console as Console; begin Console.WriteLn(Value.Text()); end program;'
   );
   Harness.Write(
     Work.Directory, 'tests.fpasproj',
@@ -41,7 +41,7 @@ begin
     ['test', '--no-build', '--list', '--filter', 'example', 'tests.fpasproj'],
     0
   );
-  Assert.Equal('example'#10, Listing.Output);
+  Assert.Equal('example' + #10, Listing.Output);
   const Cached: Harness.Execution := Harness.Compiler(Work.Directory, Reuse, 0);
   Harness.ExpectText(Cached.Output, ['"stdout":"old']);
 

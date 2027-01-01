@@ -45,7 +45,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'binary-and-encoding',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextBytes(var Src, 0, 24) of
         when Error(_):
           return Property.Verdict.Fail('gen-bytes', 'NextBytes failed');
@@ -130,12 +131,12 @@ begin
   Property.AssertPassed(Report);
 end procedure;
 
-function FixedWall(): result of (Time.Instant, Time.IoError);
+function FixedWall(): result of [Time.Instant, Time.IoError];
 begin
   return Ok(Time.FromUnix(1767323045, 0).Unwrap());
 end function;
 
-function FixedMono(): result of (uint64, Time.IoError);
+function FixedMono(): result of [uint64, Time.IoError];
 begin
   return Ok(1000);
 end function;
@@ -145,13 +146,14 @@ function SpawnOrderedChild(
   Tracer: Trace.Tracer;
   ParentCtx: Trace.Context;
   Name: string;
-  StartedBox: Mailboxes.Mailbox of int64;
-  FinishGate: Mailboxes.Mailbox of int64
-): Tasks.Handle of (boolean, TaskVoidError);
+  StartedBox: Mailboxes.Mailbox of [int64];
+  FinishGate: Mailboxes.Mailbox of [int64]
+): Tasks.Handle of [boolean, TaskVoidError];
 begin
   return Tasks.Start(
     Scope,
-    function(): result of (boolean, TaskVoidError) begin
+    function(): result of [boolean, TaskVoidError];
+    begin
       using const Child: Trace.ActiveSpan := Trace.Start(Tracer, Name, Some(ParentCtx)).Unwrap();
       discard Mailboxes.Send(StartedBox, 1);
       discard Mailboxes.Receive(FinishGate, 5000);
@@ -171,7 +173,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'trace-reordered-parent',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       const OrderIdx: int64 := Property.NextChoiceIndex(var Src, 6).Unwrap();
       const Orders: array of array of int64 := [
         [0, 1, 2],
@@ -194,16 +197,17 @@ begin
       using const RootSpan: Trace.ActiveSpan := Trace.Start(Tracer, 'root', None).Unwrap();
       const RootCtx: Trace.Context := Trace.ContextOf(RootSpan);
 
-      const Gates: array of Mailboxes.Mailbox of int64 := [
+      const Gates: array of Mailboxes.Mailbox of [int64] := [
         Mailboxes.Open(1),
         Mailboxes.Open(1),
         Mailboxes.Open(1)
       ];
-      const Started: Mailboxes.Mailbox of int64 := Mailboxes.Open(4);
+      const Started: Mailboxes.Mailbox of [int64] := Mailboxes.Open(4);
 
-      const RunRes: result of (boolean, TaskVoidError) := Tasks.Run(
-        function(Scope: Tasks.Scope): result of (boolean, TaskVoidError) begin
-          const H0: Tasks.Handle of (boolean, TaskVoidError) := SpawnOrderedChild(
+      const RunRes: result of [boolean, TaskVoidError] := Tasks.Run(
+        function(Scope: Tasks.Scope): result of [boolean, TaskVoidError];
+        begin
+          const H0: Tasks.Handle of [boolean, TaskVoidError] := SpawnOrderedChild(
             Scope,
             Tracer,
             RootCtx,
@@ -211,7 +215,7 @@ begin
             Started,
             Gates[0]
           );
-          const H1: Tasks.Handle of (boolean, TaskVoidError) := SpawnOrderedChild(
+          const H1: Tasks.Handle of [boolean, TaskVoidError] := SpawnOrderedChild(
             Scope,
             Tracer,
             RootCtx,
@@ -219,7 +223,7 @@ begin
             Started,
             Gates[1]
           );
-          const H2: Tasks.Handle of (boolean, TaskVoidError) := SpawnOrderedChild(
+          const H2: Tasks.Handle of [boolean, TaskVoidError] := SpawnOrderedChild(
             Scope,
             Tracer,
             RootCtx,
@@ -237,11 +241,12 @@ begin
           var Sched: Sim.SimScheduler := Sim.NewScheduler(Sim.SimConfig(MaxSteps := 10));
           for Pos: int64 := 0 to 2 do
             const TargetIdx: int64 := FinishOrder[Pos];
-            const TargetGate: Mailboxes.Mailbox of int64 := Gates[TargetIdx];
+            const TargetGate: Mailboxes.Mailbox of [int64] := Gates[TargetIdx];
             discard Sim.AddAction(
               var Sched,
               'release',
-              function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+              function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+              begin
                 discard Mailboxes.Send(TargetGate, 1);
                 return Sim.ActionResult.Done;
               end function
@@ -250,7 +255,8 @@ begin
 
           discard Sim.Run(
             var Sched,
-            function(Candidates: array of int64; Step: int64): int64 begin
+            function(Candidates: array of int64; Step: int64): int64;
+            begin
               return Candidates[0];
             end function
           );
@@ -306,7 +312,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'compress-output-limits',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       const Payload: array of uint8 := Property.NextBytes(var Src, 8, 48).Unwrap();
       const ExactLimit: uint64 := cast Payload.Length() as uint64;
       const TightLimit: uint64 := ExactLimit - 1;
@@ -434,7 +441,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'exact-arithmetic-laws',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       const A0: int64 := Property.NextInt64(var Src, -1000000, 1000000).Unwrap();
       const A1: int64 := Property.NextInt64(var Src, -1000000, 1000000).Unwrap();
       const B0: int64 := Property.NextInt64(var Src, -100000, 100000).Unwrap();
@@ -546,35 +554,44 @@ begin
   ];
   const Sources: array of Tasks.WaitSource := [
     Tasks.WaitSource(
-      PollReady := function(): boolean begin
+      PollReady := function(): boolean;
+      begin
         return false;
       end function,
-      Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+      Register := function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
+      begin
         return false;
       end function,
-      Unregister := procedure(Token: int64) begin
+      Unregister := procedure(Token: int64);
+      begin
         discard Atomics.FetchAddI64(UnregCounts[Token], 1);
       end procedure
     ),
     Tasks.WaitSource(
-      PollReady := function(): boolean begin
+      PollReady := function(): boolean;
+      begin
         return false;
       end function,
-      Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+      Register := function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
+      begin
         return false;
       end function,
-      Unregister := procedure(Token: int64) begin
+      Unregister := procedure(Token: int64);
+      begin
         discard Atomics.FetchAddI64(UnregCounts[Token], 1);
       end procedure
     ),
     Tasks.WaitSource(
-      PollReady := function(): boolean begin
+      PollReady := function(): boolean;
+      begin
         return false;
       end function,
-      Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+      Register := function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
+      begin
         return false;
       end function,
-      Unregister := procedure(Token: int64) begin
+      Unregister := procedure(Token: int64);
+      begin
         discard Atomics.FetchAddI64(UnregCounts[Token], 1);
       end procedure
     )
@@ -588,13 +605,16 @@ begin
   const ReadySources: array of Tasks.WaitSource := [
     Sources[0],
     Tasks.WaitSource(
-      PollReady := function(): boolean begin
+      PollReady := function(): boolean;
+      begin
         return false;
       end function,
-      Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+      Register := function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
+      begin
         return true;
       end function,
-      Unregister := procedure(Token: int64) begin
+      Unregister := procedure(Token: int64);
+      begin
         discard Atomics.FetchAddI64(UnregCounts[Token], 1);
       end procedure
     ),

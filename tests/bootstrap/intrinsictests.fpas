@@ -26,7 +26,7 @@ begin
       'const Names: array of string := Fs.ListDirectory(''entries'').Unwrap(); ' +
       'if (Names.Length() <> 1) or (Names[0] <> ''only.txt'') then panic(''Wrong entries''); end if; ' +
       'case Fs.ListDirectory(''absent'') of when Ok(_): panic(''Unexpected directory''); when Error(_): null; end case; ' +
-      'end; end program;'
+      'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
@@ -41,7 +41,7 @@ begin
   Harness.Write(
     Work.Directory, 'fixture.fpas', 'program Fixture; ' +
       'function Item(Index: int64): int64; begin return Index; end function; ' +
-      'begin const Values: array of int64 := ' + Expression + '; discard Values; end; end program;'
+      'begin const Values: array of int64 := ' + Expression + '; discard Values; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 1, '', ['FP5101']);
@@ -55,15 +55,15 @@ begin
   var Initial: string := '42';
   var Access: string := 'Item';
   for Depth: int64 := 1 to 30 do
-    ItemType := 'option of ' + ItemType;
+    ItemType := 'option of [' + ItemType + ']';
     Initial := 'Some(' + Initial + ')';
     Access := Access + '.Unwrap()';
   end for;
 
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture; begin const Item: ' + ItemType + ' := ' + Initial + ';'#10 +
-    'if ' + Access + ' <> 42 then panic(''Wrong payload''); end if; end; end program;'
+    'program Fixture; begin const Item: ' + ItemType + ' := ' + Initial + ';' + #10 +
+    'if ' + Access + ' <> 42 then panic(''Wrong payload''); end if; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
@@ -76,9 +76,9 @@ procedure UnwrapsOptionsInBothCompilers(Value: string; ExitCode: int64);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'fixture.fpas', 'program Fixture; begin const Choice: option of int64 := ' +
+    Work.Directory, 'fixture.fpas', 'program Fixture; begin const Choice: option of [int64] := ' +
       Value +
-      '; if Choice.Unwrap() <> 7 then panic(''Unexpected payload''); end if; end; end program;'
+      '; if Choice.Unwrap() <> 7 then panic(''Unexpected payload''); end if; end program;'
   );
   const Diagnostics: array of string := if ExitCode = 0 then
     []
@@ -140,8 +140,8 @@ procedure RejectsInvalidSyntaxAndIntrinsicCalls(Body: string; Diagnostic: string
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Reflection as Reflect;'#10 +
-      'begin'#10 + Body + #10'end; end program;'
+    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Reflection as Reflect;' + #10 +
+      'begin' + #10 + Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
 end procedure;

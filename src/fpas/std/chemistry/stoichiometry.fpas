@@ -41,8 +41,8 @@ type ElementEntry = record
 end record;
 
 function MapRational(
-  Outcome: result of (Rational.Fraction, Rational.RationalError)
-): result of (Rational.Fraction, ChemistryError);
+  Outcome: result of [Rational.Fraction, Rational.RationalError]
+): result of [Rational.Fraction, ChemistryError];
 begin
   case Outcome of
     when Ok(const Value: Rational.Fraction):
@@ -89,8 +89,8 @@ end function;
 function RecordFormulaElements(
   Item: Formula.ParsedFormula;
   var Seen: dict of int64 to boolean;
-  var Unique: ArrayList.Buffer of ElementEntry
-): result of (boolean, ChemistryError);
+  var Unique: ArrayList.Buffer of [ElementEntry]
+): result of [boolean, ChemistryError];
 begin
   if Item.Elements.Length() = 0 then
     return Error(Model.ChemistryError.ImpossibleEquation);
@@ -117,10 +117,10 @@ function CollectElements(
   Reactants: array of Formula.ParsedFormula;
   Products: array of Formula.ParsedFormula;
   var HasCharge: boolean
-): result of (array of ElementEntry, ChemistryError);
+): result of [array of ElementEntry, ChemistryError];
 begin
   var Seen: dict of int64 to boolean := [:];
-  var Unique: ArrayList.Buffer of ElementEntry := ArrayList.Empty();
+  var Unique: ArrayList.Buffer of [ElementEntry] := ArrayList.Empty();
 
   for Item: Formula.ParsedFormula in Reactants do
     discard try RecordFormulaElements(Item, var Seen, var Unique);
@@ -147,7 +147,7 @@ begin
   return Ok(Elements);
 end function;
 
-function CheckedAddSize(Left: int64; Right: int64): result of (int64, ChemistryError);
+function CheckedAddSize(Left: int64; Right: int64): result of [int64, ChemistryError];
 begin
   case Integer.CheckedAdd(Left, Right) of
     when Some(const Value: int64):
@@ -159,7 +159,7 @@ begin
   end case;
 end function;
 
-function CheckedMultiplySize(Left: int64; Right: int64): result of (int64, ChemistryError);
+function CheckedMultiplySize(Left: int64; Right: int64): result of [int64, ChemistryError];
 begin
   case Integer.CheckedMultiply(Left, Right) of
     when Some(const Value: int64):
@@ -171,7 +171,7 @@ begin
   end case;
 end function;
 
-function CheckedMultiplyCoeff64(Left: int64; Right: int64): result of (int64, ChemistryError);
+function CheckedMultiplyCoeff64(Left: int64; Right: int64): result of [int64, ChemistryError];
 begin
   case Integer.CheckedMultiply(Left, Right) of
     when Some(const Value: int64):
@@ -181,7 +181,7 @@ begin
   end case;
 end function;
 
-function CheckedAddCoeff64(Left: int64; Right: int64): result of (int64, ChemistryError);
+function CheckedAddCoeff64(Left: int64; Right: int64): result of [int64, ChemistryError];
 begin
   case Integer.CheckedAdd(Left, Right) of
     when Some(const Value: int64):
@@ -191,7 +191,7 @@ begin
   end case;
 end function;
 
-function CheckedMultiplyCoeff128(Left: int128; Right: int128): result of (int128, ChemistryError);
+function CheckedMultiplyCoeff128(Left: int128; Right: int128): result of [int128, ChemistryError];
 begin
   case Integer.CheckedMultiply(Left, Right) of
     when Some(const Value: int128):
@@ -206,7 +206,7 @@ function BuildMatrix(
   Reactants: array of Formula.ParsedFormula;
   Products: array of Formula.ParsedFormula;
   RowCount: int64
-): result of (array of Rational.Fraction, ChemistryError);
+): result of [array of Rational.Fraction, ChemistryError];
 begin
   const ReactantCount: int64 := Reactants.Length();
   const SpeciesCount: int64 := try CheckedAddSize(ReactantCount, Products.Length());
@@ -273,7 +273,7 @@ function ReduceToRref(
   var IsPivotCol: array of boolean;
   RowCount: int64;
   ColCount: int64
-): result of (int64, ChemistryError);
+): result of [int64, ChemistryError];
 begin
   var Rank: int64 := 0;
 
@@ -342,7 +342,7 @@ end function;
 
 function ScaleBasisToIntegers(
   Basis: array of Rational.Fraction
-): result of (array of int64, ChemistryError);
+): result of [array of int64, ChemistryError];
 begin
   const Count: int64 := Basis.Length();
   var CommonDen: int128 := 1;
@@ -395,7 +395,7 @@ function SumElementSide(
   Formulas: array of Formula.ParsedFormula;
   Coeffs: array of int64;
   AtomicNumber: int64
-): result of (int64, ChemistryError);
+): result of [int64, ChemistryError];
 begin
   var Total: int64 := 0;
   for Idx: int64 := 0 to Formulas.Length() - 1 do
@@ -414,7 +414,7 @@ end function;
 function SumCharge(
   Formulas: array of Formula.ParsedFormula;
   Coeffs: array of int64
-): result of (int64, ChemistryError);
+): result of [int64, ChemistryError];
 begin
   var Total: int64 := 0;
   for I: int64 := 0 to Formulas.Length() - 1 do
@@ -431,7 +431,7 @@ function VerifyElementChecks(
   Products: array of Formula.ParsedFormula;
   ReactantCoeffs: array of int64;
   ProductCoeffs: array of int64
-): result of (array of ElementBalance, ChemistryError);
+): result of [array of ElementBalance, ChemistryError];
 begin
   const RowCount: int64 := Elements.Length();
   var Checks: array of ElementBalance := array.CreateFilled(
@@ -466,8 +466,8 @@ end function;
 public function Balance(
   Reactants: array of Formula.ParsedFormula;
   Products: array of Formula.ParsedFormula
-): result of (BalancedEquation, ChemistryError);
-ensures (Result: result of (BalancedEquation, ChemistryError)): not Result.IsOk()
+): result of [BalancedEquation, ChemistryError];
+ensures (Result: result of [BalancedEquation, ChemistryError]): not Result.IsOk()
   or ((Result.Unwrap().ReactantCoefficients.Length() = Reactants.Length())
   and (Result.Unwrap().ProductCoefficients.Length() = Products.Length())
   and (Result.Unwrap().ElementChecks.Length() > 0));
@@ -567,8 +567,8 @@ end function;
 public function BalanceFormulas(
   ReactantTexts: array of string;
   ProductTexts: array of string
-): result of (BalancedEquation, ChemistryError);
-ensures (Result: result of (BalancedEquation, ChemistryError)): not Result.IsOk()
+): result of [BalancedEquation, ChemistryError];
+ensures (Result: result of [BalancedEquation, ChemistryError]): not Result.IsOk()
   or ((Result.Unwrap().ReactantCoefficients.Length() = ReactantTexts.Length())
   and (Result.Unwrap().ProductCoefficients.Length() = ProductTexts.Length())
   and (Result.Unwrap().ElementChecks.Length() > 0));
@@ -577,13 +577,13 @@ begin
     return Error(Model.ChemistryError.EmptyEquation);
   end if;
 
-  var Reactants: ArrayList.Buffer of Formula.ParsedFormula := ArrayList.Empty();
+  var Reactants: ArrayList.Buffer of [Formula.ParsedFormula] := ArrayList.Empty();
   for Text: string in ReactantTexts do
     const Parsed: Formula.ParsedFormula := try Formula.ParseSpecies(Text);
     ArrayList.Append(var Reactants, Parsed);
   end for;
 
-  var Products: ArrayList.Buffer of Formula.ParsedFormula := ArrayList.Empty();
+  var Products: ArrayList.Buffer of [Formula.ParsedFormula] := ArrayList.Empty();
   for Text: string in ProductTexts do
     const Parsed: Formula.ParsedFormula := try Formula.ParseSpecies(Text);
     ArrayList.Append(var Products, Parsed);

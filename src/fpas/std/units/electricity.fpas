@@ -111,7 +111,7 @@ public type ElectricCharge = record
   public static function FromUnit(
     Value: float64;
     Unit: ElectricChargeUnit
-  ): result of (ElectricCharge, Scale.UnitError);
+  ): result of [ElectricCharge, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, ElectricChargeFactor(Unit));
     return Ok(ElectricCharge(CoulombsValue := Canonical));
@@ -120,7 +120,7 @@ public type ElectricCharge = record
   // Construct an electric charge from Microcoulombs, or return OutOfRange.
   public static function FromMicrocoulombs(
     Microcoulombs: float64
-  ): result of (ElectricCharge, Scale.UnitError);
+  ): result of [ElectricCharge, Scale.UnitError];
   begin
     return ElectricCharge.FromUnit(Microcoulombs, ElectricChargeUnit.Microcoulomb);
   end function;
@@ -128,7 +128,7 @@ public type ElectricCharge = record
   // Construct an electric charge from Millicoulombs, or return OutOfRange.
   public static function FromMillicoulombs(
     Millicoulombs: float64
-  ): result of (ElectricCharge, Scale.UnitError);
+  ): result of [ElectricCharge, Scale.UnitError];
   begin
     return ElectricCharge.FromUnit(Millicoulombs, ElectricChargeUnit.Millicoulomb);
   end function;
@@ -150,19 +150,19 @@ public type ElectricCharge = record
   public function ToUnit(
     Self: ElectricCharge;
     Unit: ElectricChargeUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.CoulombsValue, ElectricChargeFactor(Unit));
   end function;
 
   // Convert Self into microcoulombs, or return OutOfRange.
-  public function ToMicrocoulombs(Self: ElectricCharge): result of (float64, Scale.UnitError);
+  public function ToMicrocoulombs(Self: ElectricCharge): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ElectricChargeUnit.Microcoulomb);
   end function;
 
   // Convert Self into millicoulombs, or return OutOfRange.
-  public function ToMillicoulombs(Self: ElectricCharge): result of (float64, Scale.UnitError);
+  public function ToMillicoulombs(Self: ElectricCharge): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ElectricChargeUnit.Millicoulomb);
   end function;
@@ -202,7 +202,7 @@ public type ElectricCharge = record
   public function Ratio(
     Self: ElectricCharge;
     Divisor: ElectricCharge
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.CoulombsValue, Divisor.CoulombsValue);
   end function;
@@ -229,20 +229,20 @@ public type Voltage = record
   public static function FromUnit(
     Value: float64;
     Unit: VoltageUnit
-  ): result of (Voltage, Scale.UnitError);
+  ): result of [Voltage, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, VoltageFactor(Unit));
     return Ok(Voltage(VoltsValue := Canonical));
   end function;
 
   // Construct a voltage from Millivolts, or return OutOfRange.
-  public static function FromMillivolts(Millivolts: float64): result of (Voltage, Scale.UnitError);
+  public static function FromMillivolts(Millivolts: float64): result of [Voltage, Scale.UnitError];
   begin
     return Voltage.FromUnit(Millivolts, VoltageUnit.Millivolt);
   end function;
 
   // Construct a voltage from Kilovolts, or return OutOfRange.
-  public static function FromKilovolts(Kilovolts: float64): result of (Voltage, Scale.UnitError);
+  public static function FromKilovolts(Kilovolts: float64): result of [Voltage, Scale.UnitError];
   begin
     return Voltage.FromUnit(Kilovolts, VoltageUnit.Kilovolt);
   end function;
@@ -261,19 +261,19 @@ public type Voltage = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Voltage; Unit: VoltageUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Voltage; Unit: VoltageUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.VoltsValue, VoltageFactor(Unit));
   end function;
 
   // Convert Self into millivolts, or return OutOfRange.
-  public function ToMillivolts(Self: Voltage): result of (float64, Scale.UnitError);
+  public function ToMillivolts(Self: Voltage): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(VoltageUnit.Millivolt);
   end function;
 
   // Convert Self into kilovolts, or return OutOfRange.
-  public function ToKilovolts(Self: Voltage): result of (float64, Scale.UnitError);
+  public function ToKilovolts(Self: Voltage): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(VoltageUnit.Kilovolt);
   end function;
@@ -310,7 +310,7 @@ public type Voltage = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Voltage; Divisor: Voltage): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Voltage; Divisor: Voltage): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.VoltsValue, Divisor.VoltsValue);
   end function;
@@ -336,7 +336,7 @@ public type Resistance = record
   end function;
 
   // Construct a resistance from Ohms, or return NegativeValue when Ohms is negative.
-  public static function TryFromOhms(Ohms: float64): result of (Resistance, Scale.UnitError);
+  public static function TryFromOhms(Ohms: float64): result of [Resistance, Scale.UnitError];
   begin
     if Ohms < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -349,26 +349,26 @@ public type Resistance = record
   public static function FromUnit(
     Value: float64;
     Unit: ResistanceUnit
-  ): result of (Resistance, Scale.UnitError);
+  ): result of [Resistance, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(Value, ResistanceFactor(Unit));
     return Ok(Resistance(OhmsValue := Canonical));
   end function;
 
   // Construct a resistance from Milliohms, or return NegativeValue / OutOfRange.
-  public static function FromMilliohms(Milliohms: float64): result of (Resistance, Scale.UnitError);
+  public static function FromMilliohms(Milliohms: float64): result of [Resistance, Scale.UnitError];
   begin
     return Resistance.FromUnit(Milliohms, ResistanceUnit.Milliohm);
   end function;
 
   // Construct a resistance from Kiloohms, or return NegativeValue / OutOfRange.
-  public static function FromKiloohms(Kiloohms: float64): result of (Resistance, Scale.UnitError);
+  public static function FromKiloohms(Kiloohms: float64): result of [Resistance, Scale.UnitError];
   begin
     return Resistance.FromUnit(Kiloohms, ResistanceUnit.Kiloohm);
   end function;
 
   // Construct a resistance from Megaohms, or return NegativeValue / OutOfRange.
-  public static function FromMegaohms(Megaohms: float64): result of (Resistance, Scale.UnitError);
+  public static function FromMegaohms(Megaohms: float64): result of [Resistance, Scale.UnitError];
   begin
     return Resistance.FromUnit(Megaohms, ResistanceUnit.Megaohm);
   end function;
@@ -391,25 +391,25 @@ public type Resistance = record
   public function ToUnit(
     Self: Resistance;
     Unit: ResistanceUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.OhmsValue, ResistanceFactor(Unit));
   end function;
 
   // Convert Self into milliohms, or return OutOfRange.
-  public function ToMilliohms(Self: Resistance): result of (float64, Scale.UnitError);
+  public function ToMilliohms(Self: Resistance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ResistanceUnit.Milliohm);
   end function;
 
   // Convert Self into kiloohms, or return OutOfRange.
-  public function ToKiloohms(Self: Resistance): result of (float64, Scale.UnitError);
+  public function ToKiloohms(Self: Resistance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ResistanceUnit.Kiloohm);
   end function;
 
   // Convert Self into megaohms, or return OutOfRange.
-  public function ToMegaohms(Self: Resistance): result of (float64, Scale.UnitError);
+  public function ToMegaohms(Self: Resistance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ResistanceUnit.Megaohm);
   end function;
@@ -425,7 +425,7 @@ public type Resistance = record
   public function TrySubtract(
     Self: Resistance;
     Other: Resistance
-  ): result of (Resistance, Scale.UnitError);
+  ): result of [Resistance, Scale.UnitError];
   begin
     if Other.OhmsValue > Self.OhmsValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -448,7 +448,7 @@ public type Resistance = record
   public function TryScale(
     Self: Resistance;
     Factor: float64
-  ): result of (Resistance, Scale.UnitError);
+  ): result of [Resistance, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -461,7 +461,7 @@ public type Resistance = record
   public function Ratio(
     Self: Resistance;
     Divisor: Resistance
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.OhmsValue, Divisor.OhmsValue);
   end function;
@@ -487,7 +487,7 @@ public type Capacitance = record
   end function;
 
   // Construct a capacitance from Farads, or return NegativeValue when Farads is negative.
-  public static function TryFromFarads(Farads: float64): result of (Capacitance, Scale.UnitError);
+  public static function TryFromFarads(Farads: float64): result of [Capacitance, Scale.UnitError];
   begin
     if Farads < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -500,7 +500,7 @@ public type Capacitance = record
   public static function FromUnit(
     Value: float64;
     Unit: CapacitanceUnit
-  ): result of (Capacitance, Scale.UnitError);
+  ): result of [Capacitance, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(Value, CapacitanceFactor(Unit));
     return Ok(Capacitance(FaradsValue := Canonical));
@@ -509,7 +509,7 @@ public type Capacitance = record
   // Construct a capacitance from Picofarads, or return NegativeValue / OutOfRange.
   public static function FromPicofarads(
     Picofarads: float64
-  ): result of (Capacitance, Scale.UnitError);
+  ): result of [Capacitance, Scale.UnitError];
   begin
     return Capacitance.FromUnit(Picofarads, CapacitanceUnit.Picofarad);
   end function;
@@ -517,7 +517,7 @@ public type Capacitance = record
   // Construct a capacitance from Nanofarads, or return NegativeValue / OutOfRange.
   public static function FromNanofarads(
     Nanofarads: float64
-  ): result of (Capacitance, Scale.UnitError);
+  ): result of [Capacitance, Scale.UnitError];
   begin
     return Capacitance.FromUnit(Nanofarads, CapacitanceUnit.Nanofarad);
   end function;
@@ -525,7 +525,7 @@ public type Capacitance = record
   // Construct a capacitance from Microfarads, or return NegativeValue / OutOfRange.
   public static function FromMicrofarads(
     Microfarads: float64
-  ): result of (Capacitance, Scale.UnitError);
+  ): result of [Capacitance, Scale.UnitError];
   begin
     return Capacitance.FromUnit(Microfarads, CapacitanceUnit.Microfarad);
   end function;
@@ -533,7 +533,7 @@ public type Capacitance = record
   // Construct a capacitance from Millifarads, or return NegativeValue / OutOfRange.
   public static function FromMillifarads(
     Millifarads: float64
-  ): result of (Capacitance, Scale.UnitError);
+  ): result of [Capacitance, Scale.UnitError];
   begin
     return Capacitance.FromUnit(Millifarads, CapacitanceUnit.Millifarad);
   end function;
@@ -556,31 +556,31 @@ public type Capacitance = record
   public function ToUnit(
     Self: Capacitance;
     Unit: CapacitanceUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.FaradsValue, CapacitanceFactor(Unit));
   end function;
 
   // Convert Self into picofarads, or return OutOfRange.
-  public function ToPicofarads(Self: Capacitance): result of (float64, Scale.UnitError);
+  public function ToPicofarads(Self: Capacitance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(CapacitanceUnit.Picofarad);
   end function;
 
   // Convert Self into nanofarads, or return OutOfRange.
-  public function ToNanofarads(Self: Capacitance): result of (float64, Scale.UnitError);
+  public function ToNanofarads(Self: Capacitance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(CapacitanceUnit.Nanofarad);
   end function;
 
   // Convert Self into microfarads, or return OutOfRange.
-  public function ToMicrofarads(Self: Capacitance): result of (float64, Scale.UnitError);
+  public function ToMicrofarads(Self: Capacitance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(CapacitanceUnit.Microfarad);
   end function;
 
   // Convert Self into millifarads, or return OutOfRange.
-  public function ToMillifarads(Self: Capacitance): result of (float64, Scale.UnitError);
+  public function ToMillifarads(Self: Capacitance): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(CapacitanceUnit.Millifarad);
   end function;
@@ -598,7 +598,7 @@ public type Capacitance = record
   public function TrySubtract(
     Self: Capacitance;
     Other: Capacitance
-  ): result of (Capacitance, Scale.UnitError);
+  ): result of [Capacitance, Scale.UnitError];
   begin
     if Other.FaradsValue > Self.FaradsValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -621,7 +621,7 @@ public type Capacitance = record
   public function TryScale(
     Self: Capacitance;
     Factor: float64
-  ): result of (Capacitance, Scale.UnitError);
+  ): result of [Capacitance, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -634,7 +634,7 @@ public type Capacitance = record
   public function Ratio(
     Self: Capacitance;
     Divisor: Capacitance
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.FaradsValue, Divisor.FaradsValue);
   end function;

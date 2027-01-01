@@ -17,7 +17,9 @@ uses Tests.Reference.Host.Editors as Editors;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
 
@@ -34,7 +36,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Style: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Style: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Style.Store(0, Value);
   discard Raw.Box(Ui, Style.Address());
 end procedure;
@@ -52,11 +54,11 @@ begin
   const Key: N.Text := Text(Ui, Demo.Ids[I]);
   case I of
     when 0:
-      using const O: C.Block of T.Box := C.Allocate(1);
+      using const O: C.Block of [T.Box] := C.Allocate(1);
       O.Store(0, T.Box(Height := 500.0));
       discard ApiCalls.Tests(Ui, Key, R.Cases(Ui, Demo.Cases), 15, O.Address());
     when 1:
-      using const O: C.Block of T.StackOptions := C.Allocate(1);
+      using const O: C.Block of [T.StackOptions] := C.Allocate(1);
       O.Store(
         0,
         T.StackOptions(
@@ -67,7 +69,7 @@ begin
       );
       discard ApiCalls.Stack(Ui, Key, R.Frames(Ui, Demo.Frames), 6, O.Address());
     when 2:
-      using const O: C.Block of T.BlameOptions := C.Allocate(1);
+      using const O: C.Block of [T.BlameOptions] := C.Allocate(1);
       O.Store(
         0,
         T.BlameOptions(Height := 320.0, Language := Text(Ui, 'c'), Now := 1794211200, First := 120)
@@ -83,12 +85,12 @@ begin
         O.Address()
       );
     when 3:
-      using const O: C.Block of T.CoverageOptions := C.Allocate(1);
+      using const O: C.Block of [T.CoverageOptions] := C.Allocate(1);
       O.Store(0, T.CoverageOptions(Height := 372.0));
       discard ApiCalls.Coverage(Ui, Key, R.Files(Ui, Key, Demo.Files), 8, O.Address());
     when 4:
-      using const O: C.Block of T.RegexOptions := C.Allocate(1);
-      using const Bits: C.Block of int32 := C.Allocate(1);
+      using const O: C.Block of [T.RegexOptions] := C.Allocate(1);
+      using const Bits: C.Block of [int32] := C.Allocate(1);
       Bits.Store(0, S.Bits);
       const Pattern: Editors.Buffer := Editors.Preview(Ui, S.Pattern, 128).Unwrap();
       const Subject: Editors.Buffer := Editors.Preview(Ui, S.Subject, 1024).Unwrap();
@@ -106,9 +108,9 @@ begin
       S.Subject := C.CopyText(Subject.Address);
       S.Bits := Bits.Load(0);
     when 5:
-      using const O: C.Block of T.RequestOptions := C.Allocate(1);
+      using const O: C.Block of [T.RequestOptions] := C.Allocate(1);
       O.Store(0, T.RequestOptions(Loading := false));
-      using const Method: C.Block of int32 := C.Allocate(1);
+      using const Method: C.Block of [int32] := C.Allocate(1);
       Method.Store(0, S.Http.Method);
       const Url: Editors.Buffer := Editors.Preview(Ui, S.Http.Url, 256).Unwrap();
       const E: T.RequestResult := ApiCalls.RequestBar(
@@ -121,13 +123,13 @@ begin
       );
       S.Http.Method := Method.Load(0);
       const Rows: cpointer of uint8 := B.Pairs(Ui, S.Http.Params, 8);
-      using const Size: C.Block of int32 := C.Allocate(1);
+      using const Size: C.Block of [int32] := C.Allocate(1);
       Size.Store(0, cast S.Http.Params.Length() as int32);
       if E.Changed then
         Size.Store(0, ApiCalls.Parse(Url.Address, Rows, 8));
       end if;
 
-      using const Style: C.Block of N.PairOptions := C.Allocate(1);
+      using const Style: C.Block of [N.PairOptions] := C.Allocate(1);
       Style.Store(0, N.PairOptions());
       if Pairs.Headers(Ui, Text(Ui, 'params'), Rows, Size.Address(), 8, Style.Address()) then
         discard ApiCalls.WriteUrl(Url.Address, C.ToSize(256), Rows, Size.Load(0));
@@ -137,14 +139,14 @@ begin
       S.Http.Params := B.ReadPairs(Rows, Size.Load(0));
       ApiCalls.Response(Ui, 201, 0.142, 18400.0);
     when 6:
-      using const O: C.Block of T.ApiOptions := C.Allocate(1);
-      using const Selected: C.Block of int32 := C.Allocate(1);
+      using const O: C.Block of [T.ApiOptions] := C.Allocate(1);
+      using const Selected: C.Block of [int32] := C.Allocate(1);
       Selected.Store(0, S.Endpoint);
       O.Store(0, T.ApiOptions(Selected := Selected.Address()));
       discard ApiCalls.Api(Ui, Key, R.Endpoints(Ui, Data.Endpoints), 8, O.Address());
       S.Endpoint := Selected.Load(0);
     when 7:
-      using const O: C.Block of T.Box := C.Allocate(1);
+      using const O: C.Block of [T.Box] := C.Allocate(1);
       O.Store(0, T.Box());
       const Values: cpointer of T.Flag := R.Flags(Ui, S.Flags);
       const Change: T.FlagResult := ApiCalls.Flags(
@@ -165,14 +167,14 @@ begin
         S.Flags[J].Share[K] := C.Load(C.Offset(Shares, K));
       end if;
     when 8:
-      using const O: C.Block of T.DayOptions := C.Allocate(1);
+      using const O: C.Block of [T.DayOptions] := C.Allocate(1);
       O.Store(0, T.DayOptions(Year := 2026, Month := 11, Day := 9));
       discard ApiCalls.Uptime(Ui, Key, R.Services(Ui, Data.Services()), 4, O.Address());
     else
-      using const O: C.Block of T.TimeOptions := C.Allocate(1);
+      using const O: C.Block of [T.TimeOptions] := C.Allocate(1);
       O.Store(0, T.TimeOptions(Height := 150.0, Utc := true));
-      using const First: C.Block of float64 := C.Allocate(1);
-      using const Last: C.Block of float64 := C.Allocate(1);
+      using const First: C.Block of [float64] := C.Allocate(1);
+      using const Last: C.Block of [float64] := C.Allocate(1);
       First.Store(0, S.First);
       Last.Store(0, S.Last);
       discard ApiCalls.Histogram(

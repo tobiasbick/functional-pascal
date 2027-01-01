@@ -47,8 +47,8 @@ begin
 end function;
 
 // Create a streaming CSV reader after validating Options.
-public function NewReader(Options: ReadOptions): result of (Reader, CsvError);
-ensures (Out: result of (Reader, CsvError)): (Out is Error(_))
+public function NewReader(Options: ReadOptions): result of [Reader, CsvError];
+ensures (Out: result of [Reader, CsvError]): (Out is Error(_))
   or ((Out.Unwrap().Options.Delimiter < 128) and (Out.Unwrap().Options.ExpectedColumns >= 0));
 begin
   return Lexer.NewReader(Options);
@@ -59,8 +59,8 @@ end function;
 public function Feed(
   var R: Reader;
   Chunk: array of uint8
-): result of (array of array of string, CsvError);
-ensures (Out: result of (array of array of string, CsvError)): (Out is Error(_))
+): result of [array of array of string, CsvError];
+ensures (Out: result of [array of array of string, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= R.Options.Budget.MaxRows);
 begin
   return Lexer.Feed(var R, Chunk);
@@ -68,24 +68,24 @@ end function;
 
 // Finalize R and return any trailing row completed by end of input.
 // Rejects incomplete UTF-8 sequences and unterminated quoted fields.
-public function Finish(var R: Reader): result of (array of array of string, CsvError);
-ensures (Out: result of (array of array of string, CsvError)): (Out is Error(_))
+public function Finish(var R: Reader): result of [array of array of string, CsvError];
+ensures (Out: result of [array of array of string, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= R.Options.Budget.MaxRows);
 begin
   return Lexer.Finish(var R);
 end function;
 
 // Return the parsed header row when HasHeader is true and the header has completed.
-public function HeaderOf(R: Reader): option of Header;
-ensures (Found: option of Header): (Found is None)
+public function HeaderOf(R: Reader): option of [Header];
+ensures (Found: option of [Header]): (Found is None)
   or (Found.Unwrap().Names.Length() <= R.Options.Budget.MaxFieldsPerRow);
 begin
   return Lexer.HeaderOf(R);
 end function;
 
 // Parse a complete UTF-8 byte array into a Table according to Options.
-public function Parse(Input: array of uint8; Options: ReadOptions): result of (Table, CsvError);
-ensures (Out: result of (Table, CsvError)): (Out is Error(_))
+public function Parse(Input: array of uint8; Options: ReadOptions): result of [Table, CsvError];
+ensures (Out: result of [Table, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Rows.Length() <= Options.Budget.MaxRows);
 begin
   return Lexer.Parse(Input, Options);
@@ -96,8 +96,8 @@ end function;
 public function Write(
   Rows: array of array of string;
   Options: WriteOptions
-): result of (array of uint8, CsvError);
-ensures (Out: result of (array of uint8, CsvError)): (Out is Error(_))
+): result of [array of uint8, CsvError];
+ensures (Out: result of [array of uint8, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
 begin
   return Writer.Write(Rows, Options);
@@ -107,8 +107,8 @@ end function;
 public function WriteTable(
   Data: Table;
   Options: WriteOptions
-): result of (array of uint8, CsvError);
-ensures (Out: result of (array of uint8, CsvError)): (Out is Error(_))
+): result of [array of uint8, CsvError];
+ensures (Out: result of [array of uint8, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
 begin
   return Writer.WriteTable(Data, Options);

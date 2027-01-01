@@ -15,9 +15,9 @@ type Fault = error
   Timeout;
 end error;
 
-type Job = Threads.Handle of (uint64, Fault);
+type Job = Threads.Handle of [uint64, Fault];
 
-type Watch = Memory.Weak of A.U64;
+type Watch = Memory.Weak of [A.U64];
 
 const Rounds: uint32 := 128;
 const Count: uint64 := 1024;
@@ -40,7 +40,7 @@ begin
 end function;
 
 // Only the writer touches the ordinary word until Ready publishes it. Ack transfers it back.
-function Handoff(Within: Threads.Scope): result of (uint64, Fault);
+function Handoff(Within: Threads.Scope): result of [uint64, Fault];
 begin
   const Ready: A.U32 := A.NewU32(0);
   const Ack: A.U32 := A.NewU32(0);
@@ -52,7 +52,8 @@ begin
   Mem.AtomicStoreU64(Base, 8, 0);
   const Reader: Job := Threads.Start(
     Within,
-    function(): result of (uint64, Fault) begin
+    function(): result of [uint64, Fault];
+    begin
       var Total: uint64 := 0;
       for I: uint32 := 1 to Rounds do
         if not Await(Ready, I) then
@@ -89,12 +90,12 @@ begin
     end if;
   end for;
 
-  const Done: result of (uint64, Fault) := Threads.Join(Reader).Unwrap();
+  const Done: result of [uint64, Fault] := Threads.Join(Reader).Unwrap();
   Mem.Free(Base);
   return Done;
 end function;
 
-function Contention(Within: Threads.Scope; Raw: Mem.Address): result of (uint64, Fault);
+function Contention(Within: Threads.Scope; Raw: Mem.Address): result of [uint64, Fault];
 begin
   Mem.AtomicStoreI64(Raw, 0, 0);
   Mem.AtomicStoreU32(Raw, 8, 0);
@@ -105,7 +106,8 @@ begin
   for I: int64 := 1 to Workers do
     const Work: Job := Threads.Start(
       Within,
-      function(): result of (uint64, Fault) begin
+      function(): result of [uint64, Fault];
+      begin
         if not Await(Start, 1) then
           return Error(Fault.Timeout);
         end if;
@@ -169,7 +171,8 @@ begin
   const Weak: Watch := Memory.Weaken(Cell);
   const Handle: Job := Threads.Start(
     Within,
-    function(): result of (uint64, Fault) begin
+    function(): result of [uint64, Fault];
+    begin
       if not Await(Gate, 1) then
         return Error(Fault.Timeout);
       end if;
@@ -182,7 +185,7 @@ begin
   return Child(Target := Weak, Handle := Handle);
 end function;
 
-function LastReference(Within: Threads.Scope): result of (Watch, Fault);
+function LastReference(Within: Threads.Scope): result of [Watch, Fault];
 begin
   const Gate: A.U32 := A.NewU32(0);
   const Running: Child := StartChild(Within, Gate);
@@ -208,8 +211,9 @@ begin
   if Raw = Mem.NullAddress then
     panic('Missing counter allocation');
   end if;
-  const Both: result of (uint64, Fault) := Threads.Run(
-    function(Within: Threads.Scope): result of (uint64, Fault) begin
+  const Both: result of [uint64, Fault] := Threads.Run(
+    function(Within: Threads.Scope): result of [uint64, Fault];
+    begin
       return Contention(Within, Raw);
     end function,
     Workers
@@ -225,7 +229,5 @@ begin
   end if;
 
   Console.WriteLn('atomicworkers ok');
-end;
-
 end program;
 

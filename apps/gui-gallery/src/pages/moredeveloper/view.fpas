@@ -10,7 +10,7 @@ uses Pages.MoreDeveloper.Samples as Demo;
 uses Pages.MoreDeveloper.State as Data;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of D.Event;
+type View = Gui.View of [D.Event];
 
 function Control(S: Data.State; I: int64): View;
 begin
@@ -33,7 +33,8 @@ begin
   end case;
   return View.Developer(
     D.Scene(
-      Id := Demo.Ids[I], Content := Item, Changed := function(Value: D.Event): D.Event begin
+      Id := Demo.Ids[I], Content := Item, Changed := function(Value: D.Event): D.Event;
+      begin
         return Value;
       end function
     )

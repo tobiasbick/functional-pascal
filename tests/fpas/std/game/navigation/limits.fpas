@@ -17,12 +17,8 @@ begin
   const Outside: T.Cell := F.At(2, 0);
   var Board: T.Board := F.Map(T.Topology.Square, A, B);
   const P: N.Rules := F.Rules();
-  const Invalid: N.Rules := F.Rules() with
-    MaxCells := 0;
-  end with;
-  const TooLarge: N.Rules := P with
-    MaxCells := 1073741825;
-  end with;
+  const Invalid: N.Rules := F.Rules() with (MaxCells := 0);
+  const TooLarge: N.Rules := P with (MaxCells := 1073741825);
   Assert.IsTrue(
     N.Reachable(Board, A, 3, TooLarge) is Error(N.NavigationError.InvalidLimit(1073741825))
   );
@@ -54,13 +50,14 @@ begin
   const B: T.Cell := F.At(1, 0);
   const Board: T.Board := F.Map(T.Topology.Square, A, B);
   for Amount: int32 in [0, -7, -2147483648] do
-    const P: N.Rules := F.Rules() with
-      Cost := function(Origin: N.Location; Destination: N.Location): option of int32 begin
+    const P: N.Rules := F.Rules() with (
+      Cost := function(Origin: N.Location; Destination: N.Location): option of [int32];
+      begin
         Assert.Equal(A, Origin.Position);
         Assert.Equal(B, Destination.Position);
         return Some(Amount);
-      end function;
-    end with;
+      end function
+    );
     Assert.IsTrue(N.StepCost(Board, A, B, P) is Error(N.NavigationError.InvalidCost(_, _, _)));
     Assert.IsTrue(N.FindPath(Board, A, B, P) is Error(N.NavigationError.InvalidCost(_, _, _)));
     Assert.IsTrue(N.Reachable(Board, A, 1, P) is Error(N.NavigationError.InvalidCost(_, _, _)));
@@ -73,9 +70,7 @@ begin
   const A: T.Cell := F.At(-1, 0);
   const B: T.Cell := F.At(2, 0);
   var Board: T.Board := F.Map(T.Topology.Hexagonal, A, B);
-  const Small: N.Rules := F.Rules() with
-    MaxCells := 2;
-  end with;
+  const Small: N.Rules := F.Rules() with (MaxCells := 2);
   Assert.IsTrue(N.FindPath(Board, A, B, Small) is Error(N.NavigationError.CellLimit(2)));
   Assert.IsTrue(N.Reachable(Board, A, 3, Small) is Error(N.NavigationError.CellLimit(2)));
   Assert.Equal(2, N.Reachable(Board, A, 1, Small).Unwrap().Entries().Length());
@@ -125,9 +120,7 @@ begin
   );
   var Board: T.Board := T.Board.Open(T.Settings(Grid := Grid, Capacity := 1)).Unwrap();
   discard T.Load(var Board, T.Cell(), F.Plain).Unwrap();
-  const P: N.Rules := F.Rules() with
-    MaxCells := 63;
-  end with;
+  const P: N.Rules := F.Rules() with (MaxCells := 63);
   const Path: N.Route := N.FindPath(Board, F.At(5, 5), F.At(25, 5), P).Unwrap();
   Assert.Equal(Some(20), Path.Cost());
   Assert.Equal(1, Path.Regions().Length());

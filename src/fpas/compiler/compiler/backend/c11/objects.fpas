@@ -22,7 +22,7 @@ begin
     Text.Append(var Out, N.Word(Value) + ',');
   end for;
 
-  Text.Append(var Out, '};'#10);
+  Text.Append(var Out, '};' + #10);
   return '(u)' + Name;
 end function;
 

@@ -183,7 +183,7 @@ begin
 
         Next.Drawer := false;
         const Top: Mvu.HostAction := Mvu.HostAction.Scroll(Mvu.ScrollRequest.To('main', 0.0));
-        const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Top);
+        const Request: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(Top);
         return AppState.Transition(Model := Next, Commands := [Mvu.Command.Host(Request)]);
       end if;
     when AppState.Message.OpenDrawer:

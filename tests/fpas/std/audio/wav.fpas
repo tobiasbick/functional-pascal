@@ -50,7 +50,7 @@ begin
   );
 end function;
 
-function Decode(Data: array of uint8): result of (A.Clip, A.AudioError);
+function Decode(Data: array of uint8): result of [A.Clip, A.AudioError];
 begin
   return A.Clip.Decode(Data, A.Limits());
 end function;
@@ -59,7 +59,8 @@ function Split(Data: array of uint8; Boundary: int64): A.Stream;
 begin
   return A.Stream.Open(
     cast Data.Length() as uint64,
-    function(Offset: uint64; Size: uint64): result of (array of uint8, Fs.IoError) begin
+    function(Offset: uint64; Size: uint64): result of [array of uint8, Fs.IoError];
+    begin
       const First: int64 := cast Offset as int64;
       var Past: int64 := First + cast Size as int64;
       if Boundary = 0 then
@@ -301,7 +302,8 @@ begin
     Chunk('fmt ', Layout(1, 1, 8)) + 'data'.ToUtf8Bytes() + Word(Size);
   const Large: A.Stream := A.Stream.Open(
     cast (Size + 44) as uint64,
-    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+    function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+    begin
       if At < 44 then
         return Ok(Header[cast At as int64..cast (At + Count - 1) as int64]);
       end if;
@@ -347,16 +349,18 @@ end procedure;
 @Test.Fact
 procedure RejectsShortOrOversizedReadsAndEmptyPlayback();
 begin
-  const Short: result of (A.Stream, A.AudioError) := A.Stream.Open(
+  const Short: result of [A.Stream, A.AudioError] := A.Stream.Open(
     48,
-    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+    function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+    begin
       return Ok([]);
     end function
   );
   Assert.IsTrue(Short is Error(A.AudioError.Truncated));
-  const Long: result of (A.Stream, A.AudioError) := A.Stream.Open(
+  const Long: result of [A.Stream, A.AudioError] := A.Stream.Open(
     48,
-    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+    function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+    begin
       return Ok(array.CreateFilled((cast Count as int64) + 1, cast 1 as uint8));
     end function
   );

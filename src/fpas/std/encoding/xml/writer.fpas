@@ -9,7 +9,7 @@ uses Std.Encoding.Xml.Names as Names;
 
 type NsUndo = record
   Prefix: string;
-  Previous: option of string;
+  Previous: option of [string];
 end record;
 
 type OpenElement = record
@@ -23,15 +23,15 @@ public type Writer = record
   Output: Bytes.Buffer := Bytes.Empty();
   SawRoot: boolean := false;
   EventCount: int64 := 0;
-  NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(LinkedHashMap.HashText);
-  Stack: ArrayList.Buffer of OpenElement := ArrayList.Empty();
+  NsMap: LinkedHashMap.Table of [string, string] := LinkedHashMap.Empty(LinkedHashMap.HashText);
+  Stack: ArrayList.Buffer of [OpenElement] := ArrayList.Empty();
 end record;
 
 // Create a new XML event writer configured with `Options`.
-public function NewWriter(Options: Names.WriteOptions): result of (Writer, Names.XmlError);
+public function NewWriter(Options: Names.WriteOptions): result of [Writer, Names.XmlError];
 begin
   discard try Names.ValidateLimits(Options.Budget);
-  var NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(
+  var NsMap: LinkedHashMap.Table of [string, string] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
   LinkedHashMap.Set(var NsMap, 'xml', Names.XmlNamespaceUri);
@@ -53,7 +53,7 @@ function AppendRaw(
   Raw: array of uint8;
   Remaining: int64;
   OutOffset: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   if Raw.Length() > Remaining - Bytes.Length(Stage) then
     return Error(Names.XmlError.LimitExceeded(OutOffset, 1, 1, 'Output byte limit exceeded'));
@@ -68,7 +68,7 @@ function AppendByte(
   Value: uint8;
   Remaining: int64;
   OutOffset: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   if Bytes.Length(Stage) >= Remaining then
     return Error(Names.XmlError.LimitExceeded(OutOffset, 1, 1, 'Output byte limit exceeded'));
@@ -83,7 +83,7 @@ function AppendEscapedText(
   Raw: array of uint8;
   Remaining: int64;
   OutOffset: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   for I: int64 := 0 to Raw.Length() - 1 do
     const B: uint8 := Raw[I];
@@ -108,7 +108,7 @@ function AppendEscapedAttr(
   Raw: array of uint8;
   Remaining: int64;
   OutOffset: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   for I: int64 := 0 to Raw.Length() - 1 do
     const B: uint8 := Raw[I];
@@ -164,7 +164,7 @@ function ValidateValue(
   W: Writer;
   Value: string;
   Label: string
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   const Raw: array of uint8 := Value.ToUtf8Bytes();
   if Raw.Length() > W.Budget.MaxTextBytes then
@@ -186,7 +186,7 @@ public function StartElement(
   LocalName: string;
   Attributes: array of Names.Attribute;
   Namespaces: array of Names.NamespaceDecl
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   if W.SawRoot and (ArrayList.Length(W.Stack) = 0) then
     return Error(WriteErrorAt(W, 'Document cannot have more than one root element'));
@@ -234,11 +234,11 @@ begin
   discard try AppendByte(var Stage, 60, Remaining, OutOffset);
   discard try AppendRaw(var Stage, RawNameBytes, Remaining, OutOffset);
 
-  var NextNs: LinkedHashMap.Table of (string, string) := W.NsMap;
-  var SeenDecls: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+  var NextNs: LinkedHashMap.Table of [string, string] := W.NsMap;
+  var SeenDecls: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
-  var UndoBuf: ArrayList.Buffer of NsUndo := ArrayList.Empty();
+  var UndoBuf: ArrayList.Buffer of [NsUndo] := ArrayList.Empty();
 
   for Decl: Names.NamespaceDecl in Namespaces do
     if Decl.Prefix.ToUtf8Bytes().Length() > W.Budget.MaxNameBytes then
@@ -252,7 +252,7 @@ begin
     end if;
 
     LinkedHashMap.Set(var SeenDecls, Decl.Prefix, true);
-    const Prev: option of string := LinkedHashMap.TryGet(NextNs, Decl.Prefix);
+    const Prev: option of [string] := LinkedHashMap.TryGet(NextNs, Decl.Prefix);
     ArrayList.Append(var UndoBuf, NsUndo(Prefix := Decl.Prefix, Previous := Prev));
     if Decl.Uri = '' then
       discard LinkedHashMap.Remove(var NextNs, Decl.Prefix);
@@ -273,7 +273,7 @@ begin
     discard try AppendByte(var Stage, 34, Remaining, OutOffset);
   end for;
 
-  const Binding: option of string := LinkedHashMap.TryGet(NextNs, Prefix);
+  const Binding: option of [string] := LinkedHashMap.TryGet(NextNs, Prefix);
   if (Prefix <> '') and (Binding = None) then
     return Error(WriteErrorAt(W, $'Undeclared element namespace prefix: {Prefix}'));
   end if;
@@ -282,10 +282,10 @@ begin
     when None: '';
   end case;
 
-  var SeenRaw: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+  var SeenRaw: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
-  var SeenExpanded: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+  var SeenExpanded: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
 
@@ -375,7 +375,7 @@ begin
 end function;
 
 // Close the most recently opened element. On error, `W` remains unchanged.
-public function EndElement(var W: Writer): result of (boolean, Names.XmlError);
+public function EndElement(var W: Writer): result of [boolean, Names.XmlError];
 begin
   if ArrayList.Length(W.Stack) = 0 then
     return Error(WriteErrorAt(W, 'No open element to close'));
@@ -403,7 +403,7 @@ begin
 end function;
 
 // Write escaped character data. Non-whitespace text outside the root element is rejected.
-public function Text(var W: Writer; Content: string): result of (boolean, Names.XmlError);
+public function Text(var W: Writer; Content: string): result of [boolean, Names.XmlError];
 begin
   if W.EventCount >= W.Budget.MaxEvents then
     return Error(LimitErrorAt(W, 'Event count limit exceeded'));
@@ -429,7 +429,7 @@ begin
 end function;
 
 // Write an XML comment. Rejects `--` inside `Content` and a trailing `-`.
-public function Comment(var W: Writer; Content: string): result of (boolean, Names.XmlError);
+public function Comment(var W: Writer; Content: string): result of [boolean, Names.XmlError];
 begin
   if W.EventCount >= W.Budget.MaxEvents then
     return Error(LimitErrorAt(W, 'Event count limit exceeded'));
@@ -470,7 +470,7 @@ public function ProcessingInstruction(
   var W: Writer;
   Target: string;
   Data: string
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   if W.EventCount >= W.Budget.MaxEvents then
     return Error(LimitErrorAt(W, 'Event count limit exceeded'));
@@ -516,7 +516,7 @@ begin
 end function;
 
 // Finish `W` and return the serialized UTF-8 XML bytes.
-public function Finish(W: Writer): result of (array of uint8, Names.XmlError);
+public function Finish(W: Writer): result of [array of uint8, Names.XmlError];
 begin
   if not W.SawRoot then
     return Error(WriteErrorAt(W, 'XML document has no root element'));
@@ -533,7 +533,7 @@ end function;
 public function WriteEvents(
   Events: array of Names.Event;
   Options: Names.WriteOptions
-): result of (array of uint8, Names.XmlError);
+): result of [array of uint8, Names.XmlError];
 begin
   var W: Writer := try NewWriter(Options);
   for Item: Names.Event in Events do

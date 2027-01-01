@@ -26,7 +26,7 @@ type EnumMemberDeclaration = record
   public Position: int64;
   public Fields: array of string := [];
   public FieldTypes: array of int64 := [];
-  public Backing: option of int64 := None;
+  public Backing: option of [int64] := None;
 end record;
 
 type Payload = record
@@ -36,8 +36,8 @@ end record;
 
 function ReadPayload(Tree: Syntax.Pool; Variant: Nodes.Node): Payload;
 begin
-  var Names: ArrayList.Buffer of string := ArrayList.Empty();
-  var Layouts: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Names: ArrayList.Buffer of [string] := ArrayList.Empty();
+  var Layouts: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var Child: int64 := Variant.FirstChild;
   while Child >= 0 do
     const ParamId: int64 := Child;
@@ -72,11 +72,9 @@ begin
   );
   const Checked: int64 := Context.Declaration(Id);
   if Checked >= 0 then
-    const Ordinal: option of int64 := Model.SymbolAt(Context.Workspace(), Checked).EnumBacking;
+    const Ordinal: option of [int64] := Model.SymbolAt(Context.Workspace(), Checked).EnumBacking;
     if Ordinal <> None then
-      return Member with
-        Backing := Ordinal;
-      end with;
+      return Member with (Backing := Ordinal);
     end if;
   end if;
 
@@ -101,9 +99,9 @@ end function;
 // Register the enum layout under scoped name Key in syntax variant order.
 public procedure PrepareEnum(Tree: Syntax.Pool; EnumNode: Nodes.Node; Key: string);
 begin
-  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var Names: ArrayList.Buffer of [string] := ArrayList.Empty();
   var SeenNames: dict of string to boolean := [:];
-  var Members: ArrayList.Buffer of EnumMemberDeclaration := ArrayList.Empty();
+  var Members: ArrayList.Buffer of [EnumMemberDeclaration] := ArrayList.Empty();
   var Flavor: int64 := 0;
   var Child: int64 := EnumNode.FirstChild;
   while Child >= 0 do
@@ -131,9 +129,9 @@ begin
     Origin.FailAt(EnumNode.NameStart, 'An enum needs at least one variant');
   end if;
 
-  var Backings: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Backings: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var SeenBackings: dict of int64 to boolean := [:];
-  var Variants: ArrayList.Buffer of Program.VariantDesc := ArrayList.Empty();
+  var Variants: ArrayList.Buffer of [Program.VariantDesc] := ArrayList.Empty();
   ArrayList.Reserve(var Variants, MemberCount);
   var FieldNames: array of array of string := array.CreateFilled(MemberCount, []);
   var FieldTypes: array of array of int64 := array.CreateFilled(MemberCount, []);
@@ -228,11 +226,11 @@ end function;
 // Register the error layout under scoped name Key in syntax variant order.
 public procedure PrepareError(Tree: Syntax.Pool; ErrorNode: Nodes.Node; Key: string);
 begin
-  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var Names: ArrayList.Buffer of [string] := ArrayList.Empty();
   var SeenNames: dict of string to boolean := [:];
-  var FieldNames: ArrayList.Buffer of array of string := ArrayList.Empty();
-  var FieldTypes: ArrayList.Buffer of array of int64 := ArrayList.Empty();
-  var Variants: ArrayList.Buffer of Program.VariantDesc := ArrayList.Empty();
+  var FieldNames: ArrayList.Buffer of [array of string] := ArrayList.Empty();
+  var FieldTypes: ArrayList.Buffer of [array of int64] := ArrayList.Empty();
+  var Variants: ArrayList.Buffer of [Program.VariantDesc] := ArrayList.Empty();
   var Child: int64 := ErrorNode.FirstChild;
   while Child >= 0 do
     const Item: Nodes.Node := Syntax.Read(Tree, Child);

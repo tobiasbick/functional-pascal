@@ -32,13 +32,13 @@ begin
   return Item.Id + Value;
 end function;
 
-function KeepValue of T(Item: T; Value: int64): int64;
+function KeepValue of [T](Item: T; Value: int64): int64;
 begin
   discard Item;
   return Value;
 end function;
 
-function TryArguments(Value: option of int64): option of int64;
+function TryArguments(Value: option of [int64]): option of [int64];
 ensures Log = [4, 3, 2, 1];
 begin
   using const First: Resource := Resource(Id := 1);
@@ -48,7 +48,7 @@ begin
   );
 end function;
 
-function TryAggregate(Last: result of (int64, string)): result of (int64, string);
+function TryAggregate(Last: result of [int64, string]): result of [int64, string];
 ensures Log = (if Last is Error(_) then
   [4, 3, 2, 1]
 else
@@ -107,7 +107,5 @@ begin
   if Log <> [2, 1] then
     panic('borrowed dictionary cleanup');
   end if;
-end;
-
 end program;
 

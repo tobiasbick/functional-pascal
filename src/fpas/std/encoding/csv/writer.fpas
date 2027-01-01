@@ -76,7 +76,7 @@ function WriteRow(
   Row: array of string;
   Options: WriteOptions;
   LineNumber: int64
-): result of (int64, Lexer.CsvError);
+): result of [int64, Lexer.CsvError];
 begin
   const MaxOut: int64 := Options.Budget.MaxOutputBytes;
   const MaxField: int64 := Options.Budget.MaxFieldBytes;
@@ -185,8 +185,8 @@ end function;
 public function Write(
   Rows: array of array of string;
   Options: WriteOptions
-): result of (array of uint8, Lexer.CsvError);
-ensures (Out: result of (array of uint8, Lexer.CsvError)): (Out is Error(_))
+): result of [array of uint8, Lexer.CsvError];
+ensures (Out: result of [array of uint8, Lexer.CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
 begin
   discard try Lexer.ValidateDelimiter(Options.Delimiter);
@@ -214,8 +214,8 @@ end function;
 public function WriteTable(
   Data: Lexer.Table;
   Options: WriteOptions
-): result of (array of uint8, Lexer.CsvError);
-ensures (Out: result of (array of uint8, Lexer.CsvError)): (Out is Error(_))
+): result of [array of uint8, Lexer.CsvError];
+ensures (Out: result of [array of uint8, Lexer.CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
 begin
   discard try Lexer.ValidateDelimiter(Options.Delimiter);
@@ -237,7 +237,7 @@ begin
         );
       end if;
 
-      var Seen: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+      var Seen: Maps.Table of [string, int64] := Maps.Empty(Maps.HashText);
       for Col: int64 := 0 to Hdr.Names.Length() - 1 do
         const Name: string := Hdr.Names[Col];
         if Maps.Contains(Seen, Name) then

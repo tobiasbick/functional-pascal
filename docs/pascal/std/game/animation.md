@@ -51,8 +51,6 @@ begin
     const Pose: A.Pose := Walk.Sample(Tick);
     Console.WriteLn($'{Tick} frame {Pose.Index} at {Pose.Source.X}');
   end for;
-end;
-
 end program;
 
 ```

@@ -30,10 +30,10 @@ public type Model = record
 end record;
 
 // Runtime state shared by live input and recorded orders.
-public type Session = G.Session of (Model, O.Order, O.Bell, Model);
+public type Session = G.Session of [Model, O.Order, O.Bell, Model];
 
 // Data stored between runs of the same mission.
-public type Save = G.Checkpoint of (Model, O.Order);
+public type Save = G.Checkpoint of [Model, O.Order];
 
 // Return the other projection of the same grid as Style.
 public function Other(Style: T.Shape): T.Shape;
@@ -83,12 +83,12 @@ end function;
 function Update(
   Board: T.Board;
   Current: Model;
-  Batch: G.Tick of O.Order
-): G.Transition of (Model, O.Bell);
+  Batch: G.Tick of [O.Order]
+): G.Transition of [Model, O.Bell];
 begin
   var Next: Model := Current;
   var Bells: array of O.Bell := [];
-  for Item: G.Action of O.Order in Batch.Actions do
+  for Item: G.Action of [O.Order] in Batch.Actions do
     Bells := Bells + Action(Board, var Next, Item.Value);
   end for;
 
@@ -121,7 +121,8 @@ begin
   const Board: T.Board := Land.Board();
   return G.Start(
     Start(Land.Style),
-    function(Current: Model; Batch: G.Tick of O.Order): G.Transition of (Model, O.Bell) begin
+    function(Current: Model; Batch: G.Tick of [O.Order]): G.Transition of [Model, O.Bell];
+    begin
       return Update(Board, Current, Batch);
     end function,
     View, G.Options(Mode := Mode, Capacity := 128)

@@ -2,7 +2,7 @@
 
 Import with `uses Std.Collections.LinkedHashSet as LinkedHashSet;`.
 Create a set with `LinkedHashSet.Empty(Hash)`. The hash must give equal values
-the same stable hash. The set type is `LinkedHashSet.Set of T` where `T` is `Equatable`.
+the same stable hash. The set type is `LinkedHashSet.Set of [T]` where `T` is `Equatable`.
 Use `EmptyWithEquality(Hash, Equal)` to supply a custom equivalence relation.
 Equal values must have the same stable hash. The first added value
 represents its equivalence class.

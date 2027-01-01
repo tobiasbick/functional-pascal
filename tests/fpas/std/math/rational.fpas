@@ -15,7 +15,7 @@ begin
   Assert.Equal(ExpectedDen, Actual.Denominator());
 end procedure;
 
-procedure AssertOverflow(Outcome: result of (Rational.Fraction, Rational.RationalError));
+procedure AssertOverflow(Outcome: result of [Rational.Fraction, Rational.RationalError]);
 begin
   case Outcome of
     when Ok(_):
@@ -27,7 +27,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertZeroDenominator(Outcome: result of (Rational.Fraction, Rational.RationalError));
+procedure AssertZeroDenominator(Outcome: result of [Rational.Fraction, Rational.RationalError]);
 begin
   case Outcome of
     when Ok(_):

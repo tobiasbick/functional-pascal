@@ -49,19 +49,13 @@ begin
       Y := 16
     );
     discard Ui.Route(var Owner, Down);
-    const Up: Ui.Delivery := Ui.Route(
-      var Owner, Down with
-        Pressed := false;
-      end with
-    );
+    const Up: Ui.Delivery := Ui.Route(var Owner, Down with (Pressed := false));
     if Up.Message is Some(Ui.Signal.Activate('guide')) then
       Console.WriteLn('Open the guide');
     end if;
   end if;
 
   Ui.Close(var Owner);
-end;
-
 end program;
 
 ```

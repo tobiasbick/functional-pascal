@@ -11,7 +11,8 @@ Toggle an independent choice in a compact row.
 ```pascal fragment=gui-view
   const Sample: View := View.Chip(
     'design', 'Design', true,
-    function(Value: boolean): string begin
+    function(Value: boolean): string;
+    begin
       return 'changed';
     end function
   );

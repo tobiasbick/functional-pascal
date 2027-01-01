@@ -31,16 +31,16 @@ public function Create(
   Strip: boolean;
   Premultiplied: boolean;
   OverSlot: cpointer of uint64;
-  AddSlot: option of cpointer of uint64
-): result of (boolean, Model.VulkanError);
+  AddSlot: option of [cpointer of uint64]
+): result of [boolean, Model.VulkanError];
 requires (Binding.Stride > 0) and (Fields.Length() > 0) and (Fields.Length() <= $ffffffff);
-ensures (Outcome: result of (boolean, Model.VulkanError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, Model.VulkanError]): not (Outcome is Ok(false));
 begin
   const Data: Driver.View := Pair.Data;
   const Make: CreatePipeline := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
   discard try Driver.Device(Data, 'vkDestroyPipeline');
-  using const Name: C.Block of C.Char := C.TextBlock('main');
-  using const Stages: C.Block of Abi.StageInfo := C.Allocate(2);
+  using const Name: C.Block of [C.Char] := C.TextBlock('main');
+  using const Stages: C.Block of [Abi.StageInfo] := C.Allocate(2);
   Stages.Store(
     0,
     Abi.StageInfo(
@@ -60,21 +60,21 @@ begin
     )
   );
 
-  using const Bindings: C.Block of Abi.VertexBinding := C.Allocate(1);
+  using const Bindings: C.Block of [Abi.VertexBinding] := C.Allocate(1);
   Bindings.Store(0, Binding);
-  using const Attributes: C.Block of Abi.VertexAttribute := C.Allocate(Fields.Length());
+  using const Attributes: C.Block of [Abi.VertexAttribute] := C.Allocate(Fields.Length());
   for I: int64 := 0 to Fields.Length() - 1 do
     Attributes.Store(I, Fields[I]);
   end for;
 
-  using const Vertices: C.Block of Abi.VertexInput := C.Allocate(1);
+  using const Vertices: C.Block of [Abi.VertexInput] := C.Allocate(1);
   Vertices.Store(
     0, Abi.VertexInput(
       Tag := 19, BindingCount := 1, Bindings := Some(Bindings.Address()),
       AttributeCount := cast Fields.Length() as uint32, Attributes := Some(Attributes.Address())
     )
   );
-  using const Input: C.Block of Abi.Assembly := C.Allocate(1);
+  using const Input: C.Block of [Abi.Assembly] := C.Allocate(1);
   Input.Store(
     0, Abi.Assembly(
       Tag := 20, Topology := if Strip then
@@ -84,22 +84,22 @@ begin
       end if
     )
   );
-  using const ViewportInfo: C.Block of Abi.ViewportState := C.Allocate(1);
+  using const ViewportInfo: C.Block of [Abi.ViewportState] := C.Allocate(1);
   ViewportInfo.Store(0, Abi.ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
-  using const Raster: C.Block of Abi.Rasterization := C.Allocate(1);
+  using const Raster: C.Block of [Abi.Rasterization] := C.Allocate(1);
   Raster.Store(0, Abi.Rasterization(Tag := 23, LineWidth := 1.0));
-  using const Multisample: C.Block of Abi.Samples := C.Allocate(1);
+  using const Multisample: C.Block of [Abi.Samples] := C.Allocate(1);
   Multisample.Store(0, Abi.Samples(Tag := 24, Count := 1));
-  using const Attachment: C.Block of Abi.Blend := C.Allocate(1);
-  using const Blending: C.Block of Abi.BlendState := C.Allocate(1);
+  using const Attachment: C.Block of [Abi.Blend] := C.Allocate(1);
+  using const Blending: C.Block of [Abi.BlendState] := C.Allocate(1);
   Blending.Store(
     0,
     Abi.BlendState(Tag := 26, Count := 1, Attachments := Some(Attachment.Address()))
   );
-  using const States: C.Block of uint32 := C.Allocate(2);
+  using const States: C.Block of [uint32] := C.Allocate(2);
   States.Store(0, 0);
   States.Store(1, 1);
-  using const Dynamic: C.Block of Abi.DynamicState := C.Allocate(1);
+  using const Dynamic: C.Block of [Abi.DynamicState] := C.Allocate(1);
   Dynamic.Store(0, Abi.DynamicState(Tag := 27, Count := 2, States := Some(States.Address())));
 
   var Info: Abi.PipelineInfo := Abi.PipelineInfo(
@@ -165,12 +165,12 @@ public function Build(
   Fragment: S.Words;
   Premultiplied: boolean;
   Target: cpointer of uint64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires (VertexStride > 0) and (VertexStride <= $ffffffff) and (Fields.Length() > 0)
   and (Fields.Length() <= $ffffffff);
-ensures (Outcome: result of (boolean, Model.VulkanError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, Model.VulkanError]): not (Outcome is Ok(false));
 begin
-  using const Handles: C.Block of uint64 := C.Allocate(2);
+  using const Handles: C.Block of [uint64] := C.Allocate(2);
   using const Pair: Modules.Pair := Modules.Pair(Data := Data, Handles := Handles.Address());
   discard try Modules.OpenTriangles(Pair, Vertex, Fragment);
 

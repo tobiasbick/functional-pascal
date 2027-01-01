@@ -88,13 +88,13 @@ public type Diagnostic = record
   // Short hint for resolving the problem.
   public Help: string := '';
   // Expected input alternatives when a syntax rule was violated.
-  public Expected: option of Expectation := None;
+  public Expected: option of [Expectation] := None;
   // Proposed replacement when the compiler can repair the range locally.
-  public Fix: option of LocalFix := None;
+  public Fix: option of [LocalFix] := None;
   // Additional details for an invalid argument.
-  public Argument: option of ArgumentInfo := None;
+  public Argument: option of [ArgumentInfo] := None;
   // Signature and arguments of an incomplete call.
-  public Call: option of CallInfo := None;
+  public Call: option of [CallInfo] := None;
   // Secondary locations in report order.
   public Related: array of RelatedLocation := [];
 end record;

@@ -12,7 +12,7 @@ uses Pages.Code.State as Local;
 
 type Msg = Local.Message;
 
-type View = Gui.View of Msg;
+type View = Gui.View of [Msg];
 
 const Secondary: L.Color := L.Color.Theme(L.ColorRole.TextSecondary);
 
@@ -28,7 +28,8 @@ function Tree(S: Local.State; Index: int64; Id: string; Source: string): View;
 begin
   return View.JsonView(
     C.Document(Id := Id, Source := Source, ExpandDepth := 2, Current := S.Documents[Index]),
-    function(V: C.Inspection): Msg begin
+    function(V: C.Inspection): Msg;
+    begin
       return Msg.Inspect(Index, V);
     end function
   );

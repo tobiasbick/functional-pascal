@@ -97,7 +97,7 @@ begin
 end function;
 
 // Return a unit-length vector in the direction of `Item`, or `None` if `Item` is zero.
-public function Normalize2(Item: Vector2): option of Vector2;
+public function Normalize2(Item: Vector2): option of [Vector2];
 begin
   return V.Normalize2(Item);
 end function;
@@ -194,7 +194,7 @@ begin
 end function;
 
 // Return a unit-length vector in the direction of `Item`, or `None` if `Item` is zero.
-public function Normalize3(Item: Vector3): option of Vector3;
+public function Normalize3(Item: Vector3): option of [Vector3];
 begin
   return V.Normalize3(Item);
 end function;
@@ -279,7 +279,7 @@ begin
 end function;
 
 // Return a unit-length vector in the direction of `Item`, or `None` if `Item` is zero.
-public function Normalize4(Item: Vector4): option of Vector4;
+public function Normalize4(Item: Vector4): option of [Vector4];
 begin
   return V.Normalize4(Item);
 end function;
@@ -334,7 +334,7 @@ begin
 end function;
 
 // Return the inverse of `M`, or `None` when the matrix is singular or ill-conditioned.
-public function Mat3Inverse(M: Matrix3): option of Matrix3;
+public function Mat3Inverse(M: Matrix3): option of [Matrix3];
 begin
   return Mat.Mat3Inverse(M);
 end function;
@@ -346,7 +346,7 @@ begin
 end function;
 
 // Transform 2D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
-public function Mat3TransformPoint2(M: Matrix3; P: Vector2): option of Vector2;
+public function Mat3TransformPoint2(M: Matrix3; P: Vector2): option of [Vector2];
 begin
   return Mat.Mat3TransformPoint2(M, P);
 end function;
@@ -388,9 +388,9 @@ begin
 end function;
 
 // Return a right-handed 3D rotation matrix around `Axis` by `Angle` in radians, or `None` if `Axis` is zero.
-public function Mat4RotationAxis(Axis: Vector3; Angle: float64): option of Matrix4;
+public function Mat4RotationAxis(Axis: Vector3; Angle: float64): option of [Matrix4];
 begin
-  const Rot: option of Quaternion := Q.QuatFromAxisAngle(Axis, Angle);
+  const Rot: option of [Quaternion] := Q.QuatFromAxisAngle(Axis, Angle);
   if Rot is None then
     return None;
   end if;
@@ -423,7 +423,7 @@ begin
 end function;
 
 // Return the inverse of `M`, or `None` when the matrix is singular or ill-conditioned.
-public function Mat4Inverse(M: Matrix4): option of Matrix4;
+public function Mat4Inverse(M: Matrix4): option of [Matrix4];
 begin
   return Mat.Mat4Inverse(M);
 end function;
@@ -435,7 +435,7 @@ begin
 end function;
 
 // Transform 3D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
-public function Mat4TransformPoint3(M: Matrix4; P: Vector3): option of Vector3;
+public function Mat4TransformPoint3(M: Matrix4; P: Vector3): option of [Vector3];
 begin
   return Mat.Mat4TransformPoint3(M, P);
 end function;
@@ -459,7 +459,7 @@ begin
 end function;
 
 // Construct a unit rotation quaternion from `Axis` and `Angle` in radians, or `None` if `Axis` is zero.
-public function QuatFromAxisAngle(Axis: Vector3; Angle: float64): option of Quaternion;
+public function QuatFromAxisAngle(Axis: Vector3; Angle: float64): option of [Quaternion];
 begin
   return Q.QuatFromAxisAngle(Axis, Angle);
 end function;
@@ -477,7 +477,7 @@ begin
 end function;
 
 // Return a unit-length quaternion with the same orientation as `Item`, or `None` if `Item` is zero.
-public function QuatNormalize(Item: Quaternion): option of Quaternion;
+public function QuatNormalize(Item: Quaternion): option of [Quaternion];
 begin
   return Q.QuatNormalize(Item);
 end function;
@@ -512,7 +512,7 @@ public function QuatSlerp(
   Start: Quaternion;
   Finish: Quaternion;
   Weight: float64
-): option of Quaternion;
+): option of [Quaternion];
 requires (Weight >= 0.0) and (Weight <= 1.0);
 begin
   return Q.QuatSlerp(Start, Finish, Weight);

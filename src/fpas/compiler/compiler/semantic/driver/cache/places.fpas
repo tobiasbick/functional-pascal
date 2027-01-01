@@ -17,7 +17,7 @@ public procedure Write(
 );
 begin
   Wire.Number(var Output, Maps.Length(Source.Places));
-  for Item: Maps.Entry of (int64, Model.Place) in Maps.Entries(Source.Places) do
+  for Item: Maps.Entry of [int64, Model.Place] in Maps.Entries(Source.Places) do
     Wire.Number(var Output, Item.Key);
     Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Value.Root));
     Wire.Number(var Output, Ids.Layout(var Plan, State, Item.Value.TypeId));

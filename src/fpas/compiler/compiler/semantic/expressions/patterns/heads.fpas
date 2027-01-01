@@ -12,7 +12,7 @@ uses Compiler.Syntax.Nodes as Nodes;
 
 // The payload that one constructor of a tagged type carries.
 public type Payload = record
-  // Field names in declaration order.
+  // Field names in declaration order. Built-in payloads have no field names.
   public Names: array of string := [];
   // Field types in declaration order.
   public Layouts: array of int64 := [];
@@ -185,7 +185,7 @@ begin
   end if;
 
   if not Named then
-    return if Seen.Length() >= Fields.Names.Length() then
+    return if Seen.Length() >= Fields.Layouts.Length() then
       'Too many payload fields'
     else
       ''
@@ -196,6 +196,8 @@ begin
     'Unknown payload field ' + Item.Name
   elsif Slot in Seen then
     'Duplicate payload field ' + Item.Name
+  elsif Slot <> Seen.Length() then
+    'List payload fields in declaration order'
   else
     ''
   end if;

@@ -75,13 +75,13 @@ public type Output = record
   // Whether the window currently occupies this output.
   public Current: boolean;
   // Full desktop bounds if available.
-  public Area: option of Bounds := None;
+  public Area: option of [Bounds] := None;
   // Desktop area available to decorated windows if known.
-  public Work: option of Bounds := None;
+  public Work: option of [Bounds] := None;
   // Dots per logical inch at a baseline of 96.
   public Dpi: int32 := 96;
   // Current output configuration when known.
-  public Active: option of Resolution := None;
+  public Active: option of [Resolution] := None;
   // Physical choices currently allowed for this output.
   public Modes: array of Resolution := [];
   // The window manager supports a fullscreen request.

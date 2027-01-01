@@ -44,7 +44,7 @@ begin
   return Value;
 end function;
 
-function ReadHeader(Bytes: array of uint8; Start: int64): result of (Header, DataError);
+function ReadHeader(Bytes: array of uint8; Start: int64): result of [Header, DataError];
 begin
   if (Start < 0) or (Start > Bytes.Length() - HeaderSize) then
     return Error(DataError.Invalid);
@@ -92,7 +92,7 @@ function TableTypes(
   Bytes: array of uint8;
   Start: int64;
   Counts: Header
-): result of (array of Rules.ZoneType, DataError);
+): result of [array of Rules.ZoneType, DataError];
 begin
   const Labels: int64 := Start + Counts.Types * 6;
   const Past: int64 := Labels + Counts.Labels;
@@ -155,7 +155,7 @@ function TableChanges(
   Start: int64;
   Width: int64;
   Counts: Header
-): result of (array of Rules.Transition, DataError);
+): result of [array of Rules.Transition, DataError];
 begin
   const Indices: int64 := Start + Width * Counts.Times;
   var Previous: int64 := 0;
@@ -179,7 +179,7 @@ end function;
 function Tail(
   Bytes: array of uint8;
   Start: int64
-): result of (option of Rules.Recurrence, DataError);
+): result of [option of [Rules.Recurrence], DataError];
 begin
   const EndAt: int64 := Bytes.Length() - 1;
   if (EndAt <= Start) or (Bytes[
@@ -207,8 +207,8 @@ begin
 end function;
 
 // Return Unix-scale rules from TZif Bytes (versions 1 to 4) or a data error.
-public function Decode(Bytes: array of uint8): result of (Rules.Table, DataError);
-ensures (Decoded: result of (Rules.Table, DataError)): (Bytes.Length() <= cast MaxBytes as int64)
+public function Decode(Bytes: array of uint8): result of [Rules.Table, DataError];
+ensures (Decoded: result of [Rules.Table, DataError]): (Bytes.Length() <= cast MaxBytes as int64)
   or (Decoded is Error(DataError.Invalid));
 begin
   if Bytes.Length() > cast MaxBytes as int64 then
@@ -239,7 +239,7 @@ begin
     Start + Main.Times * (Width + 1),
     Main
   );
-  var Future: option of Rules.Recurrence := None;
+  var Future: option of [Rules.Recurrence] := None;
   if Width = 8 then
     Future := try Tail(Bytes, EndAt);
   end if;

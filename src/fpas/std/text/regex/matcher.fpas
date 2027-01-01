@@ -39,8 +39,8 @@ begin
   var Offsets: array of int64 := [];
   if Extract then
     Bytes := Input.ToUtf8Bytes();
-    var PointBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
-    var OffsetBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var PointBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
+    var OffsetBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
     ArrayList.Reserve(var PointBuf, Bytes.Length());
     ArrayList.Reserve(var OffsetBuf, Bytes.Length() + 1);
     var At: int64 := 0;
@@ -176,9 +176,10 @@ end function;
 
 function Captures(Slots: array of int64): Model.Match;
 begin
-  const Groups: array of option of Model.Span := array.Generate(
+  const Groups: array of option of [Model.Span] := array.Generate(
     Slots.Length() div 2,
-    function(Index: int64): option of Model.Span begin
+    function(Index: int64): option of [Model.Span];
+    begin
       const First: int64 := Slots[2 * Index];
       const Last: int64 := Slots[2 * Index + 1];
       if (First < 0) or (Last < First) then
@@ -217,7 +218,7 @@ begin
     Saved := array.CreateFilled(3 * Size, EmptySlots);
   end if;
 
-  var Matches: ArrayList.Buffer of Model.Match := ArrayList.Empty();
+  var Matches: ArrayList.Buffer of [Model.Match] := ArrayList.Empty();
   var Generation: int64 := 0;
   var Start: int64 := First;
 
@@ -360,7 +361,7 @@ public function Search(
   Input: Subject;
   First: int64;
   Full: boolean
-): option of Model.Match;
+): option of [Model.Match];
 requires (First >= 0) and ((not Full) or (First = 0));
 begin
   const Found: array of Model.Match := FindMatches(Shape, Input, First, Full, 1);

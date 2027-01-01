@@ -14,7 +14,9 @@ uses Tests.Reference.Host.Editors as Edit;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
 
@@ -31,7 +33,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Style: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Style: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Style.Store(0, Value);
   discard Raw.Box(Ui, Style.Address());
 end procedure;
@@ -64,7 +66,7 @@ end procedure;
 
 procedure Messages(Ui: Raw.Context; var S: Demo.State);
 begin
-  using const Levels: C.Block of float32 := C.Allocate(64);
+  using const Levels: C.Block of [float32] := C.Allocate(64);
   for K: int64 := 0 to S.Notes.Length() - 1 do
     const Note: A.Note := S.Notes[K];
     Fill(Note.Levels, Levels.Address());
@@ -84,9 +86,9 @@ begin
   end for;
 
   const Draft: Edit.Buffer := Edit.Preview(Ui, S.Draft, 256).Unwrap();
-  using const Take: C.Block of float32 := C.Allocate(S.Take.Length() + 1);
+  using const Take: C.Block of [float32] := C.Allocate(S.Take.Length() + 1);
   Fill(S.Take, Take.Address());
-  using const O: C.Block of AI.Composer := C.Allocate(1);
+  using const O: C.Block of [AI.Composer] := C.Allocate(1);
   const Count: int32 := cast S.Take.Length() as int32;
   const Duration: float32 := (cast Count as float32) / 20.0;
   O.Store(
@@ -152,8 +154,8 @@ begin
   );
   const Call: A.Session := Demo.Session(S);
   var Count: int32 := cast S.Call.Levels.Length() as int32;
-  using const Levels: C.Block of float32 := C.Allocate(S.Call.Levels.Length() + 1);
-  using const Owners: C.Block of uint8 := C.Allocate(S.Call.Owners.Length() + 1);
+  using const Levels: C.Block of [float32] := C.Allocate(S.Call.Levels.Length() + 1);
+  using const Owners: C.Block of [uint8] := C.Allocate(S.Call.Owners.Length() + 1);
   Fill(S.Call.Levels, Levels.Address());
   for I: int64 := 0 to S.Call.Owners.Length() - 1 do
     Owners.Store(
@@ -165,10 +167,10 @@ begin
     );
   end for;
 
-  using const Card: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Card: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Card.Store(0, Raw.CardOptions(Padding := 20.0, Width := FillWidth, MaxWidth := 620.0));
   discard Raw.Card(Ui, Some(Card.Address()));
-  using const Muted: C.Block of boolean := C.Allocate(1);
+  using const Muted: C.Block of [boolean] := C.Allocate(1);
   Muted.Store(0, S.Muted);
   var Style: N.Session := N.Session(
     Owners := Some(Owners.Address()),
@@ -190,7 +192,7 @@ begin
     S.Start := S.Tick;
     S.Call := A.Signal();
     Count := 0;
-    using const O: C.Block of Native.ToastOptions := C.Allocate(1);
+    using const O: C.Block of [Native.ToastOptions] := C.Allocate(1);
     O.Store(
       0,
       Native.ToastOptions(Description := Some(Text(Ui, 'A new one starts from the top.')))
@@ -208,8 +210,8 @@ begin
   Box(Ui, Raw.BoxOptions(Gap := 12.0, Width := FillWidth, MaxWidth := 620.0));
   var Live: N.Wave := N.Wave(Owners := Some(Owners.Address()));
   discard N.DrawWave(Ui, Text(Ui, 'live'), Levels.Address(), Count, var Live);
-  using const Clip: C.Block of float32 := C.Allocate(160);
-  using const Progress: C.Block of float32 := C.Allocate(1);
+  using const Clip: C.Block of [float32] := C.Allocate(160);
+  using const Progress: C.Block of [float32] := C.Allocate(1);
   Fill(S.Clip, Clip.Address());
   Progress.Store(0, S.Progress);
   var Wave: N.Wave := N.Wave(Progress := Some(Progress.Address()));

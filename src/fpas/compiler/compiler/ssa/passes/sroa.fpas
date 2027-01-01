@@ -18,9 +18,9 @@ const MaxInlineContains: int64 := 16;
 
 function AllocBool(
   BaseCount: int64;
-  var ExtraTypes: ArrayList.Buffer of uint64;
-  var ExtraRoles: ArrayList.Buffer of uint64;
-  var ExtraTraced: ArrayList.Buffer of boolean
+  var ExtraTypes: ArrayList.Buffer of [uint64];
+  var ExtraRoles: ArrayList.Buffer of [uint64];
+  var ExtraTraced: ArrayList.Buffer of [boolean]
 ): int64;
 begin
   const Id: int64 := BaseCount + ArrayList.Length(ExtraTypes);
@@ -249,9 +249,7 @@ begin
               Inputs := [Def.Inputs[1]], Pc := Step.Pc
             )
           else
-            Step with
-              Inputs := [Def.Inputs[0]];
-            end with
+            Step with (Inputs := [Def.Inputs[0]])
           end if;
         else
           Body.Operations[I] := Ssa.Instruction(
@@ -313,10 +311,10 @@ begin
 
   if HasMultiContains then
     const OrigBlocks: int64 := Output.Blocks.Length();
-    var ExtraBlocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
-    var ExtraTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
-    var ExtraRoles: ArrayList.Buffer of uint64 := ArrayList.Empty();
-    var ExtraTraced: ArrayList.Buffer of boolean := ArrayList.Empty();
+    var ExtraBlocks: ArrayList.Buffer of [Ssa.Block] := ArrayList.Empty();
+    var ExtraTypes: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+    var ExtraRoles: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+    var ExtraTraced: ArrayList.Buffer of [boolean] := ArrayList.Empty();
     for B: int64 := 0 to OrigBlocks - 1 do
       var Body: Ssa.Block := Output.Blocks[B];
       var Split: boolean := false;

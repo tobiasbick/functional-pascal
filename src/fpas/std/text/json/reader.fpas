@@ -18,7 +18,7 @@ type ParseError = Model.ParseError;
 
 type Parser = record
   public Input: Tokens.Cursor;
-  public Nodes: ArrayList.Buffer of JsonNode := ArrayList.Empty();
+  public Nodes: ArrayList.Buffer of [JsonNode] := ArrayList.Empty();
 end record;
 
 const MaxNesting: int64 := 256;
@@ -31,11 +31,11 @@ begin
   return Index;
 end function;
 
-function ParseArray(var State: Parser; Start: int64; Depth: int64): result of (int64, ParseError);
+function ParseArray(var State: Parser; Start: int64; Depth: int64): result of [int64, ParseError];
 begin
   State.Input.Position := State.Input.Position + 1;
   Tokens.SkipWhitespace(var State.Input);
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   if Tokens.PeekByte(State.Input) = 93 then
     State.Input.Position := State.Input.Position + 1;
     return Ok(AppendNode(var State, Start, JsonValue.ArrayValue([])));
@@ -57,11 +57,11 @@ begin
   end while;
 end function;
 
-function WideObject(Members: LinkedHashMap.Table of (string, int64)): JsonValue;
+function WideObject(Members: LinkedHashMap.Table of [string, int64]): JsonValue;
 begin
-  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
-  var Values: ArrayList.Buffer of int64 := ArrayList.Empty();
-  for Member: LinkedHashMap.Entry of (string, int64) in Members do
+  var Keys: ArrayList.Buffer of [string] := ArrayList.Empty();
+  var Values: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  for Member: LinkedHashMap.Entry of [string, int64] in Members do
     ArrayList.Append(var Keys, Member.Key);
     ArrayList.Append(var Values, Member.Value);
   end for;
@@ -69,13 +69,13 @@ begin
   return JsonValue.ObjectValue(ArrayList.Finish(Keys), ArrayList.Finish(Values));
 end function;
 
-function ParseObject(var State: Parser; Start: int64; Depth: int64): result of (int64, ParseError);
+function ParseObject(var State: Parser; Start: int64; Depth: int64): result of [int64, ParseError];
 begin
   State.Input.Position := State.Input.Position + 1;
   Tokens.SkipWhitespace(var State.Input);
   var Keys: array of string := [];
   var Values: array of int64 := [];
-  var Members: LinkedHashMap.Table of (string, int64) := LinkedHashMap.Empty(
+  var Members: LinkedHashMap.Table of [string, int64] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
   if Tokens.PeekByte(State.Input) = 125 then
@@ -128,7 +128,7 @@ begin
   end while;
 end function;
 
-function ParseValue(var State: Parser; Depth: int64): result of (int64, ParseError);
+function ParseValue(var State: Parser; Depth: int64): result of [int64, ParseError];
 begin
   Tokens.SkipWhitespace(var State.Input);
   const Start: int64 := State.Input.Position;
@@ -165,7 +165,7 @@ end function;
 
 // Parse one JSON document from UTF-8 `Bytes`. Return the document or the first parse error with its
 // byte offset.
-public function Parse(Bytes: array of uint8): result of (JsonDocument, ParseError);
+public function Parse(Bytes: array of uint8): result of [JsonDocument, ParseError];
 begin
   var State: Parser := Parser(Input := Tokens.Cursor(Source := Bytes));
   State.Input.Position := Utf8.BomLength(Bytes);

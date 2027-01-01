@@ -28,17 +28,17 @@ public type Reader = function(
   Path: string;
   Runtime: boolean;
   var Saved: Model.RecordData
-): option of Syntax.SyntaxFile;
+): option of [Syntax.SyntaxFile];
 
 type Discovery = record
-  public Seen: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  public Seen: Maps.Table of [string, int64] := Maps.Empty(Maps.HashText);
   public Local: Units.Index;
   public Standard: Units.Index := Units.Index();
   public SdkIndexed: boolean := false;
   public LocalStandard: dict of string to boolean := [:];
   public ReadSource: Reader;
-  public Units: ArrayList.Buffer of Model.UnitSemantics := ArrayList.Empty();
-  public Saved: ArrayList.Buffer of Model.RecordData := ArrayList.Empty();
+  public Units: ArrayList.Buffer of [Model.UnitSemantics] := ArrayList.Empty();
+  public Saved: ArrayList.Buffer of [Model.RecordData] := ArrayList.Empty();
 end record;
 
 function LoosePath(Base: string; Name: string): string;
@@ -62,7 +62,7 @@ begin
     Snapshot.RuntimeSource);
   // The owning project determines the unit's imports and visibility.
   const Key: string := Physical + #0 + Project.Path;
-  const SharedSource: option of int64 := Maps.TryGet(Work.Seen, Physical);
+  const SharedSource: option of [int64] := Maps.TryGet(Work.Seen, Physical);
   if SharedSource = Some(-1) then
     return -1;
   end if;
@@ -292,8 +292,8 @@ begin
     when None: [];
   end case;
   if (Source >= 0) and (Entries.Length() = 0) then
-    var Choices: ArrayList.Buffer of string := ArrayList.Empty();
-    for Row: Maps.Entry of (string, array of Units.Candidate) in Maps.Entries(Index.Units) do
+    var Choices: ArrayList.Buffer of [string] := ArrayList.Empty();
+    for Row: Maps.Entry of [string, array of Units.Candidate] in Maps.Entries(Index.Units) do
       for Candidate: Units.Candidate in Row.Value do
         const ProjectPath: string := Manifests[Candidate.Project].Path;
         if (ProjectPath = Importer.Path) or ((ProjectPath in Importer.References)

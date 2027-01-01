@@ -10,7 +10,8 @@ Switch between related views. Supply an ID, labels, selected index, handler and 
 
 ```pascal fragment=gui-view
   const Sample: View := View.Tabs(
-    'tabs', ['Summary', 'Notes'], 0, function(Index: int64): string begin
+    'tabs', ['Summary', 'Notes'], 0, function(Index: int64): string;
+    begin
       return if Index = 0 then
         'summary'
       else

@@ -19,7 +19,7 @@ Both arguments to `Zip` are evaluated before the call. Use `AndThen` to defer a 
 
 Each generic error parameter requires the [Error constraint](../../language/types/generics.md#type-constraints).
 `MapError` and `OrElse` can change the error family. `AndThen` and `Zip` use one family throughout.
-FPAS also accepts concrete types such as `result of (int64, string)`.
+FPAS also accepts concrete types such as `result of [int64, string]`.
 A string does not satisfy `Error`. Match such a result with `case` or convert its cause to an error family at the boundary.
 
 Passing a named resource to a function borrows it. `MapError` cannot transfer the success payload of a named resource result.
@@ -48,7 +48,7 @@ type InputError = error
   Negative(Value: int64);
 end error;
 
-function DoubleValue(Item: int64): result of (int64, InputError);
+function DoubleValue(Item: int64): result of [int64, InputError];
 begin
   if Item < 0 then
     return Error(InputError.Negative(Item));
@@ -58,15 +58,13 @@ begin
 end function;
 
 begin
-  const Input: Iterators.Cursor of int64 := Iterators.FromArray([1, -2, -3]);
+  const Input: Iterators.Cursor of [int64] := Iterators.FromArray([1, -2, -3]);
   case Results.Traverse(Input, DoubleValue) of
     when Ok(const Values: array of int64):
       Console.WriteLn(Values.Length());
     when Error(InputError.Negative(const Value: int64)):
       Console.WriteLn(Value);
   end case;
-end;
-
 end program;
 
 ```

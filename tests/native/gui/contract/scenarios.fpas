@@ -91,7 +91,7 @@ begin
   end for;
 end procedure;
 
-function TwoEditorsTree(ValueA: string; ValueB: string): Views.View of ProbeMsg;
+function TwoEditorsTree(ValueA: string; ValueB: string): Views.View of [ProbeMsg];
 begin
   return Views.View.Column(
     [
@@ -112,7 +112,7 @@ public function RunScenario1TabRouting(): boolean;
 ensures (Passed: boolean): Passed;
   function Exercise(var Host: Probe.ProbeHost): boolean;
   begin
-    const Tree: Views.View of ProbeMsg := Views.View.Column(
+    const Tree: Views.View of [ProbeMsg] := Views.View.Column(
       [
         Views.View.Button('first', 'First', ProbeMsg.Clicked('first'), true),
         Views.View.Gap(8.0),
@@ -126,13 +126,13 @@ ensures (Passed: boolean): Passed;
     const FirstId: uint32 := Cui.WidgetId(Host.Ui, 'first');
     const SecondId: uint32 := Cui.WidgetId(Host.Ui, 'second');
     Cui.FocusId(Host.Ui, FirstId);
-    const FocusedReport: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const FocusedReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(cast FirstId as int64, cast FocusedReport.FocusedId as int64);
 
     // Consume Tab in FPAS: zero focus moves, physical key held, default action blocked.
     Host.ConsumeTab := true;
     Probe.Enqueue(var Host, Probe.InputEvent.Key(Cui.Key.Tab, true, Cui.ModNone));
-    const BlockedDown: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const BlockedDown: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(cast FirstId as int64, cast BlockedDown.FocusedId as int64);
     Assert.IsTrue(Host.LastKeyPhysicalDown);
     Assert.IsFalse(Host.LastKeyActionDown);
@@ -140,7 +140,7 @@ ensures (Passed: boolean): Passed;
 
     // Release Tab so physical state returns to unpressed.
     Probe.Enqueue(var Host, Probe.InputEvent.Key(Cui.Key.Tab, false, Cui.ModNone));
-    const BlockedUp: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const BlockedUp: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(cast FirstId as int64, cast BlockedUp.FocusedId as int64);
     Assert.IsFalse(Host.LastKeyPhysicalDown);
     Assert.IsFalse(Host.LastKeyActionDown);
@@ -148,7 +148,7 @@ ensures (Passed: boolean): Passed;
     // Allow Tab through to CUI defaults: exactly one focus move from 'first' to 'second'.
     Host.ConsumeTab := false;
     Probe.Enqueue(var Host, Probe.InputEvent.Key(Cui.Key.Tab, true, Cui.ModNone));
-    const AllowedDown: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const AllowedDown: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(cast SecondId as int64, cast AllowedDown.FocusedId as int64);
     Assert.IsTrue(Host.LastKeyPhysicalDown);
     Assert.IsTrue(Host.LastKeyActionDown);
@@ -207,7 +207,7 @@ ensures (Passed: boolean): Passed;
     var FocusBFrame: int64 := 0;
     var TextDeliveredFrame: int64 := 0;
     while Host.Queue.Length() > 0 do
-      const Report: Probe.FrameReport of ProbeMsg := Probe.Step(
+      const Report: Probe.FrameReport of [ProbeMsg] := Probe.Step(
         var Host, TwoEditorsTree(ValueA, ValueB)
       );
       if (not SawFocusA) and (Report.FocusedId = BoundA.NativeId) then
@@ -245,7 +245,7 @@ ensures (Passed: boolean): Passed;
     const Chunk100: string := RepeatText('b', 100);
     Probe.EnqueueAll(var Host, [Probe.InputEvent.Text(Chunk200), Probe.InputEvent.Text(Chunk100)]);
 
-    const FirstCarry: Probe.FrameReport of ProbeMsg := Probe.Step(
+    const FirstCarry: Probe.FrameReport of [ProbeMsg] := Probe.Step(
       var Host, TwoEditorsTree(ValueA, ValueB)
     );
     for Msg: ProbeMsg in FirstCarry.Messages do
@@ -260,7 +260,7 @@ ensures (Passed: boolean): Passed;
     Assert.Equal(Chunk200, ValueB);
     Assert.Equal(1, Host.Queue.Length());
 
-    const SecondCarry: Probe.FrameReport of ProbeMsg := Probe.Step(
+    const SecondCarry: Probe.FrameReport of [ProbeMsg] := Probe.Step(
       var Host, TwoEditorsTree(ValueA, ValueB)
     );
     for Msg: ProbeMsg in SecondCarry.Messages do
@@ -285,7 +285,7 @@ ensures (Passed: boolean): Passed;
     var Utf8Frames: int64 := 0;
     while Host.Queue.Length() > 0 do
       Utf8Frames := Utf8Frames + 1;
-      const PieceReport: Probe.FrameReport of ProbeMsg := Probe.Step(
+      const PieceReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(
         var Host, TwoEditorsTree(ValueA, ValueB)
       );
       for Msg: ProbeMsg in PieceReport.Messages do
@@ -312,7 +312,7 @@ ensures (Passed: boolean): Passed;
     Assert.Equal('🚀!', EmojiSplit.Tail);
     Probe.Enqueue(var Host, Probe.InputEvent.Text(EmojiCrossing));
     while Host.Queue.Length() > 0 do
-      const EmojiReport: Probe.FrameReport of ProbeMsg := Probe.Step(
+      const EmojiReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(
         var Host, TwoEditorsTree(ValueA, ValueB)
       );
       for Msg: ProbeMsg in EmojiReport.Messages do
@@ -330,7 +330,7 @@ ensures (Passed: boolean): Passed;
     // Part D: dropping 65 paths must fail explicitly without silent truncation.
     const Paths65: array of string := MakePaths(65);
     Probe.Enqueue(var Host, Probe.InputEvent.FileDrop(Paths65, 40.0, 40.0));
-    const DropReport: Probe.FrameReport of ProbeMsg := Probe.Step(
+    const DropReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(
       var Host, TwoEditorsTree(ValueA, ValueB)
     );
     Assert.Equal(0, DropReport.FilesDropped.Length());
@@ -356,7 +356,7 @@ public function RunScenario3DropClaiming(): boolean;
 ensures (Passed: boolean): Passed;
   function Exercise(var Host: Probe.ProbeHost): boolean;
   begin
-    const Tree: Views.View of ProbeMsg := Views.View.Column(
+    const Tree: Views.View of [ProbeMsg] := Views.View.Column(
       [
         Views.View.Dropzone(
           'zone',
@@ -382,7 +382,7 @@ ensures (Passed: boolean): Passed;
     // Drop inside the DropZone: widget claims the drop; FilesDropped receives nothing.
     const Inside: Cui.Vec2 := RectCenter(ZoneBound.Bounds);
     Probe.Enqueue(var Host, Probe.InputEvent.FileDrop(['inside.txt'], Inside.X, Inside.Y));
-    const InsideReport: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const InsideReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(0, InsideReport.FilesDropped.Length());
     Assert.Equal(1, InsideReport.Messages.Length());
     case InsideReport.Messages[0] of
@@ -398,7 +398,7 @@ ensures (Passed: boolean): Passed;
     const OutX: float32 := ZoneBound.Bounds.X + ZoneBound.Bounds.Width + 120.0;
     const OutY: float32 := ZoneBound.Bounds.Y + ZoneBound.Bounds.Height + 120.0;
     Probe.Enqueue(var Host, Probe.InputEvent.FileDrop(['outside.txt'], OutX, OutY));
-    const OutsideReport: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const OutsideReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(0, OutsideReport.Messages.Length());
     Assert.Equal(['outside.txt'], OutsideReport.FilesDropped);
     Assert.IsTrue(HasTrace(Host.Trace, 'FileDrop', Probe.Destination.HostFilesDropped, false));
@@ -438,7 +438,7 @@ ensures (Passed: boolean): Passed;
         Probe.InputEvent.MouseButton(Cui.MouseButton.Left, false)
       ]
     );
-    const FocusA: Probe.FrameReport of ProbeMsg := Probe.Step(
+    const FocusA: Probe.FrameReport of [ProbeMsg] := Probe.Step(
       var Host, TwoEditorsTree(ValueA, ValueB)
     );
     Assert.Equal(cast BoundA.NativeId as int64, cast FocusA.FocusedId as int64);
@@ -473,7 +473,7 @@ ensures (Passed: boolean): Passed;
 
     Assert.Equal(cast BoundB.NativeId as int64, cast Cui.FocusedId(Host.Ui) as int64);
 
-    const CancelledTarget: option of Probe.FrameReport of ProbeMsg := Probe.CompleteClipboardTransfer(
+    const CancelledTarget: option of [Probe.FrameReport of [ProbeMsg]] := Probe.CompleteClipboardTransfer(
       var Host, TwoEditorsTree(ValueA, ValueB), Gen1, 'stale-target-text'
     );
     Assert.IsTrue(CancelledTarget is None);
@@ -482,7 +482,7 @@ ensures (Passed: boolean): Passed;
       HasTrace(Host.Trace, 'DeferredPaste', Probe.Destination.DeferredPasteCancelled, true)
     );
 
-    const AfterTargetCancel: Probe.FrameReport of ProbeMsg := Probe.Step(
+    const AfterTargetCancel: Probe.FrameReport of [ProbeMsg] := Probe.Step(
       var Host, TwoEditorsTree(ValueA, ValueB)
     );
     Assert.Equal(0, AfterTargetCancel.Messages.Length());
@@ -518,7 +518,7 @@ ensures (Passed: boolean): Passed;
 
     const Gen3: int64 := Probe.StartClipboardTransfer(var Host);
     Assert.IsTrue(Gen3 > Gen2);
-    const CancelledGen: option of Probe.FrameReport of ProbeMsg := Probe.CompleteClipboardTransfer(
+    const CancelledGen: option of [Probe.FrameReport of [ProbeMsg]] := Probe.CompleteClipboardTransfer(
       var Host, TwoEditorsTree(ValueA, ValueB), Gen2, 'stale-gen-text'
     );
     Assert.IsTrue(CancelledGen is None);
@@ -536,11 +536,11 @@ ensures (Passed: boolean): Passed;
     discard Probe.Step(var Host, TwoEditorsTree(ValueA, ValueB));
     Assert.IsTrue(Host.PendingPaste is Some(_));
 
-    const ReplayedOpt: option of Probe.FrameReport of ProbeMsg := Probe.CompleteClipboardTransfer(
+    const ReplayedOpt: option of [Probe.FrameReport of [ProbeMsg]] := Probe.CompleteClipboardTransfer(
       var Host, TwoEditorsTree(ValueA, ValueB), Gen3, 'fresh-paste'
     );
     Assert.IsTrue(ReplayedOpt is Some(_));
-    const Replayed: Probe.FrameReport of ProbeMsg := ReplayedOpt.Unwrap();
+    const Replayed: Probe.FrameReport of [ProbeMsg] := ReplayedOpt.Unwrap();
     var Insertions: int64 := 0;
     for Msg: ProbeMsg in Replayed.Messages do
       case Msg of
@@ -576,7 +576,7 @@ public function RunScenario5DeferredResizePresentation(): boolean;
 ensures (Passed: boolean): Passed;
   function Exercise(var Host: Probe.ProbeHost): boolean;
   begin
-    const Tree: Views.View of ProbeMsg := Views.View.Responsive(
+    const Tree: Views.View of [ProbeMsg] := Views.View.Responsive(
       600.0,
       Views.View.Button('narrowBtn', 'Narrow Action', ProbeMsg.Clicked('narrow'), true),
       Views.View.Button('wideBtn', 'Wide Action', ProbeMsg.Clicked('wide'), true)
@@ -584,7 +584,7 @@ ensures (Passed: boolean): Passed;
     Host.ObservedControls := ['wideBtn', 'narrowBtn'];
 
     // Frame 1 (Rev 1, 800x600): presents wideBtn cleanly.
-    const Initial: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const Initial: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(1, Initial.GeometryRevision);
     Assert.Equal(1, Initial.DisplayedRevision);
     const WideBound: Presenter.ControlBound := Presenter.FindControl(
@@ -601,7 +601,7 @@ ensures (Passed: boolean): Passed;
         Probe.InputEvent.MouseButton(Cui.MouseButton.Left, true)
       ]
     );
-    const PressReport: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const PressReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(0, PressReport.Messages.Length());
     Assert.IsTrue(Host.Gesture.Active);
     Assert.Equal(1, Host.Gesture.PressedRevision);
@@ -609,7 +609,7 @@ ensures (Passed: boolean): Passed;
     // Frame 3 (Rev 2, 500x600): resize switches layout to narrowBtn at the same coordinate, but Defer!
     Presenter.QueueOutcome(var Host.PresenterState, Presenter.PresentationOutcome.Deferred);
     Probe.Enqueue(var Host, Probe.InputEvent.Resize(500.0, 600.0, 1.0));
-    const DeferredResize: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const DeferredResize: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(2, DeferredResize.GeometryRevision);
     Assert.Equal(1, DeferredResize.DisplayedRevision);
     Assert.IsTrue(DeferredResize.Presentation = Presenter.PresentationOutcome.Deferred);
@@ -626,7 +626,7 @@ ensures (Passed: boolean): Passed;
         Probe.InputEvent.MouseButton(Cui.MouseButton.Left, false)
       ]
     );
-    const MismatchReport: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const MismatchReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(0, MismatchReport.Messages.Length());
     Assert.Equal(FrameBeforeMismatch, Host.FrameNumber);
     Assert.Equal(1, Host.CloseRequestedCount);
@@ -644,7 +644,7 @@ ensures (Passed: boolean): Passed;
     Assert.Equal(1, Host.PresenterState.RetryPresents);
 
     // Subsequent clean frame releases CUI pointer state off-screen with zero spurious clicks.
-    const CleanAfterRetry: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const CleanAfterRetry: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(0, CleanAfterRetry.Messages.Length());
     Assert.Equal(2, CleanAfterRetry.DisplayedRevision);
     VerifyTraceMonotonic(Host.Trace);
@@ -663,14 +663,14 @@ ensures (Passed: boolean): Passed;
     Cui.SetReducedMotion(Host.Ui, false);
     Assert.IsFalse(Host.PresenterState.BlockingVsync);
 
-    const AnimatingTree: Views.View of ProbeMsg := Views.View.Column(
+    const AnimatingTree: Views.View of [ProbeMsg] := Views.View.Column(
       [Views.View.Spinner(24.0, Feedback.SpinnerStyle.Arc, Layout.Color.Default)]
     );
 
     // Run 4 animation frames on a non-blocking presenter and verify bounded 16 ms pacing.
     for Tick: int64 := 1 to 4 do
       Probe.AdvanceClock(var Host, Probe.RefreshIntervalMs);
-      const Report: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, AnimatingTree);
+      const Report: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, AnimatingTree);
       Assert.IsTrue(Report.NeedsRedraw);
       case Report.NextDeadlineMs of
         when Some(const Deadline: uint64):
@@ -690,11 +690,11 @@ ensures (Passed: boolean): Passed;
     Assert.Equal(4, Host.PresenterState.PlatformApplyCount);
 
     // Stop animation with no focused editor or timers and settle into indefinite idle wait.
-    const IdleTree: Views.View of ProbeMsg := Views.View.Column([Views.View.Text('Idle')]);
+    const IdleTree: Views.View of [ProbeMsg] := Views.View.Column([Views.View.Text('Idle')]);
     var ReachedIdle: boolean := false;
     for Settle: int64 := 1 to 6 do
       Probe.AdvanceClock(var Host, Probe.RefreshIntervalMs);
-      const IdleReport: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, IdleTree);
+      const IdleReport: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, IdleTree);
       if (not IdleReport.NeedsRedraw) and (IdleReport.NextWakeup < 0.0)
         and (IdleReport.NextDeadlineMs is None)
       then
@@ -706,7 +706,7 @@ ensures (Passed: boolean): Passed;
     Assert.IsTrue(ReachedIdle);
 
     // Fractional positive wakeup seconds must round up to at least 1 ms.
-    const Rounded: option of uint64 := Probe.ComputeDeadline(Host, false, 0.0002);
+    const Rounded: option of [uint64] := Probe.ComputeDeadline(Host, false, 0.0002);
     Assert.IsTrue(Rounded is Some(_));
     Assert.Equal(cast (Host.ClockMs + 1) as int64, cast Rounded.Unwrap() as int64);
     VerifyTraceMonotonic(Host.Trace);
@@ -723,7 +723,7 @@ ensures (Passed: boolean): Passed;
   function Exercise(var Host: Probe.ProbeHost): boolean;
   begin
     Probe.ConfigureTitleBar(var Host, true, false, true);
-    const Tree: Views.View of ProbeMsg := Views.View.Column(
+    const Tree: Views.View of [ProbeMsg] := Views.View.Column(
       [
         Views.View.TitleBar(
           'tb',
@@ -736,7 +736,7 @@ ensures (Passed: boolean): Passed;
     Host.CaptionProbes := [Cui.Vec2(X := 500.0, Y := 16.0)];
 
     // Frame 1 at 800x600 presents: x=500 is inside the title bar caption.
-    const Rev1: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const Rev1: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(1, Rev1.DisplayedRevision);
     Assert.IsTrue(C.Load(Host.Mailbox.WindowFrameCount) > 0);
     Assert.IsTrue(C.Load(Host.Mailbox.SetCursorCount) > 0);
@@ -749,7 +749,7 @@ ensures (Passed: boolean): Passed;
     // Frame 2 resizes to 320x600 but presentation is Deferred.
     Presenter.QueueOutcome(var Host.PresenterState, Presenter.PresentationOutcome.Deferred);
     Probe.Enqueue(var Host, Probe.InputEvent.Resize(320.0, 600.0, 1.0));
-    const Rev2: Probe.FrameReport of ProbeMsg := Probe.Step(var Host, Tree);
+    const Rev2: Probe.FrameReport of [ProbeMsg] := Probe.Step(var Host, Tree);
     Assert.Equal(2, Rev2.GeometryRevision);
     Assert.Equal(1, Rev2.DisplayedRevision);
 
@@ -782,7 +782,7 @@ begin
   Cui.SetViewport(RawUi, 800.0, 600.0, 1.0);
   Cui.SetReducedMotion(RawUi, true);
 
-  const Tree: Views.View of ProbeMsg := Views.View.Column(
+  const Tree: Views.View of [ProbeMsg] := Views.View.Column(
     [Views.View.TextInput('raw', '', EditA)]
   );
 
@@ -800,7 +800,7 @@ begin
 
   // Raw cui_input_text silently drops a 300-byte UTF-8 commit because text_in holds 255 bytes + NUL.
   const LongText: string := RepeatText('q', 300);
-  using const LongBlock: C.Block of C.Char := C.TextBlock(LongText);
+  using const LongBlock: C.Block of [C.Char] := C.TextBlock(LongText);
   Cui.InputText(RawUi, LongBlock.Address());
   Cui.BeginFrame(RawUi, 0.016);
   const AfterRawText: array of ProbeMsg := TestGui.Session.Paint(var Session, RawUi, Tree, 3);

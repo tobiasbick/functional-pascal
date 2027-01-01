@@ -14,13 +14,13 @@ uses Std.Ui.Gui.Navigation.Widgets as Text;
 #if target.os = 'web'
 uses Std.Ui.Window.Web as Web;
 #endif
-function Invalid of M(var F: W.FrameState of M): int32;
+function Invalid of [M](var F: W.FrameState of [M]): int32;
 begin
   F.Failure := Some('Invalid visualization data or dimensions.');
   return -1;
 end function;
 
-function Draw of M(var F: W.FrameState of M; Key: cpointer of C.Char; Plot: V.Plot): int32;
+function Draw of [M](var F: W.FrameState of [M]; Key: cpointer of C.Char; Plot: V.Plot): int32;
 begin
   case Plot of
     when V.Plot.Heatmap(const A: V.Matrix):
@@ -41,7 +41,7 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of float32 := C.Allocate(Count);
+      using const Items: C.Block of [float32] := C.Allocate(Count);
       for J: int64 := 0 to Count - 1 do
         if not S.Finite(A.Values[J]) then
           return Invalid(var F);
@@ -50,7 +50,7 @@ begin
         Items.Store(J, A.Values[J]);
       end for;
 
-      using const O: C.Block of N.Matrix := C.Allocate(1);
+      using const O: C.Block of [N.Matrix] := C.Allocate(1);
       O.Store(
         0,
         N.Matrix(
@@ -87,7 +87,7 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of float32 := C.Allocate(Count);
+      using const Items: C.Block of [float32] := C.Allocate(Count);
       for J: int64 := 0 to Count - 1 do
         if not S.Finite(A.Values[J]) then
           return Invalid(var F);
@@ -96,7 +96,7 @@ begin
         Items.Store(J, A.Values[J]);
       end for;
 
-      using const O: C.Block of N.Calendar := C.Allocate(1);
+      using const O: C.Block of [N.Calendar] := C.Allocate(1);
       O.Store(
         0,
         N.Calendar(
@@ -127,13 +127,13 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      using const Items: C.Block of [N.Mark] := C.Allocate(Count);
       if not S.Marks(var F, A.Items, Items.Address()) then
         return -1;
       end if;
 
-      using const Selected: C.Block of int32 := C.Allocate(1);
-      var Selection: option of cpointer of int32 := None;
+      using const Selected: C.Block of [int32] := C.Allocate(1);
+      var Selection: option of [cpointer of int32] := None;
       if A.Selected is Some(_) then
         if (A.Selected.Unwrap() < -1) or ((cast A.Selected.Unwrap() as int64) >= Count) then
           return Invalid(var F);
@@ -143,7 +143,7 @@ begin
         Selection := Some(Selected.Address());
       end if;
 
-      using const O: C.Block of N.Tree := C.Allocate(1);
+      using const O: C.Block of [N.Tree] := C.Allocate(1);
       O.Store(
         0,
         N.Tree(
@@ -169,12 +169,12 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      using const Items: C.Block of [N.Mark] := C.Allocate(Count);
       if not S.Marks(var F, A.Items, Items.Address()) then
         return -1;
       end if;
 
-      using const O: C.Block of N.Stages := C.Allocate(1);
+      using const O: C.Block of [N.Stages] := C.Allocate(1);
       O.Store(
         0,
         N.Stages(
@@ -201,19 +201,19 @@ begin
         return Invalid(var F);
       end if;
 
-      const Labels: option of cpointer of cpointer of C.Char := S.Labels(
+      const Labels: option of [cpointer of cpointer of C.Char] := S.Labels(
         var F,
         A.Nodes,
         Count
       );
-      using const Colors: C.Block of Raw.Color := C.Allocate(Count);
-      var Palette: option of cpointer of Raw.Color := None;
+      using const Colors: C.Block of [Raw.Color] := C.Allocate(Count);
+      var Palette: option of [cpointer of Raw.Color] := None;
       for J: int64 := 0 to A.Colors.Length() - 1 do
         Colors.Store(J, L.Color(A.Colors[J]));
         Palette := Some(Colors.Address());
       end for;
 
-      using const Links: C.Block of V.Link := C.Allocate(Total);
+      using const Links: C.Block of [V.Link] := C.Allocate(Total);
       for J: int64 := 0 to Total - 1 do
         const P: V.Link := A.Links[J];
         if (P.Source < 0) or (P.Target < 0) or ((cast P.Source as int64) >= Count)
@@ -227,7 +227,7 @@ begin
         Links.Store(J, P);
       end for;
 
-      using const O: C.Block of N.Flow := C.Allocate(1);
+      using const O: C.Block of [N.Flow] := C.Allocate(1);
       O.Store(
         0,
         N.Flow(
@@ -260,7 +260,7 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      using const Items: C.Block of [N.Mark] := C.Allocate(Count);
       if not S.Marks(var F, A.Items, Items.Address()) then
         return -1;
       end if;
@@ -269,7 +269,7 @@ begin
         return Invalid(var F);
       end if;
 
-      using const O: C.Block of N.Squares := C.Allocate(1);
+      using const O: C.Block of [N.Squares] := C.Allocate(1);
       O.Store(
         0,
         N.Squares(
@@ -293,12 +293,12 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      using const Items: C.Block of [N.Mark] := C.Allocate(Count);
       if not S.Marks(var F, A.Items, Items.Address()) then
         return -1;
       end if;
 
-      using const O: C.Block of N.Split := C.Allocate(1);
+      using const O: C.Block of [N.Split] := C.Allocate(1);
       O.Store(
         0,
         N.Split(
@@ -319,7 +319,7 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      using const Items: C.Block of [N.Mark] := C.Allocate(Count);
       if not S.Marks(var F, A.Items, Items.Address()) then
         return -1;
       end if;
@@ -328,7 +328,7 @@ begin
         return Invalid(var F);
       end if;
 
-      using const O: C.Block of N.Ranking := C.Allocate(1);
+      using const O: C.Block of [N.Ranking] := C.Allocate(1);
       O.Store(
         0,
         N.Ranking(
@@ -353,12 +353,12 @@ begin
         return Invalid(var F);
       end if;
 
-      using const Items: C.Block of N.Mark := C.Allocate(Count);
+      using const Items: C.Block of [N.Mark] := C.Allocate(Count);
       if not S.Marks(var F, A.Items, Items.Address()) then
         return -1;
       end if;
 
-      using const O: C.Block of N.Rings := C.Allocate(1);
+      using const O: C.Block of [N.Rings] := C.Allocate(1);
       O.Store(
         0,
         N.Rings(
@@ -395,8 +395,8 @@ begin
         end if;
       end if;
 
-      using const Data: C.Block of N.Band := C.Allocate(16);
-      var Bands: option of cpointer of N.Band := None;
+      using const Data: C.Block of [N.Band] := C.Allocate(16);
+      var Bands: option of [cpointer of N.Band] := None;
       for J: int64 := 0 to A.Bands.Length() - 1 do
         const B: V.Band := A.Bands[J];
         if not S.Finite(B.Limit) then
@@ -410,7 +410,7 @@ begin
         Bands := Some(Data.Address());
       end for;
 
-      using const O: C.Block of N.Dial := C.Allocate(1);
+      using const O: C.Block of [N.Dial] := C.Allocate(1);
       O.Store(
         0,
         N.Dial(
@@ -445,9 +445,9 @@ begin
 end function;
 
 // Render Chart in F under Scope. Send index messages only in a normal frame.
-public procedure Paint of M(var F: W.FrameState of M; Scope: string; Chart: V.Figure of M);
+public procedure Paint of [M](var F: W.FrameState of [M]; Scope: string; Chart: V.Figure of [M]);
 begin
-  const Key: option of cpointer of C.Char := W.IdText(var F, Chart.Id);
+  const Key: option of [cpointer of C.Char] := W.IdText(var F, Chart.Id);
   if Key is None then
     return;
   end if;

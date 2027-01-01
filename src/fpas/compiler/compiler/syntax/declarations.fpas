@@ -189,12 +189,7 @@ begin
   LiteralChild(var Input, Id);
 end procedure;
 
-procedure WhereClauses(
-  var Input: Cursor.State;
-  Parent: int64;
-  Parameters: dict of string to int64;
-  RoutineHeader: boolean
-);
+procedure WhereClauses(var Input: Cursor.State; Parent: int64; Parameters: dict of string to int64);
 begin
   var Seen: array of string := [];
   while Cursor.At(Input, 'where') do
@@ -215,14 +210,19 @@ begin
 
     Cursor.Expect(var Input, ':');
     repeat
-      const Bound: int64 := Types.Requirement(var Input, Expr.ReadTerm, Body);
-      Links.Attach(Input.Edges, Clause, Bound);
-    until not Cursor.Accept(var Input, ',');
+      if Cursor.At(Input, 'operator') and Expr.IsBinaryOperator(Cursor.PeekWord(Input)) then
+        Cursor.Problem(
+          var Input,
+          'Use a named constraint such as Numeric, Integral, Equatable or Comparable.'
+        );
+        Cursor.Advance(var Input);
+        Cursor.Advance(var Input);
+      else
+        TypeChild(var Input, Clause);
+      end if;
+    end repeat until not Cursor.Accept(var Input, ',');
 
-    if RoutineHeader then
-      Cursor.Expect(var Input, ';');
-    end if;
-
+    Cursor.Expect(var Input, ';');
     Links.Close(Input.Edges, Clause);
     Links.Attach(Input.Edges, Parent, Clause);
   end while;
@@ -272,7 +272,7 @@ begin
     end if;
 
     Cursor.Expect(var Input, ';');
-    WhereClauses(var Input, Id, Parameters, true);
+    WhereClauses(var Input, Id, Parameters);
     const HeaderPast: int64 := Cursor.Past(Input);
     Links.SetSignaturePast(Input.Edges, Id, HeaderPast);
     Contracts(var Input, Id);
@@ -339,7 +339,7 @@ begin
     TypeChild(var Input, Child);
     Links.Close(Input.Edges, Child);
     Links.Attach(Input.Edges, Id, Child);
-  until not Cursor.Accept(var Input, ',');
+  end repeat until not Cursor.Accept(var Input, ',');
 end procedure;
 
 procedure Signatures(var Input: Cursor.State; Id: int64);
@@ -391,7 +391,7 @@ begin
   end while;
 end procedure;
 
-procedure Variants(var Input: Cursor.State; Id: int64);
+procedure Variants(var Input: Cursor.State; Id: int64; IsError: boolean);
 begin
   while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
     const Before: int64 := Cursor.First(Input);
@@ -412,6 +412,12 @@ begin
 
     if Cursor.Accept(var Input, '=') then
       LiteralChild(var Input, Child);
+      if IsError and Cursor.At(Input, '+') then
+        Cursor.Problem(var Input, 'Error message must be a single quoted string literal');
+        while Cursor.Accept(var Input, '+') do
+          LiteralChild(var Input, Child);
+        end while;
+      end if;
     end if;
 
     Cursor.Expect(var Input, ';');
@@ -431,7 +437,15 @@ begin
     Expr.ReadTerm,
     Body
   );
-  WhereClauses(var Input, Id, Parameters, false);
+  if Cursor.At(Input, 'where') then
+    Cursor.Problem(
+      var Input, 'Place where inside the type before its members. End each clause with a semicolon.'
+    );
+    while not Cursor.Ended(Input) and not (Input.Word in ['=', ';', 'end']) do
+      Cursor.Advance(var Input);
+    end while;
+  end if;
+
   Cursor.Expect(var Input, '=');
   if Cursor.At(Input, 'type') then
     Cursor.Problem(var Input, 'Use distinct instead of type in a type definition');
@@ -458,10 +472,14 @@ begin
         Conformances(var Input, Id);
       end if;
 
+      if Form in ['record', 'enum', 'error'] then
+        WhereClauses(var Input, Id, Parameters);
+      end if;
+
       if Form in ['record', 'union', 'annotation'] then
         RecordMembers(var Input, Id, Form = 'annotation');
       else
-        Variants(var Input, Id);
+        Variants(var Input, Id, Form = 'error');
       end if;
 
       Cursor.Expect(var Input, 'end');
@@ -469,6 +487,7 @@ begin
     when 'constraint':
       SetForm(var Input, Id, Nodes.Kind.ConstraintType, '');
       Cursor.Advance(var Input);
+      WhereClauses(var Input, Id, Parameters);
       Signatures(var Input, Id);
       Cursor.Expect(var Input, 'end');
       Cursor.Expect(var Input, 'constraint');
@@ -500,26 +519,42 @@ begin
   SetForm(var Input, Id, Nodes.Kind.CLibrary, '');
   ReadName(var Input, Id);
   if Input.Tag = Tokens.Kind.Text then
-    LiteralChild(var Input, Id);
-  else
-    while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
-      const Before: int64 := Cursor.First(Input);
-      const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.LibraryFiles, Before);
-      ReadName(var Input, Child);
-      repeat
-        LiteralChild(var Input, Child);
-      until not Cursor.Accept(var Input, ',');
-
-      Cursor.Expect(var Input, ';');
-      Links.Close(Input.Edges, Child);
-      Links.Attach(Input.Edges, Id, Child);
-      Cursor.Recover(var Input, Before);
-    end while;
-
-    Cursor.Expect(var Input, 'end');
-    Cursor.Expect(var Input, 'library');
+    Cursor.Problem(var Input, 'Use a library block. Write library Lib base ''name''; end library;');
+    Cursor.Advance(var Input);
+    Cursor.Expect(var Input, ';');
+    return;
   end if;
 
+  const HasBase: boolean := Cursor.At(Input, 'base');
+  var First: boolean := true;
+  while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
+    const Before: int64 := Cursor.First(Input);
+    const IsBase: boolean := Cursor.At(Input, 'base');
+    if not First and (HasBase or IsBase) then
+      Cursor.Problem(var Input, 'Use one base entry or a list of operating systems.');
+    end if;
+    const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.LibraryFiles, Before);
+    ReadName(var Input, Child);
+    repeat
+      if Input.Tag <> Tokens.Kind.Text then
+        Cursor.Problem(var Input, 'Expected a string literal in the library declaration.');
+      end if;
+
+      LiteralChild(var Input, Child);
+      if IsBase and Cursor.At(Input, ',') then
+        Cursor.Problem(var Input, 'base takes one library name.');
+      end if;
+    end repeat until not Cursor.Accept(var Input, ',');
+
+    Cursor.Expect(var Input, ';');
+    Links.Close(Input.Edges, Child);
+    Links.Attach(Input.Edges, Id, Child);
+    Cursor.Recover(var Input, Before);
+    First := false;
+  end while;
+
+  Cursor.Expect(var Input, 'end');
+  Cursor.Expect(var Input, 'library');
   Cursor.Expect(var Input, ';');
 end procedure;
 

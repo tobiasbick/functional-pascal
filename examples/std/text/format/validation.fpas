@@ -20,7 +20,5 @@ begin
     when Error(Format.FormatError.Invalid(const Offset: int64, const Message: string)):
       Console.WriteLn($'Byte {Offset}: {Message}');
   end case;
-end;
-
 end program;
 

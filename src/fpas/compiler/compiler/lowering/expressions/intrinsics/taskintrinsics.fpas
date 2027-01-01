@@ -26,7 +26,7 @@ begin
   end if;
 
   if Types.TypePart(Sig.ResultType, 0) <> Wire.KindResult then
-    Origin.FailAt(Position, 'A task function must return result of (A, E)');
+    Origin.FailAt(Position, 'A task function must return result of [A, E]');
   end if;
 
   if Types.TypeOwns(Sig.ResultType) then

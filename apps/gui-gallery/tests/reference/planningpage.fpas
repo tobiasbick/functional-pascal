@@ -16,7 +16,9 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Planning.Native as N;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -27,7 +29,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -66,7 +68,7 @@ end function;
 
 procedure Label(Ui: Raw.Context; Caption: string; Style: Native.TextOptions);
 begin
-  using const Options: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.TextOptions] := C.Allocate(1);
   Options.Store(0, Style);
   Native.Text(Ui, Text(Ui, Caption), Options.Address());
 end procedure;
@@ -85,13 +87,14 @@ public type State = record
   public Selected: I.Date := I.Date();
   // Cumulative day offset per original appointment.
   public Offsets: array of int32 := array.Generate(
-    D.Titles.Length(), function(J: int64): int32 begin
+    D.Titles.Length(), function(J: int64): int32;
+    begin
       return 0;
     end function
   );
 end record;
 
-function Optional(Ui: Raw.Context; Value: string): option of cpointer of C.Char;
+function Optional(Ui: Raw.Context; Value: string): option of [cpointer of C.Char];
 begin
   if Value = '' then
     return None;
@@ -102,7 +105,7 @@ end function;
 
 procedure Toast(Ui: Raw.Context; Title: string; Detail: string);
 begin
-  using const O: C.Block of Native.ToastOptions := C.Allocate(1);
+  using const O: C.Block of [Native.ToastOptions] := C.Allocate(1);
   O.Store(0, Native.ToastOptions(Description := Optional(Ui, Detail)));
   discard Native.Toast(Ui, Text(Ui, Title), O.Address());
 end procedure;
@@ -114,7 +117,7 @@ begin
     Toast(Ui, C1.Title, '');
   end if;
 
-  using const B: C.Block of Native.BadgeOptions := C.Allocate(1);
+  using const B: C.Block of [Native.BadgeOptions] := C.Allocate(1);
   B.Store(0, Native.BadgeOptions(Tone := C1.Tone, Size := Nav.Size.Small));
   Native.Badge(Ui, Text(Ui, C1.Tag), B.Address());
   Label(
@@ -123,7 +126,7 @@ begin
     Native.TextOptions(Typeface := Nav.Font.Medium, Points := 13.5, LineHeight := 1.35)
   );
   if (C1.Progress > 0.0) and (C1.Progress < 1.0) then
-    using const Bar: C.Block of Feedback.ProgressOptions := C.Allocate(1);
+    using const Bar: C.Block of [Feedback.ProgressOptions] := C.Allocate(1);
     Bar.Store(0, Feedback.ProgressOptions(Height := 4.0));
     Feedback.Progress(Ui, C1.Progress, Bar.Address());
   end if;
@@ -132,7 +135,7 @@ begin
     Ui,
     Raw.BoxOptions(Flow := L.Flow.Row, Gap := 10.0, Align := L.Alignment.Center, Width := Fill)
   );
-  using const A: C.Block of Feedback.AvatarOptions := C.Allocate(1);
+  using const A: C.Block of [Feedback.AvatarOptions] := C.Allocate(1);
   A.Store(0, Feedback.AvatarOptions(Size := 22.0));
   Feedback.Avatar(Ui, Text(Ui, C1.Who), A.Address());
   Raw.Spacer(Ui);
@@ -162,8 +165,8 @@ begin
     Raw.Color(Red := 245, Green := 158, Blue := 11, Alpha := 255),
     Raw.Color(Red := 34, Green := 197, Blue := 94, Alpha := 255)
   ];
-  using const Lane: C.Block of N.Lane := C.Allocate(1);
-  using const Drop: C.Block of S.Move := C.Allocate(1);
+  using const Lane: C.Block of [N.Lane] := C.Allocate(1);
+  using const Drop: C.Block of [S.Move] := C.Allocate(1);
   N.BeginBoard(Ui, Text(Ui, 'board'));
   for J: int64 := 0 to 3 do
     const Col: S.Column := V.Columns[J];
@@ -194,7 +197,7 @@ end procedure;
 
 procedure Week(Ui: Raw.Context; var V: State; Monday: int32);
 begin
-  using const E: C.Block of N.Event := C.Allocate(11);
+  using const E: C.Block of [N.Event] := C.Allocate(11);
   for J: int64 := 0 to 10 do
     const Event: S.Event := V.Events[J];
     E.Store(
@@ -210,7 +213,7 @@ begin
     );
   end for;
 
-  using const O: C.Block of N.Week := C.Allocate(1);
+  using const O: C.Block of [N.Week] := C.Allocate(1);
   O.Store(0, N.Week(StartHour := 8.0, EndHour := 19.0, HourHeight := 0.0, Height := Px(420.0)));
   const Hit: int64 := cast N.Calendar(
     Ui,
@@ -233,7 +236,7 @@ end procedure;
 
 procedure Chart(Ui: Raw.Context; var V: State; Monday: int32; Day: int32);
 begin
-  using const T: C.Block of N.Task := C.Allocate(7);
+  using const T: C.Block of [N.Task] := C.Allocate(7);
   for J: int64 := 0 to 6 do
     const Task: S.Task := V.Tasks[J];
     T.Store(
@@ -252,7 +255,7 @@ begin
     );
   end for;
 
-  using const O: C.Block of N.Schedule := C.Allocate(1);
+  using const O: C.Block of [N.Schedule] := C.Allocate(1);
   O.Store(
     0,
     N.Schedule(DayWidth := 0.0, RowHeight := 0.0, Height := Raw.Extent(), Today := 7 + Day - Monday)
@@ -296,7 +299,7 @@ begin
     F.Tone.Rose,
     F.Tone.Accent
   ];
-  using const E: C.Block of N.Appointment := C.Allocate(12);
+  using const E: C.Block of [N.Appointment] := C.Allocate(12);
   for J: int64 := 0 to 11 do
     const Start: int32 := Base + V.Offsets[J] + (cast ((J * 5) mod 27) as int32);
     const Span: boolean := (J = 2) or (J = 9);
@@ -316,11 +319,11 @@ begin
     );
   end for;
 
-  using const Visible: C.Block of I.Date := C.Allocate(1);
-  using const Selected: C.Block of I.Date := C.Allocate(1);
+  using const Visible: C.Block of [I.Date] := C.Allocate(1);
+  using const Selected: C.Block of [I.Date] := C.Allocate(1);
   Visible.Store(0, V.Visible);
   Selected.Store(0, V.Selected);
-  using const O: C.Block of N.Month := C.Allocate(1);
+  using const O: C.Block of [N.Month] := C.Allocate(1);
   O.Store(0, N.Month(Movable := true, Selected := Selected.Address()));
   const R: N.Response := N.MonthCalendar(
     Ui,

@@ -9,7 +9,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Graphics.Png.Files as F;
 
-function Decode(Start: array of uint8; Rows: array of uint8): result of (G.Image, Png.PngError);
+function Decode(Start: array of uint8; Rows: array of uint8): result of [G.Image, Png.PngError];
 begin
   return Png.Decode(Start + F.Chunk(F.IDAT, F.Stream(Rows)) + F.Finish, Png.Limits());
 end function;

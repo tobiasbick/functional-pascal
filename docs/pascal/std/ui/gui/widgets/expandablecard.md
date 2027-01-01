@@ -10,7 +10,8 @@ Expand a card.
 
 ```pascal fragment=gui-view
   const Sample: View := View.ExpandableCard(
-    'Billing', true, X.Card(Badge := 'Active'), function(Open: boolean): string begin
+    'Billing', true, X.Card(Badge := 'Active'), function(Open: boolean): string;
+    begin
       return if Open then
         'open'
       else

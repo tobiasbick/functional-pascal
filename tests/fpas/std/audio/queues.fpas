@@ -7,7 +7,7 @@ uses Std.Execution.Threads as Threads;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function Cycle(Within: Threads.Scope): result of (int64, A.AudioError);
+function Cycle(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limits: A.Options := A.Options(MaxVoices := 1, MaxReports := 1, MaxCommands := 1);
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
@@ -37,7 +37,7 @@ begin
   Assert.Equal(100, Threads.Run(Cycle, 1).Unwrap());
 end procedure;
 
-function Reuse(Within: Threads.Scope): result of (int64, A.AudioError);
+function Reuse(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limits: A.Options := A.Options(MaxVoices := 1, MaxReports := 2, MaxCommands := 1);
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
@@ -84,7 +84,7 @@ begin
   Assert.Equal(4, Threads.Run(Reuse, 1).Unwrap());
 end procedure;
 
-function Exhaust(Within: Threads.Scope): result of (int64, A.AudioError);
+function Exhaust(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limits: A.Options := A.Options(MaxVoices := 1, MaxReports := 1, MaxCommands := 1);
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);

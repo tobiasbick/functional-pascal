@@ -64,8 +64,8 @@ public type SvdFactorization = record
   public function SolveLeastSquares(
     Self: SvdFactorization;
     RightHandSide: Storage.Vector
-  ): result of (Storage.Vector, Jacobi.SpectralError);
-  ensures (Output: result of (Storage.Vector, Jacobi.SpectralError)): not Output.IsOk()
+  ): result of [Storage.Vector, Jacobi.SpectralError];
+  ensures (Output: result of [Storage.Vector, Jacobi.SpectralError]): not Output.IsOk()
     or (Output.Unwrap().Length() = Self.V.Rows());
   begin
     if RightHandSide.Length() <> Self.U.Rows() then
@@ -265,8 +265,8 @@ public function Factor(
   System: Storage.Matrix;
   MaxSweeps: int64;
   RelativeRankTolerance: float64
-): result of (SvdFactorization, Jacobi.SpectralError);
-ensures (Output: result of (SvdFactorization, Jacobi.SpectralError)): not Output.IsOk()
+): result of [SvdFactorization, Jacobi.SpectralError];
+ensures (Output: result of [SvdFactorization, Jacobi.SpectralError]): not Output.IsOk()
   or (Output.Unwrap().Sweeps() <= MaxSweeps);
 begin
   if MaxSweeps < 0 then

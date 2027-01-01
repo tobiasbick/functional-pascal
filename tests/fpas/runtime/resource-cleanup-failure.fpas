@@ -13,7 +13,5 @@ begin
   using const Handle: Resource := Resource();
 
   panic('primary failure');
-end;
-
 end program;
 

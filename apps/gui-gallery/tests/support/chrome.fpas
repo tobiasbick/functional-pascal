@@ -73,7 +73,7 @@ begin
   Assert.IsTrue(Scene.Subscribe(Search.After).WindowCommand is None);
   const Full: Frame := Steps.Reveal(var D, Search, 'desktop-fullscreen');
   const Entered: Frame := Steps.Click(var D, Full, 'desktop-fullscreen');
-  const Enter: Desktop.Command of Msg := Scene.Subscribe(Entered.After).WindowCommand.Unwrap();
+  const Enter: Desktop.Command of [Msg] := Scene.Subscribe(Entered.After).WindowCommand.Unwrap();
   Assert.Equal(Desktop.Request.Fullscreen, Enter.Operation);
   const InFull: Model.State := AppHost.Dispatch(
     Entered.After,
@@ -83,7 +83,7 @@ begin
   const Shown: Frame := Host.Present(var D, InFull, []);
   const Status: Frame := Steps.Reveal(var D, Shown, 'desktop-state');
   const Query: Frame := Steps.Click(var D, Status, 'desktop-state');
-  const StateOp: Desktop.Command of Msg := Scene.Subscribe(Query.After).WindowCommand.Unwrap();
+  const StateOp: Desktop.Command of [Msg] := Scene.Subscribe(Query.After).WindowCommand.Unwrap();
   Assert.Equal(Desktop.Request.ReadWindowState, StateOp.Operation);
   const Answer: Msg := StateOp.Complete(Desktop.Reply.State(Desktop.WindowState.Fullscreen));
   const Reported: Model.State := AppHost.Dispatch(Query.After, Answer).Model;
@@ -91,7 +91,7 @@ begin
   const Visible: Frame := Host.Present(var D, Reported, []);
   const Workers: Frame := Steps.Reveal(var D, Visible, 'desktop-parallel');
   const Selected: Frame := Steps.Click(var D, Workers, 'desktop-parallel');
-  const Draw: Desktop.Command of Msg := Scene.Subscribe(Selected.After).WindowCommand.Unwrap();
+  const Draw: Desktop.Command of [Msg] := Scene.Subscribe(Selected.After).WindowCommand.Unwrap();
   Assert.Equal(Desktop.Request.SetSoftwareThreads(4), Draw.Operation);
   const Applied: Model.State := AppHost.Dispatch(
     Selected.After,
@@ -101,7 +101,7 @@ begin
   const Updated: Frame := Host.Present(var D, Applied, []);
   const Bar: Frame := Steps.Reveal(var D, Updated, 'desktop-placement');
   const Read: Frame := Steps.Click(var D, Bar, 'desktop-placement');
-  const Request: Desktop.Command of Msg := Scene.Subscribe(Read.After).WindowCommand.Unwrap();
+  const Request: Desktop.Command of [Msg] := Scene.Subscribe(Read.After).WindowCommand.Unwrap();
   Assert.Equal(Desktop.Request.ReadPlacement, Request.Operation);
   const Value: Msg := Request.Complete(Desktop.Reply.Placement(12, 14, 900, 600, 1, true));
   const Done: Model.State := AppHost.Dispatch(Read.After, Value).Model;
@@ -110,7 +110,7 @@ begin
   const Ready: Frame := Host.Present(var D, Done, []);
   const Paste: Frame := Steps.Reveal(var D, Ready, 'desktop-paste-text');
   const Asked: Frame := Steps.Click(var D, Paste, 'desktop-paste-text');
-  const Op: Desktop.Command of Msg := Scene.Subscribe(Asked.After).WindowCommand.Unwrap();
+  const Op: Desktop.Command of [Msg] := Scene.Subscribe(Asked.After).WindowCommand.Unwrap();
   Assert.Equal(Desktop.Request.Paste, Op.Operation);
   const Unavailable: Model.State := AppHost.Dispatch(
     Asked.After,
@@ -119,7 +119,7 @@ begin
   Assert.Equal('Clipboard unavailable', Unavailable.Desktop.Pasted);
   const Retry: Frame := Host.Present(var D, Unavailable, []);
   const Again: Frame := Steps.Click(var D, Retry, 'desktop-paste-text');
-  const Deferred: Desktop.Command of Msg := Scene.Subscribe(Again.After).WindowCommand.Unwrap();
+  const Deferred: Desktop.Command of [Msg] := Scene.Subscribe(Again.After).WindowCommand.Unwrap();
   const Away: Frame := Steps.Click(var D, Again, 'page-0');
   Assert.Equal(0, Away.After.Page);
   Assert.IsTrue(Scene.Subscribe(Away.After).WindowCommand is None);
@@ -134,9 +134,9 @@ begin
   Assert.IsTrue(Scene.Subscribe(Late).WindowCommand is None);
 end procedure;
 
-procedure Reject(var D: Gui.Driver; Tree: Views.View of Msg; Reason: string);
+procedure Reject(var D: Gui.Driver; Tree: Views.View of [Msg]; Reason: string);
 begin
-  const Invalid: Gui.Snapshot of Msg := Gui.Step(var D, Tree, [], 0.016);
+  const Invalid: Gui.Snapshot of [Msg] := Gui.Step(var D, Tree, [], 0.016);
   Assert.ContainsText(Reason, Invalid.Failure.Unwrap());
   Assert.Empty(Invalid.Messages);
 end procedure;
@@ -166,7 +166,8 @@ begin
   Reject(var D, Views.View.Stepper(['Only'], 2), 'current step');
   Reject(
     var D, Views.View.Pagination(
-      'invalid', 12, 12, function(Index: int64): Msg begin
+      'invalid', 12, 12, function(Index: int64): Msg;
+      begin
         return Msg.SelectPage(Index);
       end function
     ), 'valid page index'
@@ -174,7 +175,8 @@ begin
   Reject(
     var D, Views.View.RangeSlider(
       'invalid', 'Price', 0.0, 1.0, Choices.Interval(Low := 1.0, High := 0.0),
-      function(Value: Choices.Interval): Msg begin
+      function(Value: Choices.Interval): Msg;
+      begin
         return Msg.Preview;
       end function
     ), 'ordered'
@@ -187,7 +189,8 @@ begin
   Reject(
     var D, Views.View.DatePicker(
       'day', Fields.Date(Year := 2026, Month := 2, Day := 29), '',
-      function(Value: Fields.Date): Msg begin
+      function(Value: Fields.Date): Msg;
+      begin
         return Msg.Preview;
       end function
     ), 'calendar day'

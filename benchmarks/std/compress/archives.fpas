@@ -121,7 +121,8 @@ end function;
 
 function BuildRepetitivePayload(Size: int64): array of uint8;
 begin
-  const Pattern: array of uint8 := ('FPAS-ARCHIVE-BENCH-BLOCK-0123456789-abcdef0123456789-alpha-beta-gamma-'#10).ToUtf8Bytes();
+  const Pattern: array of uint8 := ('FPAS-ARCHIVE-BENCH-BLOCK-0123456789-abcdef0123456789-alpha-beta-gamma-' +
+    #10).ToUtf8Bytes();
   const PatLen: int64 := Pattern.Length();
   var Buf: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
   for I: int64 := 0 to Size - 1 do
@@ -166,7 +167,7 @@ begin
       Builder.Append(var Out, cast Hex[Nibble] as string);
     end for;
 
-    Builder.Append(var Out, '-αβγ"}'#10);
+    Builder.Append(var Out, '-αβγ"}' + #10);
   end for;
 
   return Builder.Finish(Out).ToUtf8Bytes();
@@ -685,7 +686,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

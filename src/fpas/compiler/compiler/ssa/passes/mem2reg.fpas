@@ -98,7 +98,7 @@ begin
   var Current: array of int64 := array.CreateFilled(Count, -1);
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
-    var Kept: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+    var Kept: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
     var Rewriting: boolean := false;
     for I: int64 := 0 to Ops.Length() - 1 do
       var Step: Ssa.Instruction := Ops[I];

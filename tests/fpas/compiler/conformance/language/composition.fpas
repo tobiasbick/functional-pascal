@@ -7,21 +7,21 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Setup: string := 'program Compose;'#10
-  'uses Std.Collections.Iterators as I;'#10
-  'uses Std.Functional.Options as Options;'#10
-  'uses Std.Functional.Results as Results;'#10
-  'uses Std.Console as Console;'#10
-  'var Releases: int64 := 0;'#10
-  'type Handle = record Id: int64;'#10
-  '  release procedure Close(Self: Handle); begin Releases := Releases + 1; end procedure;'#10
-  'end record;'#10
-  'type InputError = error Missing; end error;'#10
-  'type OutputError = error Failed(Cause: InputError); end error;'#10
-  'function Acquire(Id: int64): result of (Handle, InputError); begin'#10
-  '  return Ok(Handle(Id := Id)); end function;'#10
-  'function Convert(Cause: InputError): OutputError; begin'#10
-  '  return OutputError.Failed(Cause); end function;'#10;
+const Setup: string := 'program Compose;' + #10 +
+  'uses Std.Collections.Iterators as I;' + #10 +
+  'uses Std.Functional.Options as Options;' + #10 +
+  'uses Std.Functional.Results as Results;' + #10 +
+  'uses Std.Console as Console;' + #10 +
+  'var Releases: int64 := 0;' + #10 +
+  'type Handle = record Id: int64;' + #10 +
+  '  release procedure Close(Self: Handle); begin Releases := Releases + 1; end procedure;' + #10 +
+  'end record;' + #10 +
+  'type InputError = error Missing; end error;' + #10 +
+  'type OutputError = error Failed(Cause: InputError); end error;' + #10 +
+  'function Acquire(Id: int64): result of [Handle, InputError]; begin' + #10 +
+  '  return Ok(Handle(Id := Id)); end function;' + #10 +
+  'function Convert(Cause: InputError): OutputError; begin' + #10 +
+  '  return OutputError.Failed(Cause); end function;' + #10;
 
 @Test.Fact
 procedure FreshAndThenSuccessTransfersExactlyOnce();
@@ -29,64 +29,68 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'compose.fpas', Setup +
-      'function Open(Input: result of (int64, InputError)): result of (Handle, OutputError); begin'#10
-      '  case Results.AndThen(Input, Acquire) of'#10
-      '    when Ok(const H: Handle): return Ok(H);'#10
-      '    when Error(const Cause: InputError): return Error(Convert(Cause));'#10
-      '  end case; end function;'#10
-      'begin'#10
-      '  begin using const H: Handle := Open(Ok(42)).Unwrap();'#10
-      '    Console.WriteLn($''{H.Id} {Releases}''); end;'#10
-      '  if Open(Error(InputError.Missing)) is Error(OutputError.Failed(InputError.Missing)) then'#10
-      '    Console.WriteLn(Releases); end if;'#10
-      'end; end program;'
+      'function Open(Input: result of [int64, InputError]): result of [Handle, OutputError]; begin' +
+      #10 +
+      '  case Results.AndThen(Input, Acquire) of' + #10 +
+      '    when Ok(const H: Handle): return Ok(H);' + #10 +
+      '    when Error(const Cause: InputError): return Error(Convert(Cause));' + #10 +
+      '  end case; end function;' + #10 +
+      'begin' + #10 +
+      '  begin using const H: Handle := Open(Ok(42)).Unwrap();' + #10 +
+      '    Console.WriteLn($''{H.Id} {Releases}''); end;' + #10 +
+      '  if Open(Error(InputError.Missing)) is Error(OutputError.Failed(InputError.Missing)) then' +
+      #10 +
+      '    Console.WriteLn(Releases); end if;' + #10 +
+      'end program;'
   );
   for Pass: int64 := 1 to 2 do
     discard Harness.Compiler(Work.Directory, ['check', '--cache-dir', 'cache', 'compose.fpas'], 0);
     discard Harness.Compiler(
       Work.Directory, ['build', '--cache-dir', 'cache', 'compose.fpas', 'compose.exe'], 0
     );
-    Harness.Run(Work.Directory, 'compose.exe', [], 0, '42 0'#10'1'#10, []);
+    Harness.Run(Work.Directory, 'compose.exe', [], 0, '42 0' + #10 + '1' + #10, []);
   end for;
 end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'begin const X: result of (int64, string) := Error(''miss''); discard Results.Zip(X, X); end;',
+  'begin const X: result of [int64, string] := Error(''miss''); discard Results.Zip(X, X); end program;',
   'FP3021', 'constraint on E'
 )
 @Test.InlineData(
-  'function Text(C: InputError): string; begin return ''fail''; end function; '#10
-  'begin const X: result of (int64, InputError) := Ok(1); discard Results.MapError(X, Text); end;',
+  'function Text(C: InputError): string; begin return ''fail''; end function; ' + #10 +
+  'begin const X: result of [int64, InputError] := Ok(1); discard Results.MapError(X, Text); end program;',
   'FP3021', 'constraint on F'
 )
 @Test.InlineData(
-  'begin using const X: result of (Handle, InputError) := Acquire(7); discard Results.MapError(X, Convert); end;',
+  'begin using const X: result of [Handle, InputError] := Acquire(7); discard Results.MapError(X, Convert); end program;',
   'FP3000', 'Cannot instantiate MapError with a resource type'
 )
 @Test.InlineData(
-  'function Bad(X: I.Cursor of result of (Handle, InputError)): result of (array of Handle, InputError); '#10
-  'begin return Results.Collect(X); end function; begin null; end;',
+  'function Bad(X: I.Cursor of [result of [Handle, InputError]]): result of [array of Handle, InputError]; ' +
+  #10 +
+  'begin return Results.Collect(X); end function; begin null; end program;',
   'FP3000', 'Cannot instantiate Collect with a resource type'
 )
 @Test.InlineData(
-  'function Bad(X: I.Cursor of option of Handle): option of array of Handle; '#10
-  'begin return Options.Collect(X); end function; begin null; end;',
+  'function Bad(X: I.Cursor of [option of [Handle]]): option of [array of Handle]; ' + #10 +
+  'begin return Options.Collect(X); end function; begin null; end program;',
   'FP3000', 'Cannot instantiate Collect with a resource type'
 )
 @Test.InlineData(
-  'begin discard Results.Traverse(I.FromArray([1, 2]), Acquire); end;',
+  'begin discard Results.Traverse(I.FromArray([1, 2]), Acquire); end program;',
   'FP3000', 'Cannot instantiate Traverse with a resource type'
 )
 @Test.InlineData(
-  'function Open(Id: int64): option of Handle; begin return Some(Handle(Id := Id)); end function; '#10
-  'begin discard Options.Traverse(I.FromArray([1, 2]), Open); end;',
+  'function Open(Id: int64): option of [Handle]; begin return Some(Handle(Id := Id)); end function; ' +
+  #10 +
+  'begin discard Options.Traverse(I.FromArray([1, 2]), Open); end program;',
   'FP3000', 'Cannot instantiate Traverse with a resource type'
 )
 procedure RejectUnsafeComposition(Body: string; Code: string; Message: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'bad.fpas', Setup + Body + ' end program;');
+  Harness.Write(Work.Directory, 'bad.fpas', Setup + Body);
   for Pass: int64 := 1 to 2 do
     const Checked: Harness.Execution := Harness.Compiler(
       Work.Directory, ['check', '--cache-dir', 'cache', 'bad.fpas'], 1

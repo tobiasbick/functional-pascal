@@ -49,7 +49,9 @@ uses Tests.Reference.SocialInput as SocialInput;
 uses Tests.Reference.VizInput as VizInput;
 uses Tests.Reference.VoicePage as Voice;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Keep managed page data outside the native callback record.
 public type PageState = record
@@ -213,7 +215,7 @@ begin
       elsif (Tick = 23) or (Tick = 24) then
         Mouse(Ui, 0, Tick = 23);
       elsif (Tick = 26) and (Action = 'search') then
-        using const Word: C.Block of C.Char := C.TextBlock('heart');
+        using const Word: C.Block of [C.Char] := C.TextBlock('heart');
         InputText(Ui, Word.Address());
       elsif Action = 'tone' then
         if Tick = 27 then
@@ -223,7 +225,7 @@ begin
         end if;
       end if;
     elsif (Tick = 18) and (Action in ['edit', 'commit', 'url', 'weight']) then
-      using const Ch: C.Block of C.Char := C.TextBlock(
+      using const Ch: C.Block of [C.Char] := C.TextBlock(
         if Action = 'weight' then
           '3'
         else
@@ -258,9 +260,9 @@ public procedure Capture(
 requires (Width > 0) and (Height > 0);
 begin
   const Sw: Raw.SwRenderer := Raw.SwCreate().Unwrap();
-  using const Iface: C.Block of Raw.RendererIface := C.Allocate(1);
+  using const Iface: C.Block of [Raw.RendererIface] := C.Allocate(1);
   Iface.Store(0, Raw.SwIface(Sw));
-  using const Desc: C.Block of Raw.ContextDesc := C.Allocate(1);
+  using const Desc: C.Block of [Raw.ContextDesc] := C.Allocate(1);
   Desc.Store(0, Raw.ContextDesc());
   const Ui: Raw.Context := Raw.CreateContext(Some(Desc.Address())).Unwrap();
   Raw.SetRenderer(Ui, Some(Iface.Address()));
@@ -451,10 +453,10 @@ begin
     panic('Grayscale did not change');
   end if;
 
-  using const Pixels: C.Block of uint8 := C.Allocate(
+  using const Pixels: C.Block of [uint8] := C.Allocate(
     (cast Width as int64) * (cast Height as int64) * 4
   );
-  using const Path: C.Block of C.Char := C.TextBlock(
+  using const Path: C.Block of [C.Char] := C.TextBlock(
     Process.Environment('CUI_SCREENSHOT').Unwrap()
   );
   var Saved: boolean := false;

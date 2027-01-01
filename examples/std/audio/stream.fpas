@@ -14,9 +14,9 @@ function Refill(
   var Mix: A.Mixer;
   Pipe: A.Feed;
   var Next: int64
-): result of (boolean, A.AudioError);
+): result of [boolean, A.AudioError];
 requires (Next >= 0) and (Next <= Source.Frames());
-ensures (Value: result of (boolean, A.AudioError)): not Value.IsOk() or (Next <= Source.Frames());
+ensures (Value: result of [boolean, A.AudioError]): not Value.IsOk() or (Next <= Source.Frames());
 begin
   while Next < Source.Frames() do
     const Current: A.VoiceState := try Mix.State(Pipe.Id());
@@ -34,8 +34,8 @@ begin
   return Ok(true);
 end function;
 
-function Measure(Input: File.Reader): result of (int64, A.AudioError);
-ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() > 0);
+function Measure(Input: File.Reader): result of [int64, A.AudioError];
+ensures (Value: result of [int64, A.AudioError]): not Value.IsOk() or (Value.Unwrap() > 0);
 begin
   const Source: A.Stream := try A.Stream.FromFile(Input);
   const Layout: A.Format := Source.SourceFormat();
@@ -70,7 +70,7 @@ begin
   return Ok(Done.OutputFrame);
 end function;
 
-function Run(Path: string): result of (boolean, Fs.IoError);
+function Run(Path: string): result of [boolean, Fs.IoError];
 requires Path.Length() > 0;
 begin
   using const Input: File.Reader := try File.OpenRead(Path);
@@ -99,7 +99,5 @@ begin
         end if;
     end case;
   end if;
-end;
-
 end program;
 

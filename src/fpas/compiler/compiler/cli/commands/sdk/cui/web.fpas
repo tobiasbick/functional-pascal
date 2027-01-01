@@ -32,7 +32,7 @@ function Compile(
   Source: string;
   ObjectName: string;
   Flags: array of string
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   return Steps.RunIn(
     'Compile ' + Source, Clang,
@@ -63,7 +63,7 @@ end function;
 
 // Build the browser module and its C caller. Replace the bundled module only for Update.
 // Return true after a byte-for-byte comparison.
-public function Verify(Update: boolean): result of (boolean, string);
+public function Verify(Update: boolean): result of [boolean, string];
 begin
   discard try Storage.Clear(Work);
   discard try Core.Generate(Work + '/cui_core.c', true);

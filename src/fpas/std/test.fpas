@@ -92,9 +92,7 @@ begin
 
       var Items: array of CaseInfo := Cases;
       for Index: int64 := 0 to Items.Length() - 1 do
-        Items[Index] := Items[Index] with
-          TimeLimitMs := Mark.Milliseconds;
-        end with;
+        Items[Index] := Items[Index] with (TimeLimitMs := Mark.Milliseconds);
       end for;
 
       return Items;
@@ -105,8 +103,8 @@ end function;
 
 function DeclaredCases(Routine: Reflect.RoutineInfo): array of CaseInfo;
 begin
-  const FactMark: option of Fact := Routine.GetAnnotation(Fact.typeinfo);
-  const TheoryMark: option of Theory := Routine.GetAnnotation(Theory.typeinfo);
+  const FactMark: option of [Fact] := Routine.GetAnnotation(Fact.typeinfo);
+  const TheoryMark: option of [Theory] := Routine.GetAnnotation(Theory.typeinfo);
   const Rows: array of Reflect.Binding := Routine.GetBindings(InlineData.typeinfo);
   const Name: string := Routine.GetName();
 

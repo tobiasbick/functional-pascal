@@ -3,7 +3,7 @@
 For an independent array or direct iteration, use [inclusive slices](../../language/types/arrays.md#inclusive-slices).
 
 Import with `uses Std.Collections.ArrayView as ArrayView;`.
-`ArrayView.View.Slice(Items, Start, Count)` returns a `View of T` of
+`ArrayView.View.Slice(Items, Start, Count)` returns a `View of [T]` of
 `Count` consecutive values from a zero-based array index. The view holds
 the original array snapshot. It copies no elements and remains usable
 after the caller updates or replaces the array.
@@ -28,11 +28,9 @@ uses Std.Console as Console;
 
 begin
   var Readings: array of string := ['low', 'normal', 'high'];
-  const Middle: ArrayView.View of string := ArrayView.View.Slice(Readings, 1, 1);
+  const Middle: ArrayView.View of [string] := ArrayView.View.Slice(Readings, 1, 1);
   Readings[1] := 'unknown';
   Console.WriteLn(Middle.Get(0));
-end;
-
 end program;
 
 ```

@@ -2,7 +2,7 @@
 
 ## Programs and units
 
-Save this program as `main.fpas`. Its main block closes with `end; end program;`.
+Save this program as `main.fpas`. Its main block closes with `end program;`.
 
 ```pascal run
 program App;
@@ -13,8 +13,6 @@ uses App.Math as Math;
 
 begin
   Console.WriteLn(Math.Label());
-end;
-
 end program;
 
 ```

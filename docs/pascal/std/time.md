@@ -53,8 +53,6 @@ begin
   const Epoch: Time.Instant := Time.FromUnix(0, 0).Unwrap();
   const Earlier: Time.Instant := Time.Add(Epoch, Time.FromMilliseconds(-250)).Unwrap();
   Console.WriteLn(Calendar.FormatLocal(Calendar.FromUtc(Earlier).Unwrap()));
-end;
-
 end program;
 
 ```

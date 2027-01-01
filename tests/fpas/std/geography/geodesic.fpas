@@ -65,7 +65,7 @@ begin
 end procedure;
 
 function ExpectDistanceError(
-  Outcome: result of (Geo.DistanceResult, Geo.GeographyError)
+  Outcome: result of [Geo.DistanceResult, Geo.GeographyError]
 ): Geo.GeographyError;
 begin
   case Outcome of
@@ -78,7 +78,7 @@ begin
 end function;
 
 function ExpectDirectError(
-  Outcome: result of (Geo.DirectResult, Geo.GeographyError)
+  Outcome: result of [Geo.DirectResult, Geo.GeographyError]
 ): Geo.GeographyError;
 begin
   case Outcome of

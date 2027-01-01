@@ -59,7 +59,7 @@ begin
   if Malformed then
     SendBytes(Running, [cast 192 as uint8, cast 128 as uint8, cast 10 as uint8]);
     WaitFor(Running, 'Debugger commands require UTF-8 lines', 15000);
-    SendBytes(Running, ('locals'#0#10).ToUtf8Bytes());
+    SendBytes(Running, ('locals' + #0 + #10).ToUtf8Bytes());
     WaitFor(Running, 'Debugger commands require UTF-8 lines', 15000);
   end if;
 
@@ -93,7 +93,5 @@ begin
   end for;
 
   panic('Debugger did not exit');
-end;
-
 end program;
 

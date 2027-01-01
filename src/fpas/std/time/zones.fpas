@@ -84,11 +84,11 @@ public type OffsetDateTime = record
   // Absolute instant.
   public Moment: Time.Instant;
   // None represents the RFC 3339 spelling -00:00.
-  public Offset: option of UtcOffset;
+  public Offset: option of [UtcOffset];
 end record;
 
 // Create a UTC offset from Seconds east of UTC.
-public function MakeOffset(Seconds: int64): result of (UtcOffset, ZoneError);
+public function MakeOffset(Seconds: int64): result of [UtcOffset, ZoneError];
 begin
   if (Seconds <= -86400) or (Seconds >= 86400) then
     return Error(ZoneError.InvalidOffset);
@@ -154,7 +154,7 @@ begin
 end function;
 
 // Load Unix-scale TZif Bytes for Name. No file or host zone is read.
-public function FromTzif(Name: string; Bytes: array of uint8): result of (TimeZone, ZoneError);
+public function FromTzif(Name: string; Bytes: array of uint8): result of [TimeZone, ZoneError];
 begin
   if Name = '' then
     return Error(ZoneError.InvalidName);
@@ -168,7 +168,7 @@ begin
   end case;
 end function;
 
-function ReadZoneFile(Source: string): result of (array of uint8, Fs.IoError);
+function ReadZoneFile(Source: string): result of [array of uint8, Fs.IoError];
 begin
   using const Input: File.Reader := try File.OpenReadWithLinks(Source, File.LinkPolicy.Follow);
   var Data: ByteBuf.Buffer := ByteBuf.Empty();
@@ -186,7 +186,7 @@ begin
   end while;
 end function;
 
-function ReadZone(Name: string; Source: string): result of (TimeZone, ZoneError);
+function ReadZone(Name: string; Source: string): result of [TimeZone, ZoneError];
 begin
   case ReadZoneFile(Source) of
     when Ok(const Bytes: array of uint8):
@@ -201,7 +201,7 @@ begin
 end function;
 
 // Load an IANA Name from a Directory containing TZif files with IANA-relative paths.
-public function OpenFrom(Directory: string; Name: string): result of (TimeZone, ZoneError);
+public function OpenFrom(Directory: string; Name: string): result of [TimeZone, ZoneError];
 begin
   if not ValidName(Name) then
     return Error(ZoneError.InvalidName);
@@ -211,7 +211,7 @@ begin
 end function;
 
 // Load an IANA Name using TZDIR, or the Linux system database when TZDIR is unset.
-public function Open(Name: string): result of (TimeZone, ZoneError);
+public function Open(Name: string): result of [TimeZone, ZoneError];
 begin
   if not ValidName(Name) then
     return Error(ZoneError.InvalidName);
@@ -238,7 +238,7 @@ begin
 #endif
 end function;
 
-function Configured(Value: string): result of (TimeZone, ZoneError);
+function Configured(Value: string): result of [TimeZone, ZoneError];
 begin
   if Value = '' then
     return Ok(Utc());
@@ -275,7 +275,7 @@ begin
 end function;
 
 // Read the configured local zone. TZ takes precedence over the host default.
-public function System(): result of (TimeZone, ZoneError);
+public function System(): result of [TimeZone, ZoneError];
 begin
   case Process.Environment('TZ') of
     when Ok(const Value: string):
@@ -293,7 +293,7 @@ begin
 #endif
 end function;
 
-function Shift(Moment: Time.Instant; Seconds: int64): result of (Time.Instant, ZoneError);
+function Shift(Moment: Time.Instant; Seconds: int64): result of [Time.Instant, ZoneError];
 begin
   case Integer.CheckedAdd(Moment.Seconds, Seconds) of
     when Some(const Value: int64):
@@ -306,7 +306,7 @@ end function;
 function ToCivil(
   Moment: Time.Instant;
   Offset: UtcOffset
-): result of (Calendar.LocalDateTime, ZoneError);
+): result of [Calendar.LocalDateTime, ZoneError];
 begin
   const Shifted: Time.Instant := try Shift(Moment, Offset.Seconds);
   case Calendar.FromUtc(Shifted) of
@@ -317,7 +317,7 @@ begin
   end case;
 end function;
 
-function WindowsState(Seconds: int64): result of (Windows.ZoneState, ZoneError);
+function WindowsState(Seconds: int64): result of [Windows.ZoneState, ZoneError];
 begin
   case Windows.Read(Seconds) of
     when Ok(const State: Windows.ZoneState):
@@ -329,7 +329,7 @@ begin
   end case;
 end function;
 
-function KindAt(Zone: TimeZone; Seconds: int64): result of (Rules.ZoneType, ZoneError);
+function KindAt(Zone: TimeZone; Seconds: int64): result of [Rules.ZoneType, ZoneError];
 begin
   if Zone.SystemLocal then
     const State: Windows.ZoneState := try WindowsState(Seconds);
@@ -354,7 +354,7 @@ begin
 end function;
 
 // Read Moment as a date and time in Zone.
-public function At(Zone: TimeZone; Moment: Time.Instant): result of (ZonedDateTime, ZoneError);
+public function At(Zone: TimeZone; Moment: Time.Instant): result of [ZonedDateTime, ZoneError];
 begin
   const Kind: Rules.ZoneType := try KindAt(Zone, Moment.Seconds);
   const Offset: UtcOffset := UtcOffset(Seconds := Kind.Offset);
@@ -362,7 +362,7 @@ begin
   return Ok(Reading(Zone, Moment, Civil, Kind));
 end function;
 
-function CandidateOffsets(Zone: TimeZone; Seconds: int64): result of (array of int64, ZoneError);
+function CandidateOffsets(Zone: TimeZone; Seconds: int64): result of [array of int64, ZoneError];
 begin
   if not Zone.SystemLocal then
     return Ok(Rules.Offsets(Zone.Data));
@@ -382,7 +382,7 @@ end function;
 public function Resolve(
   Zone: TimeZone;
   Civil: Calendar.LocalDateTime
-): result of (ZonedDateTime, ZoneError);
+): result of [ZonedDateTime, ZoneError];
 begin
   if (Civil.Clock.Nanos < 0) or (Civil.Clock.Nanos >= Math.SecondsPerDay *
     Math.NanosecondsPerSecond)
@@ -393,7 +393,7 @@ begin
 
   const Naive: Time.Instant := Calendar.ToUtc(Civil);
   const Offsets: array of int64 := try CandidateOffsets(Zone, Naive.Seconds);
-  var Match: option of ZonedDateTime := None;
+  var Match: option of [ZonedDateTime] := None;
   var First: Time.Instant := Naive;
   var Last: Time.Instant := Naive;
   for Offset: int64 in Offsets do
@@ -431,8 +431,8 @@ end function;
 function TimestampParts(
   Text: string;
   Stop: int64;
-  Offset: option of UtcOffset
-): result of (OffsetDateTime, ZoneError);
+  Offset: option of [UtcOffset]
+): result of [OffsetDateTime, ZoneError];
 begin
   const LocalText: string := Strings.Slice(Text, 0, 10) + 'T' + Strings.Slice(Text, 11, Stop - 11);
   case Calendar.ParseLocal(LocalText) of
@@ -449,7 +449,7 @@ begin
 end function;
 
 // Parse an RFC 3339 timestamp with Z or a numeric hh:mm offset and up to nine fractional digits.
-public function ParseRfc3339(Text: string): result of (OffsetDateTime, ZoneError);
+public function ParseRfc3339(Text: string): result of [OffsetDateTime, ZoneError];
 begin
   const Length: int64 := Text.Length();
   if (Length < 20) or (Length > 35) or ((Text[10] <> 'T') and (Text[10] <> 't')) then
@@ -484,7 +484,7 @@ begin
 end function;
 
 // Format Value as an RFC 3339 timestamp, preserving its offset or the unknown-offset marker.
-public function FormatRfc3339(Value: OffsetDateTime): result of (string, ZoneError);
+public function FormatRfc3339(Value: OffsetDateTime): result of [string, ZoneError];
 begin
   case Value.Offset of
     when None:

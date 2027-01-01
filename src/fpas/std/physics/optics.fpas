@@ -26,7 +26,7 @@ end function;
 
 // Compute the reflection angle measured from the surface normal for IncidentAngle in [0, pi/2].
 // Returns OutOfDomain when IncidentAngle is outside [0, pi/2].
-public function ReflectedAngle(IncidentAngle: Units.Angle): result of (Units.Angle, PhysicsError);
+public function ReflectedAngle(IncidentAngle: Units.Angle): result of [Units.Angle, PhysicsError];
 begin
   const Radians: float64 := IncidentAngle.ToRadians();
   if not IsValidNormalAngle(Radians) then
@@ -48,7 +48,7 @@ public function SnellRefraction(
   IncidentAngle: Units.Angle;
   FirstIndex: float64;
   SecondIndex: float64
-): result of (RefractionResult, PhysicsError);
+): result of [RefractionResult, PhysicsError];
 begin
   if (not (FirstIndex > 0.0)) or (not (SecondIndex > 0.0)) then
     return Error(PhysicsError.NonPositiveValue);
@@ -77,7 +77,7 @@ end function;
 public function CriticalAngle(
   FirstIndex: float64;
   SecondIndex: float64
-): result of (option of Units.Angle, PhysicsError);
+): result of [option of [Units.Angle], PhysicsError];
 begin
   if (not (FirstIndex > 0.0)) or (not (SecondIndex > 0.0)) then
     return Error(PhysicsError.NonPositiveValue);
@@ -98,7 +98,7 @@ end function;
 public function ThinLensImageDistance(
   FocalLength: Units.Length;
   ObjectDistance: Units.Length
-): result of (Units.Length, PhysicsError);
+): result of [Units.Length, PhysicsError];
 begin
   const FocalMeters: float64 := FocalLength.ToMeters();
   const ObjectMeters: float64 := ObjectDistance.ToMeters();
@@ -121,7 +121,7 @@ end function;
 public function ThinLensMagnification(
   ObjectDistance: Units.Length;
   ImageDistance: Units.Length
-): result of (float64, PhysicsError);
+): result of [float64, PhysicsError];
 begin
   const ObjectMeters: float64 := ObjectDistance.ToMeters();
   const ImageMeters: float64 := ImageDistance.ToMeters();

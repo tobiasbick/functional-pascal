@@ -14,9 +14,9 @@ public function Parse(
   Table: D.Span;
   Glyphs: int64;
   Limit: int64
-): result of (Pairs, B.FontError);
+): result of [Pairs, B.FontError];
 requires R.Fits(Table.At, Table.Size, Data.Length()) and (Glyphs > 0) and (Limit > 0);
-ensures (Result: result of (Pairs, B.FontError)): not Result.IsOk() or (Result.Unwrap().Length() <=
+ensures (Result: result of [Pairs, B.FontError]): not Result.IsOk() or (Result.Unwrap().Length() <=
   Limit);
 begin
   var Values: Pairs := [:];

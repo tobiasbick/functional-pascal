@@ -36,7 +36,7 @@ function Reply(
   Connection: uint64;
   Sequence: uint32;
   ErrorOut: uint64
-): option of cpointer of uint32 external Xcb name 'xcb_wait_for_reply';
+): option of [cpointer of uint32] external Xcb name 'xcb_wait_for_reply';
 
 function Send(
   Connection: uint64;
@@ -55,14 +55,14 @@ function Submit(
 ): uint32;
 begin
   const Length: int64 := Body.Length() + 1;
-  using const Words: C.Block of uint32 := C.Allocate(Length);
+  using const Words: C.Block of [uint32] := C.Allocate(Length);
   Words.Store(0, (cast Major as uint32) or (Minor shl 8) or ((cast Length as uint32) shl 16));
   for I: int64 := 0 to Body.Length() - 1 do
     Words.Store(I + 1, Body[I]);
   end for;
 
   // XCB reserves the two preceding iovecs for its own use.
-  using const Parts: C.Block of Vector := C.Allocate(3);
+  using const Parts: C.Block of [Vector] := C.Allocate(3);
   Parts.Store(2, Vector(Base := C.Erase(Words.Address()), Size := cast (4 * Length) as uint64));
   var Info: Request := Request(Opcode := Major, IsVoid := VoidRequest);
   return Send(Connection, 3, C.Offset(Parts.Address(), 2), var Info);
@@ -72,7 +72,7 @@ end function;
 public procedure SelectPinch(Data: Storage.View);
 begin
   const Connection: uint64 := C.Load(Data.Instance);
-  const Found: option of cpointer of uint32 := Reply(
+  const Found: option of [cpointer of uint32] := Reply(
     Connection,
     Query(Connection, 15, 'XInputExtension').Sequence,
     0
@@ -86,7 +86,7 @@ begin
     return;
   end if;
   const Major: uint8 := cast ((Extension shr 8) and 255) as uint8;
-  const Version: option of cpointer of uint32 := Reply(
+  const Version: option of [cpointer of uint32] := Reply(
     Connection,
     Submit(Connection, Major, 47, 0, [$40002]),
     0

@@ -39,7 +39,7 @@ function AcquireTurn(
   ExpectedState: uint32;
   ActiveState: uint32;
   TimeoutMs: uint64
-): result of (boolean, SharedError);
+): result of [boolean, SharedError];
 begin
   const StartMs: uint64 := if TimeoutMs > 0 then
     MonotonicMs()
@@ -112,7 +112,7 @@ public type Region = record
     Self: Region;
     Payload: array of uint8;
     TimeoutMs: uint64
-  ): result of (uint64, SharedError);
+  ): result of [uint64, SharedError];
   begin
     if Payload.Length() > Self.PayloadCap then
       return Error(SharedError.MessageTooLarge);
@@ -146,7 +146,7 @@ public type Region = record
   public function ReadMessage(
     Self: Region;
     TimeoutMs: uint64
-  ): result of (array of uint8, SharedError);
+  ): result of [array of uint8, SharedError];
   begin
     const Base: Mem.Address := Mem.AddressFromBits(Self.ViewBits);
     if Base = Mem.NullAddress then
@@ -176,8 +176,8 @@ public type Region = record
 
   // Permanently close Self for replacement. Only the winning peer receives
   // the previous turn. Use a fresh name and agree on it before resuming I/O.
-  public function Retire(Self: Region): result of (Retirement, SharedError);
-  ensures (Outcome: result of (Retirement, SharedError)): Outcome.IsOk()
+  public function Retire(Self: Region): result of [Retirement, SharedError];
+  ensures (Outcome: result of [Retirement, SharedError]): Outcome.IsOk()
     or (Outcome is Error(SharedError.Closed)) or (Outcome is Error(SharedError.CorruptHeader));
   begin
     const Base: Mem.Address := Mem.AddressFromBits(Self.ViewBits);
@@ -228,7 +228,7 @@ end record;
 
 // Create a new user-scoped shared memory region with the given Name and payload Capacity.
 // Fails with AlreadyExists if the name is already live.
-public function CreateExclusive(Name: string; Capacity: int64): result of (Region, SharedError);
+public function CreateExclusive(Name: string; Capacity: int64): result of [Region, SharedError];
 begin
   if not Layout.IsValidName(Name) then
     return Error(SharedError.InvalidName);
@@ -256,7 +256,7 @@ begin
 end function;
 
 // Open an existing user-scoped shared memory region and validate its size and header.
-public function OpenExisting(Name: string): result of (Region, SharedError);
+public function OpenExisting(Name: string): result of [Region, SharedError];
 begin
   if not Layout.IsValidName(Name) then
     return Error(SharedError.InvalidName);
@@ -292,7 +292,7 @@ end function;
 
 // Remove the shared memory region name.
 // On Linux, existing views stay live until unmapped. On Windows, this is a no-op returning true.
-public function Unlink(Name: string): result of (boolean, SharedError);
+public function Unlink(Name: string): result of [boolean, SharedError];
 begin
   if not Layout.IsValidName(Name) then
     return Error(SharedError.InvalidName);

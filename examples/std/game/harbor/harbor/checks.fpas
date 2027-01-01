@@ -19,7 +19,7 @@ uses Harbor.Play as Play;
 type RunState = record
   GameState: Play.Session;
   Owner: U.Session;
-  Scene: option of S.Display := None;
+  Scene: option of [S.Display] := None;
   Sequence: int64 := 0;
   Actions: int64 := 0;
 end record;
@@ -54,7 +54,7 @@ begin
   Run.Scene := S.Presented(Run.Scene, Batch.Mapping, Report);
 end procedure;
 
-procedure Queue(var Run: RunState; Item: Game.Action of M.Action);
+procedure Queue(var Run: RunState; Item: Game.Action of [M.Action]);
 begin
   if Game.QueueAction(var Run.GameState, Item) <> Game.Admission.Accepted then
     panic('The game rejected the replay command.');
@@ -64,12 +64,12 @@ end procedure;
 procedure Send(var Run: RunState; Event: W.Event);
 begin
   Run.Sequence := Run.Sequence + 1;
-  const State: D.Context of M.Model := D.Context(
+  const State: D.Context of [M.Model] := D.Context(
     Model := Run.GameState.Model(),
     Step := Run.GameState.StepNumber(), Sequence := Run.Sequence, Paused := false,
     Display := Run.Scene, Animating := false, TurnBased := Run.GameState.TurnBased()
   );
-  const Decision: U.Decision of M.Action := U.Dispatch(
+  const Decision: U.Decision of [M.Action] := U.Dispatch(
     var Run.Owner, Play.Controls(false), Event,
     State.Model, State.Display, State.Step + 1, State.Sequence
   );
@@ -82,9 +82,9 @@ begin
   end if;
 
   if not Decision.Consumed then
-    for Command: H.Command of M.Action in Play.Route(Event, State) do
+    for Command: H.Command of [M.Action] in Play.Route(Event, State) do
       case Command of
-        when H.Command.Input(const Action: Game.Action of M.Action):
+        when H.Command.Input(const Action: Game.Action of [M.Action]):
           Queue(var Run, Action);
         when H.Command.Step:
           discard Game.Step(var Run.GameState).Unwrap();

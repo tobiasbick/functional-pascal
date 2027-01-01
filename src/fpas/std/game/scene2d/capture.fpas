@@ -37,7 +37,7 @@ type Renderer = record
   end procedure;
 end record;
 
-type Shots = result of (array of G.Image, CaptureError);
+type Shots = result of [array of G.Image, CaptureError];
 
 function RenderAll(
   Context: Canvas.Context;
@@ -64,7 +64,7 @@ begin
 
   var Frames: array of G.Image := [];
   for Scene: S.Scene in Scenes do
-    const Batch: result of (S.Batch, S.SceneError) := S.Prepare(
+    const Batch: result of [S.Batch, S.SceneError] := S.Prepare(
       Scene,
       View,
       Context.Settings.MaxCommands
@@ -75,7 +75,7 @@ begin
       when Ok(_):
         null;
     end case;
-    const Draw: result of (G.Frame, S.SceneError) := S.Frame(Batch.Unwrap(), Live, 0);
+    const Draw: result of [G.Frame, S.SceneError] := S.Frame(Batch.Unwrap(), Live, 0);
     case Draw of
       when Error(const Missing: S.SceneError):
         return Error(CaptureError.Scene(Missing));
@@ -84,7 +84,7 @@ begin
     end case;
 
     const Frame: G.Frame := Draw.Unwrap();
-    const Sdf: result of (boolean, G.GraphicsError) := Quads.Validate(Context, Frame);
+    const Sdf: result of [boolean, G.GraphicsError] := Quads.Validate(Context, Frame);
     case Sdf of
       when Error(const Invalid: G.GraphicsError):
         return Error(CaptureError.Graphics(Invalid));
@@ -118,14 +118,14 @@ public function Render(
   Height: int32;
   Assets: array of S.Asset;
   Scenes: array of S.Scene
-): result of (array of G.Image, CaptureError);
-ensures (Value: result of (array of G.Image, CaptureError)): (Value is Error(_))
+): result of [array of G.Image, CaptureError];
+ensures (Value: result of [array of G.Image, CaptureError]): (Value is Error(_))
   or (Value.Unwrap().Length() = Scenes.Length());
 begin
   if not Settings.IsValid() or (Width < 1) or (Height < 1) or (Width > 8192) or (Height > 8192) then
     return Error(CaptureError.Graphics(G.GraphicsError.InvalidOptions));
   end if;
-  const View: option of G.Viewport := G.Resolve(
+  const View: option of [G.Viewport] := G.Resolve(
     Settings.Scale,
     Settings.Size,
     Width,
@@ -140,10 +140,11 @@ begin
     return Ok([]);
   end if;
 
-  const Captured: result of (Shots, V.VulkanError) := Device.WithDevice(
+  const Captured: result of [Shots, V.VulkanError] := Device.WithDevice(
     true,
-    function(Session: Driver.Context; Info: Device.Limits): result of (Shots, V.VulkanError) begin
-      using const Block: C.Block of Canvas.State := C.Allocate(1);
+    function(Session: Driver.Context; Info: Device.Limits): result of [Shots, V.VulkanError];
+    begin
+      using const Block: C.Block of [Canvas.State] := C.Allocate(1);
       const Context: Canvas.Context := Canvas.Context(
         Session := Session, Data := Block.Address(), Settings := Settings, WindowId := 1, Id := 1
       );

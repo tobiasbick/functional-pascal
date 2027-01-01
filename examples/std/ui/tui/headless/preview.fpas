@@ -8,11 +8,11 @@ uses Std.Ui.Tui.Frames as Frames;
 uses Std.Ui.Tui.Headless as Headless;
 uses Std.Ui.Tui.Views as Views;
 
-type View = Views.View of int64;
+type View = Views.View of [int64];
 
-type Transition = Mvu.Transition of (int64, int64, string);
+type Transition = Mvu.Transition of [int64, int64, string];
 
-type Options = Headless.Options of (int64, string);
+type Options = Headless.Options of [int64, string];
 
 function Update(Model: int64; Amount: int64): Transition;
 begin
@@ -27,7 +27,7 @@ end function;
 procedure Run();
 begin
   const Size: Console.Dimensions := Console.Dimensions(Columns := 24, Rows := 1);
-  var State: Headless.Session of (int64, int64, string) := Headless.Start(
+  var State: Headless.Session of [int64, int64, string] := Headless.Start(
     0, Update, Screen, Size, Options()
   ).Unwrap();
 
@@ -38,7 +38,7 @@ begin
   end if;
 
   discard Headless.Step(var State).Unwrap();
-  const Frame: Frames.Frame of int64 := Headless.Snapshot(State).Picture;
+  const Frame: Frames.Frame of [int64] := Headless.Snapshot(State).Picture;
 
   case Frames.Line(Frame, 0) of
     when Some(const Row: string):
@@ -52,7 +52,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

@@ -179,7 +179,8 @@ procedure WrapsUnalignedStereoBlocksAndInterpolatesAcrossTheRing();
 begin
   const Layout: A.Format := A.Format(SampleRate := 24000, Channels := 2);
   const Data: array of float32 := array.Generate(
-    2 * 11265, function(I: int64): float32 begin
+    2 * 11265, function(I: int64): float32;
+    begin
       return cast ((cast ((I mod 257) - 128) as float64) / 128.0) as float32;
     end function
   );

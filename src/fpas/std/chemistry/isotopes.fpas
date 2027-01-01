@@ -475,7 +475,7 @@ end function;
 public function All(): array of Isotope;
 ensures (Items: array of Isotope): Items.Length() > 0;
 begin
-  var Items: ArrayList.Buffer of Isotope := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [Isotope] := ArrayList.Empty();
   for Z: int64 := 1 to Elements.ElementCount do
     for Item: Isotope in Catalogue(Z) do
       ArrayList.Append(var Items, Item);
@@ -490,8 +490,8 @@ end function;
 public function ByNuclide(
   AtomicNumber: int64;
   MassNumber: int64
-): result of (Isotope, ChemistryError);
-ensures (Outcome: result of (Isotope, ChemistryError)): not Outcome.IsOk()
+): result of [Isotope, ChemistryError];
+ensures (Outcome: result of [Isotope, ChemistryError]): not Outcome.IsOk()
   or ((Outcome.Unwrap().AtomicNumber = AtomicNumber)
   and (Outcome.Unwrap().MassNumber = MassNumber));
 begin
@@ -517,8 +517,8 @@ end function;
 public function BySymbolAndMassNumber(
   Symbol: string;
   MassNumber: int64
-): result of (Isotope, ChemistryError);
-ensures (Outcome: result of (Isotope, ChemistryError)): not Outcome.IsOk()
+): result of [Isotope, ChemistryError];
+ensures (Outcome: result of [Isotope, ChemistryError]): not Outcome.IsOk()
   or ((Outcome.Unwrap().Symbol = Symbol) and (Outcome.Unwrap().MassNumber = MassNumber));
 begin
   const Elem: Elements.Element := try Elements.BySymbol(Symbol);
@@ -527,7 +527,7 @@ end function;
 
 // Return all curated nuclides belonging to AtomicNumber (1..118).
 // Returns InvalidAtomicNumber outside 1..118, or an empty array when no isotopes are curated.
-public function ForElement(AtomicNumber: int64): result of (array of Isotope, ChemistryError);
+public function ForElement(AtomicNumber: int64): result of [array of Isotope, ChemistryError];
 begin
   if (AtomicNumber < 1) or (AtomicNumber > Elements.ElementCount) then
     return Error(ChemistryError.InvalidAtomicNumber(AtomicNumber));

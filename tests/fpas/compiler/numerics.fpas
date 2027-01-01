@@ -147,7 +147,5 @@ begin
     else 3;
   end case;
   AssertTrue(Matched = 1, 'int8 case range');
-end;
-
 end program;
 

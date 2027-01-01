@@ -12,7 +12,7 @@ uses Compiler.Workspace.Cache.Policy as Policy;
 const Kind: string := 'failed-tests-v1';
 
 // Load the failures from the last completed run for Context, or return None for missing history.
-public function Load(Location: string; Context: string): option of dict of string to boolean;
+public function Load(Location: string; Context: string): option of [dict of string to boolean];
 begin
   case Cache.Load(Location) of
     when Some(const Saved: Cache.Entry) if (Saved.Owner = Context) and (Saved.Context = Kind):

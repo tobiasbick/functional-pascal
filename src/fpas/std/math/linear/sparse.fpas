@@ -37,8 +37,8 @@ public type Matrix = record
     RowOffsets: array of int64;
     ColumnIndices: array of int64;
     Values: array of float64
-  ): result of (Matrix, SparseError);
-  ensures (Output: result of (Matrix, SparseError)): not Output.IsOk()
+  ): result of [Matrix, SparseError];
+  ensures (Output: result of [Matrix, SparseError]): not Output.IsOk()
     or ((Output.Unwrap().Rows() = Rows) and (Output.Unwrap().Columns() = Columns));
   begin
     if (Rows < 0) or (Rows > Storage.MaxElements) or (Columns < 0)
@@ -121,8 +121,8 @@ end record;
 public function MultiplyVector(
   Left: Matrix;
   Right: Storage.Vector
-): result of (Storage.Vector, SparseError);
-ensures (Output: result of (Storage.Vector, SparseError)): not Output.IsOk()
+): result of [Storage.Vector, SparseError];
+ensures (Output: result of [Storage.Vector, SparseError]): not Output.IsOk()
   or (Output.Unwrap().Length() = Left.Rows());
 begin
   if Left.Columns() <> Right.Length() then

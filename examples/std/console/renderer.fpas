@@ -8,13 +8,13 @@ uses Std.Execution.Tasks as Tasks;
 
 function Render(
   Output: Console.TerminalOutput;
-  Lines: Mailboxes.Mailbox of string
-): result of (boolean, Console.IoError);
+  Lines: Mailboxes.Mailbox of [string]
+): result of [boolean, Console.IoError];
 begin
   var Caption: string := 'Ready';
   repeat
     discard try Output.MoveTo(0, 0);
-    Console.Write(#27'[2K' + Caption + ' | q quits');
+    Console.Write(#27 + '[2K' + Caption + ' | q quits');
     case Mailboxes.Receive(Lines, 60000) of
       when Mailboxes.Delivery.Received(const Line: string):
         Caption := Line;
@@ -23,16 +23,17 @@ begin
       when Mailboxes.Delivery.TimedOut:
         Caption := 'Idle';
     end case;
-  until false;
+  end repeat until false;
 end function;
 
-function Run(Within: Tasks.Scope): result of (boolean, Console.IoError);
+function Run(Within: Tasks.Scope): result of [boolean, Console.IoError];
 begin
   using const Session: Console.Terminal := try Console.OpenTerminal();
   const Output: Console.TerminalOutput := try Console.ShareOutput(Session);
-  const Lines: Mailboxes.Mailbox of string := Mailboxes.Open(4);
-  const Renderer: Tasks.Handle of (boolean, Console.IoError) := Tasks.Start(
-    Within, function(): result of (boolean, Console.IoError) begin
+  const Lines: Mailboxes.Mailbox of [string] := Mailboxes.Open(4);
+  const Renderer: Tasks.Handle of [boolean, Console.IoError] := Tasks.Start(
+    Within, function(): result of [boolean, Console.IoError];
+    begin
       return Render(Output, Lines);
     end function
   );
@@ -59,7 +60,5 @@ end function;
 
 begin
   discard Tasks.Run(Run, 1).Unwrap();
-end;
-
 end program;
 

@@ -5,7 +5,9 @@ unit Std.Ui.Gui.Charts.Native;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Cui.Bindings as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Native CUI chart Series layout.
 @C.Layout
@@ -30,7 +32,7 @@ public type Options = record
   // CUI Height field.
   public Height: float32 := 0.0;
   // CUI Labels field.
-  public Labels: option of cpointer of cpointer of C.Char := None;
+  public Labels: option of [cpointer of cpointer of C.Char] := None;
   // CUI LabelCount field.
   public LabelCount: int32 := 0;
   // CUI Area field.
@@ -44,13 +46,13 @@ public type Options = record
   // CUI Smooth field.
   public Smooth: boolean := false;
   // CUI Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // CUI Minimum field.
   public Minimum: float32 := 0.0;
   // CUI Maximum field.
   public Maximum: float32 := 0.0;
   // CUI Annotations field.
-  public Annotations: option of cpointer of C.Untyped := None;
+  public Annotations: option of [cpointer of C.Untyped] := None;
   // CUI AnnotationCount field.
   public AnnotationCount: int32 := 0;
   // CUI Dither field.
@@ -82,13 +84,13 @@ public type MeterOptions = record
   // CUI Total field.
   public Total: float32 := 0.0;
   // CUI Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // CUI Units field.
-  public Units: option of cpointer of C.Char := None;
+  public Units: option of [cpointer of C.Char] := None;
   // CUI Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // CUI FreeLabel field.
-  public FreeLabel: option of cpointer of C.Char := None;
+  public FreeLabel: option of [cpointer of C.Char] := None;
   // CUI Grayscale field.
   public Grayscale: boolean := false;
   // CUI NoLegend field.

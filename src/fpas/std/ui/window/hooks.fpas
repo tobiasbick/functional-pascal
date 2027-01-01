@@ -17,16 +17,16 @@ public type LiveRedraw = procedure(Width: int32; Height: int32; Dpi: int32);
 // Managed container holding optional synchronous window hooks.
 public type Callbacks = record
   // Installed caption hit-test callback, if any.
-  public Caption: option of CaptionHitTest := None;
+  public Caption: option of [CaptionHitTest] := None;
   // Installed live redraw callback, if any.
-  public Redraw: option of LiveRedraw := None;
+  public Redraw: option of [LiveRedraw] := None;
 end record;
 
 // Single-slot cell pinned by Host.Handle so callbacks remain reachable across native frames.
-public type Box = Mailboxes.Mailbox of Callbacks;
+public type Box = Mailboxes.Mailbox of [Callbacks];
 
 // Owned C.Pin handle stored on Host.Handle.
-public type Pin = C.Pinned of Box;
+public type Pin = C.Pinned of [Box];
 
 // Native-accessible hook dispatch flags and re-entrancy guard embedded in Storage.State.
 @C.Layout
@@ -38,7 +38,7 @@ public type State = record
   // True when a live redraw callback is currently installed.
   public HasRedraw: boolean;
   // Raw C.Pin handle for the window's pinned Hooks.Box.
-  public Context: option of cpointer of C.Untyped;
+  public Context: option of [cpointer of C.Untyped];
 end record;
 
 // Allocate a pinned callback cell for a newly opened window handle.
@@ -53,7 +53,7 @@ end function;
 public procedure SetCaption(
   BoxState: cpointer of State;
   Handle: cpointer of C.Untyped;
-  Callback: option of CaptionHitTest
+  Callback: option of [CaptionHitTest]
 );
 begin
   C.Store(BoxState.Context, Some(Handle));
@@ -75,7 +75,7 @@ end procedure;
 public procedure SetRedraw(
   BoxState: cpointer of State;
   Handle: cpointer of C.Untyped;
-  Callback: option of LiveRedraw
+  Callback: option of [LiveRedraw]
 );
 begin
   C.Store(BoxState.Context, Some(Handle));
@@ -116,7 +116,7 @@ begin
     return Model.CaptionHit.Client;
   end if;
 
-  const Stored: option of cpointer of C.Untyped := C.Load(BoxState.Context);
+  const Stored: option of [cpointer of C.Untyped] := C.Load(BoxState.Context);
   if Stored is None then
     return Model.CaptionHit.Client;
   end if;
@@ -149,7 +149,7 @@ begin
     return;
   end if;
 
-  const Stored: option of cpointer of C.Untyped := C.Load(BoxState.Context);
+  const Stored: option of [cpointer of C.Untyped] := C.Load(BoxState.Context);
   if Stored is None then
     return;
   end if;

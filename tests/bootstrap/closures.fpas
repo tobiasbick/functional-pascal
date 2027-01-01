@@ -1,0 +1,68 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.Closures;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+
+@Test.Fact
+procedure RunsClosuresInBindingsArgumentsAndArrays();
+begin
+  Bootstrap.RunFixture('tests/fpas/compiler/closures.fpas');
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'const F: function(): int64 := function(): int64 begin return 3; end function;',
+  'Expected ; after the anonymous function header.'
+)
+@Test.InlineData(
+  'const P: procedure() := procedure() begin null; end procedure;',
+  'Expected ; after the anonymous procedure header.'
+)
+@Test.InlineData('Apply(function(): int64; begin return 3; end function;, 4);', 'Expected ).')
+@Test.InlineData('Apply(procedure(); begin null; end procedure;);', 'Expected ).')
+@Test.InlineData(
+  'const A: array of procedure() := [procedure(); begin null; end procedure;];',
+  'Expected ].'
+)
+procedure RejectsMisplacedClosureSemicolons(Body: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth('', Body, 'FP1300: ' + Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'const F: function(): int64 := function(): int64; function G(): int64; begin return 3; end function; begin return G(); end function;',
+  'function'
+)
+@Test.InlineData(
+  'const P: procedure() := procedure(); procedure Q(); begin null; end procedure; begin Q(); end procedure;',
+  'procedure'
+)
+@Test.InlineData(
+  'const P: procedure() := procedure(); pure function G(): int64; begin return 3; end function; begin discard G(); end procedure;',
+  'procedure'
+)
+procedure RejectsNamedRoutinesInsideClosures(Body: string; Kind: string);
+begin
+  Bootstrap.RejectBoth(
+    '',
+    Body,
+    'FP1300: Declare named routines outside the anonymous ' + Kind + '.'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('const N: int64 := function(X: int64): int64; begin return X; end function(6);')
+@Test.InlineData('const N: int64 := ((function(): int64; begin return 6; end function))();')
+@Test.InlineData('var N: int64 := 0; procedure(var X: int64); begin X := 1; end procedure(var N);')
+@Test.InlineData('(procedure(); begin null; end procedure)();')
+procedure RejectsDirectCallsToClosureLiterals(Body: string);
+begin
+  Bootstrap.RejectBoth('', Body, 'FP1300: Bind the anonymous routine to a name before calling it.');
+end procedure;
+
+end unit;
+

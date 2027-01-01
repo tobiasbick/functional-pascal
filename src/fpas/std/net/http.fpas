@@ -57,7 +57,7 @@ function FromBytes(
   Data: array of uint8;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, HttpError);
+): result of [array of uint8, HttpError];
 begin
   return Ok(Arrays.Slice(Data, cast Offset as int64, cast Limit as int64));
 end function;
@@ -67,8 +67,8 @@ public function Send(
   Metadata: Request;
   Data: array of uint8;
   Limits: Options
-): result of (Response, HttpError);
-ensures (Answer: result of (Response, HttpError)): not Answer.IsOk()
+): result of [Response, HttpError];
+ensures (Answer: result of [Response, HttpError]): not Answer.IsOk()
   or (cast Answer.Unwrap().Body.Length() as uint64 <= Limits.MaxBodyBytes.Unwrap());
 begin
   const Frame: BodyMode := if Data.Length() = 0 then
@@ -76,7 +76,7 @@ begin
   else
     BodyMode.Fixed(cast Data.Length() as uint64)
   end if;
-  const Hooks: Model.Callbacks of (array of uint8, boolean) := Model.Callbacks(
+  const Hooks: Model.Callbacks of [array of uint8, boolean] := Model.Callbacks(
     Produce := FromBytes,
     Consume := None
   );
@@ -86,7 +86,7 @@ end function;
 // Send Metadata with Frame under Limits on a fresh connection and return the final head.
 // Produce supplies bytes from Source of type A at Offset.
 // Consume receives final-response chunks and returns true to continue.
-public function Exchange of (A, B)(
+public function Exchange of [A, B](
   Metadata: Request;
   Frame: BodyMode;
   Source: A;
@@ -94,17 +94,17 @@ public function Exchange of (A, B)(
     Context: A;
     Offset: uint64;
     Limit: uint64
-  ): result of (array of uint8, HttpError);
+  ): result of [array of uint8, HttpError];
   Destination: B;
   Consume: escaping function(
     Context: B;
     Info: ResponseHead;
     Data: array of uint8
-  ): result of (boolean, HttpError);
+  ): result of [boolean, HttpError];
   Limits: Options
-): result of (ResponseHead, HttpError);
+): result of [ResponseHead, HttpError];
 begin
-  const Hooks: Model.Callbacks of (A, B) := Model.Callbacks(
+  const Hooks: Model.Callbacks of [A, B] := Model.Callbacks(
     Produce := Produce,
     Consume := Some(Consume)
   );
@@ -115,15 +115,18 @@ begin
 end function;
 
 // Failure of a streaming exchange with source error E and destination error F.
-public type StreamError of (E, F) where E: Error where F: Error = error
+public type StreamError of [E, F] = error
+  where E: Error;
+  where F: Error;
+
   // The transfer deadline stopped the exchange before it started.
   Stopped(Reason: Transfer.Stop);
   // A nonblocking producer had no data ready.
   WouldBlock;
   // The upload source returned Cause.
-  Upload(Cause: Transfer.Failure of E);
+  Upload(Cause: Transfer.Failure of [E]);
   // The response destination returned Cause. Before counts earlier complete chunks.
-  Download(Before: uint64; Cause: Transfer.Failure of F);
+  Download(Before: uint64; Cause: Transfer.Failure of [F]);
   // HTTP framing, transport or policy returned Cause.
   Protocol(Cause: HttpError);
 end error;
@@ -131,7 +134,7 @@ end error;
 // Exchange Metadata with framing Frame under Limits and one shared Deadline.
 // Borrow Source of type A for Pull and Destination of type B for Push. Keep both open.
 // Return the final head or a protocol, source E or destination F failure.
-public function ExchangeStreams of (A, E, B, F)(
+public function ExchangeStreams of [A, E, B, F](
   Metadata: Request;
   Frame: BodyMode;
   Source: A;
@@ -141,7 +144,7 @@ public function ExchangeStreams of (A, E, B, F)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E);
+  ): result of [Transfer.ReadStep, E];
   Destination: B;
   Push: escaping function(
     Output: B;
@@ -149,10 +152,10 @@ public function ExchangeStreams of (A, E, B, F)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, F);
+  ): result of [int64, F];
   Limits: Options;
   Deadline: Transfer.Deadline
-): result of (ResponseHead, StreamError of (E, F));
+): result of [ResponseHead, StreamError of [E, F]];
 where E: Error;
 where F: Error;
 begin
@@ -167,11 +170,12 @@ begin
   end case;
 
   // Exchange delivers both callbacks synchronously. Keep the typed cause outside its HTTP error family.
-  const Errors: Boxes.Mailbox of StreamError of (E, F) := Boxes.Open(1);
+  const Errors: Boxes.Mailbox of [StreamError of [E, F]] := Boxes.Open(1);
   const Received: Atomics.U64 := Atomics.NewU64(0);
-  const Reply: result of (ResponseHead, HttpError) := Exchange(
+  const Reply: result of [ResponseHead, HttpError] := Exchange(
     Metadata, Frame, Source,
-    function(Input: A; Offset: uint64; Maximum: uint64): result of (array of uint8, HttpError) begin
+    function(Input: A; Offset: uint64; Maximum: uint64): result of [array of uint8, HttpError];
+    begin
       const Count: int64 := cast Maximum as int64;
       var Block: array of uint8 := array.CreateFilled(Count, cast 0 as uint8);
       case Transfer.Read(Input, var Block, 0, Count, Deadline, Pull) of
@@ -181,23 +185,20 @@ begin
           return Ok([]);
         when Ok(Transfer.ReadStep.WouldBlock):
           discard Boxes.Offer(Errors, StreamError.WouldBlock);
-        when Error(const Cause: Transfer.Failure of E):
+        when Error(const Cause: Transfer.Failure of [E]):
           discard Boxes.Offer(Errors, StreamError.Upload(Cause));
       end case;
 
       return Error(HttpError.UploadLength);
     end function,
     Destination,
-    function(
-      Output: B;
-      Info: ResponseHead;
-      Data: array of uint8
-    ): result of (boolean, HttpError) begin
+    function(Output: B; Info: ResponseHead; Data: array of uint8): result of [boolean, HttpError];
+    begin
       case Transfer.WriteAll(Output, Data, 0, Data.Length(), Deadline, Push) of
         when Ok(const Sent: int64):
           discard Atomics.FetchAddU64(Received, cast Sent as uint64);
           return Ok(true);
-        when Error(const Cause: Transfer.Failure of F):
+        when Error(const Cause: Transfer.Failure of [F]):
           discard Boxes.Offer(Errors, StreamError.Download(Atomics.LoadU64(Received), Cause));
           return Error(HttpError.ConsumerStopped);
       end case;
@@ -208,7 +209,7 @@ begin
       return Ok(Head);
     when Error(const Cause: HttpError):
       case Boxes.Receive(Errors, 0) of
-        when Boxes.Delivery.Received(const Failure: StreamError of (E, F)):
+        when Boxes.Delivery.Received(const Failure: StreamError of [E, F]):
           return Error(Failure);
         when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut:
           return Error(StreamError.Protocol(Cause));
@@ -217,26 +218,26 @@ begin
 end function;
 
 // Send Metadata with a replayable streaming upload. ResetSource prepares Source before each retry.
-public function ExchangeRetryable of (A, B)(
+public function ExchangeRetryable of [A, B](
   Metadata: Request;
   Frame: BodyMode;
   Source: A;
-  ResetSource: escaping function(Context: A; Attempt: uint64): result of (boolean, HttpError);
+  ResetSource: escaping function(Context: A; Attempt: uint64): result of [boolean, HttpError];
   Produce: escaping function(
     Context: A;
     Offset: uint64;
     Limit: uint64
-  ): result of (array of uint8, HttpError);
+  ): result of [array of uint8, HttpError];
   Destination: B;
   Consume: escaping function(
     Context: B;
     Info: ResponseHead;
     Data: array of uint8
-  ): result of (boolean, HttpError);
+  ): result of [boolean, HttpError];
   Limits: Options
-): result of (ResponseHead, HttpError);
+): result of [ResponseHead, HttpError];
 begin
-  const Hooks: Model.Callbacks of (A, B) := Model.Callbacks(
+  const Hooks: Model.Callbacks of [A, B] := Model.Callbacks(
     Produce := Produce,
     Consume := Some(Consume)
   );
@@ -250,7 +251,7 @@ end function;
 public function OpenSession(
   Within: Tasks.Scope;
   Config: SessionOptions
-): result of (Session, HttpError);
+): result of [Session, HttpError];
 begin
   return SessionImpl.Open(Within, Config);
 end function;
@@ -273,8 +274,8 @@ public function SessionSend(
   Metadata: Request;
   Data: array of uint8;
   Limits: Options
-): result of (Response, HttpError);
-ensures (Answer: result of (Response, HttpError)): not Answer.IsOk()
+): result of [Response, HttpError];
+ensures (Answer: result of [Response, HttpError]): not Answer.IsOk()
   or (cast Answer.Unwrap().Body.Length() as uint64 <= Limits.MaxBodyBytes.Unwrap());
 begin
   const Frame: BodyMode := if Data.Length() = 0 then
@@ -282,7 +283,7 @@ begin
   else
     BodyMode.Fixed(cast Data.Length() as uint64)
   end if;
-  const Hooks: Model.Callbacks of (array of uint8, boolean) := Model.Callbacks(
+  const Hooks: Model.Callbacks of [array of uint8, boolean] := Model.Callbacks(
     Produce := FromBytes,
     Consume := None
   );
@@ -290,7 +291,7 @@ begin
 end function;
 
 // Stream Metadata and Frame through a persistent Session and return the final head.
-public function SessionExchange of (A, B)(
+public function SessionExchange of [A, B](
   Client: Session;
   Metadata: Request;
   Frame: BodyMode;
@@ -299,17 +300,17 @@ public function SessionExchange of (A, B)(
     Context: A;
     Offset: uint64;
     Limit: uint64
-  ): result of (array of uint8, HttpError);
+  ): result of [array of uint8, HttpError];
   Destination: B;
   Consume: escaping function(
     Context: B;
     Info: ResponseHead;
     Data: array of uint8
-  ): result of (boolean, HttpError);
+  ): result of [boolean, HttpError];
   Limits: Options
-): result of (ResponseHead, HttpError);
+): result of [ResponseHead, HttpError];
 begin
-  const Hooks: Model.Callbacks of (A, B) := Model.Callbacks(
+  const Hooks: Model.Callbacks of [A, B] := Model.Callbacks(
     Produce := Produce,
     Consume := Some(Consume)
   );
@@ -329,7 +330,7 @@ end function;
 public function RetryDelayMs(
   Attempt: uint64;
   Policy: RetryPolicy;
-  RetryAfter: option of string;
+  RetryAfter: option of [string];
   NowUnixSeconds: int64;
   JitterUnit: float64
 ): uint64;

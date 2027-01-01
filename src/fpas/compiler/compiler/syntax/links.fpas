@@ -290,6 +290,25 @@ begin
   ) as int64 - 1;
 end function;
 
+// Return whether Id in Header is a closure literal, ignoring grouping parentheses.
+public function IsClosureLiteral(Header: Mem.Address; Id: int64): boolean;
+requires Header <> Mem.NullAddress;
+requires Id >= 0;
+begin
+  const Rows: Mem.Address := Mem.LoadAddress(Header, 0);
+  var Current: int64 := Id;
+  while Current >= 0 do
+    const Tag: uint64 := Mem.LoadU64(Rows, cast Current as uint64 * Width) and LowMask;
+    if Tag <> cast Nodes.KindCode(Nodes.Kind.Group) as uint64 then
+      return Tag = cast Nodes.KindCode(Nodes.Kind.Closure) as uint64;
+    end if;
+
+    Current := FirstChild(Header, Current);
+  end while;
+
+  return false;
+end function;
+
 // Check for a direct child with Tag while the parser still owns the table.
 public function HasChild(Header: Mem.Address; Id: int64; Tag: Nodes.Kind): boolean;
 begin
@@ -356,8 +375,8 @@ end function;
 public function Freeze(
   Header: Mem.Address;
   Tokens: array of uint8;
-  NameBuffer: ArrayList.Buffer of string;
-  ModifierBuffer: ArrayList.Buffer of string
+  NameBuffer: ArrayList.Buffer of [string];
+  ModifierBuffer: ArrayList.Buffer of [string]
 ): Pool.Pool;
 begin
   const Count: int64 := cast Mem.LoadU64(Header, 16) as int64;
@@ -368,7 +387,8 @@ begin
   const Names: array of string := ArrayList.Finish(NameBuffer);
   const Modifiers: array of string := ArrayList.Finish(ModifierBuffer);
   const Items: array of Nodes.Node := array.Generate(
-    Count, function(Slot: int64): Nodes.Node begin
+    Count, function(Slot: int64): Nodes.Node;
+    begin
       return BuildNode(Rows, Tokens, Slot, Names, Modifiers);
     end function
   );

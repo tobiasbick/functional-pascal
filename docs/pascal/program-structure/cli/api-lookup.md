@@ -134,7 +134,7 @@ fpas doc --search read
 fpas doc --search "working directory" --scope guides
 fpas doc --search Button --scope Std.Ui.Gui
 fpas doc --search Start --scope Std.Ui.Mvu.Command
-fpas doc --search 'result of (string' --json --limit 10
+fpas doc --search 'result of [string' --json --limit 10
 fpas doc --search ReadTxt
 fpas doc --search read --json --limit 10 --cursor '<nextCursor>'
 ```

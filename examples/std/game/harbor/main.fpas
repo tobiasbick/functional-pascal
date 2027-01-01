@@ -16,9 +16,9 @@ uses Harbor.Checks as Checks;
 uses Harbor.Manifest as M;
 uses Harbor.Play as Play;
 
-type Application = D.Application of (M.Model, M.Action, int64, M.Model);
+type Application = D.Application of [M.Model, M.Action, int64, M.Model];
 
-function Silent(Item: Game.Effect of int64): option of D.Cue;
+function Silent(Item: Game.Effect of [int64]): option of [D.Cue];
 begin
   return None;
 end function;
@@ -28,8 +28,8 @@ begin
   return Stats.Frames > 0;
 end function;
 
-function Run(Args: array of string): result of (D.Report of M.Model, D.DesktopError);
-ensures (Output: result of (D.Report of M.Model, D.DesktopError)): not Output.IsOk()
+function Run(Args: array of string): result of [D.Report of [M.Model], D.DesktopError];
+ensures (Output: result of [D.Report of [M.Model], D.DesktopError]): not Output.IsOk()
   or (Output.Unwrap().Step >= 0);
 begin
   const Backend: W.Backend := if '--wayland' in Args then
@@ -39,8 +39,8 @@ begin
   else
     W.Backend.Automatic
   end if;
-  var Finish: option of function(Model: M.Model; Stats: D.Statistics): boolean := None;
-  var Deadline: option of uint64 := None;
+  var Finish: option of [function(Model: M.Model; Stats: D.Statistics): boolean] := None;
+  var Deadline: option of [uint64] := None;
   if '--once' in Args then
     Finish := Some(Shown);
     Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 20000);
@@ -65,7 +65,7 @@ begin
   );
 end function;
 
-procedure Report(Result: D.Report of M.Model; Args: array of string);
+procedure Report(Result: D.Report of [M.Model]; Args: array of string);
 begin
   const Stats: D.Statistics := Result.Counters;
   Console.WriteLn(
@@ -104,13 +104,11 @@ begin
     'Harbor Lights | Drag crates to piers | Tab focus | Enter choose | Esc cancel or close'
   );
   case Run(Args) of
-    when Ok(const Result: D.Report of M.Model):
+    when Ok(const Result: D.Report of [M.Model]):
       Report(Result, Args);
     when Error(const Failure: D.DesktopError):
       Console.WriteErrorLn(Failure);
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

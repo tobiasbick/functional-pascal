@@ -261,7 +261,5 @@ begin
   );
   VerifyWeights(Weights);
   ImportIsotopes(Abundances, Strings.Split(File.ReadText(Masses).Unwrap(), #10));
-end;
-
 end program;
 

@@ -58,8 +58,8 @@ begin
 end function;
 
 // Strike one bell at A4. Decode the small mono WAV once for the entire phrase.
-function Bell(): result of (A.Clip, A.AudioError);
-ensures (Value: result of (A.Clip, A.AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
+function Bell(): result of [A.Clip, A.AudioError];
+ensures (Value: result of [A.Clip, A.AudioError]): not Value.IsOk() or (Value.Unwrap().Frames() =
   48000);
 begin
   var Data: array of uint8 := array.CreateFilled(96000, cast 0 as uint8);
@@ -85,9 +85,9 @@ function Strike(
   Note: int64;
   Pan: float64;
   Level: float64
-): result of (boolean, A.AudioError);
+): result of [boolean, A.AudioError];
 requires (Pan >= -1.0) and (Pan <= 1.0) and (Level > 0.0);
-ensures (Value: result of (boolean, A.AudioError)): not Value.IsOk() or Value.Unwrap();
+ensures (Value: result of [boolean, A.AudioError]): not Value.IsOk() or Value.Unwrap();
 begin
   if Note <> Rest then
     const Speed: float64 := Math.Pow(2.0, (cast Note as float64) / 12.0);
@@ -97,13 +97,13 @@ begin
   return Ok(true);
 end function;
 
-function Compose(): result of (array of uint8, A.AudioError);
-ensures (Value: result of (array of uint8, A.AudioError)): not Value.IsOk()
+function Compose(): result of [array of uint8, A.AudioError];
+ensures (Value: result of [array of uint8, A.AudioError]): not Value.IsOk()
   or (Value.Unwrap().Length() = 44 + 4 * Beat * Melody.Length());
 begin
   const Clip: A.Clip := try Bell();
   var Mix: A.Mixer := try A.Mixer.Create(A.Options());
-  var Low: option of A.Voice := None;
+  var Low: option of [A.Voice] := None;
   var Data: array of uint8 := array.CreateFilled(4 * Beat * Melody.Length(), cast 0 as uint8);
   var Next: int64 := 0;
 
@@ -186,7 +186,5 @@ begin
   else
     Save(Args[0]);
   end if;
-end;
-
 end program;
 

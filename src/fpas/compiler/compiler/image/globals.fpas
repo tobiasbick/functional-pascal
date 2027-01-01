@@ -21,7 +21,7 @@ end record;
 
 // Saved globals and their analysis metadata.
 type Snapshot = record
-  public Entries: ArrayList.Buffer of Entry := ArrayList.Empty();
+  public Entries: ArrayList.Buffer of [Entry] := ArrayList.Empty();
   public CallableOrigins: dict of int64 to int64 := [:];
 end record;
 

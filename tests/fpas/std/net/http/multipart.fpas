@@ -34,13 +34,14 @@ begin
     Body := Form.Content.Buffer([65])
   );
   const Body: Form.Form := Form.Prepare('xx', [Item]).Unwrap();
-  const Wire: string := '--xx'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10'A'#13#10'--xx--'#13#10;
+  const Wire: string := '--xx' + #13 + #10 + 'Content-Disposition: form-data; name="a"' + #13 +
+    #10 + #13 + #10 + 'A' + #13 + #10 + '--xx--' + #13 + #10;
   Assert.Equal(Wire.ToUtf8Bytes(), Collect(Body, 1));
   Assert.Equal(Http.BodyMode.Fixed(cast Wire.Length() as uint64), Body.Frame);
   Assert.IsTrue(Form.Prepare(Form.Boundary().Unwrap(), [Item]) is Ok(_));
 end procedure;
 
-function Unknown(Offset: uint64; Limit: uint64): result of (Form.Block, Http.HttpError);
+function Unknown(Offset: uint64; Limit: uint64): result of [Form.Block, Http.HttpError];
 begin
   if Offset >= 1 then
     return Ok(Form.Block.EndAt(1));
@@ -53,7 +54,7 @@ function Accept(
   Context: boolean;
   Head: Http.ResponseHead;
   Data: array of uint8
-): result of (boolean, Http.HttpError);
+): result of [boolean, Http.HttpError];
 begin
   return Ok(Context);
 end function;
@@ -66,22 +67,25 @@ begin
     Body := Form.Content.Stream(Unknown)
   );
   const Body: Form.Form := Form.Prepare('xx', [Item]).Unwrap();
-  const Prefix: string := '--xx'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10;
-  const Closing: string := #13#10'--xx--'#13#10;
+  const Prefix: string := '--xx' + #13 + #10 + 'Content-Disposition: form-data; name="a"' + #13 +
+    #10 + #13 + #10;
+  const Closing: string := #13 + #10 + '--xx--' + #13 + #10;
   Assert.Equal(Http.BodyMode.Chunked, Body.Frame);
   Assert.Equal((Prefix + 'A' + Closing).ToUtf8Bytes(), Collect(Body, 1));
   Server.Execute(
     [
       Server.Step(
-        Expected := 'POST / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10 +
-          'Connection: close'#13#10'Content-Type: multipart/form-data; boundary=xx'#13#10 +
-          'Transfer-Encoding: chunked'#13#10#13#10'32'#13#10 + Prefix +
-          #13#10'1'#13#10'A'#13#10'a'#13#10 +
-          Closing + #13#10'0'#13#10#13#10,
-        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10#13#10]
+        Expected := 'POST / HTTP/1.1' + #13 + #10 + 'Host: 127.0.0.1:{port}' + #13 + #10 +
+          'Connection: close' + #13 + #10 + 'Content-Type: multipart/form-data; boundary=xx' + #13 +
+          #10 +
+          'Transfer-Encoding: chunked' + #13 + #10 + #13 + #10 + '32' + #13 + #10 + Prefix +
+          #13 + #10 + '1' + #13 + #10 + 'A' + #13 + #10 + 'a' + #13 + #10 +
+          Closing + #13 + #10 + '0' + #13 + #10 + #13 + #10,
+        Parts := ['HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 0' + #13 + #10 + #13 + #10]
       )
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       discard Http.Exchange(
         Http.Request(
           Url := Server.Url(Port, '/'), Method := 'POST',
@@ -99,7 +103,7 @@ begin
   const Value: array of uint8 := [
     0,
     255
-  ] + (#13#10'--xx?'#13#10'--xx--!'#13#10'--x'#13).ToUtf8Bytes();
+  ] + (#13 + #10 + '--xx?' + #13 + #10 + '--xx--!' + #13 + #10 + '--x' + #13).ToUtf8Bytes();
   const Info: Form.Metadata := Form.Metadata(
     Name := 'same',
     Filename := Some('ä;"\'),
@@ -150,9 +154,11 @@ end function;
 @Test.Fact
 procedure PreservesDelimiterPrefixesAcrossInputChunks();
 begin
-  const Prefix: string := '--x'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10;
-  const Payload: string := 'a'#13'b'#13#10'c'#13#10'--x?'#13#10'--x-'#13#10'--x--!'#13;
-  const Wire: array of uint8 := (Prefix + Payload + #13#10'--x--'#13#10).ToUtf8Bytes();
+  const Prefix: string := '--x' + #13 + #10 + 'Content-Disposition: form-data; name="a"' + #13 +
+    #10 + #13 + #10;
+  const Payload: string := 'a' + #13 + 'b' + #13 + #10 + 'c' + #13 + #10 + '--x?' + #13 + #10 +
+    '--x-' + #13 + #10 + '--x--!' + #13;
+  const Wire: array of uint8 := (Prefix + Payload + #13 + #10 + '--x--' + #13 + #10).ToUtf8Bytes();
   for Split: int64 := Prefix.Length() to Wire.Length() do
     var S: Form.Reader := Form.Start(
       'x', Form.Limits(Part := Payload.Length(), Total := Wire.Length())
@@ -178,8 +184,9 @@ end procedure;
 @Test.Fact
 procedure LimitsDelimiterLookaheadToTheTotalBudget();
 begin
-  const Prefix: string := '--x'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10;
-  const Wire: array of uint8 := (Prefix + #13'abc').ToUtf8Bytes();
+  const Prefix: string := '--x' + #13 + #10 + 'Content-Disposition: form-data; name="a"' + #13 +
+    #10 + #13 + #10;
+  const Wire: array of uint8 := (Prefix + #13 + 'abc').ToUtf8Bytes();
   const Limit: int64 := Prefix.Length() + 1;
   var S: Form.Reader := Form.Start('x', Form.Limits(Part := 0, Total := Limit)).Unwrap();
   var Cursor: int64 := 0;
@@ -191,34 +198,41 @@ end procedure;
 @Test.Fact
 procedure LimitsAndInvalidFraming();
 begin
-  const Main: string := '--x'#13#10'Content-Disposition: form-data; name="a"'#13#10#13#10'a';
-  const Wire: string := Main + #13#10'--x--';
+  const Main: string := '--x' + #13 + #10 + 'Content-Disposition: form-data; name="a"' + #13 + #10 +
+    #13 + #10 + 'a';
+  const Wire: string := Main + #13 + #10 + '--x--';
   Assert.IsTrue(Valid(Wire, Form.Limits()));
   Assert.IsFalse(Valid(Main, Form.Limits()));
-  Assert.IsFalse(Valid(Main + #13#10'--x-', Form.Limits()));
+  Assert.IsFalse(Valid(Main + #13 + #10 + '--x-', Form.Limits()));
   Assert.IsFalse(Valid(Wire, Form.Limits(Parts := 0)));
   Assert.IsFalse(Valid(Wire, Form.Limits(Headers := 1)));
   Assert.IsFalse(Valid(Wire, Form.Limits(Part := 0)));
   Assert.IsFalse(Valid(Wire, Form.Limits(Total := Wire.Length() - 1)));
-  Assert.IsFalse(Valid('--x'#13#10'Bad: a'#13#10#13#10#13#10'--x--', Form.Limits()));
+  Assert.IsFalse(
+    Valid('--x' + #13 + #10 + 'Bad: a' + #13 + #10 + #13 + #10 + #13 + #10 + '--x--', Form.Limits())
+  );
   Assert.IsFalse(
     Valid(
-      '--x'#13#10'Content-Disposition: form-data; name="a"; name="b"'#13#10#13#10#13#10'--x--',
+      '--x' + #13 + #10 + 'Content-Disposition: form-data; name="a"; name="b"' + #13 + #10 + #13 +
+      #10 + #13 + #10 + '--x--',
       Form.Limits()
     )
   );
-  for Token: string in ['', 'x y', 'x'#13#10, 'x:'] do
+  for Token: string in ['', 'x y', 'x' + #13 + #10, 'x:'] do
     Assert.IsTrue(Form.Start(Token, Form.Limits()) is Error(_));
   end for;
 
-  for Name: string in ['', 'x'#13#10'X: x', 'a'#0] do
+  for Name: string in ['', 'x' + #13 + #10 + 'X: x', 'a' + #0] do
     const Bad: Form.Part := Form.Part(
       Info := Form.Metadata(Name := Name),
       Body := Form.Content.Buffer([])
     );
     Assert.IsTrue(Form.Prepare('x', [Bad]) is Error(_));
   end for;
-  const Injected: Form.Metadata := Form.Metadata(Name := 'a', Filename := Some('file'#10'X: a'));
+  const Injected: Form.Metadata := Form.Metadata(
+    Name := 'a',
+    Filename := Some('file' + #10 + 'X: a')
+  );
   Assert.IsTrue(
     Form.Prepare('x', [Form.Part(Info := Injected, Body := Form.Content.Buffer([]))]) is Error(_)
   );
@@ -246,9 +260,10 @@ begin
   );
 
   discard File.Seek(Source.Inputs[0], 1).Unwrap();
-  const Prefix: string := '--xx'#13#10'Content-Disposition: form-data; name="file"'#13#10#13#10;
-  const Wire: string := Prefix + 'xy'#13#10 + Prefix + 'ABC'#13#10 + Prefix +
-    'xy'#13#10'--xx--'#13#10;
+  const Prefix: string := '--xx' + #13 + #10 + 'Content-Disposition: form-data; name="file"' + #13 +
+    #10 + #13 + #10;
+  const Wire: string := Prefix + 'xy' + #13 + #10 + Prefix + 'ABC' + #13 + #10 + Prefix +
+    'xy' + #13 + #10 + '--xx--' + #13 + #10;
   var Offset: uint64 := 0;
   var Actual: Bytes.Buffer := Bytes.Empty();
   var Chunk: array of uint8 := Form.ProduceFiles(Source, Offset, 1).Unwrap();
@@ -265,16 +280,18 @@ begin
   Server.Execute(
     [
       Server.Step(
-        Expected := 'POST / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10 +
-          'Connection: close'#13#10'Content-Type: multipart/form-data; boundary=xx'#13#10 +
+        Expected := 'POST / HTTP/1.1' + #13 + #10 + 'Host: 127.0.0.1:{port}' + #13 + #10 +
+          'Connection: close' + #13 + #10 + 'Content-Type: multipart/form-data; boundary=xx' + #13 +
+          #10 +
           'Content-Length: ' + Format.Int64(
           Wire.Length(),
           Format.Radix.Decimal
-        ) + #13#10#13#10 + Wire,
-        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10#13#10]
+        ) + #13 + #10 + #13 + #10 + Wire,
+        Parts := ['HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 0' + #13 + #10 + #13 + #10]
       )
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       using const Upload: Form.FileForm := Form.FileForm(
         Source := Body,
         Inputs := [File.OpenRead(Path + '/a').Unwrap(), File.OpenRead(Path + '/b').Unwrap()]
@@ -350,7 +367,7 @@ begin
   const Path: string := Temp.Path(Folder).Unwrap() + '/data';
   discard File.WriteBytes(Path + '.empty', []).Unwrap();
   Transfer(Path + '.empty', Path + '.empty.copy', 0);
-  var Data: string := 'abc'#0;
+  var Data: string := 'abc' + #0;
   for I: int64 := 1 to 18 do
     Data := Data + Data;
   end for;

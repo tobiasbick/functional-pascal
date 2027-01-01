@@ -82,7 +82,7 @@ function Prepare(
   Work: Changes.Batch;
   Original: Inputs.Snapshot;
   Reformat: boolean
-): result of (array of Edits.FilePlan, string);
+): result of [array of Edits.FilePlan, string];
 begin
   var Entries: array of Edits.FilePlan := [];
   var Paths: array of string := [];
@@ -152,7 +152,7 @@ public procedure Validate(
   ApplyNow: boolean
 );
 begin
-  const Prepared: result of (array of Edits.FilePlan, string) := Prepare(Work, Original, Reformat);
+  const Prepared: result of [array of Edits.FilePlan, string] := Prepare(Work, Original, Reformat);
   case Prepared of
     when Error(const Message: string):
       Reports.Status('validation_failed', Message, 1);

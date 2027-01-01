@@ -105,7 +105,7 @@ public type Model = record
   // Currently highlighted save slot index in the load dialog.
   public SelectedSlot: int64 := 0;
   // Right-click drag anchor in drawable pixels while panning the map.
-  public PanAnchor: option of G.Point := None;
+  public PanAnchor: option of [G.Point] := None;
   // Camera offset X when the current right-click drag started.
   public PanBaseX: int32 := 0;
   // Camera offset Y when the current right-click drag started.
@@ -187,7 +187,7 @@ public type Action = enum
   // Update camera position while dragging to drawable pixel (X, Y) at viewport scale (ScaleX, ScaleY).
   DragPan(X: int32; Y: int32; ScaleX: float64; ScaleY: float64);
   // Finish a right-click drag; explore Hit when the pointer did not drag.
-  EndPan(Hit: option of Tm.Cell);
+  EndPan(Hit: option of [Tm.Cell]);
   // Adjust camera zoom from a mouse wheel delta.
   ZoomCamera(DeltaY: int32);
   // Reset camera pan back to the island center.
@@ -423,7 +423,7 @@ begin
         ) as int32;
         Next.Island := World.SetCamera(Next.Island, Next.PanBaseX + ShiftX, Next.PanBaseY + ShiftY);
       end if;
-    when Action.EndPan(const Hit: option of Tm.Cell):
+    when Action.EndPan(const Hit: option of [Tm.Cell]):
       if not Next.PanMoved and (Hit is Some(_)) then
         const Cell: Tm.Cell := Hit.Unwrap();
         if Cell.Id() in Next.Island.Tiles then
@@ -455,9 +455,9 @@ end function;
 // Advance Current by one 20 Hz simulation tick and apply all due actions.
 public function Step(
   Current: Model;
-  InputTick: Game.Tick of Action
-): Game.Transition of (Model, int64);
-ensures (Result: Game.Transition of (Model, int64)): Result.Model.Config.IsValid()
+  InputTick: Game.Tick of [Action]
+): Game.Transition of [Model, int64];
+ensures (Result: Game.Transition of [Model, int64]): Result.Model.Config.IsValid()
   and (Result.Model.Tick >= Current.Tick);
 begin
   var Next: Model := Current;
@@ -470,7 +470,7 @@ begin
     Next.Tick := Next.Tick + Increment;
   end if;
 
-  for Entry: Game.Action of Action in InputTick.Actions do
+  for Entry: Game.Action of [Action] in InputTick.Actions do
     Next := ApplyAction(Next, Entry.Value);
   end for;
 
@@ -494,9 +494,9 @@ begin
 end function;
 
 // Create a real-time 20 Hz game session starting from Initial.
-public function StartSession(Initial: Model): Game.Session of (Model, Action, int64, Model);
+public function StartSession(Initial: Model): Game.Session of [Model, Action, int64, Model];
 requires Initial.Config.IsValid();
-ensures (Session: Game.Session of (Model, Action, int64, Model)): Session.StepNumber() = 0;
+ensures (Session: Game.Session of [Model, Action, int64, Model]): Session.StepNumber() = 0;
 begin
   return Game.Start(
     Initial,

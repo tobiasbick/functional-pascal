@@ -23,7 +23,5 @@ begin
   if Price <> 0.3 then
     panic('decimal addition');
   end if;
-end;
-
 end program;
 

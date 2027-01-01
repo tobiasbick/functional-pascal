@@ -65,8 +65,6 @@ begin
         Console.WriteLn(Item.RelativePath);
     end case;
   end while;
-end;
-
 end program;
 
 ```

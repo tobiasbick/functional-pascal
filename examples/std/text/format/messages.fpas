@@ -18,7 +18,5 @@ begin
   Console.WriteLn($'{Name,-8} #{Order.Count:D3}  Price: {12.5:F2} EUR');
   Console.WriteLn($'Color: #{255:X6}');
   Console.WriteLn($'Order: {Order}');
-end;
-
 end program;
 

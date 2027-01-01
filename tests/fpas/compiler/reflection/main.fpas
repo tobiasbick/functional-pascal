@@ -7,15 +7,15 @@ uses Std.Test.Assert as Assert;
 
 uses Example.Api as Api;
 
-type TextBox = Api.Box of string;
+type TextBox = Api.Box of [string];
 
-type NumberBox = Api.Box of int64;
+type NumberBox = Api.Box of [int64];
 
 type NumberAction = procedure(Value: int64);
 
 type EmptyAction = procedure();
 
-function RouteOf(MethodName: string): option of Api.Route;
+function RouteOf(MethodName: string): option of [Api.Route];
 begin
   const Handler: Reflect.MethodInfo := try Api.Users.typeinfo.GetMethod(MethodName);
   return Handler.GetAnnotation(Api.Route.typeinfo);
@@ -125,7 +125,5 @@ begin
     when None:
       panic('missing static method');
   end case;
-end;
-
 end program;
 

@@ -144,7 +144,7 @@ begin
 end function;
 
 // Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
-public function Normalize2(V: Vector2): option of Vector2;
+public function Normalize2(V: Vector2): option of [Vector2];
 begin
   const Scale: float64 := Math.Max(Math.Abs(V.X), Math.Abs(V.Y));
   if Scale = 0.0 then
@@ -253,7 +253,7 @@ begin
 end function;
 
 // Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
-public function Normalize3(V: Vector3): option of Vector3;
+public function Normalize3(V: Vector3): option of [Vector3];
 begin
   const Scale: float64 := Math.Max(Math.Abs(V.X), Math.Max(Math.Abs(V.Y), Math.Abs(V.Z)));
   if Scale = 0.0 then
@@ -351,7 +351,7 @@ begin
 end function;
 
 // Return a unit-length vector in the direction of `V`, or `None` if `V` is zero.
-public function Normalize4(V: Vector4): option of Vector4;
+public function Normalize4(V: Vector4): option of [Vector4];
 begin
   const Scale: float64 := MaxAbs4(V.X, V.Y, V.Z, V.W);
   if Scale = 0.0 then

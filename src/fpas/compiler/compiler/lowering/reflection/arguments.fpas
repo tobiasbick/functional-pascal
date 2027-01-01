@@ -4,6 +4,7 @@ unit Compiler.Lowering.Reflection.Arguments;
 
 uses Compiler.Lowering.Symbols.Types as Types;
 uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Lowering.Targets.Context as Checked;
 uses Compiler.Lowering.Targets.Literals as Literals;
 uses Compiler.Metadata.Encoding as Wire;
 uses Compiler.Numerics.Integer as Integer;
@@ -53,7 +54,7 @@ public type Definition = record
   // Image type ID of each element.
   public ValueTypes: array of int64;
   // Encoded default of each element, or None when the element is required.
-  public Defaults: array of option of array of uint8;
+  public Defaults: array of option of [array of uint8];
   // Whether applications are retained for runtime reflection.
   public Runtime: boolean;
   // Declaration kinds the annotation may be applied to.
@@ -68,8 +69,8 @@ end record;
 public function ReadConstant(Tree: Syntax.Pool; ValueId: int64; Wanted: int64): array of uint8;
 begin
   const Item: Nodes.Node := Syntax.Read(Tree, ValueId);
-  if (Wanted = Wire.StringType) and (Item.Tag = Nodes.Kind.Literal) then
-    case Literals.DecodeText(Item.StartByte) of
+  if Wanted = Wire.StringType then
+    case Syntax.ConstantText(Tree, ValueId, Origin.Document()) of
       when Some(const Bytes: array of uint8):
         return Bytes;
       when None:
@@ -84,7 +85,7 @@ begin
 
     return [0];
   elsif Wanted = Wire.Int64Type then
-    var Decoded: option of Literal.LiteralSpec := None;
+    var Decoded: option of [Literal.LiteralSpec] := None;
     if Item.Tag = Nodes.Kind.Literal then
       Decoded := Literals.DecodeNumber(Item.StartByte, false);
     elsif (Item.Tag = Nodes.Kind.Unary) and (Item.Name = '-') and (Item.FirstChild >= 0) then
@@ -133,51 +134,21 @@ begin
     );
   end if;
 
-  var Values: array of option of array of uint8 := Schema.Defaults;
-  var Seen: array of string := [];
+  var Values: array of option of [array of uint8] := Schema.Defaults;
   var Child: int64 := Note.FirstChild;
-  var UsedShorthand: boolean := false;
   while Child >= 0 do
     const ArgNode: Nodes.Node := Syntax.Read(Tree, Child);
-    const Start: int64 := ArgNode.StartByte;
-    var Member: string := if Schema.Names.Length() > 0 then
-      Schema.Names[0]
+    const Slot: int64 := Checked.Expression(Child).ParameterSlot;
+    if (Slot < 0) or (Slot >= Schema.Names.Length()) then
+      Origin.FailAt(ArgNode.StartByte, 'Invalid checked annotation argument slot');
+    end if;
+
+    const ValueId: int64 := if ArgNode.Tag = Nodes.Kind.NamedArg then
+      ArgNode.FirstChild
     else
-      ''
+      Child
     end if;
-    var Named: boolean := false;
-    var ValueId: int64 := Child;
-    if ArgNode.Tag = Nodes.Kind.NamedArg then
-      Member := ArgNode.Name;
-      Named := true;
-      ValueId := ArgNode.FirstChild;
-    end if;
-
-    if (not Named and (Seen.Length() > 0)) or UsedShorthand then
-      Origin.FailAt(Start, 'The annotation shorthand takes one argument');
-    end if;
-
-    if not Named then
-      UsedShorthand := true;
-    end if;
-
-    var Index: int64 := -1;
-    for I: int64 := 0 to Schema.Names.Length() - 1 do
-      if Schema.Names[I] = Member then
-        Index := I;
-      end if;
-    end for;
-
-    if Index < 0 then
-      Origin.FailAt(Start, 'Unknown annotation element ' + Member);
-    end if;
-
-    if Member in Seen then
-      Origin.FailAt(Start, 'Duplicate annotation argument ' + Member);
-    end if;
-
-    Seen := Seen + [Member];
-    Values[Index] := Some(ReadConstant(Tree, ValueId, Schema.ValueTypes[Index]));
+    Values[Slot] := Some(ReadConstant(Tree, ValueId, Schema.ValueTypes[Slot]));
     Child := ArgNode.NextSibling;
   end while;
 

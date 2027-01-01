@@ -23,7 +23,7 @@ uses Isles.World as World;
 type RunState = record
   State: Rules.Session;
   Screen: U.Session;
-  Display: option of S.Display := None;
+  Display: option of [S.Display] := None;
   Sequence: int64 := 0;
 end record;
 
@@ -94,9 +94,9 @@ begin
       Pressed := Down
     );
     const Current: Rules.Model := Run.State.Model();
-    const Display: option of S.Display := Run.Display;
+    const Display: option of [S.Display] := Run.Display;
     const Sequence: int64 := Run.Sequence;
-    const Decision: U.Decision of O.Order := U.Dispatch(
+    const Decision: U.Decision of [O.Order] := U.Dispatch(
       var Run.Screen, Panel.Controls(), Event,
       Current, Display, Step + 1, Sequence
     );
@@ -109,7 +109,7 @@ begin
         return false;
       end if;
     elsif not Decision.Consumed then
-      const Context: D.Context of Rules.Model := D.Context(
+      const Context: D.Context of [Rules.Model] := D.Context(
         Model := Run.State.Model(),
         Step := Step,
         Sequence := Run.Sequence,
@@ -118,9 +118,9 @@ begin
         Animating := false,
         TurnBased := Run.State.TurnBased()
       );
-      for Cmd: H.Command of O.Order in Controls.Route(Event, Context) do
+      for Cmd: H.Command of [O.Order] in Controls.Route(Event, Context) do
         case Cmd of
-          when H.Command.Input(const Action: G.Action of O.Order):
+          when H.Command.Input(const Action: G.Action of [O.Order]):
             if G.QueueAction(var Run.State, Action) <> G.Admission.Accepted then
               return false;
             end if;

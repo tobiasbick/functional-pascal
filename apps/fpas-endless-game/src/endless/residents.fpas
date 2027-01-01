@@ -51,10 +51,10 @@ requires (Row >= 0) and (Row <= 1) and (Age >= 0);
 ensures (Image: S.Sprite): Image.Id = Body.Id;
 begin
   const FrameIndex: int32 := (Age div 5) mod 2;
-  return Body with
-    Asset := Assets.CarriersName;
-    Source := G.Rect(X := FrameIndex * 627, Y := Row * 627, Width := 627, Height := 627);
-  end with;
+  return Body with (
+    Asset := Assets.CarriersName,
+    Source := G.Rect(X := FrameIndex * 627, Y := Row * 627, Width := 627, Height := 627)
+  );
 end function;
 
 // Return the walking lane on tile Pos of Island.

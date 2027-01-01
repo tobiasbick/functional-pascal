@@ -76,8 +76,6 @@ begin
   const Stamp: Zones.OffsetDateTime := Zones.ParseRfc3339('2026-12-08T11:30:00+05:30').Unwrap();
   const Utc: Zones.ZonedDateTime := Zones.At(Zones.Utc(), Stamp.Moment).Unwrap();
   Console.WriteLn(Calendar.FormatLocal(Utc.Civil));
-end;
-
 end program;
 
 ```

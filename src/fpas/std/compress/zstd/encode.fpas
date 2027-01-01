@@ -306,7 +306,7 @@ begin
   if Len >= 32 then
     case Huffman.BuildCTable(Literals) of
       when Some(const Table: Huffman.CTable):
-        var BestComp: option of array of uint8 := None;
+        var BestComp: option of [array of uint8] := None;
         var BestFmt: int64 := 0;
         if Len <= 1023 then
           case Huffman.EncodeCompressedLiterals(Literals, Table, false) of
@@ -377,7 +377,7 @@ begin
   return true;
 end function;
 
-function TryCompressBlock(var State: Encoder; Block: array of uint8): option of array of uint8;
+function TryCompressBlock(var State: Encoder; Block: array of uint8): option of [array of uint8];
 begin
   const BlockLen: int64 := Block.Length();
   if BlockLen < 16 then
@@ -414,7 +414,7 @@ begin
   var Rep2: uint64 := State.Rep2;
 
   var Literals: ByteBuf.Buffer := ByteBuf.Empty();
-  var Seqs: ArrayList.Buffer of Sequence := ArrayList.Empty();
+  var Seqs: ArrayList.Buffer of [Sequence] := ArrayList.Empty();
   var Anchor: int64 := HistLen;
   var Pos: int64 := HistLen;
   const MatchLimit: int64 := CombinedLen - MinMatch;
@@ -742,7 +742,7 @@ end procedure;
 public function EncodeChunk(
   var State: Encoder;
   Input: array of uint8
-): result of (array of uint8, Decode.ZstdError);
+): result of [array of uint8, Decode.ZstdError];
 begin
   if State.Closed or State.Failed then
     return Error(
@@ -793,7 +793,7 @@ begin
 end function;
 
 // Finish the Zstandard frame by emitting the final block and optional XXH64 checksum trailer.
-public function FinishEncoder(var State: Encoder): result of (array of uint8, Decode.ZstdError);
+public function FinishEncoder(var State: Encoder): result of [array of uint8, Decode.ZstdError];
 begin
   if State.Closed or State.Failed then
     return Error(
@@ -832,7 +832,7 @@ end function;
 public function EncodeAll(
   Data: array of uint8;
   Options: Decode.EncoderOptions
-): result of (array of uint8, Decode.ZstdError);
+): result of [array of uint8, Decode.ZstdError];
 begin
   if not ValidOptions(Options) then
     return Error(Decode.ZstdError.InvalidOption);

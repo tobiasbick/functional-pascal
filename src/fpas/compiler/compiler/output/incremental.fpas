@@ -50,9 +50,9 @@ public type Plan = record
   // Verified native bytes used to replace a missing file without linking.
   public Restored: array of uint8 := [];
   // Input metadata for a target that still needs to be written.
-  public Built: option of Cache.Entry := None;
+  public Built: option of [Cache.Entry] := None;
   // Lowered typed SSA program for a newly compiled target, absent on a cache hit.
-  public Compiled: option of SsaProgram.Module := None;
+  public Compiled: option of [SsaProgram.Module] := None;
   // Relocatable objects selected for this program, independent of later targets.
   public Bundles: array of UnitObject.Bundle := [];
 end record;
@@ -149,7 +149,7 @@ end function;
 function WasmOutputProgram(
   Source: string;
   Owner: string;
-  Project: option of Workspace.Snapshot;
+  Project: option of [Workspace.Snapshot];
   Optimize: boolean
 ): SsaProgram.Module;
 begin
@@ -178,7 +178,7 @@ public function Prepare(
   Source: string;
   Path: string;
   CacheDir: string;
-  Project: option of Workspace.Snapshot;
+  Project: option of [Workspace.Snapshot];
   Seed: Inputs.Snapshot;
   Optimize: boolean;
   GuiSubsystem: boolean;
@@ -235,10 +235,7 @@ begin
           const Image: array of uint8 := Cache.Restore(Location, Saved, Target.OwnerId);
           if Image.Length() > 0 then
             Inputs.OnReuse(Saved.Files);
-            return Target with
-              Built := Some(Saved);
-              Restored := Image;
-            end with;
+            return Target with (Built := Some(Saved), Restored := Image);
           end if;
         when Some(_), None:
           null;
@@ -264,24 +261,22 @@ begin
     Diagnostics.FailOutput(Path, 'A build input changed during compilation.', 'Rerun fpas build.');
   end if;
 
-  return Target with
+  return Target with (
     Built := Some(
       Cache.Entry(
         Owner := Key, Context := Context,
         Files := Digests,
         Image := [], Target := Cache.Absolute(Path)
       )
-    );
-    Compiled := Some(Program);
-    Bundles := NativeOutput.TakeDevObjects();
-  end with;
+    ), Compiled := Some(Program), Bundles := NativeOutput.TakeDevObjects()
+  );
 end function;
 
 function PublishTarget(
   Exe: string;
   Target: Plan;
   OnBuild: Events.Observer
-): result of (TargetResult, Fs.IoError);
+): result of [TargetResult, Fs.IoError];
 begin
   const Path: string := Target.Path;
   const Location: string := Target.Location;
@@ -373,9 +368,7 @@ begin
       end if;
 
       if Target.Restored.Length() = 0 then
-        const Saved: Cache.Entry := Image with
-          Image := PublishedDigest;
-        end with;
+        const Saved: Cache.Entry := Image with (Image := PublishedDigest);
         discard try Cache.SaveBuild(
           Location, Saved, if Target.StoreImage then
             Staged
@@ -404,7 +397,7 @@ public function Publish(
 ): array of TargetResult;
 begin
   Diagnostics.FinishCompilation();
-  var Results: ArrayList.Buffer of TargetResult := ArrayList.Empty();
+  var Results: ArrayList.Buffer of [TargetResult] := ArrayList.Empty();
   ArrayList.Reserve(var Results, Targets.Length());
   for Target: Plan in Targets do
     case PublishTarget(Exe, Target, OnBuild) of

@@ -15,13 +15,13 @@ uses Isles.Missions.Presentation.Panel as Panel;
 uses Isles.Missions.Rules as Rules;
 uses Isles.Missions.Watch as Watch;
 
-type Context = D.Context of Rules.Model;
+type Context = D.Context of [Rules.Model];
 
-type Command = H.Command of O.Order;
+type Command = H.Command of [O.Order];
 
-function Pick(Display: S.Display; Model: Rules.Model; X: int32; Y: int32): option of T.Cell;
+function Pick(Display: S.Display; Model: Rules.Model; X: int32; Y: int32): option of [T.Cell];
 begin
-  const Position: option of T.Cell := Display.PickCell(X, Y);
+  const Position: option of [T.Cell] := Display.PickCell(X, Y);
   if Display.Mapping.Map is None then
     return None;
   end if;
@@ -30,7 +30,7 @@ begin
   case Model.Play of
     when Rules.Mission.Patrol(const Scout: Watch.State):
       if not Scout.Selected then
-        const Pixel: option of Graphics.Point := Display.Pick(X, Y);
+        const Pixel: option of [Graphics.Point] := Display.Pick(X, Y);
         const Center: Graphics.Point := Display.Mapping.Map.Unwrap().Project(Scout.UnitCell);
         if (Pixel is Some(_)) and (Pixel.Unwrap().X >= Center.X - 10)
           and (Pixel.Unwrap().X <= Center.X + 10) and (Pixel.Unwrap().Y >= Center.Y - 23)
@@ -83,7 +83,12 @@ begin
   if (Event.Kind = W.Kind.Button) and Event.Pressed and (Event.Code = 1) and (State.Display is
     Some(_))
   then
-    const Position: option of T.Cell := Pick(State.Display.Unwrap(), State.Model, Event.X, Event.Y);
+    const Position: option of [T.Cell] := Pick(
+      State.Display.Unwrap(),
+      State.Model,
+      Event.X,
+      Event.Y
+    );
     if Position is Some(_) then
       return Send(State, O.Order.Pick(Position.Unwrap()));
     end if;

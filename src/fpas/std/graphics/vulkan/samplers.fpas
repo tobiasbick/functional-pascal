@@ -45,7 +45,7 @@ type SetInfo = record
   Next: uint64;
   Flags: uint32;
   Count: uint32;
-  Bindings: option of cpointer of Binding;
+  Bindings: option of [cpointer of Binding];
 end record;
 
 @C.Layout
@@ -61,7 +61,7 @@ type PoolInfo = record
   Flags: uint32;
   MaxSets: uint32;
   Count: uint32;
-  Sizes: option of cpointer of PoolSize;
+  Sizes: option of [cpointer of PoolSize];
 end record;
 
 @C.Layout
@@ -70,7 +70,7 @@ type AllocateInfo = record
   Next: uint64;
   Pool: uint64;
   Count: uint32;
-  Layouts: option of cpointer of uint64;
+  Layouts: option of [cpointer of uint64];
 end record;
 
 @C.Layout
@@ -89,7 +89,7 @@ type Write = record
   First: uint32;
   Count: uint32;
   Kind: uint32;
-  Images: option of cpointer of Sample;
+  Images: option of [cpointer of Sample];
   Buffers: uint64;
   Texels: uint64;
 end record;
@@ -114,8 +114,8 @@ public function Create(
   Data: Driver.View;
   Target: cpointer of uint64;
   Linear: boolean
-): result of (boolean, Model.VulkanError);
-ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
+): result of [boolean, Model.VulkanError];
+ensures (Answer: result of [boolean, Model.VulkanError]): not (Answer is Ok(false));
 begin
   const Filter: uint32 := if Linear then
     1
@@ -146,18 +146,18 @@ public function AllocateImages(
   Push: Abi.PushRange;
   Limit: int64;
   Sets: cpointer of uint64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires (Limit > 0) and (Limit <= $ffffffff);
-ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
+ensures (Answer: result of [boolean, Model.VulkanError]): not (Answer is Ok(false));
 begin
   const Count: uint32 := cast Limit as uint32;
-  using const Bindings: C.Block of Binding := C.Allocate(1);
+  using const Bindings: C.Block of [Binding] := C.Allocate(1);
   Bindings.Store(0, Binding(Kind := 1, Count := 1, Stages := $10));
   discard try Resources.Create(
     Data, 'DescriptorSetLayout',
     SetInfo(Tag := 32, Count := 1, Bindings := Some(Bindings.Address())), SetLayout
   );
-  using const Ranges: C.Block of Abi.PushRange := C.Allocate(1);
+  using const Ranges: C.Block of [Abi.PushRange] := C.Allocate(1);
   Ranges.Store(0, Push);
   discard try Resources.Create(
     Data, 'PipelineLayout', Abi.LayoutInfo(
@@ -166,7 +166,7 @@ begin
     ), Layout
   );
 
-  using const Sizes: C.Block of PoolSize := C.Allocate(1);
+  using const Sizes: C.Block of [PoolSize] := C.Allocate(1);
   Sizes.Store(0, PoolSize(Kind := 1, Count := Count));
   discard try Resources.Create(
     Data, 'DescriptorPool',
@@ -174,7 +174,7 @@ begin
   );
   const Make: Allocate := C.Assume(try Driver.Device(Data, 'vkAllocateDescriptorSets'));
   discard try Driver.Device(Data, 'vkUpdateDescriptorSets');
-  using const Layouts: C.Block of uint64 := C.Allocate(Limit);
+  using const Layouts: C.Block of [uint64] := C.Allocate(Limit);
   for I: int64 := 0 to Limit - 1 do
     Layouts.Store(I, C.Load(SetLayout));
   end for;
@@ -196,7 +196,7 @@ end function;
 public procedure Bind(Data: Driver.View; Descriptor: uint64; ImageView: uint64; Sampler: uint64);
 begin
   const Set: Update := C.Assume(Driver.Device(Data, 'vkUpdateDescriptorSets').Unwrap());
-  using const Image: C.Block of Sample := C.Allocate(1);
+  using const Image: C.Block of [Sample] := C.Allocate(1);
   Image.Store(
     0,
     Sample(Sampler := Sampler, View := ImageView, Layout := 5)

@@ -63,7 +63,5 @@ begin
     else
       panic('unexpected phase');
   end case;
-end;
-
 end program;
 

@@ -46,7 +46,7 @@ begin
 end function;
 
 // Parse a validated JSON number spelling into an exact normalized decimal number.
-public function Parse(Text: string): option of Number;
+public function Parse(Text: string): option of [Number];
 begin
   const Raw: array of uint8 := Text.ToUtf8Bytes();
   if Raw.Length() = 0 then
@@ -207,7 +207,7 @@ begin
 end function;
 
 // Convert a non-negative integer value into int64 when it fits.
-public function ToNonNegativeInt(N: Number): option of int64;
+public function ToNonNegativeInt(N: Number): option of [int64];
 begin
   if N.Neg or (not IsInteger(N)) then
     return None;
@@ -243,7 +243,7 @@ begin
   return Some(Value);
 end function;
 
-function CompareIntegers of T(Left: T; Right: T): int64;
+function CompareIntegers of [T](Left: T; Right: T): int64;
 where T: Integral;
 begin
   if Left < Right then
@@ -449,7 +449,7 @@ public function IsMultipleOf(
   Value: Number;
   Divisor: Number;
   MaxExpSpan: int64
-): result of (boolean, boolean);
+): result of [boolean, boolean];
 begin
   if not IsPositive(Divisor) then
     return Ok(false);

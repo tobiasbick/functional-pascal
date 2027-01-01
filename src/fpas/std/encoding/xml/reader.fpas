@@ -56,7 +56,7 @@ end record;
 
 type NsUndo = record
   Prefix: string;
-  Previous: option of string;
+  Previous: option of [string];
 end record;
 
 type ElementFrame = record
@@ -103,15 +103,15 @@ public type Reader = record
   AttrCount: int64 := 0;
   NsCount: int64 := 0;
   TagName: string := '';
-  RawAttrs: ArrayList.Buffer of RawAttr := ArrayList.Empty();
-  SeenRawAttrs: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+  RawAttrs: ArrayList.Buffer of [RawAttr] := ArrayList.Empty();
+  SeenRawAttrs: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
-  NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(LinkedHashMap.HashText);
-  Stack: ArrayList.Buffer of ElementFrame := ArrayList.Empty();
+  NsMap: LinkedHashMap.Table of [string, string] := LinkedHashMap.Empty(LinkedHashMap.HashText);
+  Stack: ArrayList.Buffer of [ElementFrame] := ArrayList.Empty();
 end record;
 
-function ResetSeenAttrs(): LinkedHashMap.Table of (string, boolean);
+function ResetSeenAttrs(): LinkedHashMap.Table of [string, boolean];
 begin
   return LinkedHashMap.Empty(LinkedHashMap.HashText);
 end function;
@@ -127,10 +127,10 @@ begin
 end function;
 
 // Create a new streaming XML reader configured with `Options`.
-public function NewReader(Options: Names.ReadOptions): result of (Reader, Names.XmlError);
+public function NewReader(Options: Names.ReadOptions): result of [Reader, Names.XmlError];
 begin
   discard try Names.ValidateLimits(Options.Budget);
-  var NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(
+  var NsMap: LinkedHashMap.Table of [string, string] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
   LinkedHashMap.Set(var NsMap, 'xml', Names.XmlNamespaceUri);
@@ -138,14 +138,14 @@ begin
 end function;
 
 function PushEvent(
-  var Out: ArrayList.Buffer of Names.Event;
+  var Out: ArrayList.Buffer of [Names.Event];
   var EventCount: int64;
   MaxEvents: int64;
   Item: Names.Event;
   Offset: int64;
   Line: int64;
   Column: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   if EventCount >= MaxEvents then
     return Error(Names.XmlError.LimitExceeded(Offset, Line, Column, 'Event count limit exceeded'));
@@ -164,7 +164,7 @@ function AppendLimited(
   Offset: int64;
   Line: int64;
   Column: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   const Width: int64 := Names.Utf8Width(CodePoint);
   if Width > Limit - Bytes.Length(Buf) then
@@ -182,11 +182,11 @@ end function;
 
 function FlushText(
   var R: Reader;
-  var Out: ArrayList.Buffer of Names.Event;
+  var Out: ArrayList.Buffer of [Names.Event];
   Offset: int64;
   Line: int64;
   Column: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   R.TextBrackets := 0;
   if Bytes.Length(R.TextBuf) = 0 then
@@ -233,7 +233,7 @@ function ReadPseudoAttr(
   R: Reader;
   Raw: array of uint8;
   var Pos: int64
-): result of (Names.QName, Names.XmlError);
+): result of [Names.QName, Names.XmlError];
 begin
   const NameStart: int64 := Pos;
   while Pos < Raw.Length() do
@@ -281,7 +281,7 @@ begin
   return Ok(Names.QName(Prefix := AttrName, LocalName := AttrVal));
 end function;
 
-function ValidateXmlDecl(var R: Reader): result of (boolean, Names.XmlError);
+function ValidateXmlDecl(var R: Reader): result of [boolean, Names.XmlError];
 begin
   const Raw: array of uint8 := Bytes.Finish(R.DeclBuf);
   R.DeclBuf := Bytes.Empty();
@@ -373,7 +373,7 @@ begin
 end function;
 
 procedure RestoreNamespaces(
-  var NsMap: LinkedHashMap.Table of (string, string);
+  var NsMap: LinkedHashMap.Table of [string, string];
   Undo: array of NsUndo
 );
 begin
@@ -391,7 +391,7 @@ begin
   end while;
 end procedure;
 
-function ResolveReference(var R: Reader): result of (boolean, Names.XmlError);
+function ResolveReference(var R: Reader): result of [boolean, Names.XmlError];
 begin
   const Raw: array of uint8 := Bytes.Finish(R.RefBuf);
   R.RefBuf := Bytes.Empty();
@@ -497,7 +497,7 @@ function RecordRawAttribute(
   Offset: int64;
   Line: int64;
   Column: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   const RawName: string := R.AttrRawName;
   if LinkedHashMap.Contains(R.SeenRawAttrs, RawName) then
@@ -540,12 +540,12 @@ end function;
 
 function FinishStartTag(
   var R: Reader;
-  var Out: ArrayList.Buffer of Names.Event;
+  var Out: ArrayList.Buffer of [Names.Event];
   IsEmpty: boolean;
   Offset: int64;
   Line: int64;
   Column: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   if ArrayList.Length(R.Stack) >= R.Budget.MaxDepth then
     return Error(
@@ -559,8 +559,8 @@ begin
   R.AttrCount := 0;
   R.NsCount := 0;
 
-  var NsDecls: ArrayList.Buffer of Names.NamespaceDecl := ArrayList.Empty();
-  var UndoBuf: ArrayList.Buffer of NsUndo := ArrayList.Empty();
+  var NsDecls: ArrayList.Buffer of [Names.NamespaceDecl] := ArrayList.Empty();
+  var UndoBuf: ArrayList.Buffer of [NsUndo] := ArrayList.Empty();
   for Item: RawAttr in RawList do
     case Names.SplitQName(Item.RawName) of
       when None:
@@ -581,7 +581,7 @@ begin
             Item.Line,
             Item.Column
           );
-          const Prev: option of string := LinkedHashMap.TryGet(R.NsMap, '');
+          const Prev: option of [string] := LinkedHashMap.TryGet(R.NsMap, '');
           ArrayList.Append(var UndoBuf, NsUndo(Prefix := '', Previous := Prev));
           if Item.Value = '' then
             discard LinkedHashMap.Remove(var R.NsMap, '');
@@ -598,7 +598,7 @@ begin
             Item.Line,
             Item.Column
           );
-          const Prev: option of string := LinkedHashMap.TryGet(R.NsMap, Q.LocalName);
+          const Prev: option of [string] := LinkedHashMap.TryGet(R.NsMap, Q.LocalName);
           ArrayList.Append(var UndoBuf, NsUndo(Prefix := Q.LocalName, Previous := Prev));
           LinkedHashMap.Set(var R.NsMap, Q.LocalName, Item.Value);
           ArrayList.Append(
@@ -611,7 +611,7 @@ begin
 
   const ElemRawName: string := R.TagName;
   R.TagName := '';
-  const ElemQOpt: option of Names.QName := Names.SplitQName(ElemRawName);
+  const ElemQOpt: option of [Names.QName] := Names.SplitQName(ElemRawName);
   if ElemQOpt is None then
     return Error(TokenMalformed(R, $'Invalid element name: {ElemRawName}'));
   end if;
@@ -644,8 +644,8 @@ begin
     Prefix := ElemQ.Prefix
   );
 
-  var Attrs: ArrayList.Buffer of Names.Attribute := ArrayList.Empty();
-  var SeenExpanded: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+  var Attrs: ArrayList.Buffer of [Names.Attribute] := ArrayList.Empty();
+  var SeenExpanded: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
   for Item: RawAttr in RawList do
@@ -736,12 +736,12 @@ end function;
 
 function StepScalar(
   var R: Reader;
-  var Out: ArrayList.Buffer of Names.Event;
+  var Out: ArrayList.Buffer of [Names.Event];
   CodePoint: int64;
   Offset: int64;
   Line: int64;
   Column: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   const MaxText: int64 := R.Budget.MaxTextBytes;
   const MaxName: int64 := R.Budget.MaxNameBytes;
@@ -1512,13 +1512,13 @@ end function;
 
 function ConsumeScalar(
   var R: Reader;
-  var Out: ArrayList.Buffer of Names.Event;
+  var Out: ArrayList.Buffer of [Names.Event];
   CodePoint: int64;
   StartOffset: int64;
   StartLine: int64;
   StartColumn: int64;
   Width: int64
-): result of (boolean, Names.XmlError);
+): result of [boolean, Names.XmlError];
 begin
   if not Names.IsXmlChar(CodePoint) then
     return Error(
@@ -1556,7 +1556,7 @@ end function;
 function FeedInner(
   var R: Reader;
   Chunk: array of uint8
-): result of (array of Names.Event, Names.XmlError);
+): result of [array of Names.Event, Names.XmlError];
 begin
   if Chunk.Length() > R.Budget.MaxInputBytes - R.InputBytes then
     return Error(
@@ -1565,7 +1565,7 @@ begin
   end if;
 
   R.InputBytes := R.InputBytes + Chunk.Length();
-  var Out: ArrayList.Buffer of Names.Event := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Names.Event] := ArrayList.Empty();
   var Index: int64 := 0;
   while Index < Chunk.Length() do
     const ByteVal: int64 := cast Chunk[Index] as int64;
@@ -1649,7 +1649,7 @@ end function;
 public function Feed(
   var R: Reader;
   Chunk: array of uint8
-): result of (array of Names.Event, Names.XmlError);
+): result of [array of Names.Event, Names.XmlError];
 begin
   if R.Closed then
     return Error(
@@ -1667,7 +1667,7 @@ begin
 end function;
 
 // Finalize `R`, validate end-of-document invariants, and return any remaining events.
-public function Finish(var R: Reader): result of (array of Names.Event, Names.XmlError);
+public function Finish(var R: Reader): result of [array of Names.Event, Names.XmlError];
 begin
   if R.Closed then
     return Error(
@@ -1693,7 +1693,7 @@ begin
     );
   end if;
 
-  var Out: ArrayList.Buffer of Names.Event := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Names.Event] := ArrayList.Empty();
   const Off: int64 := R.Offset;
   const Ln: int64 := R.Line;
   const Col: int64 := R.Column;
@@ -1717,7 +1717,7 @@ end function;
 public function ReadEvents(
   Input: array of uint8;
   Options: Names.ReadOptions
-): result of (array of Names.Event, Names.XmlError);
+): result of [array of Names.Event, Names.XmlError];
 begin
   var R: Reader := try NewReader(Options);
   const MainEvents: array of Names.Event := try Feed(var R, Input);
@@ -1726,7 +1726,7 @@ begin
     return Ok(MainEvents);
   end if;
 
-  var All: ArrayList.Buffer of Names.Event := ArrayList.Empty();
+  var All: ArrayList.Buffer of [Names.Event] := ArrayList.Empty();
   ArrayList.InsertAll(var All, 0, MainEvents);
   const At: int64 := ArrayList.Length(All);
   ArrayList.InsertAll(var All, At, TailEvents);

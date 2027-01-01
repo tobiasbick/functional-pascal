@@ -10,7 +10,7 @@ uses Gallery.App.State as G;
 uses Gallery.Shared.Catalog as Catalog;
 uses Gallery.Shared.Theme as Theme;
 
-type View = Views.View of G.Msg;
+type View = Views.View of [G.Msg];
 
 // Draw the sidebar or filtered page list from S within Width by Height cells.
 public function Menu(S: G.State; Width: int64; Height: int64): View;
@@ -44,8 +44,11 @@ begin
 
   if not Palette and (Height >= 17) then
     Lines := Lines + [
-      View.Text(#10' Shortcuts', Ink),
-      View.Text(' ↑↓  Page'#10' →   Enter page'#10' ←   Back'#10' ^K  Search', Tui.Style())
+      View.Text(#10 + ' Shortcuts', Ink),
+      View.Text(
+        ' ↑↓  Page' + #10 + ' →   Enter page' + #10 + ' ←   Back' + #10 + ' ^K  Search',
+        Tui.Style()
+      )
     ];
   end if;
 

@@ -46,11 +46,11 @@ end record;
 // Callback interface shared by live and simulated clock adapters.
 public type ClockOps = record
   // Read the current monotonic timestamp in nanoseconds.
-  public NowMonotonicNs: function(): result of (uint64, ClockError);
+  public NowMonotonicNs: function(): result of [uint64, ClockError];
   // Read the current wall-clock timestamp in Unix nanoseconds.
-  public NowWallNs: function(): result of (int64, ClockError);
+  public NowWallNs: function(): result of [int64, ClockError];
   // Wait for DelayNs nanoseconds.
-  public WaitDelayNs: function(DelayNs: uint64): result of (boolean, ClockError);
+  public WaitDelayNs: function(DelayNs: uint64): result of [boolean, ClockError];
 end record;
 
 function SaturatingAddU64(Base: uint64; Delta: uint64): uint64;
@@ -177,7 +177,7 @@ begin
 end function;
 
 // Return the earliest deadline among uncancelled, unfired timers, or None when no timer is pending.
-public function NextDeadlineNs(Clock: SimClock): option of uint64;
+public function NextDeadlineNs(Clock: SimClock): option of [uint64];
 begin
   var Found: boolean := false;
   var Earliest: uint64 := MaxUInt64;
@@ -238,7 +238,7 @@ end function;
 public function AdvanceToNextTimer(var Clock: SimClock): array of int64;
 ensures (Fired: array of int64): Fired.Length() >= 0;
 begin
-  const MaybeNext: option of uint64 := NextDeadlineNs(Clock);
+  const MaybeNext: option of [uint64] := NextDeadlineNs(Clock);
   case MaybeNext of
     when None:
       return [];
@@ -300,13 +300,16 @@ end procedure;
 public function CellClockOps(Cell: ClockCell): ClockOps;
 begin
   return ClockOps(
-    NowMonotonicNs := function(): result of (uint64, ClockError) begin
+    NowMonotonicNs := function(): result of [uint64, ClockError];
+    begin
       return Ok(Atomics.LoadU64(Cell.MonotonicNs));
     end function,
-    NowWallNs := function(): result of (int64, ClockError) begin
+    NowWallNs := function(): result of [int64, ClockError];
+    begin
       return Ok(Atomics.LoadI64(Cell.WallNs));
     end function,
-    WaitDelayNs := function(DelayNs: uint64): result of (boolean, ClockError) begin
+    WaitDelayNs := function(DelayNs: uint64): result of [boolean, ClockError];
+    begin
       AddToAtomicU64(Cell.MonotonicNs, DelayNs);
       AddToAtomicI64(Cell.WallNs, DelayNs);
       return Ok(true);
@@ -318,7 +321,8 @@ end function;
 public function LiveClockOps(): ClockOps;
 begin
   return ClockOps(
-    NowMonotonicNs := function(): result of (uint64, ClockError) begin
+    NowMonotonicNs := function(): result of [uint64, ClockError];
+    begin
       case Time.MonotonicNanoseconds() of
         when Ok(const Nanos: uint64):
           return Ok(Nanos);
@@ -326,7 +330,8 @@ begin
           return Error(ClockError.Unavailable);
       end case;
     end function,
-    NowWallNs := function(): result of (int64, ClockError) begin
+    NowWallNs := function(): result of [int64, ClockError];
+    begin
       case Time.Now() of
         when Ok(const Instant: Time.Instant):
           const Parts: Time.UnixParts := Time.ToUnix(Instant);
@@ -341,7 +346,8 @@ begin
           return Error(ClockError.Unavailable);
       end case;
     end function,
-    WaitDelayNs := function(DelayNs: uint64): result of (boolean, ClockError) begin
+    WaitDelayNs := function(DelayNs: uint64): result of [boolean, ClockError];
+    begin
       case Time.FromNanoseconds(cast DelayNs as int128) of
         when Ok(const Span: Time.Duration):
           case Timers.Sleep(Span) of

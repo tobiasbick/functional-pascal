@@ -90,7 +90,7 @@ begin
   end if;
 end procedure;
 
-function ReadCache(Path: string): result of (array of uint8, string);
+function ReadCache(Path: string): result of [array of uint8, string];
 begin
   case Fs.Stat(Path) of
     when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile) and (Info.Size <=
@@ -115,7 +115,7 @@ function VerifyInputs(
   Project: string;
   CompilerPath: string;
   CollectBytes: boolean
-): result of (dict of string to array of uint8, string);
+): result of [dict of string to array of uint8, string];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const SameDirectory: boolean := Locations.Absolute('.') = Base;
@@ -166,8 +166,8 @@ public function Load(
   StandardRoot: string;
   Location: string;
   CollectBytes: boolean;
-  ExpectedOptimize: option of boolean
-): result of (Artifacts, string);
+  ExpectedOptimize: option of [boolean]
+): result of [Artifacts, string];
 begin
   if Policy.Current().MaxMb = 0 then
     return Error('No saved test build was found.');
@@ -215,7 +215,7 @@ begin
   );
 
   const SameDirectory: boolean := Base = Locations.Absolute('.');
-  var EntryBuf: ArrayList.Buffer of string := ArrayList.Empty();
+  var EntryBuf: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Index: int64 := 1 to EntryCount do
     const Entry: string := Stream.ReadText(var Reader);
     if not Reader.Valid then
@@ -237,7 +237,7 @@ begin
   else
     EntryCount
   end if;
-  var ImageBuf: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  var ImageBuf: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
   const OwnerId: array of uint8 := Identity.PathId(Project);
   for Index: int64 := 1 to ImageCount do
     const Image: array of uint8 := Stream.ReadFrame(var Reader);

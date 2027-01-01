@@ -70,7 +70,7 @@ begin
     Args := ['void'];
   end if;
 
-  return 'extern ' + Returned + ' ' + Name + '(' + Strings.Join(Args, ',') + ');'#10;
+  return 'extern ' + Returned + ' ' + Name + '(' + Strings.Join(Args, ',') + ');' + #10;
 end function;
 
 function External(Prog: Image.Module; I: Ssa.Instruction; Args: array of string): string;
@@ -194,7 +194,7 @@ begin
       case I.Aux0 of
         when 0:
           const Name: string := 'cell' + N.IndexOf(I.Destination);
-          Text.Append(var Out, 'static u ' + Name + '[' + N.Num((I.Aux1 + 7) div 8) + '];'#10);
+          Text.Append(var Out, 'static u ' + Name + '[' + N.Num((I.Aux1 + 7) div 8) + '];' + #10);
           return '(u)' + Name;
         when 1:
           return '(u)bindings';

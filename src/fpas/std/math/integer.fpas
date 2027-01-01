@@ -3,7 +3,7 @@
 unit Std.Math.Integer;
 
 // Add Left and Right, keeping the low bits of T.
-public pure function WrappingAdd of T(Left: T; Right: T): T;
+public pure function WrappingAdd of [T](Left: T; Right: T): T;
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -21,14 +21,14 @@ begin
 end function;
 
 // Subtract Right from Left, keeping the low bits of T.
-public pure function WrappingSubtract of T(Left: T; Right: T): T;
+public pure function WrappingSubtract of [T](Left: T; Right: T): T;
 where T: Integral;
 begin
   return not WrappingAdd(not Left, Right);
 end function;
 
 // Multiply Left and Right, keeping the low bits of T.
-public pure function WrappingMultiply of T(Left: T; Right: T): T;
+public pure function WrappingMultiply of [T](Left: T; Right: T): T;
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -49,7 +49,7 @@ begin
 end function;
 
 // The signed maximum has all bits except the sign bit set.
-function UpperLimit of T(Zero: T): T;
+function UpperLimit of [T](Zero: T): T;
 where T: Integral;
 begin
   const Ones: T := not Zero;
@@ -61,7 +61,7 @@ begin
 end function;
 
 // Return the sum of Left and Right, or None if it is outside T.
-public pure function CheckedAdd of T(Left: T; Right: T): option of T;
+public pure function CheckedAdd of [T](Left: T; Right: T): option of [T];
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -76,7 +76,7 @@ begin
 end function;
 
 // Return Left minus Right, or None if it is outside T.
-public pure function CheckedSubtract of T(Left: T; Right: T): option of T;
+public pure function CheckedSubtract of [T](Left: T; Right: T): option of [T];
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -91,7 +91,7 @@ begin
 end function;
 
 // Return the product of Left and Right, or None if it is outside T.
-public pure function CheckedMultiply of T(Left: T; Right: T): option of T;
+public pure function CheckedMultiply of [T](Left: T; Right: T): option of [T];
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;

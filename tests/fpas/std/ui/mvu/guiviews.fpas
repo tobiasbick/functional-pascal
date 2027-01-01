@@ -11,9 +11,9 @@ uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Views as Gui;
 uses Std.Ui.Mvu.Composition as Composition;
 
-type ChildView = Gui.View of int64;
+type ChildView = Gui.View of [int64];
 
-type ParentView = Gui.View of boolean;
+type ParentView = Gui.View of [boolean];
 
 function LiftMsg(Value: int64): boolean;
 begin
@@ -88,7 +88,7 @@ begin
       for Child: ParentView in Children do
         Inspect(Child, var Order);
       end for;
-    when Gui.View.CardSurface(const Options: Layout.CardOptions, const Children: array of ParentView, const Click: option of boolean):
+    when Gui.View.CardSurface(const Options: Layout.CardOptions, const Children: array of ParentView, const Click: option of [boolean]):
       Assert.IsTrue(Options.Selected);
       Assert.Equal(Some(true), Click);
       Order := Order + ['card surface'];

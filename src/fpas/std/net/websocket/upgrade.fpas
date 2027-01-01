@@ -17,7 +17,7 @@ uses Std.Net.WebSocket.Model as Model;
 uses Std.Text.Strings as Strings;
 
 // Convert an absolute WebSocket Url to an HTTP origin for routing and TLS.
-public function Destination(Url: string): result of (Target.Destination, Http.HttpError);
+public function Destination(Url: string): result of [Target.Destination, Http.HttpError];
 begin
   const Lower: string := Strings.LowerAscii(Url);
   if ('#' in Url) or not (Strings.StartsWith(
@@ -37,12 +37,12 @@ public function Request(
   Via: Proxy.Route;
   Config: Model.Options;
   Key: string
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 begin
   var Path: string := At.PathAndQuery;
   var Extra: Bytes.Buffer := Bytes.Empty();
   case Via of
-    when Proxy.Route.HttpProxy(_, const Auth: option of string):
+    when Proxy.Route.HttpProxy(_, const Auth: option of [string]):
       Path := At.Url;
       case Auth of
         when Some(const Value: string):
@@ -55,8 +55,8 @@ begin
     when Proxy.Route.Direct, Proxy.Route.HttpsTunnel(_, _):
       null;
   end case;
-  var SeenSet: TreeSet.Set of string := TreeSet.Empty();
-  var Seen: List.Buffer of string := List.Empty();
+  var SeenSet: TreeSet.Set of [string] := TreeSet.Empty();
+  var Seen: List.Buffer of [string] := List.Empty();
   for Name: string in Config.Protocols do
     if not Headers.Token(Name) or TreeSet.Contains(SeenSet, Name) then
       return Error(Http.HttpError.InvalidHeader);
@@ -70,7 +70,7 @@ begin
   if Protocols.Length() > 0 then
     Bytes.AppendBytes(
       var Extra,
-      ('Sec-WebSocket-Protocol: ' + Strings.Join(Protocols, ', ') + #13#10).ToUtf8Bytes()
+      ('Sec-WebSocket-Protocol: ' + Strings.Join(Protocols, ', ') + #13 + #10).ToUtf8Bytes()
     );
   end if;
 
@@ -89,9 +89,10 @@ begin
   var Output: Bytes.Buffer := Bytes.Empty();
   Bytes.AppendBytes(
     var Output,
-    ('GET ' + Path + ' HTTP/1.1'#13#10'Host: ' + At.Authority + #13#10
-    'Upgrade: websocket'#13#10'Connection: Upgrade'#13#10'Sec-WebSocket-Version: 13'#13#10
-    'Sec-WebSocket-Key: ' + Key + #13#10).ToUtf8Bytes()
+    ('GET ' + Path + ' HTTP/1.1' + #13 + #10 + 'Host: ' + At.Authority + #13 + #10 +
+      'Upgrade: websocket' + #13 + #10 + 'Connection: Upgrade' + #13 + #10 +
+      'Sec-WebSocket-Version: 13' + #13 + #10 +
+      'Sec-WebSocket-Key: ' + Key + #13 + #10).ToUtf8Bytes()
   );
   Bytes.AppendBytes(var Output, Bytes.Finish(Extra));
   Bytes.AppendBytes(var Output, [cast 13 as uint8, 10]);
@@ -102,12 +103,12 @@ function Verify(
   Fields: array of Http.Header;
   Key: string;
   Offered: array of string
-): result of (string, Http.HttpError);
+): result of [string, Http.HttpError];
 begin
   var Connected: boolean := false;
   for Value: string in Headers.Values(Fields, 'connection') do
     for Token: string in Strings.Split(Value, ',') do
-      const Word: string := Strings.LowerAscii(Strings.TrimCharacters(Token, #9' '));
+      const Word: string := Strings.LowerAscii(Strings.TrimCharacters(Token, #9 + ' '));
       if not Headers.Token(Word) or (Word = 'close') then
         return Error(Http.HttpError.Protocol);
       end if;
@@ -136,15 +137,15 @@ begin
 end function;
 
 // Exchange the upgrade on Link. Input retains every byte after the header terminator.
-public function Exchange of T(
+public function Exchange of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Clock: Transport.Deadline;
   var Input: Wire.Input;
   RequestBytes: array of uint8;
   Key: string;
   Offered: array of string
-): result of (string, Http.HttpError);
+): result of [string, Http.HttpError];
 begin
   Clock.During := Http.Stage.Upload;
   discard try Wire.WriteAll(Link, Ops, var Clock, RequestBytes);
@@ -157,7 +158,7 @@ begin
     if not Line.Http11 or (Line.Status >= 200) then
       return Error(Http.HttpError.Protocol);
     end if;
-    var Fields: List.Buffer of Http.Header := List.Empty();
+    var Fields: List.Buffer of [Http.Header] := List.Empty();
     repeat
       const Field: array of uint8 := try Wire.ReadLine(Link, Ops, var Clock, var Input, var Left);
       if Field.Length() = 0 then
@@ -165,7 +166,7 @@ begin
       end if;
 
       List.Append(var Fields, try Headers.Decode(Field));
-    until false;
+    end repeat until false;
     const Items: array of Http.Header := List.Finish(Fields);
     if Line.Status = 101 then
       return Verify(Items, Key, Offered);
@@ -174,7 +175,7 @@ begin
     if Headers.Has(Items, 'transfer-encoding') or Headers.Has(Items, 'content-length') then
       return Error(Http.HttpError.Protocol);
     end if;
-  until Left = 0;
+  end repeat until Left = 0;
 
   return Error(Http.HttpError.HeaderLimit);
 end function;

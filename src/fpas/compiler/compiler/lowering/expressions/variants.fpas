@@ -101,8 +101,14 @@ begin
   if ArgNodes.Length() <> 1 then
     Origin.FailAt(Position, 'Expected one payload argument');
   end if;
-  const ValueId: int64 := Args.ReadPayloadField(Tree, ArgNodes[0]);
-  Args.Typed(CompileExpression, Tree, ValueId, PayloadType, 'Result payload has a different type');
+
+  Args.Typed(
+    CompileExpression,
+    Tree,
+    ArgNodes[0],
+    PayloadType,
+    'Result payload has a different type'
+  );
   if ImageTypes.TypeOwns(PayloadType) then
     Ownership.RequireOwnedValue(Val.ResultBorrowed, 'Cannot move a scoped or borrowed resource');
   end if;
@@ -135,9 +141,9 @@ begin
   if ArgNodes.Length() <> 1 then
     Origin.FailAt(Position, 'Expected one payload argument');
   end if;
-  const ValueId: int64 := Args.ReadPayloadField(Tree, ArgNodes[0]);
+
   Val.Expected := PayloadType;
-  CompileExpression(Tree, ValueId);
+  CompileExpression(Tree, ArgNodes[0]);
   if PayloadType = 0 then
     PayloadType := Val.ResultType;
     Described := ImageTypes.InternType(ImageWire.KindOption, PayloadType, 0);

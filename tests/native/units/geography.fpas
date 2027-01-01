@@ -12,32 +12,29 @@ uses Tests.Native.Toolchain.SdkFixture as Fixture;
 procedure RejectsInternalGeographyUnitImports();
 begin
   Harness.RejectSource(
-    'program BadGeographyModelImport;'#10
-    'uses Std.Geography.Model as Model;'#10
-    'begin'#10
-    '  discard Model.IsFiniteFloat64(1.0);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadGeographyModelImport;' + #10 +
+    'uses Std.Geography.Model as Model;' + #10 +
+    'begin' + #10 +
+    '  discard Model.IsFiniteFloat64(1.0);' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 
   Harness.RejectSource(
-    'program BadGeographySphericalImport;'#10
-    'uses Std.Geography.Spherical as Spherical;'#10
-    'begin'#10
-    '  discard Spherical.SphericalInverse;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadGeographySphericalImport;' + #10 +
+    'uses Std.Geography.Spherical as Spherical;' + #10 +
+    'begin' + #10 +
+    '  discard Spherical.SphericalInverse;' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 
   Harness.RejectSource(
-    'program BadGeographyGeodesicImport;'#10
-    'uses Std.Geography.Geodesic as Geodesic;'#10
-    'begin'#10
-    '  discard Geodesic.Inverse;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadGeographyGeodesicImport;' + #10 +
+    'uses Std.Geography.Geodesic as Geodesic;' + #10 +
+    'begin' + #10 +
+    '  discard Geodesic.Inverse;' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 end procedure;
@@ -46,55 +43,56 @@ end procedure;
 procedure RejectsMismatchedAngleAndLengthTypesAtCompileTime();
 begin
   Harness.RejectSource(
-    'program BadLengthAsLatitude;'#10
-    'uses Std.Geography as Geo;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  discard Geo.GeographicCoordinate.Create('#10
-    '    Latitude := Units.Length.FromMeters(1.0),'#10
-    '    Longitude := Units.Angle.Zero(),'#10
-    '    Height := Units.Length.Zero(),'#10
-    '    HeightRef := Geo.HeightReference.Ellipsoidal,'#10
-    '    System := Geo.CoordinateReferenceSystem.Wgs84'#10
-    '  );'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadLengthAsLatitude;' + #10 +
+    'uses Std.Geography as Geo;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  discard Geo.GeographicCoordinate.Create(' + #10 +
+    '    Latitude := Units.Length.FromMeters(1.0),' + #10 +
+    '    Longitude := Units.Angle.Zero(),' + #10 +
+    '    Height := Units.Length.Zero(),' + #10 +
+    '    HeightRef := Geo.HeightReference.Ellipsoidal,' + #10 +
+    '    System := Geo.CoordinateReferenceSystem.Wgs84' + #10 +
+    '  );' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadLengthAsBearing;'#10
-    'uses Std.Geography as Geo;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Start: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap();'#10
-    '  discard Geo.Direct(Start, Units.Length.FromMeters(90.0), Units.Length.FromMeters(1000.0));'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadLengthAsBearing;' + #10 +
+    'uses Std.Geography as Geo;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Start: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap();' +
+    #10 +
+    '  discard Geo.Direct(Start, Units.Length.FromMeters(90.0), Units.Length.FromMeters(1000.0));' +
+    #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadAngleAsDistance;'#10
-    'uses Std.Geography as Geo;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Start: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap();'#10
-    '  discard Geo.Direct(Start, Units.Angle.FromRadians(1.0), Units.Angle.FromRadians(0.5));'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadAngleAsDistance;' + #10 +
+    'uses Std.Geography as Geo;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Start: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap();' +
+    #10 +
+    '  discard Geo.Direct(Start, Units.Angle.FromRadians(1.0), Units.Angle.FromRadians(0.5));' +
+    #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadAngleAsSphereRadius;'#10
-    'uses Std.Geography as Geo;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const P: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(0.0, 0.0, Units.Length.FromMeters(Geo.MeanEarthRadiusMeters)).Unwrap();'#10
-    '  discard Geo.SphericalInverse(P, P, Units.Angle.FromRadians(1.0));'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadAngleAsSphereRadius;' + #10 +
+    'uses Std.Geography as Geo;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const P: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(0.0, 0.0, Units.Length.FromMeters(Geo.MeanEarthRadiusMeters)).Unwrap();' +
+    #10 +
+    '  discard Geo.SphericalInverse(P, P, Units.Angle.FromRadians(1.0));' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -110,30 +108,38 @@ begin
   Harness.Write(
     Project,
     'geography_check.fpas',
-    'program GeographyCheck;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Geography as Geo;'#10
-    'uses Std.Math as Math;'#10
-    'uses Std.Units as Units;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const R: Units.Length := Units.Length.FromMeters(Geo.MeanEarthRadiusMeters);'#10
-    '  const SphA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(0.0, 179.0, R).Unwrap();'#10
-    '  const SphB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(0.0, -179.0, R).Unwrap();'#10
-    '  const SphInv: Geo.DistanceResult := Geo.SphericalInverse(SphA, SphB, R).Unwrap();'#10
-    '  const KarneyA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(-30.0, 0.0, 0.0).Unwrap();'#10
-    '  const KarneyB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(29.9, 179.8, 0.0).Unwrap();'#10
-    '  const KarneyInv: Geo.DistanceResult := Geo.Inverse(KarneyA, KarneyB).Unwrap();'#10
-    '  const EqA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, 179.0, 0.0).Unwrap();'#10
-    '  const EqB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, -179.0, 0.0).Unwrap();'#10
-    '  const EqInv: Geo.DistanceResult := Geo.Inverse(EqA, EqB).Unwrap();'#10
-    '  const EqDir: Geo.DirectResult := Geo.Direct(EqA, Units.Angle.FromRadians(Math.Radians(90.0)), EqInv.Distance).Unwrap();'#10
-    '  const Ecef: Vec.Position3 := Geo.ToEcefPosition(Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap()).Unwrap();'#10
-    '  Console.WriteLn('#10
-    '    $''sph={SphInv.Distance.ToMeters():F3} k={KarneyInv.Distance.ToMeters():F3} eq={EqInv.Distance.ToMeters():F3} lon={EqDir.Destination.LongitudeDegrees():F3} x={Ecef.X().ToMeters():F1}'''#10
-    '  );'#10
-    'end;'#10
-    'end program;'#10
+    'program GeographyCheck;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Geography as Geo;' + #10 +
+    'uses Std.Math as Math;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const R: Units.Length := Units.Length.FromMeters(Geo.MeanEarthRadiusMeters);' + #10 +
+    '  const SphA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(0.0, 179.0, R).Unwrap();' +
+    #10 +
+    '  const SphB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.SphereDegrees(0.0, -179.0, R).Unwrap();' +
+    #10 +
+    '  const SphInv: Geo.DistanceResult := Geo.SphericalInverse(SphA, SphB, R).Unwrap();' + #10 +
+    '  const KarneyA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(-30.0, 0.0, 0.0).Unwrap();' +
+    #10 +
+    '  const KarneyB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(29.9, 179.8, 0.0).Unwrap();' +
+    #10 +
+    '  const KarneyInv: Geo.DistanceResult := Geo.Inverse(KarneyA, KarneyB).Unwrap();' + #10 +
+    '  const EqA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, 179.0, 0.0).Unwrap();' +
+    #10 +
+    '  const EqB: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(0.0, -179.0, 0.0).Unwrap();' +
+    #10 +
+    '  const EqInv: Geo.DistanceResult := Geo.Inverse(EqA, EqB).Unwrap();' + #10 +
+    '  const EqDir: Geo.DirectResult := Geo.Direct(EqA, Units.Angle.FromRadians(Math.Radians(90.0)), EqInv.Distance).Unwrap();' +
+    #10 +
+    '  const Ecef: Vec.Position3 := Geo.ToEcefPosition(Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap()).Unwrap();' +
+    #10 +
+    '  Console.WriteLn(' + #10 +
+    '    $''sph={SphInv.Distance.ToMeters():F3} k={KarneyInv.Distance.ToMeters():F3} eq={EqInv.Distance.ToMeters():F3} lon={EqDir.Destination.LongitudeDegrees():F3} x={Ecef.X().ToMeters():F1}''' +
+    #10 +
+    '  );' + #10 +
+    'end program;' + #10
   );
 
   discard Fixture.Run(
@@ -148,7 +154,8 @@ begin
     ['build', '--release', 'geography_check.fpas', 'geography-release.exe'],
     0
   );
-  const Expected: string := 'sph=222390.159 k=19989832.828 eq=222638.982 lon=-179.000 x=6378137.0'#10;
+  const Expected: string := 'sph=222390.159 k=19989832.828 eq=222638.982 lon=-179.000 x=6378137.0' +
+    #10;
   Harness.Run(Project, 'geography-debug.exe', [], 0, Expected, []);
   Harness.Run(Project, 'geography-release.exe', [], 0, Expected, []);
 end procedure;

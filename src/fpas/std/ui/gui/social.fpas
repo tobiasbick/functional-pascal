@@ -38,7 +38,7 @@ public type Bubble = record
   // Show avatar or receipt.
   public Last: boolean := false;
   // Optional portrait.
-  public Avatar: option of Image := None;
+  public Avatar: option of [Image] := None;
   // Render compact Markdown.
   public Markdown: boolean := false;
 end record;
@@ -82,7 +82,7 @@ public type Person = record
   // Show away state.
   public Idle: boolean := false;
   // Optional portrait.
-  public Avatar: option of Image := None;
+  public Avatar: option of [Image] := None;
 end record;
 
 // One ticker metric and its signed trend.
@@ -248,7 +248,7 @@ public type Comparison = record
 end record;
 
 // Social and media elements with messages M and children V.
-public type Item of (M, V) = enum
+public type Item of [M, V] = enum
   // Separate groups with Label.
   ChatDivider(Label: string);
   // Display Style as a conversation bubble.
@@ -271,7 +271,7 @@ public type Item of (M, V) = enum
   ImageCanvas(
     Id: string;
     Picture: Image;
-    Start: option of Point;
+    Start: option of [Point];
     SelectArea: boolean;
     Change: function(Value: Gesture): M
   );

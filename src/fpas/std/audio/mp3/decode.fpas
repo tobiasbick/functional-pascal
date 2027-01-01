@@ -28,7 +28,7 @@ function Spectrum(
   Layout: Bands.Layout;
   Right: boolean;
   var Scale: Scales.Factors
-): result of (array of float64, P.AudioError);
+): result of [array of float64, P.AudioError];
 begin
   Input.Past := Input.At + Part.Length;
   if (Input.Past > Input.Data.Length() * 8) or not Scales.Read(
@@ -54,9 +54,9 @@ public function Frame(
   Data: array of uint8;
   K: Synth.Kernel;
   var History: State
-): result of (array of float32, P.AudioError);
+): result of [array of float32, P.AudioError];
 requires Info.Parts.Length() = H.Layout.Channels * H.Granules;
-ensures (R: result of (array of float32, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+ensures (R: result of [array of float32, P.AudioError]): not R.IsOk() or (R.Unwrap().Length() =
   576 * Info.Parts.Length());
 begin
   const N: int64 := H.Layout.Channels;

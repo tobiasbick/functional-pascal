@@ -22,14 +22,13 @@ end function;
 
 begin
   const Named: Packet := Packet.Data(
-    Origin := Location.Somewhere(Y := Remember(2), X := Remember(1)),
-    Flag := true, Value := Remember(3)
+    Value := Remember(3),
+    Flag := true,
+    Origin := Location.Somewhere(X := Remember(1), Y := Remember(2))
   );
   const Positional: Packet := Packet.Data(3, true, Location.Somewhere(1, 2));
-  if (Order <> 213) or (Named <> Positional) or (Named = Packet.Empty) then
+  if (Order <> 312) or (Named <> Positional) or (Named = Packet.Empty) then
     panic('variant fields or argument evaluation order');
   end if;
-end;
-
 end program;
 

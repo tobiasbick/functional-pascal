@@ -30,9 +30,9 @@ begin
   Counter := Counter + 1;
 end procedure;
 
-function SafeDiv(A: int64; B: int64): result of (int64, string);
+function SafeDiv(A: int64; B: int64): result of [int64, string];
 requires A >= 0;
-ensures (Out: result of (int64, string)): (Out is Ok(_)) or (B = 0);
+ensures (Out: result of [int64, string]): (Out is Ok(_)) or (B = 0);
 begin
   if B = 0 then
     return Error('zero');
@@ -63,7 +63,5 @@ begin
   if not (SafeDiv(10, 2) is Ok(5)) or not (SafeDiv(10, 0) is Error('zero')) then
     panic('safediv contract');
   end if;
-end;
-
 end program;
 

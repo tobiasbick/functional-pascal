@@ -17,9 +17,9 @@ public type Model = record
   // Revision of the displayed pixels or -1 before the first frame.
   public RenderedRevision: int64 := -1;
   // Most recent complete frame.
-  public Pixels: option of Images.Pixels := None;
+  public Pixels: option of [Images.Pixels] := None;
   // Pointer origin for an active gesture.
-  public Start: option of Media.Point := None;
+  public Start: option of [Media.Point] := None;
   // Select a rectangle when true, pan otherwise.
   public Area: boolean := false;
   // Whether to display the inspector.

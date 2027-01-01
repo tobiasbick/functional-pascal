@@ -16,7 +16,7 @@ public function EncodeConstant(
   Lit: NumLiteral.LiteralSpec;
   Target: int64;
   AllowFractionToInteger: boolean
-): option of array of uint8;
+): option of [array of uint8];
 begin
   if ImageTypes.TypePart(Target, 0) = ImageWire.KindSubrange then
     case NumInteger.EncodeInteger(Lit, ImageWire.Int64Type, AllowFractionToInteger) of

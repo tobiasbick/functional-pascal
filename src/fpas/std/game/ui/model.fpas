@@ -75,9 +75,9 @@ public type Theme = record
   // Distance in grid pixels per wheel notch inside a scroll area.
   public WheelStep: int32 := 16;
   // Optional 9-slice skin atlas for rounded frames and buttons.
-  public Skin: option of S.Skin := None;
+  public Skin: option of [S.Skin] := None;
   // Optional proportional anti-aliased typeface replacing the built-in 5x7 font.
-  public Typeface: option of Text.Typeface := None;
+  public Typeface: option of [Text.Typeface] := None;
 
   // Return whether Self has valid colors and usable text and scroll metrics.
   public function IsValid(Self: Theme): boolean;
@@ -128,9 +128,9 @@ public type Control = record
   // Local offsets and positive size in grid pixels.
   public Box: G.Rect;
   // Optional artwork for a button or label.
-  public Art: option of Icon := None;
+  public Art: option of [Icon] := None;
   // Optional illustration behind a panel, window, label or button. Stretch it over the box.
-  public Backdrop: option of Icon := None;
+  public Backdrop: option of [Icon] := None;
   // Preferred label or button text size as a percentage of the theme size (50..300).
   public TextPercent: int32 := 100;
   // Name of a preceding container or the empty string for the visible crop.
@@ -152,7 +152,7 @@ public type Control = record
   // Menu or list entries indexed from zero.
   public Rows: array of string := [];
   // Optional application selection for this frame. None keeps the local keyboard selection.
-  public Selected: option of int64 := None;
+  public Selected: option of [int64] := None;
   // Noninteractive help shown while the pointer is over this control.
   public Tip: string := '';
   // Disable activation and focus in the entire subtree while still shielding the world.

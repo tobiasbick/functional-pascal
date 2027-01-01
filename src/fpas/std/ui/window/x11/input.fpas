@@ -196,7 +196,7 @@ end union;
 
 function Receive(
   Connection: uint64
-): option of cpointer of WireEvent external Xcb name 'xcb_poll_for_event';
+): option of [cpointer of WireEvent] external Xcb name 'xcb_poll_for_event';
 
 function ErrorCode(Connection: uint64): int32 external Xcb name 'xcb_connection_has_error';
 
@@ -324,7 +324,7 @@ begin
   end if;
 end procedure;
 
-function Dispatch(Data: Storage.View; Item: WireEvent; Kind: uint8): option of Model.WindowError;
+function Dispatch(Data: Storage.View; Item: WireEvent; Kind: uint8): option of [Model.WindowError];
 begin
   const RandR: uint8 := C.Load(Data.X.RandR);
   if (RandR <> 0) and ((Kind = RandR) or (Kind = RandR + 1)) then
@@ -461,13 +461,13 @@ end function;
 
 // Dispatch a bounded batch of events from Data. Fold a same-time X11 release and
 // press pair into one repeat event. Free each native event before processing it.
-public function Poll(Data: Storage.View): option of Model.WindowError;
+public function Poll(Data: Storage.View): option of [Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
-  var Release: option of InputEvent := None;
+  var Release: option of [InputEvent] := None;
   C.Store(Data.X.Buffered, true);
   for I: int64 := 1 to 64 do
-    const Found: option of cpointer of WireEvent := Receive(Connection);
+    const Found: option of [cpointer of WireEvent] := Receive(Connection);
     if Found is None then
       C.Store(Data.X.Buffered, false);
       break;
@@ -496,7 +496,7 @@ begin
       continue;
     end if;
 
-    const Problem: option of Model.WindowError := Dispatch(Data, Item, Kind);
+    const Problem: option of [Model.WindowError] := Dispatch(Data, Item, Kind);
     if Problem is Some(_) then
       return Problem;
     end if;
@@ -524,14 +524,14 @@ public function Wait(
   Data: Storage.View;
   Timeout: int32;
   Mapping: boolean
-): option of Model.WindowError;
+): option of [Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   if Properties.Flush(Connection) <= 0 then
     return Some(Model.WindowError.Closed);
   end if;
 
-  const Problem: option of Model.WindowError := Poll(Data);
+  const Problem: option of [Model.WindowError] := Poll(Data);
   if (Problem is Some(_)) or C.Load(Data.X.Buffered) or C.Load(Data.Closing)
     or (Mapping and C.Load(Data.X.Mapped))
     or (not Mapping and (Storage.Ready(Data) or C.Load(Data.X.CheckMode)))

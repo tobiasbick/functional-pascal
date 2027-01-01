@@ -44,7 +44,7 @@ begin
   Process.SetExitCode(17);
 end procedure;
 
-function Drain(Channel: Child.ChildChannel; Errors: boolean): result of (int64, Fs.IoError);
+function Drain(Channel: Child.ChildChannel; Errors: boolean): result of [int64, Fs.IoError];
 begin
   var Total: int64 := 0;
   const Expected: uint8 := if Errors then
@@ -69,7 +69,7 @@ begin
   return Ok(Total);
 end function;
 
-function Exchange(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+function Exchange(Scope: Tasks.Scope): result of [boolean, Fs.IoError];
 begin
   using const Owner: Child.Handle := try Child.StartWithOptions(
     Process.ExecutablePath(),
@@ -77,13 +77,15 @@ begin
     Child.StartOptions(InteractiveStdin := true)
   );
   const Channel: Child.ChildChannel := try Child.Share(Owner);
-  const Output: Tasks.Handle of (int64, Fs.IoError) := Tasks.Start(
-    Scope, function(): result of (int64, Fs.IoError) begin
+  const Output: Tasks.Handle of [int64, Fs.IoError] := Tasks.Start(
+    Scope, function(): result of [int64, Fs.IoError];
+    begin
       return Drain(Channel, false);
     end function
   );
-  const Errors: Tasks.Handle of (int64, Fs.IoError) := Tasks.Start(
-    Scope, function(): result of (int64, Fs.IoError) begin
+  const Errors: Tasks.Handle of [int64, Fs.IoError] := Tasks.Start(
+    Scope, function(): result of [int64, Fs.IoError];
+    begin
       return Drain(Channel, true);
     end function
   );
@@ -121,13 +123,14 @@ end function;
 // Retry that conflict only. The parent still has to observe a pending read.
 function StartReader(
   Scope: Tasks.Scope;
-  Read: escaping function(): result of (array of uint8, Fs.IoError)
-): Tasks.Handle of (array of uint8, Fs.IoError);
+  Read: escaping function(): result of [array of uint8, Fs.IoError]
+): Tasks.Handle of [array of uint8, Fs.IoError];
 begin
   return Tasks.Start(
-    Scope, function(): result of (array of uint8, Fs.IoError) begin
+    Scope, function(): result of [array of uint8, Fs.IoError];
+    begin
       for Attempt: int64 := 1 to 1000 do
-        const Reply: result of (array of uint8, Fs.IoError) := Read();
+        const Reply: result of [array of uint8, Fs.IoError] := Read();
         if not (Reply is Error(Fs.IoError.Busy)) then
           return Reply;
         end if;
@@ -140,7 +143,7 @@ begin
   );
 end function;
 
-function CancelOutput(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+function CancelOutput(Scope: Tasks.Scope): result of [boolean, Fs.IoError];
 begin
   using const Owner: Child.Handle := try Child.StartWithOptions(
     Process.ExecutablePath(),
@@ -149,8 +152,9 @@ begin
   );
   const Channel: Child.ChildChannel := try Child.Share(Owner);
   Assert.IsTrue(Channel.ReadStdout(0) is Error(Fs.IoError.Timeout));
-  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
-    Scope, function(): result of (array of uint8, Fs.IoError) begin
+  const Reader: Tasks.Handle of [array of uint8, Fs.IoError] := StartReader(
+    Scope, function(): result of [array of uint8, Fs.IoError];
+    begin
       return Channel.ReadStdout(Deadline);
     end function
   );
@@ -178,14 +182,15 @@ end function;
 
 function Pending(
   Scope: Tasks.Scope
-): result of (Tasks.Handle of (array of uint8, Fs.IoError), Fs.IoError);
+): result of [Tasks.Handle of [array of uint8, Fs.IoError], Fs.IoError];
 begin
   using const Owner: Child.Handle := try Child.StartWithOptions(
     Process.ExecutablePath(), ['idle'], Child.StartOptions(InteractiveStdin := true)
   );
   const Channel: Child.ChildChannel := try Child.Share(Owner);
-  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
-    Scope, function(): result of (array of uint8, Fs.IoError) begin
+  const Reader: Tasks.Handle of [array of uint8, Fs.IoError] := StartReader(
+    Scope, function(): result of [array of uint8, Fs.IoError];
+    begin
       return Channel.ReadStderr(Deadline);
     end function
   );
@@ -199,9 +204,9 @@ begin
   panic('Missing pending stderr read');
 end function;
 
-function Cleanup(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+function Cleanup(Scope: Tasks.Scope): result of [boolean, Fs.IoError];
 begin
-  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := try Pending(Scope);
+  const Reader: Tasks.Handle of [array of uint8, Fs.IoError] := try Pending(Scope);
   Assert.IsTrue(Tasks.Join(Reader).Unwrap() is Error(Fs.IoError.WrongType));
   using const Owner: Child.Handle := try Child.StartWithOptions(
     Process.ExecutablePath(), ['exit'], Child.StartOptions(InteractiveStdin := true)
@@ -215,7 +220,7 @@ begin
   return Ok(true);
 end function;
 
-function Anonymous(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+function Anonymous(Scope: Tasks.Scope): result of [boolean, Fs.IoError];
 begin
   using const Pair: Pipes.StreamPipe := try Pipes.OpenStream();
   const Input: Pipes.StreamChannel := try Pipes.ShareStream(Pair.Read);
@@ -223,8 +228,9 @@ begin
   Assert.IsTrue(Input.Write([1], 0) is Error(Fs.IoError.WrongType));
   Assert.IsTrue(Output.Read(1, 0) is Error(Fs.IoError.WrongType));
   Assert.IsTrue(Input.Read(1, 0) is Error(Fs.IoError.Timeout));
-  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
-    Scope, function(): result of (array of uint8, Fs.IoError) begin
+  const Reader: Tasks.Handle of [array of uint8, Fs.IoError] := StartReader(
+    Scope, function(): result of [array of uint8, Fs.IoError];
+    begin
       return Input.Read(1, Deadline);
     end function
   );
@@ -247,7 +253,7 @@ begin
   return Ok(true);
 end function;
 
-function Named(Scope: Tasks.Scope): result of (boolean, Fs.IoError);
+function Named(Scope: Tasks.Scope): result of [boolean, Fs.IoError];
 begin
   using const Directory: Temp.Entry := try Temp.CreateDirectory('', 'duplex-');
   const Root: string := try Temp.Path(Directory);
@@ -258,8 +264,9 @@ begin
   end if;
   using const Server: Pipes.Handle := try Pipes.Listen(Name);
   const Channel: Pipes.PipeChannel := try Pipes.Share(Server);
-  const Reader: Tasks.Handle of (array of uint8, Fs.IoError) := StartReader(
-    Scope, function(): result of (array of uint8, Fs.IoError) begin
+  const Reader: Tasks.Handle of [array of uint8, Fs.IoError] := StartReader(
+    Scope, function(): result of [array of uint8, Fs.IoError];
+    begin
       return Channel.Read(1, Deadline);
     end function
   );
@@ -297,7 +304,5 @@ begin
     using const Input: File.Reader := Streams.OpenStdin().Unwrap();
     Assert.Empty(File.ReadChunk(Input, 1).Unwrap());
   end if;
-end;
-
 end program;
 

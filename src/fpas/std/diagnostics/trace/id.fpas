@@ -73,8 +73,8 @@ begin
 end function;
 
 // Decode a nonzero 16-byte big-endian trace identifier from Data.
-public function TraceIdFromBytes(Data: array of uint8): result of (TraceId, TraceError);
-ensures (Outcome: result of (TraceId, TraceError)): not Outcome.IsOk()
+public function TraceIdFromBytes(Data: array of uint8): result of [TraceId, TraceError];
+ensures (Outcome: result of [TraceId, TraceError]): not Outcome.IsOk()
   or IsValidTraceId(Outcome.Unwrap());
 begin
   if Data.Length() <> 16 then
@@ -123,8 +123,8 @@ begin
 end function;
 
 // Parse exactly 32 case-insensitive hexadecimal characters into a nonzero TraceId.
-public function ParseTraceId(Text: string): result of (TraceId, TraceError);
-ensures (Outcome: result of (TraceId, TraceError)): not Outcome.IsOk()
+public function ParseTraceId(Text: string): result of [TraceId, TraceError];
+ensures (Outcome: result of [TraceId, TraceError]): not Outcome.IsOk()
   or IsValidTraceId(Outcome.Unwrap());
 begin
   const Input: array of uint8 := Text.ToUtf8Bytes();
@@ -141,8 +141,8 @@ begin
 end function;
 
 // Decode a nonzero 8-byte big-endian span identifier from Data.
-public function SpanIdFromBytes(Data: array of uint8): result of (SpanId, TraceError);
-ensures (Outcome: result of (SpanId, TraceError)): not Outcome.IsOk()
+public function SpanIdFromBytes(Data: array of uint8): result of [SpanId, TraceError];
+ensures (Outcome: result of [SpanId, TraceError]): not Outcome.IsOk()
   or IsValidSpanId(Outcome.Unwrap());
 begin
   if Data.Length() <> 8 then
@@ -182,8 +182,8 @@ begin
 end function;
 
 // Parse exactly 16 case-insensitive hexadecimal characters into a nonzero SpanId.
-public function ParseSpanId(Text: string): result of (SpanId, TraceError);
-ensures (Outcome: result of (SpanId, TraceError)): not Outcome.IsOk()
+public function ParseSpanId(Text: string): result of [SpanId, TraceError];
+ensures (Outcome: result of [SpanId, TraceError]): not Outcome.IsOk()
   or IsValidSpanId(Outcome.Unwrap());
 begin
   const Input: array of uint8 := Text.ToUtf8Bytes();
@@ -201,9 +201,9 @@ end function;
 
 // Generate a fresh nonzero TraceId using Supply, retrying boundedly if all zeros are returned.
 public function GenerateTraceId(
-  Supply: function(Count: int64): result of (array of uint8, Random.RandomError)
-): result of (TraceId, TraceError);
-ensures (Outcome: result of (TraceId, TraceError)): not Outcome.IsOk()
+  Supply: function(Count: int64): result of [array of uint8, Random.RandomError]
+): result of [TraceId, TraceError];
+ensures (Outcome: result of [TraceId, TraceError]): not Outcome.IsOk()
   or IsValidTraceId(Outcome.Unwrap());
 begin
   for Attempt: int64 := 1 to MaxRandomAttempts do
@@ -229,9 +229,9 @@ end function;
 
 // Generate a fresh nonzero SpanId using Supply, retrying boundedly if all zeros are returned.
 public function GenerateSpanId(
-  Supply: function(Count: int64): result of (array of uint8, Random.RandomError)
-): result of (SpanId, TraceError);
-ensures (Outcome: result of (SpanId, TraceError)): not Outcome.IsOk()
+  Supply: function(Count: int64): result of [array of uint8, Random.RandomError]
+): result of [SpanId, TraceError];
+ensures (Outcome: result of [SpanId, TraceError]): not Outcome.IsOk()
   or IsValidSpanId(Outcome.Unwrap());
 begin
   for Attempt: int64 := 1 to MaxRandomAttempts do

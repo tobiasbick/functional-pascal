@@ -29,7 +29,7 @@ begin
   end if;
 end function;
 
-function HostLayout(Name: string): option of int64;
+function HostLayout(Name: string): option of [int64];
 begin
   const Payload: string := Atomics.Payload(Name);
   if Payload <> '' then
@@ -64,7 +64,7 @@ begin
   end case;
 end function;
 
-function Compound(Shape: Types.TypeInfo; Parts: array of int64; Position: int64): option of int64;
+function Compound(Shape: Types.TypeInfo; Parts: array of int64; Position: int64): option of [int64];
 begin
   const Size: int64 := Parts.Length();
   const Tag: Types.Kind := Shape.Tag;
@@ -114,7 +114,7 @@ public function Layout(
   World: Model.WorkspaceSemantics;
   Id: int64;
   Position: int64
-): option of int64;
+): option of [int64];
 begin
   if Id = Types.Pending then
     return None;
@@ -183,7 +183,7 @@ begin
 end function;
 
 // Look up a type name in the current specialization before trying the unit scope.
-public function NamedType(LookupKey: string): option of int64;
+public function NamedType(LookupKey: string): option of [int64];
 begin
   if LookupKey in Generics.TypeBindings then
     return Some(Generics.TypeBindings[LookupKey]);

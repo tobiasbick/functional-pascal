@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Social as S;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Chat settings and values.
 @C.Layout
@@ -18,11 +20,11 @@ public type Chat = record
   // Mine field.
   public Mine: boolean := false;
   // Author field.
-  public Author: option of cpointer of C.Char := None;
+  public Author: option of [cpointer of C.Char] := None;
   // Time field.
-  public Time: option of cpointer of C.Char := None;
+  public Time: option of [cpointer of C.Char] := None;
   // Status field.
-  public Status: option of cpointer of C.Char := None;
+  public Status: option of [cpointer of C.Char] := None;
   // Grouped field.
   public Grouped: boolean := false;
   // Last field.
@@ -32,7 +34,7 @@ public type Chat = record
   // Markdown field.
   public Markdown: boolean := false;
   // ResultPtr field.
-  public ResultPtr: option of cpointer of C.Untyped := None;
+  public ResultPtr: option of [cpointer of C.Untyped] := None;
 end record;
 
 // CommentOptions settings and values.
@@ -41,7 +43,7 @@ public type CommentOptions = record
   // Reserved field.
   public Reserved: int32 := 0;
   // Time field.
-  public Time: option of cpointer of C.Char := None;
+  public Time: option of [cpointer of C.Char] := None;
   // Depth field.
   public Depth: int32 := 0;
   // Likes field.
@@ -51,7 +53,7 @@ public type CommentOptions = record
   // Edited field.
   public Edited: boolean := false;
   // Badge field.
-  public Badge: option of cpointer of C.Char := None;
+  public Badge: option of [cpointer of C.Char] := None;
 end record;
 
 // Person settings and values.
@@ -90,7 +92,7 @@ public type Metric = record
   // Label field.
   public Label: cpointer of C.Char;
   // Value field.
-  public Value: option of cpointer of C.Char;
+  public Value: option of [cpointer of C.Char];
   // Delta field.
   public Delta: float32 := 0.0;
   // Lower field.
@@ -184,9 +186,9 @@ public type Comparison = record
   // Height field.
   public Height: float32 := 0.0;
   // BeforeLabel field.
-  public BeforeLabel: option of cpointer of C.Char := None;
+  public BeforeLabel: option of [cpointer of C.Char] := None;
   // AfterLabel field.
-  public AfterLabel: option of cpointer of C.Char := None;
+  public AfterLabel: option of [cpointer of C.Char] := None;
   // Aspect field.
   public Aspect: float32 := 0.0;
 end record;

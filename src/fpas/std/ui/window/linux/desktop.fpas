@@ -22,11 +22,11 @@ end function;
 public function Open(
   Data: Storage.View;
   Settings: Model.Options;
-  var Fallback: option of Model.WindowError
-): option of Model.WindowError;
+  var Fallback: option of [Model.WindowError]
+): option of [Model.WindowError];
 begin
   if Settings.Desktop in [Model.Backend.Automatic, Model.Backend.Wayland] then
-    const Failure: option of Model.WindowError := Wayland.Open(Data, Settings);
+    const Failure: option of [Model.WindowError] := Wayland.Open(Data, Settings);
     if (Failure is None) or (Settings.Desktop = Model.Backend.Wayland) or C.Load(Data.Closing) then
       return Failure;
     end if;

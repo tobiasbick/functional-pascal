@@ -78,13 +78,13 @@ public type RunOutput = record
 end record;
 
 // Launch `ProgramPath` with `Arguments`. Return a scoped handle or an I/O error.
-public function Start(ProgramPath: string; Arguments: array of string): result of (Handle, IoError);
+public function Start(ProgramPath: string; Arguments: array of string): result of [Handle, IoError];
 begin
   return Native.Start(ProgramPath, Arguments, '', [], true, 0);
 end function;
 
 // Encode environment removals and assignments for the host.
-function EnvironmentUpdates(Options: StartOptions): result of (array of string, IoError);
+function EnvironmentUpdates(Options: StartOptions): result of [array of string, IoError];
 begin
   if Options.InheritStdin and Options.InteractiveStdin then
     return Error(IoError.WrongType);
@@ -127,7 +127,7 @@ public function StartWithOptions(
   ProgramPath: string;
   Arguments: array of string;
   Options: StartOptions
-): result of (Handle, IoError);
+): result of [Handle, IoError];
 begin
   const Updates: array of string := try EnvironmentUpdates(Options);
   return Native.Start(
@@ -145,7 +145,7 @@ public function StartDetached(
   ProgramPath: string;
   Arguments: array of string;
   Options: StartOptions
-): result of (int64, IoError);
+): result of [int64, IoError];
 begin
   if Options.InteractiveStdin or Options.InheritStdin then
     return Error(IoError.WrongType);
@@ -161,7 +161,7 @@ begin
   );
 end function;
 
-function TerminalSize(Columns: int64; Rows: int64): result of (uint64, IoError);
+function TerminalSize(Columns: int64; Rows: int64): result of [uint64, IoError];
 begin
   if (Columns < 1) or (Columns > 32767) or (Rows < 1) or (Rows > 32767) then
     return Error(IoError.Limit);
@@ -178,7 +178,7 @@ public function StartTerminal(
   Options: StartOptions;
   Columns: int64;
   Rows: int64
-): result of (Handle, IoError);
+): result of [Handle, IoError];
 begin
   if Options.InteractiveStdin or Options.InheritStdin then
     return Error(IoError.WrongType);
@@ -196,7 +196,7 @@ public function ResizeTerminal(
   Child: Handle;
   Columns: int64;
   Rows: int64
-): result of (boolean, IoError);
+): result of [boolean, IoError];
 begin
   return Native.ResizeTerminal(Child, try TerminalSize(Columns, Rows));
 end function;
@@ -209,7 +209,7 @@ function RunRedirected(
   Input: File.Reader;
   Output: File.Writer;
   ErrorOutput: File.Writer
-): result of (Handle, IoError);
+): result of [Handle, IoError];
 begin
   if ((Mask and 1) <> 0) and (Options.InteractiveStdin or Options.InheritStdin) then
     return Error(IoError.WrongType);
@@ -228,7 +228,7 @@ public function StartWithStream(
   Options: StartOptions;
   Which: Stream;
   Endpoint: File.Reader
-): result of (Handle, IoError);
+): result of [Handle, IoError];
 begin
   const Mask: uint64 := case Which of
     when Stream.Stdin: 1;
@@ -245,7 +245,7 @@ public function StartWithOutputs(
   Options: StartOptions;
   Output: File.Writer;
   ErrorOutput: File.Writer
-): result of (Handle, IoError);
+): result of [Handle, IoError];
 begin
   return RunRedirected(ProgramPath, Arguments, Options, 6, Output, Output, ErrorOutput);
 end function;
@@ -259,7 +259,7 @@ public function StartWithStreams(
   Input: File.Reader;
   Output: File.Writer;
   ErrorOutput: File.Writer
-): result of (Handle, IoError);
+): result of [Handle, IoError];
 begin
   return RunRedirected(ProgramPath, Arguments, Options, 7, Input, Output, ErrorOutput);
 end function;
@@ -270,27 +270,27 @@ public function WriteStdin(
   Child: Handle;
   Bytes: array of uint8;
   TimeoutMs: uint64
-): result of (uint64, IoError);
+): result of [uint64, IoError];
 begin
   return Native.WriteStdin(Child, Bytes, TimeoutMs);
 end function;
 
 // Deliver EOF to `Child` after queued bytes. Return whether its input pipe was open. A
 // pseudoterminal returns WrongType because its input shares the terminal session.
-public function CloseStdin(Child: Handle): result of (boolean, IoError);
+public function CloseStdin(Child: Handle): result of [boolean, IoError];
 begin
   return Native.CloseStdin(Child);
 end function;
 
 // Ask `Child` to stop cooperatively. Return whether a request was delivered, or an I/O error.
-public function RequestStop(Child: Handle): result of (boolean, IoError);
+public function RequestStop(Child: Handle): result of [boolean, IoError];
 begin
   return Native.RequestStop(Child);
 end function;
 
 // Wait up to `TimeoutMs` milliseconds for the next event from `Child`. Return `None` on timeout or
 // after all events, or an I/O error on failure.
-public function WaitNext(Child: Handle; TimeoutMs: uint64): result of (option of Event, IoError);
+public function WaitNext(Child: Handle; TimeoutMs: uint64): result of [option of [Event], IoError];
 begin
   const Update: Native.Event := try Native.Next(Child, TimeoutMs);
   case Update.Kind of
@@ -316,14 +316,14 @@ end function;
 
 // Check `Child` immediately. Return its next event if available, `None` if no event is ready, or an
 // I/O error.
-public function Poll(Child: Handle): result of (option of Event, IoError);
+public function Poll(Child: Handle): result of [option of [Event], IoError];
 begin
   return WaitNext(Child, 0);
 end function;
 
 // Terminate the tree owned by `Child`. Return whether the launched process was still running, or an
 // I/O error.
-public function Stop(Child: Handle): result of (boolean, IoError);
+public function Stop(Child: Handle): result of [boolean, IoError];
 begin
   return Native.Stop(Child);
 end function;
@@ -336,18 +336,16 @@ public function RunWithOptions(
   Arguments: array of string;
   Options: StartOptions;
   Limits: RunLimits
-): result of (RunOutput, IoError);
+): result of [RunOutput, IoError];
 begin
   if Limits.TimeoutMs = 0 then
     return Error(IoError.Timeout);
   end if;
 
   const StartedAt: uint64 := try Native.Clock();
-  const Batch: StartOptions := Options with
-    InteractiveStdin := false;
-  end with;
+  const Batch: StartOptions := Options with (InteractiveStdin := false);
   using const Child: Native.Handle := try StartWithOptions(ProgramPath, Arguments, Batch);
-  var Status: option of ExitStatus := None;
+  var Status: option of [ExitStatus] := None;
   var OutputClosed: boolean := false;
   var Out: Buf.Buffer := Buf.Empty();
   var Err: Buf.Buffer := Buf.Empty();
@@ -403,7 +401,7 @@ public function Run(
   ProgramPath: string;
   Arguments: array of string;
   Limits: RunLimits
-): result of (RunOutput, IoError);
+): result of [RunOutput, IoError];
 begin
   return RunWithOptions(ProgramPath, Arguments, StartOptions(), Limits);
 end function;
@@ -416,9 +414,9 @@ public type ChildChannel = record
   public function ReadStdout(
     Self: ChildChannel;
     TimeoutMs: uint64
-  ): result of (array of uint8, Fs.IoError);
+  ): result of [array of uint8, Fs.IoError];
   requires Self.Token <> 0;
-  ensures (Received: result of (array of uint8, Fs.IoError)): not Received.IsOk()
+  ensures (Received: result of [array of uint8, Fs.IoError]): not Received.IsOk()
     or cast Received.Unwrap().Length() as uint64 <= 65536;
   begin
     return Native.ReadOutput(Self.Token, 0, TimeoutMs);
@@ -428,9 +426,9 @@ public type ChildChannel = record
   public function ReadStderr(
     Self: ChildChannel;
     TimeoutMs: uint64
-  ): result of (array of uint8, Fs.IoError);
+  ): result of [array of uint8, Fs.IoError];
   requires Self.Token <> 0;
-  ensures (Received: result of (array of uint8, Fs.IoError)): not Received.IsOk()
+  ensures (Received: result of [array of uint8, Fs.IoError]): not Received.IsOk()
     or cast Received.Unwrap().Length() as uint64 <= 65536;
   begin
     return Native.ReadOutput(Self.Token, 1, TimeoutMs);
@@ -441,16 +439,16 @@ public type ChildChannel = record
     Self: ChildChannel;
     Data: array of uint8;
     TimeoutMs: uint64
-  ): result of (uint64, Fs.IoError);
+  ): result of [uint64, Fs.IoError];
   requires Self.Token <> 0;
-  ensures (Sent: result of (uint64, Fs.IoError)): not Sent.IsOk() or Sent.Unwrap() <=
+  ensures (Sent: result of [uint64, Fs.IoError]): not Sent.IsOk() or Sent.Unwrap() <=
     cast Data.Length() as uint64;
   begin
     return Native.SharedWrite(Self.Token, Data, TimeoutMs);
   end function;
 
   // Close the write direction after the final byte.
-  public function CloseStdin(Self: ChildChannel): result of (boolean, Fs.IoError);
+  public function CloseStdin(Self: ChildChannel): result of [boolean, Fs.IoError];
   requires Self.Token <> 0;
   begin
     return Native.SharedClose(Self.Token);
@@ -458,8 +456,8 @@ public type ChildChannel = record
 end record;
 
 // Borrow the open handle for concurrent input and output.
-public function Share(Child: Handle): result of (ChildChannel, Fs.IoError);
-ensures (View: result of (ChildChannel, Fs.IoError)): not View.IsOk() or View.Unwrap().Token <> 0;
+public function Share(Child: Handle): result of [ChildChannel, Fs.IoError];
+ensures (View: result of [ChildChannel, Fs.IoError]): not View.IsOk() or View.Unwrap().Token <> 0;
 begin
   return Ok(ChildChannel(Token := try Native.ShareChild(Child)));
 end function;

@@ -60,9 +60,9 @@ function Group(State: Mem.Address): LibraryGroups;
 begin
   const Count: int64 := cast Platform.Count(State) as int64;
   var ByLibrary: dict of string to int64 := [:];
-  var Heads: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Tails: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Sizes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Heads: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var Tails: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var Sizes: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   var Next: array of int64 := array.CreateFilled(Count, -1);
 
   for Index: int64 := 0 to Count - 1 do

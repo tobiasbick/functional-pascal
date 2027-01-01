@@ -22,7 +22,7 @@ type Map = cpointer of function(
   Offset: uint64;
   Size: uint64;
   Flags: uint32;
-  var Address: option of cpointer of uint8
+  var Address: option of [cpointer of uint8]
 ): int32;
 
 type Unmap = cpointer of procedure(Device: uint64; Handle: uint64);
@@ -46,7 +46,7 @@ function Synchronize(
   Data: Driver.View;
   Target: Memory.Slot;
   Readback: boolean
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   if C.Load(Target.Coherent) then
     return Ok(true);
@@ -62,13 +62,13 @@ begin
   return Driver.Checked(Data, Name, Sync(C.Load(Data.Device), 1, var Area));
 end function;
 
-function Acquire(Data: Driver.View; Target: Memory.Slot): result of (Mapped, Model.VulkanError);
+function Acquire(Data: Driver.View; Target: Memory.Slot): result of [Mapped, Model.VulkanError];
 begin
   const Open: Map := C.Assume(try Driver.Device(Data, 'vkMapMemory'));
   const Close: Unmap := C.Assume(try Driver.Device(Data, 'vkUnmapMemory'));
   const Device: uint64 := C.Load(Data.Device);
   const Handle: uint64 := C.Load(Target.Memory);
-  var Address: option of cpointer of uint8 := None;
+  var Address: option of [cpointer of uint8] := None;
   discard try Driver.Checked(
     Data,
     'vkMapMemory',
@@ -91,7 +91,7 @@ public function Access(
   Target: Memory.Slot;
   Readback: boolean;
   Body: procedure(Address: cpointer of uint8)
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   using const View: Mapped := try Acquire(Data, Target);
   if Readback then
@@ -109,9 +109,9 @@ public function ReadBytes(
   Data: Driver.View;
   Target: Memory.Slot;
   Count: int64
-): result of (array of uint8, Model.VulkanError);
+): result of [array of uint8, Model.VulkanError];
 requires Count > 0;
-ensures (Value: result of (array of uint8, Model.VulkanError)): Value is Error(_)
+ensures (Value: result of [array of uint8, Model.VulkanError]): Value is Error(_)
   or (Value.Unwrap().Length() = Count);
 begin
   if cast Count as uint64 > C.Load(Target.Size) then
@@ -123,7 +123,8 @@ begin
   const Source: cpointer of uint8 := View.Address;
   return Ok(
     array.Generate(
-      Count, function(I: int64): uint8 begin
+      Count, function(I: int64): uint8;
+      begin
         return C.Load(C.Offset(Source, I));
       end function
     )

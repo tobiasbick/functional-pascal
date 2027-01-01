@@ -26,8 +26,9 @@ end procedure;
 procedure RuntimeInvokeRequiresRuntimeRoutine();
 begin
   Harness.RejectSource(
-    'program BadInvoke;'#10'uses Runtime.Memory as Mem;'#10
-    'begin discard Mem.Invoke(Mem.NullAddress, Mem.NullAddress, cast 0 as uint64); end;'#10'end program;'#10,
+    'program BadInvoke;' + #10 + 'uses Runtime.Memory as Mem;' + #10 +
+    'begin discard Mem.Invoke(Mem.NullAddress, Mem.NullAddress, cast 0 as uint64); end program;' +
+    #10,
     ['Invoke requires a runtime routine']
   );
 end procedure;
@@ -104,10 +105,11 @@ procedure RuntimeCallbackRejectsInvalidRoutines(
 );
 begin
   Harness.RejectSource(
-    'program Bad;'#10'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
-    TargetAnnotation + #10'procedure Target(); begin null; end procedure;'#10 +
-    CallerAnnotation + #10'function AddressOfTarget(): Mem.Address;'#10 +
-    'begin return Mem.Callback(Target); end function;'#10'begin discard AddressOfTarget(); end; end program;',
+    'program Bad;' + #10 + 'uses Runtime as Rt; uses Runtime.Memory as Mem;' + #10 +
+    TargetAnnotation + #10 + 'procedure Target(); begin null; end procedure;' + #10 +
+    CallerAnnotation + #10 + 'function AddressOfTarget(): Mem.Address;' + #10 +
+    'begin return Mem.Callback(Target); end function;' + #10 +
+    'begin discard AddressOfTarget(); end program;',
     [Message]
   );
 end procedure;
@@ -226,23 +228,29 @@ end procedure;
 @Test.InlineData('numerics/numeric_rounding', '', 0, '', '')
 @Test.InlineData('numerics/integers_arrays', '', 0, '', '')
 @Test.InlineData('numerics/wide_integers', '', 0, '', '')
-@Test.InlineData('runtime/compound_cleanup', '', 0, '1'#10'ready'#10'2'#10'3'#10, '')
+@Test.InlineData(
+  'runtime/compound_cleanup',
+  '',
+  0,
+  '1' + #10 + 'ready' + #10 + '2' + #10 + '3' + #10,
+  ''
+)
 @Test.InlineData(
   'runtime/compound_cleanup',
   'panic',
   1,
-  '4'#10'3'#10'2'#10,
+  '4' + #10 + '3' + #10 + '2' + #10,
   'FP5103: nested release failed'
 )
-@Test.InlineData('runtime/compound_cleanup', 'assert', 1, '2'#10, 'FP5106: Values differ')
+@Test.InlineData('runtime/compound_cleanup', 'assert', 1, '2' + #10, 'FP5106: Values differ')
 @Test.InlineData(
   'runtime/compound_cleanup',
   'borrow',
   1,
-  '9'#10'7'#10,
+  '9' + #10 + '7' + #10,
   'FP5103: borrow interrupted'
 )
-@Test.InlineData('runtime/compiler_foundation', '', 0, 'native-foundation-ok'#10, '')
+@Test.InlineData('runtime/compiler_foundation', '', 0, 'native-foundation-ok' + #10, '')
 @Test.InlineData('runtime/compiler_foundation', 'conflict', 1, '', 'FP5102: Native borrow conflict')
 @Test.InlineData('runtime/borrow_prefixes', '', 0, '', '')
 @Test.InlineData('runtime/borrow_prefixes', 'indirect', 1, '', 'FP5102: Native borrow conflict')
@@ -354,7 +362,14 @@ begin
     Harness.Repository(),
     'tests/native/runtime/suspended_borrow_arc.fpas'
   );
-  Stress.Run(Source, Argument, Status, 'held'#10'allocated-B'#10'resumed'#10, Diagnostic, 8192);
+  Stress.Run(
+    Source,
+    Argument,
+    Status,
+    'held' + #10 + 'allocated-B' + #10 + 'resumed' + #10,
+    Diagnostic,
+    8192
+  );
 end procedure;
 
 @Test.Fact
@@ -409,7 +424,7 @@ end procedure;
 @Test.InlineData(
   'runtime/owned-array-generate-failure',
   1,
-  'release 1'#10'release 0'#10,
+  'release 1' + #10 + 'release 0' + #10,
   'FP5103: generator failed'
 )
 @Test.InlineData('std/execution/tasks', 0, 'released;released;done', '')
@@ -520,11 +535,11 @@ end procedure;
 procedure RuntimeRoutineCannotCreateAManagedCopy();
 begin
   Harness.RejectSource(
-    'program NoTrace;'#10
-    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10
-    '@Rt.Routine procedure Read(Ptr: Mem.Address);'#10
-    'begin discard Mem.CopyBytes(Ptr, cast 8 as uint64); end procedure;'#10
-    'begin null; end; end program;'#10,
+    'program NoTrace;' + #10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;' + #10 +
+    '@Rt.Routine procedure Read(Ptr: Mem.Address);' + #10 +
+    'begin discard Mem.CopyBytes(Ptr, cast 8 as uint64); end procedure;' + #10 +
+    'begin null; end program;' + #10,
     ['FP3000: A runtime routine requires an untraced integer, boolean or address']
   );
 end procedure;

@@ -23,7 +23,5 @@ begin
   if not OneWord(true) then
     panic('wall clock result');
   end if;
-end;
-
 end program;
 

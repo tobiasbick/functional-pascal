@@ -25,7 +25,7 @@ end record;
 // Counts and endpoint information kept outside the game model.
 public type Statistics = record
   // The actual endpoint, or None when output is disabled or failed to start.
-  public Output: option of A.OutputInfo := None;
+  public Output: option of [A.OutputInfo] := None;
   // Commands accepted by the audio session.
   public Submitted: int64 := 0;
   // Playback starts observed on the session.
@@ -49,7 +49,7 @@ public type Statistics = record
   // Startup, submission and asynchronous failures.
   public Failures: int64 := 0;
   // Most recent audio failure, if any.
-  public LastFailure: option of A.AudioError := None;
+  public LastFailure: option of [A.AudioError] := None;
 end record;
 
 type Voice = record
@@ -69,7 +69,7 @@ end record;
 // Drain notifications, update the listener and submit the requests from one host pass.
 public type Service = procedure(
   var Current: State;
-  Ear: option of Scene.Listener;
+  Ear: option of [Scene.Listener];
   Requests: array of Cue;
   Final: boolean
 );
@@ -85,7 +85,7 @@ end procedure;
 
 procedure Silent(
   var Current: State;
-  Ear: option of Scene.Listener;
+  Ear: option of [Scene.Listener];
   Requests: array of Cue;
   Final: boolean
 );
@@ -104,7 +104,8 @@ begin
       const Live: array of Voice := Current.Live;
       const Removed: int64 := I;
       Current.Live := array.Generate(
-        Last, function(Index: int64): Voice begin
+        Last, function(Index: int64): Voice;
+        begin
           return if Index = Removed then
             Live[Last]
           else
@@ -177,7 +178,7 @@ procedure Update(
   Device: A.Session;
   var Current: State;
   Policy: Scene.SoundPolicy;
-  Ear: option of Scene.Listener
+  Ear: option of [Scene.Listener]
 );
 begin
   for I: int64 := 0 to Current.Live.Length() - 1 do
@@ -209,7 +210,7 @@ function PlayCue(
   Device: A.Session;
   Content: Source;
   Settings: A.Playback
-): result of (A.Voice, A.AudioError);
+): result of [A.Voice, A.AudioError];
 begin
   case Content of
     when Source.Clip(const Samples: A.Clip):
@@ -235,9 +236,9 @@ end procedure;
 procedure Dispatch(
   Device: A.Session;
   var Current: State;
-  Policy: option of Scene.SoundPolicy;
+  Policy: option of [Scene.SoundPolicy];
   Capacity: int64;
-  Ear: option of Scene.Listener;
+  Ear: option of [Scene.Listener];
   Requests: array of Cue
 );
 begin
@@ -257,12 +258,14 @@ begin
   end if;
   const Live: array of Voice := Current.Live;
   const Active: array of Scene.Sound := array.Generate(
-    Live.Length(), function(I: int64): Scene.Sound begin
+    Live.Length(), function(I: int64): Scene.Sound;
+    begin
       return Live[I].Original;
     end function
   );
   const Pending: array of Scene.Sound := array.Generate(
-    Requests.Length(), function(I: int64): Scene.Sound begin
+    Requests.Length(), function(I: int64): Scene.Sound;
+    begin
       return Requests[I].Sound;
     end function
   );
@@ -277,9 +280,9 @@ function Connect(
   Within: Threads.Scope;
   Settings: A.Options;
   DrainMs: uint64;
-  Policy: option of Scene.SoundPolicy;
+  Policy: option of [Scene.SoundPolicy];
   Body: Loop
-): result of (boolean, A.AudioError);
+): result of [boolean, A.AudioError];
 begin
   using const Device: A.Session := try A.Session.Open(Within, Settings);
   // The first measurement opens the interval. Read it only once more on exit.
@@ -288,10 +291,11 @@ begin
     State(Counters := Statistics(Output := Device.OutputInfo())),
     procedure(
       var Current: State;
-      Ear: option of Scene.Listener;
+      Ear: option of [Scene.Listener];
       Requests: array of Cue;
       Final: boolean
-    ) begin
+    );
+    begin
       Dispatch(Device, var Current, Policy, Settings.MaxVoices, Ear, Requests);
       if Final then
         if (DrainMs > 0) and (Current.Counters.Submitted > 0) then
@@ -319,7 +323,7 @@ begin
 end function;
 
 // Reserve the output thread and all decoder slots in Settings before admitting game jobs.
-public function Slots(Settings: option of A.Options): int64;
+public function Slots(Settings: option of [A.Options]): int64;
 requires (Settings is None) or Settings.Unwrap().IsValid();
 ensures (Count: int64): (Count >= 0) and (Count <= 17);
 begin
@@ -335,9 +339,9 @@ end function;
 // A missing endpoint or disabled Settings selects silent processing for this run.
 public function Run(
   Within: Threads.Scope;
-  Settings: option of A.Options;
+  Settings: option of [A.Options];
   DrainMs: uint64;
-  Policy: option of Scene.SoundPolicy;
+  Policy: option of [Scene.SoundPolicy];
   Body: Loop
 ): boolean;
 requires (Settings is None) or Settings.Unwrap().IsValid();

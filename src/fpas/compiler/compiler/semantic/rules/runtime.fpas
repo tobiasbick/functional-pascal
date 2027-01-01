@@ -12,9 +12,8 @@ uses Compiler.Semantic.Rules.Model as Rules;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Runtime as Marks;
-uses Compiler.Source.Scanner.Lexeme as Lexeme;
-uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
 
 const MemoryUnit: string := 'Runtime.Memory';
 
@@ -29,23 +28,13 @@ const ImageOperations: array of string := [
 ];
 
 // Return the bytes of the text literal Id in UnitData.
-function LiteralText(UnitData: Model.UnitSemantics; Id: int64): option of array of uint8;
+function LiteralText(UnitData: Model.UnitSemantics; Id: int64): option of [array of uint8];
 begin
-  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
-  if Node.Tag <> Nodes.Kind.Literal then
+  if Id < 0 then
     return None;
   end if;
-  const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.StartByte);
-  if Token.Tag <> Tokens.Kind.Text then
-    return None;
-  end if;
-  const Scanned: Lexeme.TextScan := Lexeme.ScanText(
-    UnitData.Source.Document.Tokens,
-    UnitData.Source.Document.Path,
-    Token.At,
-    true
-  );
-  return Some(Scanned.Bytes);
+
+  return Syntax.ConstantText(UnitData.Source.Tree, Id, UnitData.Source.Document);
 end function;
 
 function FirstArgument(UnitData: Model.UnitSemantics; Call: Nodes.Node): int64;
@@ -62,7 +51,7 @@ end function;
 public function CheckMemoryCall(
   UnitData: Model.UnitSemantics;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Callee: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
   if Callee.BuiltinUnit <> MemoryUnit then
@@ -113,7 +102,7 @@ function FindManaged(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Id: int64
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
   if Nodes.IsType(Node.Tag) or (Node.Tag in [Nodes.Kind.Annotation, Nodes.Kind.Parameter]) then
@@ -148,7 +137,7 @@ begin
   end if;
 
   while Child >= 0 do
-    const Found: option of Rules.Finding := FindManaged(State, UnitData, Child);
+    const Found: option of [Rules.Finding] := FindManaged(State, UnitData, Child);
     if Found is Some(_) then
       return Found;
     end if;
@@ -225,7 +214,7 @@ function CheckEntry(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Entry: Model.Symbol
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Marker: int64 := EntryMarker(UnitData, Entry);
   if Marker < 0 then
@@ -264,13 +253,13 @@ public function CheckRoutine(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Id: int64
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);
   if not Marks.IsRuntimeRoutine(State, SymbolId) then
     return None;
   end if;
-  const Entry: option of Rules.Finding := CheckEntry(
+  const Entry: option of [Rules.Finding] := CheckEntry(
     State,
     UnitData,
     Model.SymbolAt(State, SymbolId)

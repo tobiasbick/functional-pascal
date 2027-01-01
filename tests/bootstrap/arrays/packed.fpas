@@ -43,7 +43,5 @@ begin
   if (Packets.Length() <> 1) or (Packets[0].Byte <> -1) or (Packets[0].Tag <> Code.High) then
     panic('Wrong record field or enum tag');
   end if;
-end;
-
 end program;
 

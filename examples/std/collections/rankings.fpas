@@ -8,7 +8,7 @@ uses Std.Console as Console;
 
 procedure Run();
 begin
-  var Scores: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Scores: ArrayList.Buffer of [int64] := ArrayList.Empty();
 
   ArrayList.Append(var Scores, 72);
   ArrayList.Append(var Scores, 98);
@@ -20,7 +20,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

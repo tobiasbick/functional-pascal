@@ -18,7 +18,7 @@ function Select(
   Range: Blocks.Band;
   Tables: T.Set;
   var Image: M.Frame
-): result of (array of Selection, M.JpegError);
+): result of [array of Selection, M.JpegError];
 begin
   var Items: array of Selection := [];
   var BlocksPerUnit: int64 := 0;
@@ -175,9 +175,9 @@ public function Read(
   Tables: T.Set;
   Interval: int64;
   var Values: array of int32
-): result of (int64, M.JpegError);
+): result of [int64, M.JpegError];
 requires (Image.Size = Values.Length()) and (Interval >= 0);
-ensures (R: result of (int64, M.JpegError)): not R.IsOk() or (R.Unwrap() = Input.At);
+ensures (R: result of [int64, M.JpegError]): not R.IsOk() or (R.Unwrap() = Input.At);
 begin
   if Data.Length() < 6 then
     return Error(M.JpegError.InvalidScan);

@@ -29,7 +29,7 @@ begin
     for Simd: string in ['auto', 'sse2', 'scalar'] do
       discard Harness.RunWithEnv(
         Work.Directory, 'scan.exe', [], ['FPAS_SIMD': Simd], [],
-        0, 'delimiters ok'#10
+        0, 'delimiters ok' + #10
       );
     end for;
   end for;

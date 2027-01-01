@@ -13,7 +13,8 @@ Choose hours and minutes in a popup.
     'time',
     P.Clock(Hour := 18, Minute := 45),
     P.TimeStyle(TwelveHour := true, MinuteStep := 15),
-    function(Value: P.Clock): string begin
+    function(Value: P.Clock): string;
+    begin
       return 'changed';
     end function
   );

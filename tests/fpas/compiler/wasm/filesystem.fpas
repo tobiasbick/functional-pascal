@@ -36,9 +36,9 @@ type Message = enum
 #endif
 end enum;
 
-type Screen = Views.View of Message;
+type Screen = Views.View of [Message];
 
-type Change = Mvu.Transition of (Model, Message, Operation);
+type Change = Mvu.Transition of [Model, Message, Operation];
 #if target.os = 'web'
 function Transfer(State: Model; Task: Operation): Change;
 begin
@@ -47,9 +47,7 @@ begin
   end if;
 
   return Change(
-    Model := State with
-      Transfer := 'Waiting';
-    end with,
+    Model := State with (Transfer := 'Waiting'),
     Commands := [Mvu.Command.Host(Mvu.HostRequest.Custom(Task))]
   );
 end function;
@@ -190,7 +188,7 @@ begin
   );
 end function;
 
-procedure Notify(State: Model; Request: Mvu.HostRequest of Operation);
+procedure Notify(State: Model; Request: Mvu.HostRequest of [Operation]);
 begin
   discard State;
 #if target.os = 'web'
@@ -208,7 +206,7 @@ begin
 end procedure;
 
 #if target.os = 'web'
-var Session: Mvu.Session of (Model, Message, boolean, Operation) := Mvu.Start(
+var Session: Mvu.Session of [Model, Message, boolean, Operation] := Mvu.Start(
   Model(),
   Update,
   Notify,
@@ -219,7 +217,7 @@ var Pending: array of Message := [];
 function Trace(var Host: Driver.Driver): Model;
   procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
   begin
-    const Shot: Driver.Snapshot of Message := Driver.Step(
+    const Shot: Driver.Snapshot of [Message] := Driver.Step(
       var Window,
       Describe(State),
       Inputs,
@@ -274,7 +272,5 @@ begin
     panic(State.Status);
   end if;
 #endif
-end;
-
 end program;
 

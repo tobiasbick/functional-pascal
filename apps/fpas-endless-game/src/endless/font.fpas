@@ -94,12 +94,10 @@ begin
     end if;
   end for;
 
-  return Image with
-    Pixels := Pixels;
-  end with;
+  return Image with (Pixels := Pixels);
 end function;
 
-function Bake(Face: T.Font; Codes: array of int64): option of Ui.FontAsset;
+function Bake(Face: T.Font; Codes: array of int64): option of [Ui.FontAsset];
 begin
   const Metrics: T.Metrics := Face.GetMetrics();
   const Line: int64 := Metrics.Ascent - Metrics.Descent + Metrics.LineGap;
@@ -118,7 +116,7 @@ begin
   else
     cast Fit as float64
   end if;
-  const Result: result of (T.Atlas, T.FontError) := T.BakeSdf(
+  const Result: result of [T.Atlas, T.FontError] := T.BakeSdf(
     Face,
     Codes,
     Size,
@@ -140,8 +138,8 @@ begin
 end function;
 
 // Try Names once at startup. Return the first usable menu font or None for bitmap text.
-public function Load(Names: array of string): option of Ui.FontAsset;
-ensures (Choice: option of Ui.FontAsset): (Choice is None)
+public function Load(Names: array of string): option of [Ui.FontAsset];
+ensures (Choice: option of [Ui.FontAsset]): (Choice is None)
   or (Choice.Unwrap().Asset.Name = Assets.FontName);
 begin
   if Names.Length() = 0 then
@@ -154,7 +152,7 @@ begin
       when Error(_):
         null;
       when Ok(const Face: T.Font):
-        const Choice: option of Ui.FontAsset := Bake(Face, Codes);
+        const Choice: option of [Ui.FontAsset] := Bake(Face, Codes);
         if Choice is Some(_) then
           return Choice;
         end if;

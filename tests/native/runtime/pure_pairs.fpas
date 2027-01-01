@@ -65,7 +65,7 @@ begin
   return 1;
 end function;
 
-pure function Validate(Value: uint64): result of (uint64, string);
+pure function Validate(Value: uint64): result of [uint64, string];
 begin
   return if Value = 6 then
     Ok(Value)
@@ -74,7 +74,7 @@ begin
   end if;
 end function;
 
-function Observe(Mode: string): result of (uint64, string);
+function Observe(Mode: string): result of [uint64, string];
 begin
   using const First: Guard := Guard(Label := 'first');
   const Left: uint64 := Counted(48, 1);
@@ -110,7 +110,7 @@ end function;
 
 begin
   const Mode: string := Process.Arguments()[0];
-  const Answer: result of (uint64, string) := Observe(Mode);
+  const Answer: result of [uint64, string] := Observe(Mode);
   if Mode = 'error' then
     if Answer <> Error('input') then
       panic('changed error');
@@ -120,7 +120,5 @@ begin
   end if;
 
   Console.WriteLn('after');
-end;
-
 end program;
 

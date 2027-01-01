@@ -30,8 +30,8 @@ public function Read(
   Path: string;
   TargetName: string;
   CompilerDigest: array of uint8
-): option of FpUnit.PackageHeader;
-ensures (Found: option of FpUnit.PackageHeader): (Found is None)
+): option of [FpUnit.PackageHeader];
+ensures (Found: option of [FpUnit.PackageHeader]): (Found is None)
   or ((TargetName <> '') and (CompilerDigest.Length() = FpUnit.DigestLength));
 begin
   case File.ReadBytes(Path) of
@@ -56,8 +56,8 @@ public function Snapshot(
   Path: string;
   TargetName: string;
   CompilerDigest: array of uint8
-): option of FpUnit.PackageHeader;
-ensures (Found: option of FpUnit.PackageHeader): (Found is None)
+): option of [FpUnit.PackageHeader];
+ensures (Found: option of [FpUnit.PackageHeader]): (Found is None)
   or ((TargetName <> '') and (CompilerDigest.Length() = FpUnit.DigestLength));
 begin
   if Path in Packages then
@@ -67,7 +67,7 @@ begin
     end if;
   end if;
 
-  const Current: option of FpUnit.PackageHeader := Read(Path, TargetName, CompilerDigest);
+  const Current: option of [FpUnit.PackageHeader] := Read(Path, TargetName, CompilerDigest);
   if Retain then
     case Current of
       when Some(const Header: FpUnit.PackageHeader):

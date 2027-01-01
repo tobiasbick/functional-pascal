@@ -12,7 +12,7 @@ public function Header(
   Song: M.Track;
   ReadAt: IO.Reader;
   Offset: int64
-): result of (H.Info, P.AudioError);
+): result of [H.Info, P.AudioError];
 requires (Offset >= Song.Start) and (Offset < Song.Size);
 begin
   const Left: int64 := Song.Size - Offset;
@@ -33,7 +33,7 @@ function Probe(
   ReadAt: IO.Reader;
   At: int64;
   Past: int64
-): result of (option of M.Mark, P.AudioError);
+): result of [option of [M.Mark], P.AudioError];
 begin
   var Pos: int64 := At;
   while Pos + 6 <= Past do
@@ -81,9 +81,9 @@ public function Locate(
   Song: M.Track;
   ReadAt: IO.Reader;
   Target: int64
-): result of (M.Mark, P.AudioError);
+): result of [M.Mark, P.AudioError];
 requires (Target >= 0) and (Target < Song.Length);
-ensures (R: result of (M.Mark, P.AudioError)): not R.IsOk() or (R.Unwrap().Sample <= Target);
+ensures (R: result of [M.Mark, P.AudioError]): not R.IsOk() or (R.Unwrap().Sample <= Target);
 begin
   var Point: M.Mark := M.Mark(Sample := 0, Offset := 0, Count := 0);
   var Past: int64 := Song.Size;
@@ -114,7 +114,7 @@ begin
 
   while (Target - Point.Sample > Song.Maximum) and (Past - Song.Start - Point.Offset > 65536) do
     const At: int64 := (Song.Start + Point.Offset + Past) div 2;
-    const Candidate: option of M.Mark := try Probe(Song, ReadAt, At, Past);
+    const Candidate: option of [M.Mark] := try Probe(Song, ReadAt, At, Past);
     if Candidate is None then
       Past := At;
       continue;

@@ -35,7 +35,7 @@ begin
   return ReadParcel(Value) + Scratch.Length();
 end function;
 
-function ReadVariant(Value: option of string): int64;
+function ReadVariant(Value: option of [string]): int64;
 begin
   const Scratch: string := Churn('dead');
   case Value of
@@ -55,15 +55,16 @@ end function;
 function UseFrames(Seed: string): int64;
 begin
   const Package: Parcel := Parcel(Text := Churn(Seed), Count := 7);
-  const VariantValue: option of string := Some(Churn(Seed));
+  const VariantValue: option of [string] := Some(Churn(Seed));
   const Captured: string := Churn(Seed);
-  const Callback: function(): int64 := function(): int64 begin
+  const Callback: function(): int64 := function(): int64;
+  begin
     return Captured.Length();
   end function;
   return ForwardParcel(Package) + ReadVariant(VariantValue) + Invoke(Callback);
 end function;
 
-function ReadNested(Value: option of Parcel): int64;
+function ReadNested(Value: option of [Parcel]): int64;
 begin
   const Scratch: string := Churn('dead');
   case Value of
@@ -77,7 +78,7 @@ end function;
 function UseNested(Seed: string): int64;
 begin
   const Inner: Parcel := Parcel(Text := Seed, Count := 9);
-  const Outer: option of Parcel := Some(Inner);
+  const Outer: option of [Parcel] := Some(Inner);
   return ReadNested(Outer) + Seed.Length();
 end function;
 
@@ -274,7 +275,5 @@ begin
   end if;
 
   Console.WriteLn('ok');
-end;
-
 end program;
 

@@ -19,17 +19,17 @@ type AppModel = record
   public Seen: array of int64 := [];
 end record;
 
-type Session = Mvu.Session of (AppModel, int64, string, string);
+type Session = Mvu.Session of [AppModel, int64, string, string];
 
-type Transition = Mvu.Transition of (AppModel, int64, string);
+type Transition = Mvu.Transition of [AppModel, int64, string];
 
-type Command = Mvu.Command of (int64, string);
+type Command = Mvu.Command of [int64, string];
 
-type Source = Mvu.Subscription of int64;
+type Source = Mvu.Subscription of [int64];
 
-type Host = Runner.Runner of int64;
+type Host = Runner.Runner of [int64];
 
-function Stream(Emit: procedure(Value: int64)): option of int64;
+function Stream(Emit: procedure(Value: int64)): option of [int64];
 begin
   Emit(1);
   Emit(2);
@@ -47,27 +47,24 @@ begin
       return Transition(Model := Model, Commands := [Stop]);
     when -4:
       const Quiet: Command := Command.Start(
-        'quiet', function(): int64 begin
+        'quiet', function(): int64;
+        begin
           return 77;
         end function
       );
       return Transition(Model := Model, Commands := [Quiet]);
     when -2, -3:
       return Transition(
-        Model := Model with
-          Watching := Value = -2;
-        end with
+        Model := Model with (Watching := Value = -2)
       );
     else
       return Transition(
-        Model := Model with
-          Seen := Model.Seen + [Value];
-        end with
+        Model := Model with (Seen := Model.Seen + [Value])
       );
   end case;
 end function;
 
-procedure Notify(Model: AppModel; Request: Mvu.HostRequest of string);
+procedure Notify(Model: AppModel; Request: Mvu.HostRequest of [string]);
 begin
   discard Model;
   discard Request;
@@ -84,7 +81,7 @@ begin
   Assert.IsTrue(Mvu.Advance(var State) is Mvu.Step.Updated);
 end procedure;
 
-function WakeFor(Wakes: Mailboxes.Mailbox of boolean): procedure();
+function WakeFor(Wakes: Mailboxes.Mailbox of [boolean]): procedure();
   procedure Wake();
   begin
     discard Mailboxes.Offer(Wakes, true);
@@ -96,9 +93,9 @@ end function;
 
 @Test.Fact
 procedure ReportsStayOrderedWhenEitherMailboxFills();
-  function Exercise(Within: Tasks.Scope): result of (boolean, TestError);
+  function Exercise(Within: Tasks.Scope): result of [boolean, TestError];
   begin
-    const Wakes: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+    const Wakes: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
     var State: Session := Mvu.Start(AppModel(), Update, Notify, 1);
     var Work: Host := Runner.Open(Within, 1, Some(WakeFor(Wakes)));
     Mvu.Dispatch(var State, 0);
@@ -126,15 +123,18 @@ procedure ReportsStayOrderedWhenEitherMailboxFills();
 begin
   Assert.IsTrue(
     Threads.Run(
-      function(Within: Threads.Scope): result of (boolean, TestError) begin
+      function(Within: Threads.Scope): result of [boolean, TestError];
+      begin
         return Exercise(Threads.TaskScope(Within));
       end function, 1
     ).Unwrap()
   );
 end procedure;
 
-function SourcesFor(Events: Mailboxes.Mailbox of int64): function(Model: AppModel): array of Source;
-  function Watch(Emit: procedure(Value: int64)): option of int64;
+function SourcesFor(
+  Events: Mailboxes.Mailbox of [int64]
+): function(Model: AppModel): array of Source;
+  function Watch(Emit: procedure(Value: int64)): option of [int64];
   begin
     Emit(10);
     case Mailboxes.Receive(Events, 10000) of
@@ -175,13 +175,13 @@ procedure SubscriptionsRetainOnlyUnchangedIdsWhenTheCountStaysEqual();
 begin
   var State: Session := Mvu.Start(AppModel(Watching := true), Update, Notify, 1);
   Mvu.SetSubscriptions(var State, Describe);
-  const First: Mvu.Job of int64 := Mvu.TakeWork(var State).Unwrap();
-  const Second: Mvu.Job of int64 := Mvu.TakeWork(var State).Unwrap();
+  const First: Mvu.Job of [int64] := Mvu.TakeWork(var State).Unwrap();
+  const Second: Mvu.Job of [int64] := Mvu.TakeWork(var State).Unwrap();
   Mvu.Dispatch(var State, 1);
   Assert.IsTrue(Mvu.TakeWork(var State) is None);
 
   Mvu.Dispatch(var State, -3);
-  const New: Mvu.Job of int64 := Mvu.TakeWork(var State).Unwrap();
+  const New: Mvu.Job of [int64] := Mvu.TakeWork(var State).Unwrap();
   Assert.Equal('refresh', New.Id);
   Assert.IsTrue(New.Generation > Second.Generation);
   Assert.Equal(Mvu.Admission.Stale, Mvu.Complete(var State, Second, None));
@@ -194,9 +194,9 @@ end procedure;
 
 @Test.Fact
 procedure SubscriptionsKeepIdentityAndCancelOnRemovalOrClose();
-  function Exercise(Within: Tasks.Scope): result of (boolean, TestError);
+  function Exercise(Within: Tasks.Scope): result of [boolean, TestError];
   begin
-    const Events: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+    const Events: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
     var State: Session := Mvu.Start(AppModel(Watching := true), Update, Notify, 1);
     var Work: Host := Runner.Open(Within, 1, None);
     Mvu.SetSubscriptions(var State, SourcesFor(Events));

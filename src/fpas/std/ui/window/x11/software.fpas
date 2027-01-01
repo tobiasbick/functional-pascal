@@ -24,7 +24,7 @@ public type State = record
   // X11 graphics context ID allocated on the window connection.
   public Gc: uint32;
   // Optional packed staging buffer for sub-rectangle or strided uploads.
-  public Scratch: option of cpointer of uint8;
+  public Scratch: option of [cpointer of uint8];
   // Capacity of Scratch in bytes.
   public ScratchCap: int64;
 end record;
@@ -36,7 +36,7 @@ function CreateGc(
   Cid: uint32;
   Drawable: uint32;
   ValueMask: uint32;
-  ValueList: option of cpointer of uint32
+  ValueList: option of [cpointer of uint32]
 ): Properties.Cookie external Xcb name 'xcb_create_gc';
 
 function FreeGc(Connection: uint64; Gc: uint32): Properties.Cookie external Xcb name 'xcb_free_gc';
@@ -64,7 +64,7 @@ function Flush(Connection: uint64): int32 external Xcb name 'xcb_flush';
 
 function ConnectionError(Connection: uint64): int32 external Xcb name 'xcb_connection_has_error';
 
-function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+function RawAlloc(Bytes: uint64): option of [cpointer of uint8] external Memory name 'malloc';
 
 procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
 
@@ -74,20 +74,20 @@ function RawCopy(
   Bytes: uint64
 ): cpointer of uint8 external Memory name 'memcpy';
 
-function EnsureScratch(Box: cpointer of State; Needed: int64): option of cpointer of uint8;
+function EnsureScratch(Box: cpointer of State; Needed: int64): option of [cpointer of uint8];
 begin
   if (C.Load(Box.Scratch) is Some(_)) and (C.Load(Box.ScratchCap) >= Needed) then
     return C.Load(Box.Scratch);
   end if;
 
-  const Old: option of cpointer of uint8 := C.Load(Box.Scratch);
+  const Old: option of [cpointer of uint8] := C.Load(Box.Scratch);
   if Old is Some(_) then
     RawFree(Old.Unwrap());
     C.Store(Box.Scratch, None);
     C.Store(Box.ScratchCap, cast 0 as int64);
   end if;
 
-  const Fresh: option of cpointer of uint8 := RawAlloc(cast Needed as uint64);
+  const Fresh: option of [cpointer of uint8] := RawAlloc(cast Needed as uint64);
   if Fresh is Some(_) then
     C.Store(Box.Scratch, Fresh);
     C.Store(Box.ScratchCap, Needed);
@@ -99,7 +99,7 @@ end function;
 // Free the XCB graphics context and staging buffer in Box.
 public procedure Close(Data: Storage.View; Box: cpointer of State);
 begin
-  const Scratch: option of cpointer of uint8 := C.Load(Box.Scratch);
+  const Scratch: option of [cpointer of uint8] := C.Load(Box.Scratch);
   if Scratch is Some(_) then
     RawFree(Scratch.Unwrap());
     C.Store(Box.Scratch, None);
@@ -125,8 +125,8 @@ public function Present(
   Width: int32;
   Height: int32;
   Stride: int32;
-  Damage: option of Model.DamageRect
-): result of (Model.PresentStatus, Model.WindowError);
+  Damage: option of [Model.DamageRect]
+): result of [Model.PresentStatus, Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   const WindowId: uint32 := cast C.Load(Data.Id) as uint32;
@@ -230,7 +230,7 @@ begin
         BandPtr
       );
     else
-      const BufOpt: option of cpointer of uint8 := EnsureScratch(Box, BandBytes);
+      const BufOpt: option of [cpointer of uint8] := EnsureScratch(Box, BandBytes);
       if BufOpt is None then
         return Error(Model.WindowError.Native('malloc', 0));
       end if;

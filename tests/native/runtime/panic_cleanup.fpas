@@ -31,7 +31,5 @@ end procedure;
 begin
   using const First: Guard := Guard(Id := Acquire(1));
   FailInner();
-end;
-
 end program;
 

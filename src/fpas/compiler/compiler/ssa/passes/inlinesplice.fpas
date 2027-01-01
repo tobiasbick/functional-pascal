@@ -129,7 +129,8 @@ begin
   else
     array.Generate(
       SrcBlock.Parameters.Length(),
-      function(I: int64): int64 begin
+      function(I: int64): int64;
+      begin
         return ValMap[SrcBlock.Parameters[I]];
       end function
     )
@@ -138,7 +139,8 @@ begin
   const SrcOps: array of Ssa.Instruction := SrcBlock.Operations;
   const NewOps: array of Ssa.Instruction := array.Generate(
     SrcOps.Length(),
-    function(I: int64): Ssa.Instruction begin
+    function(I: int64): Ssa.Instruction;
+    begin
       const Step: Ssa.Instruction := SrcOps[I];
       if (Step.Kind = Op.LoadBorrow) and (BorrowToSlot[Step.Inputs[0]] >= 0) then
         return Ssa.Instruction(
@@ -160,7 +162,8 @@ begin
       if Out.Inputs.Length() > 0 then
         const SrcIn: array of int64 := Out.Inputs;
         Out.Inputs := array.Generate(
-          SrcIn.Length(), function(J: int64): int64 begin
+          SrcIn.Length(), function(J: int64): int64;
+          begin
             return ValMap[SrcIn[J]];
           end function
         );
@@ -207,14 +210,16 @@ begin
       const SrcEdges: array of Ssa.Edge := SrcBlock.Edges;
       Cloned.Edges := array.Generate(
         SrcEdges.Length(),
-        function(E: int64): Ssa.Edge begin
+        function(E: int64): Ssa.Edge;
+        begin
           const Edge: Ssa.Edge := SrcEdges[E];
           const Args: array of int64 := if Edge.Arguments.Length() = 0 then
             []
           else
             array.Generate(
               Edge.Arguments.Length(),
-              function(A: int64): int64 begin
+              function(A: int64): int64;
+              begin
                 return ValMap[Edge.Arguments[A]];
               end function
             )
@@ -234,7 +239,7 @@ function SpliceWithArgs(
   CallIdx: int64;
   Callee: Ssa.Graph;
   Args: array of int64
-): option of Ssa.Graph;
+): option of [Ssa.Graph];
 begin
   const Body: Ssa.Block := Caller.Blocks[BlockIdx];
   const CallStep: Ssa.Instruction := Body.Operations[CallIdx];
@@ -290,7 +295,8 @@ begin
   if Callee.Slots.Length() > 0 then
     Output.Slots := Output.Slots + array.Generate(
       Callee.Slots.Length(),
-      function(I: int64): Ssa.Slot begin
+      function(I: int64): Ssa.Slot;
+      begin
         var S: Ssa.Slot := Callee.Slots[I];
         S.OriginalRegister := -1;
         return S;
@@ -310,7 +316,7 @@ begin
     end if;
   end for;
 
-  var PrefixBuf: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  var PrefixBuf: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
   for I: int64 := 0 to CallIdx - 1 do
     if DropOp[I] and (Body.Operations[I].Destination >= 0) then
       ArrayList.Append(
@@ -341,7 +347,7 @@ begin
 
   const PrefixOps: array of Ssa.Instruction := ArrayList.Finish(PrefixBuf);
 
-  var ExtraBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var ExtraBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
   const OldValLen: int64 := Output.ValueTypes.Length();
   for V: int64 := 0 to CalleeVals - 1 do
     if ValMap[V] < 0 then
@@ -353,23 +359,26 @@ begin
   const Pick: array of int64 := ArrayList.Finish(ExtraBuf);
   if Pick.Length() > 0 then
     Output.ValueTypes := Output.ValueTypes + array.Generate(
-      Pick.Length(), function(I: int64): uint64 begin
+      Pick.Length(), function(I: int64): uint64;
+      begin
         return Callee.ValueTypes[Pick[I]];
       end function
     );
     Output.ValueRoles := Output.ValueRoles + array.Generate(
-      Pick.Length(), function(I: int64): uint64 begin
+      Pick.Length(), function(I: int64): uint64;
+      begin
         return Callee.ValueRoles[Pick[I]];
       end function
     );
     Output.ValueTraced := Output.ValueTraced + array.Generate(
-      Pick.Length(), function(I: int64): boolean begin
+      Pick.Length(), function(I: int64): boolean;
+      begin
         return Callee.ValueTraced[Pick[I]];
       end function
     );
   end if;
 
-  var SuffixBuf: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  var SuffixBuf: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
   for I: int64 := CallIdx + 1 to Body.Operations.Length() - 1 do
     if not DropOp[I] then
       ArrayList.Append(var SuffixBuf, Body.Operations[I]);
@@ -424,7 +433,8 @@ begin
   );
   const ClonedBlocks: array of Ssa.Block := array.Generate(
     Callee.Blocks.Length(),
-    function(CB: int64): Ssa.Block begin
+    function(CB: int64): Ssa.Block;
+    begin
       return CloneCalleeBlock(
         Callee.Blocks[CB], CB = 0, CallStep, ContId, CalleeBase, SlotOffset, FinalMap, FinalBorrow
       );
@@ -444,7 +454,7 @@ public function SpliceCall(
   BlockIdx: int64;
   CallIdx: int64;
   Callee: Ssa.Graph
-): option of Ssa.Graph;
+): option of [Ssa.Graph];
 begin
   if Callee.CaptureCount <> 0 then
     return None;
@@ -466,7 +476,7 @@ public function SpliceClosureCall(
   CallIdx: int64;
   Callee: Ssa.Graph;
   Captures: array of int64
-): option of Ssa.Graph;
+): option of [Ssa.Graph];
 begin
   const Inputs: array of int64 := Caller.Blocks[BlockIdx].Operations[CallIdx].Inputs;
   if (Captures.Length() <> Callee.CaptureCount) or (Inputs.Length() < 1) then
@@ -476,7 +486,8 @@ begin
   const CapLen: int64 := Captures.Length();
   const Args: array of int64 := array.Generate(
     CapLen + Inputs.Length() - 1,
-    function(I: int64): int64 begin
+    function(I: int64): int64;
+    begin
       return if I < CapLen then
         Captures[I]
       else

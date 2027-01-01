@@ -35,7 +35,7 @@ public type Inspection = record
   // CUI parsed the complete input within its node limit.
   public Valid: boolean := true;
   // Current selection or None.
-  public Selected: option of Node := None;
+  public Selected: option of [Node] := None;
 end record;
 
 // JSON viewer input and last acknowledged result.

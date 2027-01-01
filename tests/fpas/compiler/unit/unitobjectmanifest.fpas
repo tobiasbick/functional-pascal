@@ -349,7 +349,7 @@ begin
   return ObjectCodec.Encode([Parts.Part(Bundle := Bundle)]);
 end function;
 
-function ReadBundle(Encoded: array of uint8): option of UnitObject.Bundle;
+function ReadBundle(Encoded: array of uint8): option of [UnitObject.Bundle];
 begin
   case ObjectCodec.DecodeEmbedded(Encoded, 0, Encoded.Length(), false) of
     when Some(const Group: array of Parts.Part) if Group.Length() = 1:
@@ -364,7 +364,7 @@ procedure RoundTripsBundleManifestAndRejectsCorruptPayload();
 begin
   const Original: UnitObject.Bundle := SampleBundle();
   const Encoded: array of uint8 := EncodedBundle(Original);
-  const DecodedResult: option of UnitObject.Bundle := ReadBundle(Encoded);
+  const DecodedResult: option of [UnitObject.Bundle] := ReadBundle(Encoded);
   Assert.IsTrue(DecodedResult is Some(_));
   const Decoded: UnitObject.Bundle := DecodedResult.Unwrap();
   Assert.Equal(Original.Digest, Decoded.Digest);
@@ -679,9 +679,7 @@ begin
 
   const Short: array of uint8 := ObjectCodec.Encode(
     [
-      Item with
-        RoutineStamps := ['missing'];
-      end with
+      Item with (RoutineStamps := ['missing'])
     ]
   );
   Assert.IsTrue(ObjectCodec.DecodeEmbedded(Short, 0, Short.Length(), true) is None);
@@ -805,14 +803,15 @@ begin
     [0, TargetTypeSelector, 99999], [0, TargetSymbolCache, 99999], [0, TargetCLibrary, 99999]
   ];
   for Links: array of int64 in BadLinks do
-    const Obj: UnitObject.RoutineObject := Original.Routines[0] with
-      EntryOffset := 0;
-      Code := [0, 0, 0, 0];
-      Links := Links;
-    end with;
-    const Broken: UnitObject.Bundle := Original with
-      Routines := [Obj];
-    end with;
+    const Obj: UnitObject.RoutineObject := Original.Routines[0] with (
+      EntryOffset := 0, Code := [
+        0,
+        0,
+        0,
+        0
+      ], Links := Links
+    );
+    const Broken: UnitObject.Bundle := Original with (Routines := [Obj]);
     Assert.IsTrue(ReadBundle(EncodedBundle(Broken)) is None);
   end for;
 end procedure;

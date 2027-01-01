@@ -127,7 +127,7 @@ public type State = record
   // Show the entire island for terrain editing without changing exploration progress.
   public GodMode: boolean := false;
   // Currently selected hex cell for the inspector window.
-  public Selected: option of Tm.Cell := None;
+  public Selected: option of [Tm.Cell] := None;
   // Most recent exploration focus cell (receives Visible sight).
   public Focus: Tm.Cell := Tm.Cell(X := 0, Y := 0);
   // Current resident sight, independent of the player focus.
@@ -326,9 +326,7 @@ begin
   end if;
 
   return Illuminate(
-    Previous with
-      Focus := Center;
-    end with
+    Previous with (Focus := Center)
   );
 end function;
 
@@ -514,7 +512,7 @@ public function PickHex(
   Display: S.Display;
   ScreenX: int32;
   ScreenY: int32
-): option of Tm.Cell;
+): option of [Tm.Cell];
 begin
   return PickAt(Island, Display.View, ScreenX, ScreenY);
 end function;
@@ -525,7 +523,7 @@ public function PickAt(
   View: G.Viewport;
   ScreenX: int32;
   ScreenY: int32
-): option of Tm.Cell;
+): option of [Tm.Cell];
 begin
   if not View.IsValid() or not View.Area.Contains(ScreenX, ScreenY) then
     return None;

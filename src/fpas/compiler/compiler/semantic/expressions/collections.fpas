@@ -26,7 +26,7 @@ function BitSelection(
 begin
   const Width: int64 := Constants.BitWidth(Types.Read(State.TypeTable, BoundType).Name);
   var Slot: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
-  var Lower: option of int64 := None;
+  var Lower: option of [int64] := None;
   while Slot >= 0 do
     const BoundNode: Nodes.Node := Model.NodeAt(UnitData, Slot);
     const Actual: Model.Expression := Visitor.Read(
@@ -38,7 +38,7 @@ begin
       BoundType,
       Body
     );
-    const Ordinal: option of int64 := Constants.KnownOrdinal(State, UnitData, Slot);
+    const Ordinal: option of [int64] := Constants.KnownOrdinal(State, UnitData, Slot);
     if not Types.Compatible(State.TypeTable, BoundType, Actual.TypeId) then
       Model.TypeProblem(var UnitData, BoundNode.EndByte, 'Bit index has a different type');
     else

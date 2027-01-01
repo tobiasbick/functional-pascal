@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Native text editor type.
 public type Kind = enum

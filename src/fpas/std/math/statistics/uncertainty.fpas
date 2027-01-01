@@ -14,7 +14,7 @@ function CheckPositiveSemidefinite(
   Dim: int64;
   MaxEntry: float64;
   SemidefiniteTolerance: float64
-): result of (boolean, Model.StatsError);
+): result of [boolean, Model.StatsError];
 requires (Dim > 0) and (Sym.Length() = Dim * Dim) and (MaxEntry >= 0.0)
   and (SemidefiniteTolerance >= 0.0);
 begin
@@ -85,8 +85,8 @@ end function;
 // Return `EmptyInput` if empty or `InvalidBound(0.0, U)` if any uncertainty is negative.
 public function IndependentCovariance(
   StandardUncertainties: array of float64
-): result of (Dense.Matrix, Model.StatsError);
-ensures (Output: result of (Dense.Matrix, Model.StatsError)): not Output.IsOk()
+): result of [Dense.Matrix, Model.StatsError];
+ensures (Output: result of [Dense.Matrix, Model.StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
   and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
 begin
@@ -120,8 +120,8 @@ public function CovarianceFromCorrelations(
   CorrelationMatrix: Dense.Matrix;
   SymmetryTolerance: float64;
   SemidefiniteTolerance: float64
-): result of (Dense.Matrix, Model.StatsError);
-ensures (Output: result of (Dense.Matrix, Model.StatsError)): not Output.IsOk()
+): result of [Dense.Matrix, Model.StatsError];
+ensures (Output: result of [Dense.Matrix, Model.StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
   and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
 begin
@@ -210,8 +210,8 @@ end function;
 public function PropagateIndependentUncertainty(
   Sensitivities: array of float64;
   StandardUncertainties: array of float64
-): result of (Model.UncertaintyResult, Model.StatsError);
-ensures (Output: result of (Model.UncertaintyResult, Model.StatsError)): not Output.IsOk()
+): result of [Model.UncertaintyResult, Model.StatsError];
+ensures (Output: result of [Model.UncertaintyResult, Model.StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
 begin
   if Sensitivities.Length() <> StandardUncertainties.Length() then
@@ -266,8 +266,8 @@ public function PropagateUncertainty(
   Covariance: Dense.Matrix;
   SymmetryTolerance: float64;
   SemidefiniteTolerance: float64
-): result of (Model.UncertaintyResult, Model.StatsError);
-ensures (Output: result of (Model.UncertaintyResult, Model.StatsError)): not Output.IsOk()
+): result of [Model.UncertaintyResult, Model.StatsError];
+ensures (Output: result of [Model.UncertaintyResult, Model.StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
 begin
   if SymmetryTolerance < 0.0 then

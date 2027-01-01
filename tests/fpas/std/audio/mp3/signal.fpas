@@ -596,7 +596,8 @@ ensures (Source: A.Stream): Source.Frames() > 0;
 begin
   return A.Stream.Open(
     cast Data.Length() as uint64,
-    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+    function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+    begin
       const First: int64 := cast At as int64;
       const N: int64 := if Count > cast Chunk as uint64 then
         Chunk

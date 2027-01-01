@@ -50,7 +50,7 @@ public function AtToken(
   UnitData: Model.UnitSemantics;
   Position: int64;
   Message: string
-): option of Finding;
+): option of [Finding];
 begin
   const Token: Tokens.Token := Tokens.Read(UnitData.Source.Document, Position);
   const Site: Nodes.Span := Nodes.Span(StartByte := Token.At, EndByte := Token.Past);
@@ -62,13 +62,13 @@ public function AtNode(
   UnitData: Model.UnitSemantics;
   Id: int64;
   Message: string
-): option of Finding;
+): option of [Finding];
 begin
   return AtToken(UnitData, Model.NodeAt(UnitData, Id).StartByte, Message);
 end function;
 
 // Return the finding Message over the name of Node.
-public function AtName(Node: Nodes.Node; Message: string): option of Finding;
+public function AtName(Node: Nodes.Node; Message: string): option of [Finding];
 begin
   return Some(Finding(Site := Model.NameRange(Node), Message := Message));
 end function;

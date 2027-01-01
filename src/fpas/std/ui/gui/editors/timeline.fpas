@@ -10,7 +10,9 @@ uses Std.Ui.Gui.Editors as E;
 uses Std.Ui.Gui.Editors.Widgets as Tools;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 type Name = cpointer of C.Char;
 
@@ -26,17 +28,17 @@ end record;
 @C.Layout
 type Row = record
   public Label: Name;
-  public Icon: option of Name;
+  public Icon: option of [Name];
   public Depth: int32;
   public Collapsed: boolean;
   public Muted: boolean;
   public Locked: boolean;
   public Color: uint8;
-  public Keys: option of cpointer of E.Key := None;
+  public Keys: option of [cpointer of E.Key] := None;
   public Count: int32;
   public Capacity: int32;
-  public Selected: option of cpointer of boolean := None;
-  public Clips: option of cpointer of Region := None;
+  public Selected: option of [cpointer of boolean] := None;
+  public Clips: option of [cpointer of Region] := None;
   public ClipCount: int32;
 end record;
 
@@ -175,7 +177,11 @@ begin
 end function;
 
 // Render Data under Id. Keep all mutable C arrays alive through the call and copy edits into the proposal.
-public function Draw of M(var F: W.FrameState of M; Id: Name; Data: E.Timeline): option of D.Event;
+public function Draw of [M](
+  var F: W.FrameState of [M];
+  Id: Name;
+  Data: E.Timeline
+): option of [D.Event];
 begin
   const Count: int64 := Data.Tracks.Length();
   if (Count = 0) or not Tools.Fits(
@@ -202,15 +208,15 @@ begin
     ClipCount := ClipCount + T.Clips.Length();
   end for;
 
-  using const Rows: C.Block of Row := C.Allocate(Count);
-  using const Keys: C.Block of E.Key := C.Allocate(KeyCount + 1);
-  using const Selected: C.Block of boolean := C.Allocate(KeyCount + 1);
-  using const Clips: C.Block of Region := C.Allocate(ClipCount + 1);
+  using const Rows: C.Block of [Row] := C.Allocate(Count);
+  using const Keys: C.Block of [E.Key] := C.Allocate(KeyCount + 1);
+  using const Selected: C.Block of [boolean] := C.Allocate(KeyCount + 1);
+  using const Clips: C.Block of [Region] := C.Allocate(ClipCount + 1);
   var K: int64 := 0;
   var J: int64 := 0;
   for I: int64 := 0 to Count - 1 do
     const T: E.Track := Data.Tracks[I];
-    const Label: option of Name := W.Text(var F, T.Name);
+    const Label: option of [Name] := W.Text(var F, T.Name);
     if Label is None then
       return None;
     end if;
@@ -246,7 +252,7 @@ begin
     if Line.ClipCount > 0 then
       Line.Clips := Some(C.Offset(Clips.Address(), J));
       for V: E.Clip in T.Clips do
-        const Caption: option of Name := W.Text(var F, V.Name);
+        const Caption: option of [Name] := W.Text(var F, V.Name);
         if Caption is None then
           return None;
         end if;
@@ -268,12 +274,12 @@ begin
     Rows.Store(I, Line);
   end for;
 
-  using const View: C.Block of Viewport := C.Allocate(1);
+  using const View: C.Block of [Viewport] := C.Allocate(1);
   View.Store(0, Viewport(Left := Data.Left, Right := Data.Right, Scroll := Data.Scroll));
-  using const Bounds: C.Block of float32 := C.Allocate(2);
+  using const Bounds: C.Block of [float32] := C.Allocate(2);
   Bounds.Store(0, Data.LoopStart);
   Bounds.Store(1, Data.LoopEnd);
-  using const Focus: C.Block of int32 := C.Allocate(2);
+  using const Focus: C.Block of [int32] := C.Allocate(2);
   Focus.Store(0, Data.TrackIndex);
   Focus.Store(1, Data.KeyIndex);
   var Style: Options := Options(

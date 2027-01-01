@@ -238,7 +238,7 @@ public type Message = enum
 end enum;
 
 // Gallery transition. Host messages are used for scroll requests only.
-public type Transition = Mvu.Transition of (State, Message, boolean);
+public type Transition = Mvu.Transition of [State, Message, boolean];
 
 end unit;
 

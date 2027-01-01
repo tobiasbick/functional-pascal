@@ -7,7 +7,7 @@ uses Std.Execution.Threads as Threads;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function Cycle(Within: Threads.Scope): result of (int64, A.AudioError);
+function Cycle(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limit: int64 := 3;
   const Options: A.Options := A.Options(

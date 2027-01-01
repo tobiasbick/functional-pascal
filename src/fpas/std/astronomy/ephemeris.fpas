@@ -36,7 +36,7 @@ begin
   return Number;
 end function;
 
-function RealWord(Data: array of uint8; At: int64): result of (float64, KernelError);
+function RealWord(Data: array of uint8; At: int64): result of [float64, KernelError];
 begin
   const Raw: uint64 := ((cast UInt(
     Data,
@@ -55,7 +55,7 @@ begin
   return Error(KernelError.InvalidKernel);
 end function;
 
-function IndexWord(Data: array of uint8; At: int64; Limit: int64): result of (int64, KernelError);
+function IndexWord(Data: array of uint8; At: int64; Limit: int64): result of [int64, KernelError];
 begin
   const X: float64 := try RealWord(Data, At);
   if (X < 0.0) or (X > (cast Limit as float64)) or (Math.Floor(X) <> X) then
@@ -71,7 +71,7 @@ function Interpolate(
   Stop: int64;
   Seconds: float64;
   AtEpoch: Model.Epoch
-): result of (Model.CartesianState, KernelError);
+): result of [Model.CartesianState, KernelError];
 begin
   if (Start < RecordBytes) or (Stop > Data.Length()) or (Stop - Start < 9 * WordBytes) then
     return Error(KernelError.InvalidKernel);
@@ -150,7 +150,7 @@ public function State(
   Target: int64;
   Center: int64;
   AtEpoch: Model.Epoch
-): result of (Model.CartesianState, KernelError);
+): result of [Model.CartesianState, KernelError];
 requires (Target >= 0) and (Center >= 0);
 begin
   if AtEpoch.Scale <> Model.TimeScale.Tdb then

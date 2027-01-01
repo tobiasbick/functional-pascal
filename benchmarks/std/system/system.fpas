@@ -50,8 +50,8 @@ end record;
 type FakeSource = record
   Ready: Atomics.I64;
   Registrations: Atomics.I64;
-  Target: Mailboxes.Mailbox of Mailboxes.Mailbox of int64;
-  TokenSlot: Mailboxes.Mailbox of int64;
+  Target: Mailboxes.Mailbox of [Mailboxes.Mailbox of [int64]];
+  TokenSlot: Mailboxes.Mailbox of [int64];
 end record;
 
 type IdleCpuStats = record
@@ -245,13 +245,15 @@ begin
   const Lock: Mutex.Mutex := Mutex.Open();
   const TotalCount: Atomics.I64 := Atomics.NewI64(0);
   const Completed: int64 := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, BenchFault) begin
-      var Handles: array of Tasks.Handle of (int64, BenchFault) := [];
+    function(Within: Tasks.Scope): result of [int64, BenchFault];
+    begin
+      var Handles: array of Tasks.Handle of [int64, BenchFault] := [];
       for W: int64 := 0 to WorkerCount - 1 do
         Handles := Handles + [
           Tasks.Start(
             Within,
-            function(): result of (int64, BenchFault) begin
+            function(): result of [int64, BenchFault];
+            begin
               var Local: int64 := 0;
               for I: int64 := 0 to PerWorker - 1 do
                 using const ScopedHeld: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
@@ -267,7 +269,7 @@ begin
       end for;
 
       var Sum: int64 := 0;
-      for H: Tasks.Handle of (int64, BenchFault) in Handles do
+      for H: Tasks.Handle of [int64, BenchFault] in Handles do
         Sum := Sum + try Tasks.Join(H).Unwrap();
       end for;
 
@@ -289,13 +291,15 @@ begin
   const Sem: Semaphore.Semaphore := Semaphore.Open(2);
   const TotalCount: Atomics.I64 := Atomics.NewI64(0);
   const Completed: int64 := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, BenchFault) begin
-      var Handles: array of Tasks.Handle of (int64, BenchFault) := [];
+    function(Within: Tasks.Scope): result of [int64, BenchFault];
+    begin
+      var Handles: array of Tasks.Handle of [int64, BenchFault] := [];
       for W: int64 := 0 to WorkerCount - 1 do
         Handles := Handles + [
           Tasks.Start(
             Within,
-            function(): result of (int64, BenchFault) begin
+            function(): result of [int64, BenchFault];
+            begin
               var Local: int64 := 0;
               for I: int64 := 0 to PerWorker - 1 do
                 using const ScopedHeld: Semaphore.Permit := Semaphore.Acquire(Sem, 1).Unwrap();
@@ -310,7 +314,7 @@ begin
       end for;
 
       var Sum: int64 := 0;
-      for H: Tasks.Handle of (int64, BenchFault) in Handles do
+      for H: Tasks.Handle of [int64, BenchFault] in Handles do
         Sum := Sum + try Tasks.Join(H).Unwrap();
       end for;
 
@@ -331,13 +335,15 @@ function RunBarrierCycle(Generations: int64): uint64;
 begin
   const Gate: Barrier.Barrier := Barrier.OpenBarrier(WorkerCount);
   const Leaders: int64 := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, BenchFault) begin
-      var Handles: array of Tasks.Handle of (int64, BenchFault) := [];
+    function(Within: Tasks.Scope): result of [int64, BenchFault];
+    begin
+      var Handles: array of Tasks.Handle of [int64, BenchFault] := [];
       for W: int64 := 0 to WorkerCount - 1 do
         Handles := Handles + [
           Tasks.Start(
             Within,
-            function(): result of (int64, BenchFault) begin
+            function(): result of [int64, BenchFault];
+            begin
               var LeaderCount: int64 := 0;
               for Gen: int64 := 0 to Generations - 1 do
                 case Barrier.ArriveAndWait(Gate) of
@@ -361,7 +367,7 @@ begin
       end for;
 
       var TotalLeaders: int64 := 0;
-      for H: Tasks.Handle of (int64, BenchFault) in Handles do
+      for H: Tasks.Handle of [int64, BenchFault] in Handles do
         TotalLeaders := TotalLeaders + try Tasks.Join(H).Unwrap();
       end for;
 
@@ -390,10 +396,12 @@ end function;
 function AsWaitSource(Src: FakeSource): Tasks.WaitSource;
 begin
   return Tasks.WaitSource(
-    PollReady := function(): boolean begin
+    PollReady := function(): boolean;
+    begin
       return Atomics.LoadI64(Src.Ready) <> 0;
     end function,
-    Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+    Register := function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
+    begin
       discard Atomics.FetchAddI64(Src.Registrations, 1);
       if Atomics.LoadI64(Src.Ready) <> 0 then
         return true;
@@ -405,7 +413,8 @@ begin
       discard Mailboxes.Offer(Src.TokenSlot, Token);
       return Atomics.LoadI64(Src.Ready) <> 0;
     end function,
-    Unregister := procedure(Token: int64) begin
+    Unregister := procedure(Token: int64);
+    begin
       discard Mailboxes.Receive(Src.Target, 0);
       discard Mailboxes.Receive(Src.TokenSlot, 0);
       discard Atomics.FetchAddI64(Src.Registrations, -1);
@@ -417,7 +426,7 @@ procedure TriggerSource(Src: FakeSource);
 begin
   Atomics.StoreI64(Src.Ready, 1);
   case Mailboxes.Receive(Src.Target, 0) of
-    when Mailboxes.Delivery.Received(const Notify: Mailboxes.Mailbox of int64):
+    when Mailboxes.Delivery.Received(const Notify: Mailboxes.Mailbox of [int64]):
       case Mailboxes.Receive(Src.TokenSlot, 0) of
         when Mailboxes.Delivery.Received(const Token: int64):
           discard Mailboxes.Offer(Notify, Token);
@@ -457,10 +466,12 @@ begin
 
     Atomics.StoreI64(S0.Ready, 0);
     const Winner: int64 := Tasks.Run(
-      function(Within: Tasks.Scope): result of (int64, BenchFault) begin
-        const Signaler: Tasks.Handle of (int64, BenchFault) := Tasks.Start(
+      function(Within: Tasks.Scope): result of [int64, BenchFault];
+      begin
+        const Signaler: Tasks.Handle of [int64, BenchFault] := Tasks.Start(
           Within,
-          function(): result of (int64, BenchFault) begin
+          function(): result of [int64, BenchFault];
+          begin
             TriggerSource(S2);
             return Ok(2);
           end function
@@ -762,7 +773,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

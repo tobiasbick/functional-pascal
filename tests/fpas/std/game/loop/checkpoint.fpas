@@ -10,9 +10,9 @@ uses Std.Time as Time;
 
 uses Tests.Fpas.Std.Game.Counter as Counter;
 
-type Save = G.Checkpoint of (int64, string);
+type Save = G.Checkpoint of [int64, string];
 
-type Action = G.Action of string;
+type Action = G.Action of [string];
 
 @Test.Fact
 procedure CapturesOnlyCommittedStateAndSortedFutureInput();
@@ -39,7 +39,7 @@ begin
     Assert.Equal(G.Admission.Accepted, G.QueueAction(var State, Item));
   end for;
 
-  const Old: array of G.Effect of string := G.Step(var State).Unwrap();
+  const Old: array of G.Effect of [string] := G.Step(var State).Unwrap();
   G.SetPaused(var State, true);
   const Saved: Save := State.Capture();
   Assert.Equal(1, Saved.Step);
@@ -49,7 +49,7 @@ begin
   Assert.IsTrue(Saved.Paused);
 
   G.SetPaused(var State, false);
-  const Expected: array of G.Effect of string := G.Step(var State).Unwrap();
+  const Expected: array of G.Effect of [string] := G.Step(var State).Unwrap();
   var Loaded: Counter.Session := G.Restore(State, Saved).Unwrap();
   Assert.IsTrue(Loaded.TurnBased() and Loaded.Paused());
   Assert.IsTrue(G.Step(var Loaded) is Error(G.GameError.Paused));
@@ -58,14 +58,14 @@ begin
   Assert.IsTrue(Loaded.Capture() = Saved);
 
   G.SetPaused(var Loaded, false);
-  const Effects: array of G.Effect of string := G.Step(var Loaded).Unwrap();
+  const Effects: array of G.Effect of [string] := G.Step(var Loaded).Unwrap();
   Assert.IsTrue(Effects = Expected);
   Assert.IsTrue(Loaded.Capture() = State.Capture());
   Assert.IsFalse(Loaded.Held(9) or Loaded.Held(2));
   var Cursor: H.Cursor := H.Cursor();
-  const Batch: H.Pass of string := H.Pass(Steps := 1, Effects := Effects);
+  const Batch: H.Pass of [string] := H.Pass(Steps := 1, Effects := Effects);
   Assert.IsTrue(H.TakeLive(var Cursor, Batch) = Expected);
-  const Stale: H.Pass of string := H.Pass(Effects := Old);
+  const Stale: H.Pass of [string] := H.Pass(Effects := Old);
   Assert.Equal(0, H.TakeLive(var Cursor, Stale).Length());
   Assert.Equal(0, H.TakeLive(var Cursor, Batch).Length());
   Assert.IsTrue(G.Step(var Loaded).Unwrap() = G.Step(var State).Unwrap());
@@ -105,9 +105,7 @@ begin
     Save(Step := 2, Model := 2, Pending := [A, B, C]),
     Save(
       Step := 2, Model := 2, Pending := [
-        A with
-          Sequence := -1;
-        end with
+        A with (Sequence := -1)
       ]
     )
   ] do

@@ -40,7 +40,7 @@ public type Track = record
   // Source units to consume per output frame.
   public Step: int64 := 0;
   // Optional wrap in absolute source frames.
-  public Repeat: option of Model.Loop := None;
+  public Repeat: option of [Model.Loop] := None;
   // Level of the voice before balance and bus gain.
   public Gain: Ramps.Ramp := Ramps.Ramp();
   // Left to right balance in [-1, 1].
@@ -109,7 +109,7 @@ end function;
 public function Control(
   var Live: Track;
   Command: Model.Change
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 requires Live.Generation > 0;
 begin
   if Live.Stopping then
@@ -164,7 +164,7 @@ begin
       Live.Frame := Frame;
       Live.Part := 0;
       return Ok(Frame = Live.Past);
-    when Model.Change.Repeat(const Range: option of Model.Loop):
+    when Model.Change.Repeat(const Range: option of [Model.Loop]):
       if Live.Feeding then
         return Error(Pcm.AudioError.InvalidState);
       end if;
@@ -182,7 +182,7 @@ begin
   return Ok(false);
 end function;
 
-function Writable(Live: Track): result of (boolean, Pcm.AudioError);
+function Writable(Live: Track): result of [boolean, Pcm.AudioError];
 begin
   if not Live.Feeding then
     return Error(Pcm.AudioError.InvalidState);
@@ -235,9 +235,9 @@ public function Push(
   var Live: Track;
   Layout: Pcm.Format;
   Data: array of float32
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 requires (Live.Generation > 0) and Layout.IsValid() and ((Data.Length() mod Layout.Channels) = 0);
-ensures (Result: result of (boolean, Pcm.AudioError)): not Result.IsOk() or (Live.Buffered() <=
+ensures (Result: result of [boolean, Pcm.AudioError]): not Result.IsOk() or (Live.Buffered() <=
   Capacity);
 begin
   discard try Writable(Live);
@@ -261,9 +261,9 @@ begin
 end function;
 
 // Mark Live complete. Return true when no frames remain to drain.
-public function Finish(var Live: Track): result of (boolean, Pcm.AudioError);
+public function Finish(var Live: Track): result of [boolean, Pcm.AudioError];
 requires Live.Generation > 0;
-ensures (Result: result of (boolean, Pcm.AudioError)): not Result.IsOk() or Live.Closed;
+ensures (Result: result of [boolean, Pcm.AudioError]): not Result.IsOk() or Live.Closed;
 begin
   discard try Writable(Live);
   Live.Ready := true;

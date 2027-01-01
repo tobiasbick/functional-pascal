@@ -20,8 +20,8 @@ type Guard = record
 end record;
 
 // Return an effect that returns twice Value.
-function Double(Value: int64): function(Environment: string): result of (int64, Fault);
-  function Execute(Directory: string): result of (int64, Fault);
+function Double(Value: int64): function(Environment: string): result of [int64, Fault];
+  function Execute(Directory: string): result of [int64, Fault];
   begin
     return Ok(Value * 2);
   end function;
@@ -31,8 +31,8 @@ begin
 end function;
 
 // Return an effect that fails with an expected error.
-function Refuse(): function(Environment: string): result of (int64, Fault);
-  function Execute(Directory: string): result of (int64, Fault);
+function Refuse(): function(Environment: string): result of [int64, Fault];
+  function Execute(Directory: string): result of [int64, Fault];
   begin
     return Error(Fault.Refused);
   end function;
@@ -42,8 +42,8 @@ begin
 end function;
 
 // Return an effect that holds a guard, writes marker Name, and runs until it is cancelled.
-function Spin(Name: string): function(Environment: string): result of (int64, Fault);
-  function Execute(Directory: string): result of (int64, Fault);
+function Spin(Name: string): function(Environment: string): result of [int64, Fault];
+  function Execute(Directory: string): result of [int64, Fault];
   begin
     using const Held: Guard := Guard();
     discard Fs.WriteBytes(Directory + '/' + Name, []).Unwrap();
@@ -68,10 +68,10 @@ begin
 end procedure;
 
 // Join Task and return its outcome. The task must not be cancelled.
-function Await(Task: Tasks.Handle of (int64, Fault)): result of (int64, Fault);
+function Await(Task: Tasks.Handle of [int64, Fault]): result of [int64, Fault];
 begin
   case Tasks.Join(Task) of
-    when Some(const Outcome: result of (int64, Fault)):
+    when Some(const Outcome: result of [int64, Fault]):
       return Outcome;
     when None:
       null;
@@ -80,20 +80,23 @@ begin
   panic('A joined task should not be cancelled');
 end function;
 
-function Joins(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+function Joins(Within: Tasks.Scope; Directory: string): result of [int64, Fault];
 begin
-  const First: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+  const First: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Within, function(): result of [int64, Fault];
+    begin
       return Double(1)(Directory);
     end function
   );
-  const Second: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+  const Second: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Within, function(): result of [int64, Fault];
+    begin
       return Double(2)(Directory);
     end function
   );
-  const Failed: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+  const Failed: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Within, function(): result of [int64, Fault];
+    begin
       return Refuse()(Directory);
     end function
   );
@@ -106,15 +109,17 @@ begin
   return Ok(Left + Right);
 end function;
 
-function Cancels(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+function Cancels(Within: Tasks.Scope; Directory: string): result of [int64, Fault];
 begin
-  const Endless: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+  const Endless: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Within, function(): result of [int64, Fault];
+    begin
       return Spin('cancel')(Directory);
     end function
   );
-  const Queued: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+  const Queued: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Within, function(): result of [int64, Fault];
+    begin
       return Double(5)(Directory);
     end function
   );
@@ -135,10 +140,11 @@ begin
   return Await(Queued);
 end function;
 
-function Leaves(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+function Leaves(Within: Tasks.Scope; Directory: string): result of [int64, Fault];
 begin
   discard Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+    Within, function(): result of [int64, Fault];
+    begin
       return Spin('leave')(Directory);
     end function
   );
@@ -146,13 +152,14 @@ begin
   return Ok(7);
 end function;
 
-function Grows(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+function Grows(Within: Tasks.Scope; Directory: string): result of [int64, Fault];
 begin
-  var Started: array of Tasks.Handle of (int64, Fault) := [];
+  var Started: array of Tasks.Handle of [int64, Fault] := [];
   for Value: int64 := 0 to 19 do
     Started := Started + [
       Tasks.Start(
-        Within, function(): result of (int64, Fault) begin
+        Within, function(): result of [int64, Fault];
+        begin
           return Double(Value)(Directory);
         end function
       )
@@ -160,17 +167,18 @@ begin
   end for;
 
   var Total: int64 := 0;
-  for Task: Tasks.Handle of (int64, Fault) in Started do
+  for Task: Tasks.Handle of [int64, Fault] in Started do
     Total := Total + try Await(Task);
   end for;
 
   return Ok(Total);
 end function;
 
-function Fails(Within: Tasks.Scope; Directory: string): result of (int64, Fault);
+function Fails(Within: Tasks.Scope; Directory: string): result of [int64, Fault];
 begin
   discard Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+    Within, function(): result of [int64, Fault];
+    begin
       return Double(3)(Directory);
     end function
   );
@@ -182,7 +190,8 @@ begin
   const Directory: string := Temp.Path(Work).Unwrap();
 
   if Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+    function(WithinScope: Tasks.Scope): result of [int64, Fault];
+    begin
       return Joins(WithinScope, Directory);
     end function, 2
   ) <> Ok(6)
@@ -191,7 +200,8 @@ begin
   end if;
 
   if Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+    function(WithinScope: Tasks.Scope): result of [int64, Fault];
+    begin
       return Grows(WithinScope, Directory);
     end function, 3
   ) <> Ok(380)
@@ -200,7 +210,8 @@ begin
   end if;
 
   if Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+    function(WithinScope: Tasks.Scope): result of [int64, Fault];
+    begin
       return Cancels(WithinScope, Directory);
     end function, 1
   ) <> Ok(10)
@@ -209,7 +220,8 @@ begin
   end if;
 
   if Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+    function(WithinScope: Tasks.Scope): result of [int64, Fault];
+    begin
       return Leaves(WithinScope, Directory);
     end function, 1
   ) <> Ok(7)
@@ -218,7 +230,8 @@ begin
   end if;
 
   if Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+    function(WithinScope: Tasks.Scope): result of [int64, Fault];
+    begin
       return Fails(WithinScope, Directory);
     end function, 1
   ) <> Error(Fault.Refused)
@@ -227,7 +240,5 @@ begin
   end if;
 
   Console.Write('done');
-end;
-
 end program;
 

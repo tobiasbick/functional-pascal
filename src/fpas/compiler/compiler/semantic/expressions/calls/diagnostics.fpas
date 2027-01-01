@@ -41,7 +41,7 @@ begin
   end if;
 
   if (Shape.Tag = Types.Kind.OptionValue) and (Shape.Parts.Length() = 1) then
-    return 'option of ' + Describe(State, Shape.Parts[0]);
+    return 'option of [' + Describe(State, Shape.Parts[0]) + ']';
   end if;
 
   if (Shape.Tag = Types.Kind.ForeignPointer) and (Shape.Parts.Length() = 1) then
@@ -88,12 +88,12 @@ begin
     end if;
   end if;
 
-  return Issue with
-    Help := Hint;
+  return Issue with (
+    Help := Hint,
     Expected := Some(
       Source.Expectation(Kind := 'parameter-name', Expected := ExpectedNames, Found := Spelling)
-    );
-  end with;
+    )
+  );
 end function;
 
 // Report unknown Spelling at Where in UnitData. Skip the first Offset implicit parameters in Names.
@@ -276,6 +276,8 @@ begin
         Issue.Help := 'Remove the extra arguments or check the selected routine.';
       when Codes.DuplicateArgument:
         Issue.Help := 'Pass each parameter once. Positional arguments also occupy named slots.';
+      when Codes.ArgumentOrder:
+        Issue.Help := 'Follow the signature from left to right. After the first name, name each remaining argument.';
       when Codes.ArgumentType, Codes.PassingMode, Codes.UnknownParameter:
         null;
       else
@@ -285,6 +287,40 @@ begin
     Issue.Call := Some(Info);
     Issue.Related := Issue.Related + Notes;
     UnitData.Problems[Index] := Issue;
+  end for;
+end procedure;
+
+// Check the source order of Args for Target in State. Report the first misplaced
+// argument in UnitData and include the callable signature when it is available.
+public procedure VerifyOrder(
+  State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Target: Model.Expression;
+  Args: array of Binding.Argument
+);
+begin
+  for Index: int64 := 1 to Args.Length() - 1 do
+    const Previous: Binding.Argument := Args[Index - 1];
+    const Item: Binding.Argument := Args[Index];
+    const Message: string := if (Previous.Name <> '') and (Item.Name = '') then
+      'Put positional arguments before named arguments'
+    elsif (Item.Slot >= 0) and (Item.Slot < Previous.Slot) then
+      'List arguments in declaration order'
+    else
+      ''
+    end if;
+    if Message = '' then
+      continue;
+    end if;
+    const FirstIssue: int64 := UnitData.Problems.Length();
+    const Node: Nodes.Node := Model.NodeAt(UnitData, Item.NodeId);
+    Model.TokenProblem(Codes.ArgumentOrder, var UnitData, Node.StartByte, Message);
+    const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Target.TypeId);
+    if (Shape.Tag = Types.Kind.Callable) and (Shape.Parts.Length() > 0) then
+      Context(State, var UnitData, Target, Shape, Args, FirstIssue);
+    end if;
+
+    return;
   end for;
 end procedure;
 

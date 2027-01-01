@@ -8,16 +8,18 @@ uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type Listing = record
   // CUI initialization field.
   public Reserved: int32 := 0;
   // Highlighter name.
-  public Language: option of cpointer of C.Char;
+  public Language: option of [cpointer of C.Char];
   // File name.
-  public Title: option of cpointer of C.Char;
+  public Title: option of [cpointer of C.Char];
   // Gutter visibility.
   public Numbers: boolean;
   // Start of the highlighted range.
@@ -63,16 +65,16 @@ function Json(
 function Path(
   Ui: Raw.Context;
   Id: cpointer of C.Char
-): option of cpointer of C.Char external Cui name 'cui_json_view_selected_path';
+): option of [cpointer of C.Char] external Cui name 'cui_json_view_selected_path';
 
 function Value(
   Ui: Raw.Context;
   Id: cpointer of C.Char
-): option of cpointer of C.Char external Cui name 'cui_json_view_selected_value';
+): option of [cpointer of C.Char] external Cui name 'cui_json_view_selected_value';
 
 // Render Source in Frame with local Id and Style.
-public procedure CodeBlock of M(
-  var Frame: Widgets.FrameState of M;
+public procedure CodeBlock of [M](
+  var Frame: Widgets.FrameState of [M];
   Id: string;
   Source: string;
   Style: Code.Block
@@ -85,15 +87,15 @@ begin
     Frame.Failure := Some('Invalid code dimensions or highlighted line range.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Content: option of cpointer of C.Char := Widgets.Text(var Frame, Source);
-  const Language: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Language);
-  const Title: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Title);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Content: option of [cpointer of C.Char] := Widgets.Text(var Frame, Source);
+  const Language: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Language);
+  const Title: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Title);
   if Frame.Failure is Some(_) then
     return;
   end if;
 
-  using const Options: C.Block of Listing := C.Allocate(1);
+  using const Options: C.Block of [Listing] := C.Allocate(1);
   Options.Store(
     0,
     Listing(
@@ -111,8 +113,8 @@ begin
 end procedure;
 
 // Render Doc in Frame. Send changes in validity and selection through Change.
-public procedure JsonView of M(
-  var Frame: Widgets.FrameState of M;
+public procedure JsonView of [M](
+  var Frame: Widgets.FrameState of [M];
   Doc: Code.Document;
   Change: function(V: Code.Inspection): M
 );
@@ -121,13 +123,13 @@ begin
     Frame.Failure := Some('Invalid JSON viewer depth, height or node limit.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Doc.Id);
-  const Source: option of cpointer of C.Char := Widgets.Text(var Frame, Doc.Source);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Doc.Id);
+  const Source: option of [cpointer of C.Char] := Widgets.Text(var Frame, Doc.Source);
   if Frame.Failure is Some(_) then
     return;
   end if;
 
-  using const Options: C.Block of Tree := C.Allocate(1);
+  using const Options: C.Block of [Tree] := C.Allocate(1);
   Options.Store(
     0,
     Tree(
@@ -144,10 +146,10 @@ begin
   if Frame.Live then
     return;
   end if;
-  const Selected: option of cpointer of C.Char := Path(Frame.Ui, Id);
+  const Selected: option of [cpointer of C.Char] := Path(Frame.Ui, Id);
   if Selected is Some(_) then
     const Name: string := C.CopyText(Selected.Unwrap());
-    const Item: option of cpointer of C.Char := Value(Frame.Ui, Id);
+    const Item: option of [cpointer of C.Char] := Value(Frame.Ui, Id);
     if Item is Some(_) then
       Result.Selected := Some(Code.Node(Path := Name, Value := C.CopyText(Item.Unwrap())));
     end if;

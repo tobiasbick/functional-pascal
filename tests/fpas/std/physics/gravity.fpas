@@ -14,7 +14,7 @@ uses Std.Units.Vectors as Vec;
 const EarthMassKg: float64 := 5.9722e24;
 const OrbitRadiusM: float64 := 7.0e6;
 
-function KeplerDerivative(T: float64; Y: array of float64): result of (array of float64, string);
+function KeplerDerivative(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   const CentralMass: Units.Mass := Units.Mass.FromKilograms(EarthMassKg);
@@ -38,7 +38,7 @@ end function;
 
 procedure ExpectForceError(
   Expected: Gravity.PhysicsError;
-  Actual: result of (Units.Force, Gravity.PhysicsError)
+  Actual: result of [Units.Force, Gravity.PhysicsError]
 );
 begin
   case Actual of
@@ -51,7 +51,7 @@ end procedure;
 
 procedure ExpectForce3Error(
   Expected: Gravity.PhysicsError;
-  Actual: result of (Vec.Force3, Gravity.PhysicsError)
+  Actual: result of [Vec.Force3, Gravity.PhysicsError]
 );
 begin
   case Actual of
@@ -64,7 +64,7 @@ end procedure;
 
 procedure ExpectAccel3Error(
   Expected: Gravity.PhysicsError;
-  Actual: result of (Vec.Acceleration3, Gravity.PhysicsError)
+  Actual: result of [Vec.Acceleration3, Gravity.PhysicsError]
 );
 begin
   case Actual of
@@ -77,7 +77,7 @@ end procedure;
 
 procedure ExpectEnergyError(
   Expected: Gravity.PhysicsError;
-  Actual: result of (Units.Energy, Gravity.PhysicsError)
+  Actual: result of [Units.Energy, Gravity.PhysicsError]
 );
 begin
   case Actual of
@@ -90,7 +90,7 @@ end procedure;
 
 procedure ExpectSpeedError(
   Expected: Gravity.PhysicsError;
-  Actual: result of (Units.Speed, Gravity.PhysicsError)
+  Actual: result of [Units.Speed, Gravity.PhysicsError]
 );
 begin
   case Actual of
@@ -103,7 +103,7 @@ end procedure;
 
 procedure ExpectFloatError(
   Expected: Gravity.PhysicsError;
-  Actual: result of (float64, Gravity.PhysicsError)
+  Actual: result of [float64, Gravity.PhysicsError]
 );
 begin
   case Actual of

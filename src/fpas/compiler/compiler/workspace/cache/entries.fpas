@@ -67,7 +67,7 @@ end function;
 
 // Read the last Count bytes at Path. The caller checks the image against
 // the earlier receipt before using it, even if a writer has replaced Path.
-public function ReadPayload(Path: string; Count: int64): result of (array of uint8, Fs.IoError);
+public function ReadPayload(Path: string; Count: int64): result of [array of uint8, Fs.IoError];
 requires (Path <> '') and (Count > 0) and (Count <= Limit);
 begin
   using const Input: File.Reader := try File.OpenRead(Path);
@@ -82,7 +82,7 @@ end function;
 
 // A writer publishes by replacement. Read both parts from one open file
 // so a run or test result cannot pick up the image of another generation.
-function ReadEntry(Path: string; Size: int64; MaxBytes: int64): result of (Entry, Fs.IoError);
+function ReadEntry(Path: string; Size: int64; MaxBytes: int64): result of [Entry, Fs.IoError];
 begin
   using const Source: File.Reader := try File.OpenRead(Path);
   const Actual: uint64 := try File.Size(Source);
@@ -154,7 +154,7 @@ end function;
 
 // Read the Size-byte record at Path up to MaxBytes of metadata. Leave an
 // attached build executable on disk. A malformed or unavailable entry is a miss.
-public function Read(Path: string; Size: int64; MaxBytes: int64): option of Entry;
+public function Read(Path: string; Size: int64; MaxBytes: int64): option of [Entry];
 requires (Path <> '') and (MaxBytes > 0);
 begin
   if (Size < Magic.Length() + 8) or (Size > Limit) then

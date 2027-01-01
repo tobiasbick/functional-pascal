@@ -16,36 +16,37 @@ uses Shared.Sections as SectionsUi;
 
 type Message = OverlaysState.Message;
 
-function OptionRow of M(
+function OptionRow of [M](
   State: Selection.State;
   Index: int64;
   Caption: string;
   Hint: string;
   Switcher: boolean;
   Lift: escaping function(Value: Message): M
-): Gui.View of M;
+): Gui.View of [M];
 begin
   return Gui.View.CheckRow(
     Caption, Caption, State.Checks[Index],
     Controls.CheckStyle(Description := Hint, Switcher := Switcher),
-    function(Value: boolean): M begin
+    function(Value: boolean): M;
+    begin
       return Lift(Message.Choose(Selection.Message.Check(Index, Value)));
     end function
   );
 end function;
 
-function Label of M(Title: string): Gui.View of M;
+function Label of [M](Title: string): Gui.View of [M];
 begin
   return Gui.View.StyledText(Title, Nav.TextStyle(Typeface := Nav.Font.Medium, LineHeight := 1.35));
 end function;
 
 // Show ProfileFields and the public switch from State when Visible. Lift converts each event to message type M.
-public function Profile of M(
+public function Profile of [M](
   State: Selection.State;
   ProfileFields: Inputs.State;
   Visible: boolean;
   Lift: escaping function(Value: Message): M
-): Gui.View of M;
+): Gui.View of [M];
 begin
   const Close: M := Lift(Message.CloseOverlay);
   return Gui.View.StyledDialog(
@@ -61,7 +62,8 @@ begin
         [
           Gui.View.Field(
             'dlg-name', ProfileFields.Name, Fields.FieldStyle(Label := 'Name', Capacity := 64),
-            function(Value: string): M begin
+            function(Value: string): M;
+            begin
               return Lift(Message.Edit(Inputs.Message.Name(Value)));
             end function
           ),
@@ -69,7 +71,8 @@ begin
             'dlg-email',
             ProfileFields.Email,
             Fields.FieldStyle(Label := 'Email', Icon := Icons.Mail, Capacity := 96),
-            function(Value: string): M begin
+            function(Value: string): M;
+            begin
               return Lift(Message.Edit(Inputs.Message.Email(Value)));
             end function
           ),
@@ -95,11 +98,11 @@ end function;
 
 // Set the sheet visibility to Visible and show settings from State. Lift converts each event to message type M.
 // The sheet also draws its body during the closing animation.
-public function Notifications of M(
+public function Notifications of [M](
   State: Selection.State;
   Visible: boolean;
   Lift: escaping function(Value: Message): M
-): Gui.View of M;
+): Gui.View of [M];
 begin
   const Preview: M := Lift(Message.Preview);
   return Gui.View.Sheet(
@@ -133,7 +136,7 @@ begin
   );
 end function;
 
-function Dialogs of M(Lift: function(Value: Message): M): Gui.View of M;
+function Dialogs of [M](Lift: function(Value: Message): M): Gui.View of [M];
 begin
   return Gui.View.CardSurface(
     Layout.CardOptions(), [
@@ -174,10 +177,10 @@ begin
   );
 end function;
 
-function Filters of M(
+function Filters of [M](
   State: Selection.State;
   Lift: escaping function(Value: Message): M
-): Gui.View of M;
+): Gui.View of [M];
 begin
   return Gui.View.Popover(
     'filters', 280.0, Gui.View.Group(
@@ -191,7 +194,8 @@ begin
           100.0,
           State.Brightness,
           Controls.SliderStyle(Label := 'Minimum score'),
-          function(Value: float64): M begin
+          function(Value: float64): M;
+          begin
             return Lift(Message.Choose(Selection.Message.Brightness(Value)));
           end function
         ),
@@ -215,10 +219,10 @@ begin
   );
 end function;
 
-function Popups of M(
+function Popups of [M](
   State: Selection.State;
   Lift: escaping function(Value: Message): M
-): Gui.View of M;
+): Gui.View of [M];
 begin
   const Preview: M := Lift(Message.Preview);
   return Gui.View.CardSurface(
@@ -260,7 +264,8 @@ begin
           Nav.MenuEntry.Item('Copy', Icons.Copy, 'Ctrl C', false, false),
           Nav.MenuEntry.Item('Paste', Icons.Clipboard, 'Ctrl V', false, false),
           Nav.MenuEntry.Separator, Nav.MenuEntry.Item('Delete', Icons.Trash, '', true, false)
-        ], function(Index: int64): M begin
+        ], function(Index: int64): M;
+        begin
           return Preview;
         end function
       )
@@ -268,7 +273,7 @@ begin
   );
 end function;
 
-function Toast of M(Preview: M; Title: string; Feedback: Nav.Notice): Gui.View of M;
+function Toast of [M](Preview: M; Title: string; Feedback: Nav.Notice): Gui.View of [M];
 begin
   return Gui.View.StyledButton(
     Title,
@@ -278,7 +283,7 @@ begin
   );
 end function;
 
-function Tool of M(Preview: M; Title: string; Glyph: string; Shortcut: string): Gui.View of M;
+function Tool of [M](Preview: M; Title: string; Glyph: string; Shortcut: string): Gui.View of [M];
 begin
   return Gui.View.StyledButton(
     Title,
@@ -289,10 +294,10 @@ begin
 end function;
 
 // Build overlay examples using State for the filters. Lift converts each event to message type M.
-public function Sections of M(
+public function Sections of [M](
   State: Selection.State;
   Lift: escaping function(Value: Message): M
-): array of Gui.View of M;
+): array of Gui.View of [M];
 begin
   const Preview: M := Lift(Message.Preview);
   return [
@@ -369,7 +374,7 @@ begin
 end function;
 
 // Show the deletion dialog when Visible. Both actions send Close of message type M.
-public function Confirmation of M(Visible: boolean; Close: M): Gui.View of M;
+public function Confirmation of [M](Visible: boolean; Close: M): Gui.View of [M];
 begin
   return Gui.View.StyledDialog(
     'confirm', 'Delete this project?',

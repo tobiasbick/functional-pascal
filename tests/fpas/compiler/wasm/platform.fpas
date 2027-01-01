@@ -17,7 +17,5 @@ begin
   panic('unexpected target');
 #endif
   Process.SetExitCode(42);
-end;
-
 end program;
 

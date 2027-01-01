@@ -189,7 +189,8 @@ procedure StereoBlockFastPathMatchesScalarAcrossLoopAndEndBoundaries();
 begin
   const Frames: int64 := 30;
   const Pcm: array of float32 := array.Generate(
-    Frames * 2, function(I: int64): float32 begin
+    Frames * 2, function(I: int64): float32;
+    begin
       const Sign: float64 := if I mod 2 = 0 then
         1.0
       else

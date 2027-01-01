@@ -17,10 +17,7 @@ end function;
 
 procedure OpenDoor(var Island: World.State; Pos: Tm.Cell; Entrance: World.Door);
 begin
-  Island.Tiles[Pos.Id()] := Island.Tiles[Pos.Id()] with
-    Occupied := true;
-    Entrance := Entrance;
-  end with;
+  Island.Tiles[Pos.Id()] := Island.Tiles[Pos.Id()] with (Occupied := true, Entrance := Entrance);
 end procedure;
 
 // Return a paused village for visual comparison. Use the normal speed controls to resume play.

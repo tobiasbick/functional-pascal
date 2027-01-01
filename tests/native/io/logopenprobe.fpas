@@ -16,7 +16,7 @@ function Open(
   Path: string;
   Mode: File.WriteMode;
   Links: File.LinkPolicy
-): result of (File.Writer, Fs.IoError);
+): result of [File.Writer, Fs.IoError];
 begin
   Attempts := Attempts + 1;
   Assert.Equal(File.LinkPolicy.Reject, Links);
@@ -61,7 +61,9 @@ begin
       end if, Attempts
     );
     Assert.Equal(1, Acquired);
-    Assert.IsTrue(Log.WriteRaw(Log.FileDestination(Session), 'entry'#10.ToUtf8Bytes()).Unwrap());
+    Assert.IsTrue(
+      Log.WriteRaw(Log.FileDestination(Session), ('entry' + #10).ToUtf8Bytes()).Unwrap()
+    );
     Assert.IsTrue(Log.FlushFile(Session).Unwrap());
   end;
   const Prefix: string := if Exists and Append then
@@ -69,7 +71,7 @@ begin
   else
     ''
   end if;
-  Assert.Equal(Prefix + 'entry'#10, File.ReadText(Path + '.acquired').Unwrap());
+  Assert.Equal(Prefix + 'entry' + #10, File.ReadText(Path + '.acquired').Unwrap());
   Assert.Equal('replacement', File.ReadText(Path).Unwrap());
 end procedure;
 
@@ -100,7 +102,5 @@ begin
   Exercise('truncate', false, true);
   Exercise('create', true, false);
   Console.WriteLn('single open passed');
-end;
-
 end program;
 

@@ -140,7 +140,5 @@ begin
 
     Console.WriteLn('groups ok');
   end if;
-end;
-
 end program;
 

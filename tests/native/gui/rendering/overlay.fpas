@@ -55,11 +55,11 @@ end record;
 
 function SimUpdate(
   Model: SimModel;
-  Tick: Game.Tick of SimAction
-): Game.Transition of (SimModel, SimEffect);
+  Tick: Game.Tick of [SimAction]
+): Game.Transition of [SimModel, SimEffect];
 begin
   var Next: SimModel := Model;
-  for Item: Game.Action of SimAction in Tick.Actions do
+  for Item: Game.Action of [SimAction] in Tick.Actions do
     case Item.Value of
       when SimAction.ScoreUp:
         Next.Score := Next.Score + 1;
@@ -87,13 +87,13 @@ begin
   );
 end function;
 
-function SimEffectHandle(Item: Game.Effect of SimEffect): option of GameDesktop.Cue;
+function SimEffectHandle(Item: Game.Effect of [SimEffect]): option of [GameDesktop.Cue];
 begin
   discard Item;
   return None;
 end function;
 
-function OverlayView(Model: UiModel; GameState: SimModel; Paused: boolean): Views.View of UiMsg;
+function OverlayView(Model: UiModel; GameState: SimModel; Paused: boolean): Views.View of [UiMsg];
 begin
   discard GameState;
   discard Paused;
@@ -106,7 +106,7 @@ begin
   );
 end function;
 
-function OverlaySubs(Model: UiModel): GuiEvents.Subscriptions of UiMsg;
+function OverlaySubs(Model: UiModel): GuiEvents.Subscriptions of [UiMsg];
 begin
   discard Model;
   return GuiEvents.Subscriptions(
@@ -118,29 +118,26 @@ end function;
 // and failed resize between press & release keeping capture on the last presented frame.
 procedure CheckOverlayRoutingAndFailedResize(Layer: Vulkan.UiLayer; InitialSnap: Window.Snapshot);
 begin
-  const Spec: LoopOverlay.Spec of (SimModel, SimAction, UiModel, UiMsg) := LoopOverlay.Spec(
+  const Spec: LoopOverlay.Spec of [SimModel, SimAction, UiModel, UiMsg] := LoopOverlay.Spec(
     Initial := UiModel(),
     Update := function(
       Ui: UiModel;
       Msg: UiMsg;
       GameModel: SimModel;
       Paused: boolean
-    ): LoopOverlay.Transition of (UiModel, SimAction) begin
+    ): LoopOverlay.Transition of [UiModel, SimAction];
+    begin
       discard GameModel;
       discard Paused;
       case Msg of
         when UiMsg.MenuPressed:
           return LoopOverlay.Transition(
-            Model := Ui with
-              MenuClicks := Ui.MenuClicks + 1;
-            end with,
+            Model := Ui with (MenuClicks := Ui.MenuClicks + 1),
             Commands := [LoopOverlay.Command.GameAction(SimAction.ScoreUp)]
           );
         when UiMsg.TimerPulse:
           return LoopOverlay.Transition(
-            Model := Ui with
-              Pulses := Ui.Pulses + 1;
-            end with,
+            Model := Ui with (Pulses := Ui.Pulses + 1),
             Commands := []
           );
       end case;
@@ -150,35 +147,35 @@ begin
     Padding := Some(8.0),
     ReducedMotion := true
   );
-  const Binding: LoopOverlay.Binding of (SimModel, SimAction) := LoopOverlay.Bind(Spec);
+  const Binding: LoopOverlay.Binding of [SimModel, SimAction] := LoopOverlay.Bind(Spec);
   const OpenFn: function(
     TargetLayer: Vulkan.UiLayer;
     Surface: Window.Snapshot;
     StampMs: uint64
-  ): option of LoopOverlay.Instance of (SimModel, SimAction) := Binding.Open;
-  const Opened: option of LoopOverlay.Instance of (SimModel, SimAction) := OpenFn(
+  ): option of [LoopOverlay.Instance of [SimModel, SimAction]] := Binding.Open;
+  const Opened: option of [LoopOverlay.Instance of [SimModel, SimAction]] := OpenFn(
     Layer, InitialSnap, 1000
   );
   Assert.IsTrue(Opened is Some(_));
-  const Active: LoopOverlay.Instance of (SimModel, SimAction) := Opened.Unwrap();
+  const Active: LoopOverlay.Instance of [SimModel, SimAction] := Opened.Unwrap();
 
   const PrepFn: function(
     GameModel: SimModel;
     Paused: boolean;
     Surface: Window.Snapshot;
     NowMs: uint64
-  ): result of (LoopOverlay.PreparedFrame of SimAction, string) := Active.PrepareFrame;
+  ): result of [LoopOverlay.PreparedFrame of [SimAction], string] := Active.PrepareFrame;
   const RouteFn: function(
     Event: Window.Event;
     Surface: Window.Snapshot;
     GameModel: SimModel;
     Paused: boolean;
     NowMs: uint64
-  ): LoopOverlay.RouteOutcome of SimAction := Active.Route;
+  ): LoopOverlay.RouteOutcome of [SimAction] := Active.Route;
   const CloseFn: procedure() := Active.Close;
 
   // Frame 1 at revision 1: prepare and commit displayed frame (using a dummy window handle via real window).
-  const Prep1: LoopOverlay.PreparedFrame of SimAction := PrepFn(
+  const Prep1: LoopOverlay.PreparedFrame of [SimAction] := PrepFn(
     SimModel(), false, InitialSnap, 1000
   ).Unwrap();
   Assert.IsTrue(Prep1.DrawList is Some(_));
@@ -197,31 +194,30 @@ end procedure;
 // redrawing without advancing simulation Steps, and clean CUI-free checkpoint save.
 procedure CheckLiveGameDesktopOverlay();
 begin
-  using const MetricBlock: C.Block of OverlayMetrics := C.Allocate(1);
+  using const MetricBlock: C.Block of [OverlayMetrics] := C.Allocate(1);
   const Metrics: cpointer of OverlayMetrics := MetricBlock.Address();
 
-  const OverlaySpec: GameDesktop.OverlaySpec of (SimModel, SimAction, UiModel, UiMsg) := GameDesktop.OverlaySpec(
+  const OverlaySpec: GameDesktop.OverlaySpec of [SimModel, SimAction, UiModel, UiMsg] := GameDesktop.OverlaySpec(
     Initial := UiModel(),
     Update := function(
       OverlayModel: UiModel;
       Msg: UiMsg;
       GameModel: SimModel;
       Paused: boolean
-    ): GameDesktop.OverlayTransition of (UiModel, SimAction) begin
+    ): GameDesktop.OverlayTransition of [UiModel, SimAction];
+    begin
       discard GameModel;
       discard Paused;
       case Msg of
         when UiMsg.MenuPressed:
           return GameDesktop.OverlayTransition(
-            Model := OverlayModel with
-              MenuClicks := OverlayModel.MenuClicks + 1;
-            end with,
+            Model := OverlayModel with (MenuClicks := OverlayModel.MenuClicks + 1),
             Commands := [GameDesktop.OverlayCommand.GameAction(SimAction.ScoreUp)]
           );
         when UiMsg.TimerPulse:
           const NextPulses: int64 := OverlayModel.Pulses + 1;
           C.Store(Metrics.PulsesSeen, NextPulses);
-          var Cmds: array of GameDesktop.OverlayCommand of SimAction := [];
+          var Cmds: array of GameDesktop.OverlayCommand of [SimAction] := [];
           if NextPulses = 1 then
             Cmds := [GameDesktop.OverlayCommand.GameAction(SimAction.ScoreUp)];
           elsif NextPulses = 2 then
@@ -232,10 +228,7 @@ begin
           end if;
 
           return GameDesktop.OverlayTransition(
-            Model := OverlayModel with
-              Pulses := NextPulses;
-              PausedGame := NextPulses >= 2;
-            end with,
+            Model := OverlayModel with (Pulses := NextPulses, PausedGame := NextPulses >= 2),
             Commands := Cmds
           );
       end case;
@@ -246,7 +239,7 @@ begin
     ReducedMotion := true
   );
 
-  const Session: Game.Session of (SimModel, SimAction, SimEffect, SimModel) := Game.Start(
+  const Session: Game.Session of [SimModel, SimAction, SimEffect, SimModel] := Game.Start(
     SimModel(),
     SimUpdate,
     SimDescribe,
@@ -254,13 +247,14 @@ begin
   ).Unwrap();
 
   const NowMs: uint64 := Time.MonotonicMilliseconds().Unwrap();
-  const App: GameDesktop.Application of (SimModel, SimAction, SimEffect, SimModel) := GameDesktop.Application(
+  const App: GameDesktop.Application of [SimModel, SimAction, SimEffect, SimModel] := GameDesktop.Application(
     Initial := Session,
     Overlay := Some(GameDesktop.BindOverlay(OverlaySpec)),
     Route := function(
       Event: Window.Event;
-      State: GameDesktop.Context of SimModel
-    ): array of GameHost.Command of SimAction begin
+      State: GameDesktop.Context of [SimModel]
+    ): array of GameHost.Command of [SimAction];
+    begin
       discard State;
       if (Event.Kind = Window.Kind.Button) and Event.Pressed then
         C.Store(Metrics.WorldRoutedClicks, C.Load(Metrics.WorldRoutedClicks) + 1);
@@ -271,7 +265,8 @@ begin
     Draw := SimDraw,
     Effect := SimEffectHandle,
     Save := Some(
-      function(Saved: Game.Checkpoint of (SimModel, SimAction)): boolean begin
+      function(Saved: Game.Checkpoint of [SimModel, SimAction]): boolean;
+      begin
         C.Store(Metrics.SavedCheckpoint, true);
         C.Store(Metrics.SavedScore, Saved.Model.Score);
         return true;
@@ -286,7 +281,7 @@ begin
   );
 
   case GameDesktop.Run(App, Opts) of
-    when Ok(const Report: GameDesktop.Report of SimModel):
+    when Ok(const Report: GameDesktop.Report of [SimModel]):
       // Overlay timer fired >= 4 pulses, paused game kept redrawing (Frames >= 3),
       // Steps stayed bounded to the single ScoreUp action (not advancing during paused timer ticks).
       Assert.IsTrue(C.Load(Metrics.PulsesSeen) >= 4);
@@ -309,34 +304,34 @@ begin
   end case;
 end procedure;
 
-function CheckOverlayPointerInWindow(): result of (boolean, Window.WindowError);
+function CheckOverlayPointerInWindow(): result of [boolean, Window.WindowError];
 begin
   using const Win: Window.Handle := try Window.Open(
     Window.Options(Title := 'FPAS Overlay Routing', Width := 480, Height := 320)
   );
   const InitialSnap: Window.Snapshot := try Window.Inspect(Win);
-  const VkRes: result of (boolean, Vulkan.VulkanError) := Vulkan.WithUiPresentation(
+  const VkRes: result of [boolean, Vulkan.VulkanError] := Vulkan.WithUiPresentation(
     Win,
     Vulkan.Options(VSync := true),
-    function(HostWin: Window.Handle; View: Vulkan.Presenter; Layer: Vulkan.UiLayer): boolean begin
+    function(HostWin: Window.Handle; View: Vulkan.Presenter; Layer: Vulkan.UiLayer): boolean;
+    begin
       discard View;
       CheckOverlayRoutingAndFailedResize(Layer, InitialSnap);
 
-      const Spec: LoopOverlay.Spec of (SimModel, SimAction, UiModel, UiMsg) := LoopOverlay.Spec(
+      const Spec: LoopOverlay.Spec of [SimModel, SimAction, UiModel, UiMsg] := LoopOverlay.Spec(
         Initial := UiModel(),
         Update := function(
           Ui: UiModel;
           Msg: UiMsg;
           GameModel: SimModel;
           Paused: boolean
-        ): LoopOverlay.Transition of (UiModel, SimAction) begin
+        ): LoopOverlay.Transition of [UiModel, SimAction];
+        begin
           discard GameModel;
           discard Paused;
           return case Msg of
             when UiMsg.MenuPressed: LoopOverlay.Transition(
-              Model := Ui with
-                MenuClicks := Ui.MenuClicks + 1;
-              end with,
+              Model := Ui with (MenuClicks := Ui.MenuClicks + 1),
               Commands := [LoopOverlay.Command.GameAction(SimAction.ScoreUp)]
             );
             when UiMsg.TimerPulse: LoopOverlay.Transition(Model := Ui, Commands := []);
@@ -347,13 +342,13 @@ begin
         Padding := Some(8.0),
         ReducedMotion := true
       );
-      const Binding: LoopOverlay.Binding of (SimModel, SimAction) := LoopOverlay.Bind(Spec);
+      const Binding: LoopOverlay.Binding of [SimModel, SimAction] := LoopOverlay.Bind(Spec);
       const OpenFn: function(
         TargetLayer: Vulkan.UiLayer;
         Surface: Window.Snapshot;
         StampMs: uint64
-      ): option of LoopOverlay.Instance of (SimModel, SimAction) := Binding.Open;
-      const Active: LoopOverlay.Instance of (SimModel, SimAction) := OpenFn(
+      ): option of [LoopOverlay.Instance of [SimModel, SimAction]] := Binding.Open;
+      const Active: LoopOverlay.Instance of [SimModel, SimAction] := OpenFn(
         Layer, InitialSnap, 1000
       ).Unwrap();
 
@@ -362,7 +357,7 @@ begin
         Paused: boolean;
         Surface: Window.Snapshot;
         NowMs: uint64
-      ): result of (LoopOverlay.PreparedFrame of SimAction, string) := Active.PrepareFrame;
+      ): result of [LoopOverlay.PreparedFrame of [SimAction], string] := Active.PrepareFrame;
       const CommitFn: procedure(Target: Window.Handle) := Active.CommitPresented;
       const RouteFn: function(
         Event: Window.Event;
@@ -370,7 +365,7 @@ begin
         GameModel: SimModel;
         Paused: boolean;
         NowMs: uint64
-      ): LoopOverlay.RouteOutcome of SimAction := Active.Route;
+      ): LoopOverlay.RouteOutcome of [SimAction] := Active.Route;
       const CloseFn: procedure() := Active.Close;
 
       // Frame 1: prepare & commit displayed geometry at rev 1.
@@ -392,17 +387,16 @@ begin
         Dpi := InitialSnap.Dpi,
         Revision := InitialSnap.Revision
       );
-      const ResPress: LoopOverlay.RouteOutcome of SimAction := RouteFn(
+      const ResPress: LoopOverlay.RouteOutcome of [SimAction] := RouteFn(
         HitPress, InitialSnap, SimModel(), false, 1010
       );
       Assert.IsTrue(ResPress.Consumed);
 
       // Simulate a FAILED resize frame (rev+1 prepared, CommitPresented NOT called!) between press & release!
-      const FailedResizeSnap: Window.Snapshot := InitialSnap with
-        Width := 640;
-        Height := 400;
-        Revision := InitialSnap.Revision + cast 1 as uint64;
-      end with;
+      const FailedResizeSnap: Window.Snapshot := InitialSnap with (
+        Width := 640, Height := 400, Revision := InitialSnap.Revision +
+          cast 1 as uint64
+      );
       discard PrepFn(SimModel(), false, FailedResizeSnap, 1015).Unwrap();
       // Notice: CommitFn is intentionally NOT called because presentation failed/deferred!
 
@@ -416,7 +410,7 @@ begin
         Dpi := InitialSnap.Dpi,
         Revision := InitialSnap.Revision
       );
-      const ResRelease: LoopOverlay.RouteOutcome of SimAction := RouteFn(
+      const ResRelease: LoopOverlay.RouteOutcome of [SimAction] := RouteFn(
         CaptureRelease, InitialSnap, SimModel(), false, 1020
       );
       Assert.IsTrue(ResRelease.Consumed);
@@ -431,7 +425,7 @@ begin
         Dpi := InitialSnap.Dpi,
         Revision := InitialSnap.Revision
       );
-      const ResWorld: LoopOverlay.RouteOutcome of SimAction := RouteFn(
+      const ResWorld: LoopOverlay.RouteOutcome of [SimAction] := RouteFn(
         WorldPress, InitialSnap, SimModel(), false, 1030
       );
       Assert.IsFalse(ResWorld.Consumed);

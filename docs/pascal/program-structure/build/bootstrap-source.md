@@ -7,6 +7,31 @@ See [array tests](bootstrap-arrays.md) and [atomic tests](bootstrap-atomics.md) 
 
 ## Tests
 
+[Canonical syntax tests](../../../../tests/bootstrap/canonicaltests.fpas) check record updates, text concatenation, generic lists,
+program and loop endings, and argument order with both compilers.
+
+[Where clause tests](../../../../tests/bootstrap/wheretests.fpas) compare both compilers on
+[generic type constraints](../../language/types/generics.md#type-constraints).
+They check the position of clauses, required semicolons, and combinations with record conformance and routine contracts.
+
+[Library tests](../../../../tests/bootstrap/librarytests.fpas) compare both compilers on
+[C library blocks](../../language/functions/c-imports.md#library-declarations).
+They check base names, ordered file lists, and diagnostics for invalid declarations.
+
+[Payload tests](../../../../tests/bootstrap/payloadtests.fpas) compare both compilers on
+[`Some`, `Ok`, and `Error`](../../language/error-handling/option-result.md).
+They check positional arguments and patterns, reject named payloads, and check that
+declared field and parameter names still work.
+
+[Panic tests](../../../../tests/bootstrap/panictests.fpas) check that
+[`panic`](../../language/error-handling/option-result.md#panic) takes one string expression in parentheses.
+They compare syntax and type diagnostics and check the runtime message from both compilers.
+
+[Closure tests](../../../../tests/bootstrap/closures.fpas) run the
+[shared closure program](../../../../tests/fpas/compiler/closures.fpas) with Stage 1.
+They compare diagnostics for misplaced semicolons, local routine declarations in closures,
+and direct calls to closure literals with the diagnostics from the published compiler.
+
 [Bootstrap generics tests](../../../../tests/bootstrap/genericstests.fpas) use
 `fpas test` to run Stage 1 directly. They run the shared
 [generics program](../../../../tests/fpas/compiler/generics.fpas),

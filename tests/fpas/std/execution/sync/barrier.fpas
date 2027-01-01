@@ -30,11 +30,13 @@ procedure RunLatchCountdown(Limit: int64);
 begin
   const Gate: Barrier.Latch := Barrier.OpenLatch(2);
   const Opened: Atomics.I64 := Atomics.NewI64(0);
-  const Outcome: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-      const Waiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+  const Outcome: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const Ready: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+      const Waiter: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Mailboxes.Offer(Ready, true);
           return Ok(Barrier.Wait(Gate).Unwrap());
         end function
@@ -72,7 +74,7 @@ procedure RunBarrierMultiGeneration(Limit: int64);
     B: Barrier.Barrier;
     LeadersGen0: Atomics.I64;
     LeadersGen1: Atomics.I64
-  ): result of (boolean, Fault);
+  ): result of [boolean, Fault];
   begin
     const A0: Barrier.Arrival := Barrier.ArriveAndWait(B).Unwrap();
     Assert.Equal(cast 0 as uint64, A0.Generation);
@@ -93,20 +95,24 @@ begin
   const B: Barrier.Barrier := Barrier.OpenBarrier(3);
   const LeadersGen0: Atomics.I64 := Atomics.NewI64(0);
   const LeadersGen1: Atomics.I64 := Atomics.NewI64(0);
-  const Outcome: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const T0: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+  const Outcome: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const T0: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           return Party(B, LeadersGen0, LeadersGen1);
         end function
       );
-      const T1: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const T1: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           return Party(B, LeadersGen0, LeadersGen1);
         end function
       );
-      const T2: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const T2: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           return Party(B, LeadersGen0, LeadersGen1);
         end function
       );
@@ -125,11 +131,13 @@ end procedure;
 procedure RunBarrierCancelBreaksPeers(Limit: int64);
 begin
   const B: Barrier.Barrier := Barrier.OpenBarrier(3);
-  const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(2);
-  const Outcome: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const Peer: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+  const Ready: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(2);
+  const Outcome: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const Peer: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Mailboxes.Offer(Ready, true);
           return case Barrier.ArriveAndWait(B) of
             when Ok(_): Ok(false);
@@ -138,8 +146,9 @@ begin
           end case;
         end function
       );
-      const Cancelled: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const Cancelled: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Mailboxes.Offer(Ready, true);
           return case Barrier.ArriveAndWait(B) of
             when Ok(_): Ok(false);
@@ -166,11 +175,13 @@ end procedure;
 procedure RunBarrierTimeoutBreaksPeers(Limit: int64);
 begin
   const B: Barrier.Barrier := Barrier.OpenBarrier(3);
-  const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const Outcome: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const Peer: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+  const Ready: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const Outcome: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const Peer: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Mailboxes.Offer(Ready, true);
           return case Barrier.ArriveAndWait(B) of
             when Ok(_): Ok(false);

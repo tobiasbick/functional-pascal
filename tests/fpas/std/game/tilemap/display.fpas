@@ -48,7 +48,7 @@ begin
       );
       const A: int32 := View.OriginX() + 128 * View.Scale + X * Side;
       const B: int32 := View.OriginY() + 96 * View.Scale + Y * Side;
-      const Expected: option of T.Cell := Map.Pick(Pixel);
+      const Expected: option of [T.Cell] := Map.Pick(Pixel);
       Assert.Equal(Expected, Saved.PickCell(A, B));
       Assert.Equal(Expected, Saved.PickCell(A + Side - 1, B + Side - 1));
     end for;
@@ -100,9 +100,7 @@ begin
   Assert.IsTrue(Bare.PickCell(128, 96) is None);
   const Invalid: S.Scene := S.Scene(
     Map := Some(
-      Square with
-        Style := T.Shape.Pointy;
-      end with
+      Square with (Style := T.Shape.Pointy)
     )
   );
   Assert.IsTrue(S.Prepare(Invalid, First, 2) is Error(S.SceneError.InvalidProjection));

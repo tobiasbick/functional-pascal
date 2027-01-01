@@ -26,13 +26,13 @@ The [identifier tests](../../../../tests/fpas/compiler/unit/identifiers.fpas) co
 
 Use [string interpolation](interpolation.md) to embed expressions in a string.
 
-A string literal joins one or more single-quoted segments and decimal Unicode
-scalar character codes:
+Use `+` between single-quoted strings and decimal Unicode character codes.
+The compiler combines constant text at compile time.
 
 ```pascal fragment=declarations
-const Greeting: string := 'Hello'#13#10'World';
+const Greeting: string := 'Hello' + #13 + #10 + 'World';
 const Quote: string := 'It''s valid';
-const Symbols: string := #8_364 ' and ' #128512; // '€ and 😀'
+const Symbols: string := #8_364 + ' and ' + #128512; // '€ and 😀'
 ```
 
 - Single-quoted strings may span multiple lines. Double an apostrophe (`''`) for
@@ -40,7 +40,7 @@ const Symbols: string := #8_364 ' and ' #128512; // '€ and 😀'
 - Character codes `#<decimal_digits>` accept single `_` separators between
   digits and denote one Unicode scalar in `0..1114111`, excluding surrogates
   `55296..57343`.
-- Whitespace and `//` comments may separate adjacent string elements.
+- You must write `+` even across line breaks and comments. Use a comma between separate call arguments.
 
 ## Number literals
 
@@ -52,9 +52,9 @@ const Symbols: string := #8_364 ' and ' #128512; // '€ and 😀'
 The [lexer tests](../../../../tests/fpas/compiler/conformance/language/lexical.fpas) check reserved names and unexpected characters.
 See [literal typing](primitive-types.md#literal-typing) for type selection and range checks.
 
-## Join adjacent literals
+## Join literals with `+`
 
-The comment separates two parts of one string. The character code supplies the space.
+The two `+` operators join three values. The character code supplies the space.
 
 ```pascal run
 program Greeting;
@@ -62,11 +62,9 @@ program Greeting;
 uses Std.Console as Console;
 
 begin
-  const Message: string := 'Good'#32 // space
+  const Message: string := 'Good' + #32 + // space
     'morning';
   Console.WriteLn(Message);
-end;
-
 end program;
 
 ```

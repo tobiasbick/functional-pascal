@@ -130,7 +130,7 @@ begin
     PlotFrame.Grid[17].Appearance.Foreground
   );
   Assert.ContainsText('Tab: list', Frames.Line(PlotFrame, 23).Unwrap());
-  for Target: Frames.Control of Model.Kind in PlotFrame.Targets do
+  for Target: Frames.Control of [Model.Kind] in PlotFrame.Targets do
     Assert.IsFalse(Target.Focused);
   end for;
 
@@ -139,7 +139,7 @@ begin
   Assert.ContainsText('Esc: close help', Frames.Line(HelpFrame, 23).Unwrap());
   Assert.ContainsText('Close help or quit', Frames.Line(HelpFrame, 7).Unwrap());
   Assert.ContainsText('Reset current fractal', Frames.Line(HelpFrame, 16).Unwrap());
-  for Target: Frames.Control of Model.Kind in HelpFrame.Targets do
+  for Target: Frames.Control of [Model.Kind] in HelpFrame.Targets do
     Assert.IsFalse(Target.Focused);
   end for;
 end procedure;
@@ -148,10 +148,9 @@ end procedure;
 procedure MinimumFullLayoutAndDetailsFallback();
 begin
   const Area: Console.Dimensions := Console.Dimensions(Columns := 48, Rows := 13);
-  const Extreme: Model.Camera := Model.Home(Model.Kind.Julia) with
-    Zoom := Model.MaxZoom;
-    Iterations := Model.MaxIterations;
-  end with;
+  const Extreme: Model.Camera := Model.Home(
+    Model.Kind.Julia
+  ) with (Zoom := Model.MaxZoom, Iterations := Model.MaxIterations);
   const Frame: View.Picture := View.Render(
     Model.State(Scene := Extreme, Area := Area, Rendering := true)
   );
@@ -164,12 +163,8 @@ begin
 
   const MinZoomFrame: View.Picture := View.Render(
     Model.State(
-      Scene := Model.Camera() with
-        X := -0.0;
-        Y := -0.0;
-        Zoom := Model.MinZoom;
-        Iterations := 32;
-      end with, Area := Area
+      Scene := Model.Camera() with (X := -0.0, Y := -0.0, Zoom := Model.MinZoom, Iterations := 32),
+      Area := Area
     )
   );
   CheckFooter(MinZoomFrame);

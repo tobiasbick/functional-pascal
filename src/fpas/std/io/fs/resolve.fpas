@@ -7,7 +7,7 @@ uses Std.Io.Fs.Path as Paths;
 
 // Resolve the longest existing ancestor of Raw and append missing components.
 // Apply lexical normalization first. A dangling link or non-directory ancestor is an error.
-public function Planned(Raw: string): result of (string, Fs.IoError);
+public function Planned(Raw: string): result of [string, Fs.IoError];
 begin
   const Rules: Paths.Style := Paths.NativeStyle();
   var Prefix: string := try Paths.Absolute(Raw);

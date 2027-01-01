@@ -24,12 +24,12 @@ end record;
 
 function Parse(Markdown: string): array of Section;
 begin
-  var Result: List.Buffer of Section := List.Empty();
+  var Result: List.Buffer of [Section] := List.Empty();
   var Block: Text.Buffer := Text.Empty();
   var Level: int64 := 0;
   var Title: string := '';
   var InCode: boolean := false;
-  for Line: string in Strings.Split(Strings.Replace(Markdown, #13#10, #10), #10) do
+  for Line: string in Strings.Split(Strings.Replace(Markdown, #13 + #10, #10), #10) do
     if Strings.StartsWith(Line, '```') then
       InCode := not InCode;
     end if;
@@ -67,7 +67,7 @@ begin
 end function;
 
 // Return the heading Title from Markdown with all subheadings, or the available titles on failure.
-public function SelectSection(Markdown: string; Title: string): result of (string, string);
+public function SelectSection(Markdown: string; Title: string): result of [string, string];
 requires Title <> '';
 begin
   const Key: string := Strings.LowerAscii(Strings.Trim(Title));
@@ -101,7 +101,7 @@ public function Find(Topic: string; Markdown: string; Query: string): array of M
 requires (Topic <> '') and (Query <> '');
 begin
   const Key: string := Strings.LowerAscii(Query);
-  var Matches: List.Buffer of Match := List.Empty();
+  var Matches: List.Buffer of [Match] := List.Empty();
   for Item: Section in Parse(Markdown) do
     if (Key in Strings.LowerAscii(Item.Title)) or ((Item.Level = 1) and (Key = Topic)) then
       List.Append(var Matches, Match(Topic := Topic, Heading := Item.Title, Excerpt := ''));

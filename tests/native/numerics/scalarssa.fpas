@@ -15,10 +15,10 @@ begin
     'tests/native/numerics/ssa_tail_calls.fpas'
   );
   Harness.Compile(Work.Directory, Source, 'tail.exe');
-  Harness.Run(Work.Directory, 'tail.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'tail.exe', [], 0, 'ok' + #10, []);
   // The profiler enables runtime hooks and takes the ordinary call path.
   discard Harness.RunWithEnv(
-    Work.Directory, 'tail.exe', ['arc'], ['FPAS_NATIVE_ARC_STRESS': '1'], [], 0, 'ok'#10
+    Work.Directory, 'tail.exe', ['arc'], ['FPAS_NATIVE_ARC_STRESS': '1'], [], 0, 'ok' + #10
   );
   discard Harness.RunWithEnv(
     Work.Directory,
@@ -27,7 +27,7 @@ begin
     ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_PROFILE_OUTPUT': 'tail.json'],
     [],
     0,
-    'ok'#10
+    'ok' + #10
   );
   Harness.Run(Work.Directory, 'tail.exe', ['contract'], 1, '', ['FP5104', 'Postcondition failed']);
 end procedure;
@@ -41,7 +41,7 @@ begin
     Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_accumulate.fpas'),
     'ssa.exe'
   );
-  Harness.Run(Work.Directory, 'ssa.exe', [], 0, '10 12 14 9223372036854775807'#10, []);
+  Harness.Run(Work.Directory, 'ssa.exe', [], 0, '10 12 14 9223372036854775807' + #10, []);
   Harness.Run(
     Work.Directory, 'ssa.exe', ['overflow'], 1, '', [
       'FP5101: Integer overflow', 'at Accumulate (', 'ssa_accumulate.fpas:14)'
@@ -58,7 +58,7 @@ begin
     Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_constants.fpas'),
     'constants.exe'
   );
-  Harness.Run(Work.Directory, 'constants.exe', [], 0, '7 7 17 31'#10, []);
+  Harness.Run(Work.Directory, 'constants.exe', [], 0, '7 7 17 31' + #10, []);
   Harness.Run(
     Work.Directory,
     'constants.exe',
@@ -86,7 +86,7 @@ begin
     'tests/native/numerics/ssa_integer_arithmetic.fpas'
   );
   discard Harness.Compiler(Work.Directory, ['build', '--release', Source, 'arithmetic.exe'], 0);
-  Harness.Run(Work.Directory, 'arithmetic.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'arithmetic.exe', [], 0, 'ok' + #10, []);
   for Mode: string in ['signed', 'unsigned', 'narrow', 'shift'] do
     Harness.Run(Work.Directory, 'arithmetic.exe', [Mode], 1, '', ['FP5101: Integer overflow']);
   end for;
@@ -101,7 +101,7 @@ begin
     Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_operands.fpas'),
     'operands.exe'
   );
-  Harness.Run(Work.Directory, 'operands.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'operands.exe', [], 0, 'ok' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -113,7 +113,7 @@ begin
     Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_cse.fpas'),
     'cse.exe'
   );
-  Harness.Run(Work.Directory, 'cse.exe', [], 0, '9 18 9223372036854775807 0 0 6'#10, []);
+  Harness.Run(Work.Directory, 'cse.exe', [], 0, '9 18 9223372036854775807 0 0 6' + #10, []);
   for Mode: string in ['first-plain', 'first-again'] do
     Harness.Run(
       Work.Directory, 'cse.exe', [Mode], 1, '',
@@ -148,7 +148,7 @@ begin
     Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_dce.fpas'),
     'dce.exe'
   );
-  Harness.Run(Work.Directory, 'dce.exe', [], 0, '4 9223372036854775807'#10, []);
+  Harness.Run(Work.Directory, 'dce.exe', [], 0, '4 9223372036854775807' + #10, []);
   for Mode: string in ['upper', 'lower'] do
     Harness.Run(
       Work.Directory, 'dce.exe', [Mode], 1, '',
@@ -173,7 +173,7 @@ begin
     ['FPAS_NATIVE_ARC_STRESS': '1'],
     [],
     0,
-    '7 14 6 3'#10
+    '7 14 6 3' + #10
   );
   const Failure: string := 'Native aggregate index is out of range';
   for Mode: string in ['empty', 'negative', 'length'] do
@@ -227,7 +227,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Harness.Join(Harness.Repository(), 'tests/native/numerics');
   Harness.Compile(Work.Directory, Harness.Join(Folder, 'ssa_local_borrow.fpas'), 'local.exe');
-  Harness.Run(Work.Directory, 'local.exe', [], 0, '42'#10, []);
+  Harness.Run(Work.Directory, 'local.exe', [], 0, '42' + #10, []);
   Harness.Run(
     Work.Directory, 'local.exe', ['overflow'], 1, '', [
       'FP5101: Integer overflow',
@@ -250,7 +250,7 @@ begin
     Harness.Join(Harness.Repository(), 'tests/native/numerics/ssa_loop_bounds.fpas'),
     'loop-bounds.exe'
   );
-  Harness.Run(Work.Directory, 'loop-bounds.exe', [], 0, '0 7 8 5 10'#10, []);
+  Harness.Run(Work.Directory, 'loop-bounds.exe', [], 0, '0 7 8 5 10' + #10, []);
   const BoundsError: string := 'Native aggregate index is out of range';
   Harness.Run(
     Work.Directory, 'loop-bounds.exe', ['negative'], 1, '', [
@@ -280,7 +280,7 @@ begin
   discard Harness.Compiler(Work.Directory, ['build', '--release', Input, 'counted.exe'], 0);
   discard Harness.RunWithEnv(
     Work.Directory, 'counted.exe', [],
-    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'], [], 0, '0 7 8 5 10'#10
+    ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'], [], 0, '0 7 8 5 10' + #10
   );
   const BoundsError: string := 'Native aggregate index is out of range';
   Harness.Run(
@@ -327,7 +327,7 @@ begin
     ['FPAS_NATIVE_ARC_STRESS': '1'],
     [],
     0,
-    '2000 1000 24 v399'#10
+    '2000 1000 24 v399' + #10
   );
   Harness.Run(
     Work.Directory,

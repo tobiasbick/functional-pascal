@@ -24,9 +24,9 @@ end record;
 // Callback interface shared by live and simulated random adapters.
 public type RandomOps = record
   // Return the next uint64 value or an error.
-  public NextUInt64: function(): result of (uint64, RandomError);
+  public NextUInt64: function(): result of [uint64, RandomError];
   // Return Count random bytes or an error.
-  public NextBytes: function(Count: int64): result of (array of uint8, RandomError);
+  public NextBytes: function(Count: int64): result of [array of uint8, RandomError];
 end record;
 
 // Create a simulated random source that replays RecordedChoices and FixedBytes.
@@ -64,7 +64,7 @@ begin
 end function;
 
 // Return the next recorded uint64 value from Rng, or Unavailable or Exhausted.
-public function NextUInt64(var Rng: SimRandom): result of (uint64, RandomError);
+public function NextUInt64(var Rng: SimRandom): result of [uint64, RandomError];
 begin
   if Rng.UnavailableFlag then
     return Error(RandomError.Unavailable);
@@ -83,7 +83,7 @@ end function;
 public function NextBytes(
   var Rng: SimRandom;
   Count: int64
-): result of (array of uint8, RandomError);
+): result of [array of uint8, RandomError];
 begin
   if Rng.UnavailableFlag then
     return Error(RandomError.Unavailable);
@@ -106,7 +106,8 @@ end function;
 public function LiveRandomOps(): RandomOps;
 begin
   return RandomOps(
-    NextUInt64 := function(): result of (uint64, RandomError) begin
+    NextUInt64 := function(): result of [uint64, RandomError];
+    begin
       case CryptoRandom.RandomBytes(8) of
         when Ok(const Raw: array of uint8):
           var Value: uint64 := 0;
@@ -119,7 +120,8 @@ begin
           return Error(RandomError.Unavailable);
       end case;
     end function,
-    NextBytes := function(Count: int64): result of (array of uint8, RandomError) begin
+    NextBytes := function(Count: int64): result of [array of uint8, RandomError];
+    begin
       if Count < 0 then
         return Error(RandomError.Exhausted);
       end if;

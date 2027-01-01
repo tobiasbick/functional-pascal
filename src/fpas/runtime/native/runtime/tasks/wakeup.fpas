@@ -50,7 +50,7 @@ begin
 
     // A concurrent condition registration alone must not leave I/O without a waiter.
     Seen := Actual;
-  until (Seen and $fffffffffffffffd) <> Ticket;
+  end repeat until (Seen and $fffffffffffffffd) <> Ticket;
 
   return false;
 end function;

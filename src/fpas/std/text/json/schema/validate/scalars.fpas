@@ -28,7 +28,7 @@ end procedure;
 function MatchesTypeMask(
   Val: Json.JsonValue;
   Mask: int64;
-  Parsed: option of Decimal.Number
+  Parsed: option of [Decimal.Number]
 ): boolean;
 begin
   case Val of
@@ -125,7 +125,7 @@ begin
   const Val: Json.JsonValue := Ctx.Instance.GetNode(InstanceIdx).Value;
   const SchemaDoc: Json.JsonDocument := Ctx.Schema.Documents[Node.DocIndex];
 
-  const Parsed: option of Decimal.Number := case Val of
+  const Parsed: option of [Decimal.Number] := case Val of
     when Json.JsonValue.NumberValue(const Text: string): Decimal.Parse(Text);
     when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.ObjectValue(_, _), Json.JsonValue.ArrayValue(_), Json.JsonValue.StringValue(_): None;
   end case;

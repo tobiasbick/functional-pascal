@@ -20,21 +20,21 @@ public type Entry = record
   // Bytes returned by the first read at this path.
   public Bytes: array of uint8;
   // Prepared source, if this entry is an FPAS source file.
-  public Document: option of Directives.Document := None;
+  public Document: option of [Directives.Document] := None;
   // Header before the uses clauses.
-  public Heading: option of Pool.Header := None;
+  public Heading: option of [Pool.Header] := None;
   // True when Heading also parsed the uses clauses.
   public UsesParsed: boolean := false;
   // Fingerprint of Bytes once the uses clauses have been read.
   public Digest: array of uint8 := [];
   // Fully parsed file.
-  public Syntax: option of Pool.SyntaxFile := None;
+  public Syntax: option of [Pool.SyntaxFile] := None;
 end record;
 
 // Invocation-local file cache, keyed by normalized absolute paths.
 public type Cache = record
   // First result by normalized path, including failed reads.
-  public Items: dict of string to option of Entry := [:];
+  public Items: dict of string to option of [Entry] := [:];
   // Normalized identities for path spellings already used in this invocation.
   public Identities: dict of string to string := [:];
 end record;
@@ -44,11 +44,11 @@ public type UnitHeading = record
   // Canonical name, empty when the heading could not be validated.
   public Name: string := '';
   // First error in the source or its heading, if any.
-  public Problem: option of Diagnostics.Diagnostic := None;
+  public Problem: option of [Diagnostics.Diagnostic] := None;
 end record;
 
 // Report whether the heading in Loaded declares a program.
-public function IsProgram(Loaded: option of Entry): boolean;
+public function IsProgram(Loaded: option of [Entry]): boolean;
 begin
   return case Loaded of
     when Some(const Found: Entry): case Found.Heading of
@@ -60,7 +60,11 @@ begin
 end function;
 
 // Validate the heading previously read from a source in a project namespace.
-public function ValidateUnit(Path: string; Loaded: option of Entry; Standard: boolean): UnitHeading;
+public function ValidateUnit(
+  Path: string;
+  Loaded: option of [Entry];
+  Standard: boolean
+): UnitHeading;
 begin
   case Loaded of
     when None:
@@ -149,12 +153,12 @@ begin
   end for;
 end procedure;
 
-function Load(var Files: Cache; Path: string; Key: string): option of Entry;
+function Load(var Files: Cache; Path: string; Key: string): option of [Entry];
 begin
   if Key in Files.Items then
     return Files.Items[Key];
   end if;
-  const Loaded: option of Entry := case Listings.Live(Path) of
+  const Loaded: option of [Entry] := case Listings.Live(Path) of
     when Some(const Data: array of uint8): Some(Entry(Bytes := Data));
     when None: None;
   end case;
@@ -163,7 +167,7 @@ begin
 end function;
 
 // Read and cache the raw bytes of the file or listing at Path. Observe captures the read.
-public function Bytes(var Files: Cache; Path: string; Observe: boolean): option of array of uint8;
+public function Bytes(var Files: Cache; Path: string; Observe: boolean): option of [array of uint8];
 begin
   const Key: string := IdentityFor(var Files, Path);
   case Load(var Files, Path, Key) of
@@ -187,7 +191,7 @@ function ReadHeader(
   Path: string;
   Observe: boolean;
   WithUses: boolean
-): option of Entry;
+): option of [Entry];
 begin
   const Key: string := IdentityFor(var Files, Path);
   var Found: Entry := Entry(Bytes := []);
@@ -227,8 +231,8 @@ begin
 end function;
 
 // Return the heading, imports and digest for the same bytes at Path. Observe captures the read.
-public function HeaderWithUses(var Files: Cache; Path: string; Observe: boolean): option of Entry;
-ensures (Loaded: option of Entry): case Loaded of
+public function HeaderWithUses(var Files: Cache; Path: string; Observe: boolean): option of [Entry];
+ensures (Loaded: option of [Entry]): case Loaded of
   when Some(const Found: Entry): Found.Digest.Length() = 40;
   when None: true;
 end case;
@@ -237,13 +241,17 @@ begin
 end function;
 
 // Return the heading at Path. Observe captures the read.
-public function Header(var Files: Cache; Path: string; Observe: boolean): option of Entry;
+public function Header(var Files: Cache; Path: string; Observe: boolean): option of [Entry];
 begin
   return ReadHeader(var Files, Path, Observe, false);
 end function;
 
 // Return the parsed file at Path, reusing its prepared bytes and heading. Observe captures the read.
-public function Syntax(var Files: Cache; Path: string; Observe: boolean): option of Pool.SyntaxFile;
+public function Syntax(
+  var Files: Cache;
+  Path: string;
+  Observe: boolean
+): option of [Pool.SyntaxFile];
 begin
   case Header(var Files, Path, Observe) of
     when Some(const Found: Entry):
@@ -253,7 +261,7 @@ begin
   end case;
 end function;
 
-function Complete(var Files: Cache; Path: string; Found: Entry): option of Pool.SyntaxFile;
+function Complete(var Files: Cache; Path: string; Found: Entry): option of [Pool.SyntaxFile];
 begin
   if Found.Syntax <> None then
     return Found.Syntax;
@@ -288,9 +296,7 @@ public procedure RememberSyntax(
 begin
   const Identity: string := IdentityFor(var Files, Path);
   Files.Items[Identity] := Some(
-    Found with
-      Syntax := Some(Parsed);
-    end with
+    Found with (Syntax := Some(Parsed))
   );
 end procedure;
 

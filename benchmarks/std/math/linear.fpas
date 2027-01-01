@@ -29,7 +29,8 @@ function MakePoints2(Count: int64): array of L.Vector2;
 begin
   return array.Generate(
     Count,
-    function(I: int64): L.Vector2 begin
+    function(I: int64): L.Vector2;
+    begin
       const X: float64 := (cast ((I mod 97) - 48) as float64) * 0.25;
       const Y: float64 := (cast ((I mod 89) - 44) as float64) * 0.5;
       return L.Vec2(X, Y);
@@ -41,7 +42,8 @@ function MakeVectors3(Count: int64): array of L.Vector3;
 begin
   return array.Generate(
     Count,
-    function(I: int64): L.Vector3 begin
+    function(I: int64): L.Vector3;
+    begin
       const X: float64 := (cast ((I mod 101) - 50) as float64) * 0.125 + 1.0;
       const Y: float64 := (cast ((I mod 97) - 48) as float64) * 0.25 - 0.5;
       const Z: float64 := (cast ((I mod 89) - 44) as float64) * 0.5 + 0.25;
@@ -147,7 +149,5 @@ begin
   end for;
 
   Console.WriteLn($'checksum={Check}');
-end;
-
 end program;
 

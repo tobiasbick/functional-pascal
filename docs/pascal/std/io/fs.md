@@ -6,13 +6,13 @@ Use [File](fs/file.md), [Directory](fs/directory.md), [Link](fs/link.md),
 [Path](fs/path.md), [Resolve](fs/resolve.md), [Temp](fs/temp.md), and
 [Watch](fs/watch.md) for their respective operations.
 
-- `Fs.Stat(Path)` returns `result of (Fs.EntryInfo, Fs.IoError)`.
+- `Fs.Stat(Path)` returns `result of [Fs.EntryInfo, Fs.IoError]`.
   `Kind` is `RegularFile`, `Directory`, `Symlink`, or `Other`.
   `Size` is the byte length of a regular file and zero for other entries.
   The final entry is inspected directly, including symlinks.
 - `Fs.StatTarget(Path)` follows symbolic links and returns the target's
   `EntryInfo`. A dangling link returns `NotFound`.
-- `Fs.Exists(Path)` returns `result of (boolean, Fs.IoError)`.
+- `Fs.Exists(Path)` returns `result of [boolean, Fs.IoError]`.
   A missing entry is `Ok(false)`. Other errors propagate.
 - `Fs.ReadBytes` and `Fs.WriteBytes` also provide the corresponding
   [file operations](fs/file.md).
@@ -22,7 +22,7 @@ Use [File](fs/file.md), [Directory](fs/directory.md), [Link](fs/link.md),
 Use [`StatAt`](fs/file.md#open-relative-to-a-directory) to read metadata
 relative to an open directory handle.
 `EntryInfo.Attributes` has type `EntryAttributes`.
-`EntryInfo.Identity` has type `option of FileIdentity`.
+`EntryInfo.Identity` has type `option of [FileIdentity]`.
 
 | Field | Value |
 | --- | --- |

@@ -88,7 +88,5 @@ begin
 
     Console.WriteLn('intervals ok');
   end if;
-end;
-
 end program;
 

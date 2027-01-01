@@ -28,7 +28,7 @@ begin
   return Code in [Key.Up, Key.Down, Key.Home, Key.EndKey, Key.PageUp, Key.PageDown];
 end function;
 
-function SidebarKey(S: G.State; Id: string; Code: Key): option of Msg;
+function SidebarKey(S: G.State; Id: string; Code: Key): option of [Msg];
 begin
   const Items: array of int64 := Views.Matches(
     Catalog.Pages, if S.Overlay = 'palette' then
@@ -54,7 +54,7 @@ begin
   return None;
 end function;
 
-function ActionKey(S: A.State; Id: string; Code: Key): option of Msg;
+function ActionKey(S: A.State; Id: string; Code: Key): option of [Msg];
 begin
   if (Code = Key.F3) or (S.Menu and (Code in [Key.Left, Key.Escape])) then
     return Some(Msg.Command(A.Message.Toggle));
@@ -75,7 +75,7 @@ begin
   return None;
 end function;
 
-function Cycle(Stops: array of string; Id: string; Back: boolean): option of Msg;
+function Cycle(Stops: array of string; Id: string; Back: boolean): option of [Msg];
 begin
   for I: int64 := 0 to Stops.Length() - 1 do
     if Stops[I] = Id then
@@ -92,7 +92,7 @@ begin
 end function;
 
 // Keep the sidebar and each group of related click targets at one Tab stop.
-function GroupTab(S: G.State; Id: string; Back: boolean): option of Msg;
+function GroupTab(S: G.State; Id: string; Back: boolean): option of [Msg];
 begin
   const Stops: array of string := case S.Page of
     when 'Layout', 'Visualization': [S.Page, 'first'];
@@ -119,10 +119,10 @@ end function;
 // Return None for the host's default action on Focus.
 public function KeyInput(
   S: G.State;
-  Focus: option of string;
+  Focus: option of [string];
   Size: Console.Dimensions;
   Input: Console.Event
-): option of Msg;
+): option of [Msg];
 begin
   if S.Grid then
     return None;

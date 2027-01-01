@@ -6,7 +6,7 @@ uses Std.Collections.ArrayList as List;
 uses Std.Game.Physics2D.Model as M;
 uses Std.Game.Physics2D.Sweep as Sweep;
 
-function Adjacent(Actor: M.Body; Item: M.Obstacle): option of M.Side;
+function Adjacent(Actor: M.Body; Item: M.Obstacle): option of [M.Side];
 begin
   const A: M.Box := Actor.Bounds;
   const B: M.Box := Item.Bounds;
@@ -38,9 +38,9 @@ end function;
 public function Contacts(Actor: M.Body; Items: array of M.Obstacle): array of M.Contact;
 requires Actor.Bounds.IsValid();
 begin
-  var Found: List.Buffer of M.Contact := List.Empty();
+  var Found: List.Buffer of [M.Contact] := List.Empty();
   for Item: M.Obstacle in Items do
-    const Side: option of M.Side := Adjacent(Actor, Item);
+    const Side: option of [M.Side] := Adjacent(Actor, Item);
     if Side is Some(_) then
       List.Append(
         var Found,
@@ -78,7 +78,7 @@ ensures (Value: M.Motion): Value.Body.Bounds.IsValid();
 begin
   var Next: M.Body := Actor;
   var Hits: array of M.Impact := [];
-  var Previous: option of M.Impact := None;
+  var Previous: option of [M.Impact] := None;
   while (Next.Velocity.X <> 0) or (Next.Velocity.Y <> 0) do
     const Group: array of M.Impact := Sweep.First(Next, Items, Previous);
     if Group.Length() = 0 then

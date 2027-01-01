@@ -19,7 +19,7 @@ begin
   discard Harness.Compiler(
     Work.Directory, ['build', '--release', Source, 'returns.exe'], 0
   );
-  Harness.Run(Work.Directory, 'returns.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'returns.exe', [], 0, 'ok' + #10, []);
   Harness.Run(
     Work.Directory, 'returns.exe', ['overflow'], 1, '',
     [

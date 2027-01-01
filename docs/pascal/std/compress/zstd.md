@@ -25,8 +25,6 @@ begin
   const Compressed: array of uint8 := Zstd.Compress('Hello, zstd!'.ToUtf8Bytes()).Unwrap();
   const Plain: array of uint8 := Zstd.Decompress(Compressed, 1024).Unwrap();
   Console.WriteLn(Utf8.Decode(Plain).Unwrap());
-end;
-
 end program;
 
 ```

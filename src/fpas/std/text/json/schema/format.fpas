@@ -24,7 +24,7 @@ begin
   return ((B >= 48) and (B <= 57)) or ((B >= 65) and (B <= 70)) or ((B >= 97) and (B <= 102));
 end function;
 
-function ParseDigits(Bytes: array of uint8; Start: int64; Count: int64): option of int64;
+function ParseDigits(Bytes: array of uint8; Start: int64; Count: int64): option of [int64];
 begin
   if (Start < 0) or (Start + Count > Bytes.Length()) then
     return None;

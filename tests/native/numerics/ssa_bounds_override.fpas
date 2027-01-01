@@ -30,7 +30,5 @@ begin
   if Twice([99], 0) <> 402 then
     panic('Expected both reads to call the selected runtime entry');
   end if;
-end;
-
 end program;
 

@@ -9,7 +9,7 @@ uses Isles.Missions.Orders as O;
 uses Isles.Missions.Rules as Rules;
 uses Isles.World as World;
 
-type Action = G.Action of O.Order;
+type Action = G.Action of [O.Order];
 
 // Return the step at which to store a selected unit or a shipment in motion.
 public function Cut(Turns: boolean): int64;

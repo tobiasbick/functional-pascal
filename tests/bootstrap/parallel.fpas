@@ -2,7 +2,7 @@
 
 program BootstrapParallel;
 
-function Relay of T(Input: T): T;
+function Relay of [T](Input: T): T;
 begin
   parallel cpu 50%
     const Forwarded: T := Original;
@@ -13,21 +13,21 @@ begin
 end function;
 
 function Combine(Input: int64): int64;
+  function Add(Left: int64; Right: int64): int64;
+  begin
+    return Left + Right;
+  end function;
+
 begin
   const Unused: int64 := 12;
   const Offset: int64 := 40;
 
   parallel
     const Answer: int64 := Callback(2);
-    const Callback: function(Arg: int64): int64 := function(Arg: int64): int64
-      function Add(): int64;
-      begin
-        return Addend + Arg;
-      end function;
-
+    const Callback: function(Arg: int64): int64 := function(Arg: int64): int64;
     begin
       parallel
-        const Forward: int64 := Add();
+        const Forward: int64 := Add(Addend, Arg);
       end parallel;
 
       return Forward;
@@ -46,7 +46,5 @@ begin
   if (Relay('value') <> 'value') or (Combine(1) <> 99) then
     panic('Parallel captures and typed results differ');
   end if;
-end;
-
 end program;
 

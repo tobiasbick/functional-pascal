@@ -15,7 +15,7 @@ uses Isles.Travel as Travel;
 uses Isles.View as View;
 uses Isles.World as World;
 
-type Session = Game.Session of (World.Model, World.Action, int64, World.Model);
+type Session = Game.Session of [World.Model, World.Action, int64, World.Model];
 
 type Prices = dict of T.Cell to int64;
 
@@ -31,7 +31,7 @@ begin
 end function;
 
 // Decode the visible cost from each badge's atlas coordinates, then test the actual move.
-function Badges(State: World.Model): option of Prices;
+function Badges(State: World.Model): option of [Prices];
 begin
   const Scene: S.Scene := View.Draw(State, Probe.Port());
   const Map: T.Projection := Scene.Map.Unwrap();
@@ -46,7 +46,7 @@ begin
       X := cast Item.Destination.X as int64,
       Y := cast Item.Destination.Y as int64
     );
-    const Hit: option of T.Cell := Map.Pick(Center);
+    const Hit: option of [T.Cell] := Map.Pick(Center);
     if Hit is None then
       return None;
     end if;
@@ -67,7 +67,7 @@ end function;
 
 function AllMoves(State: World.Model): boolean;
 begin
-  const Values: option of Prices := Badges(State);
+  const Values: option of [Prices] := Badges(State);
   const Trip: Travel.Journey := State.Trip().Unwrap();
   if (Values is None) or (Values.Unwrap().Length() <> Trip.Area.Entries().Length()) then
     return false;

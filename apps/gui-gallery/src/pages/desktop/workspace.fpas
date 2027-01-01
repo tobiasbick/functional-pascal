@@ -11,7 +11,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Desktop.Editor as Editor;
 uses Pages.Desktop.State as S;
 
-type Node = Gui.View of S.Message;
+type Node = Gui.View of [S.Message];
 
 function Tree(M: S.Model): Node;
   function Leaf(Id: string; Title: string): Node;
@@ -22,7 +22,8 @@ function Tree(M: S.Model): Node;
   function Branch(Id: string; Title: string; Index: int64; Kids: array of Node): Node;
   begin
     return Node.TreeNode(
-      Id, Title, M.Expanded[Index], function(Open: boolean): S.Message begin
+      Id, Title, M.Expanded[Index], function(Open: boolean): S.Message;
+      begin
         return S.Message.Expand(Index, Open);
       end function, Kids
     );
@@ -228,7 +229,8 @@ begin
           end if,
           Content := D.Item.Workspace(M.Panels, Initial, 456.0, M.Reset),
           Children := [Tree(M), Assets(M), Viewport, Log(M), Inspector],
-          Changed := function(Value: D.Event): S.Message begin
+          Changed := function(Value: D.Event): S.Message;
+          begin
             return S.Message.Edit(Value);
           end function
         )

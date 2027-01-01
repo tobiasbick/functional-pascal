@@ -17,7 +17,7 @@ begin
     Code := Code + 'discard 1; ';
   end for;
   const Source: Directives.Document := Directives.Prepare(
-    'many.fpas', (Code + 'end; end program;').ToUtf8Bytes()
+    'many.fpas', (Code + 'end program;').ToUtf8Bytes()
   );
   var UnitData: Model.UnitSemantics := Model.UnitSemantics(
     UnitId := 0, Source := Parser.ParseFile(Source), Project := 'many'

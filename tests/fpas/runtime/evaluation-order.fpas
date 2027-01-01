@@ -22,7 +22,7 @@ begin
 end function;
 
 begin
-  const Paired: int64 := Pair(Second := Mark(2), First := Mark(1));
+  const Paired: int64 := Pair(First := Mark(1), Second := Mark(2));
   const SkipAnd: boolean := false and (Mark(3) = 3);
   const SkipOr: boolean := true or (Mark(4) = 4);
   const Both: boolean := (Mark(5) = 5) xor (Mark(6) = 0);
@@ -32,7 +32,7 @@ begin
     panic('value');
   end if;
 
-  if Trace <> 215678 then
+  if Trace <> 125678 then
     panic('evaluation order');
   end if;
 
@@ -43,7 +43,5 @@ begin
   if (SumWithMutation <> 5) or (Entries <> [3, 4, 4]) then
     panic('earlier operands and elements keep their evaluated values');
   end if;
-end;
-
 end program;
 

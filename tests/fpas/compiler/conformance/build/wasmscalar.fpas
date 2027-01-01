@@ -101,7 +101,7 @@ begin
   Harness.Write(
     Root,
     'entry.fpas',
-    'program Demo; uses Std.Process as P; begin P.SetExitCode(255); end; end program;'
+    'program Demo; uses Std.Process as P; begin P.SetExitCode(255); end program;'
   );
   Harness.Write(
     Root,
@@ -117,7 +117,7 @@ begin
   Assert.ContainsText('cannot verify', Build(Root, ['entry.fpas', 'Demo.wasm'], 1));
   Assert.Equal(Saved, File.ReadBytes(Path).Unwrap());
 
-  Harness.Write(Root, 'entry.fpas', 'program Demo; begin null; end; end program;');
+  Harness.Write(Root, 'entry.fpas', 'program Demo; begin null; end program;');
   Assert.ContainsText('"status":"built"', Build(Root, Args, 0));
   Assert.IsTrue(Saved <> File.ReadBytes(Path).Unwrap());
   discard Harness.Compiler(
@@ -137,11 +137,11 @@ begin
   const Path: string := Harness.Join(Root, 'out.wasm');
   Harness.Write(
     Root, 'main.fpas',
-    'program Demo; uses Std.Process as P;'#10
-    'function Bounds(X: int64; Y: int64): uint8; begin'#10
-    'if (X < -65) and (Y > 127) and (X + Y = -1) then return 127; end if;'#10
-    'return 42; end function;'#10
-    'begin P.SetExitCode(Bounds(-9223372036854775807 - 1, 9223372036854775807)); end; end program;'
+    'program Demo; uses Std.Process as P;' + #10 +
+    'function Bounds(X: int64; Y: int64): uint8; begin' + #10 +
+    'if (X < -65) and (Y > 127) and (X + Y = -1) then return 127; end if;' + #10 +
+    'return 42; end function;' + #10 +
+    'begin P.SetExitCode(Bounds(-9223372036854775807 - 1, 9223372036854775807)); end program;'
   );
   discard Build(Root, Args, 0);
   const Saved: array of uint8 := File.ReadBytes(Path).Unwrap();
@@ -149,7 +149,7 @@ begin
 
   Harness.Write(
     Root, 'main.fpas',
-    'program Demo; uses Std.Console as C; begin C.WriteLn(''host''); end; end program;'
+    'program Demo; uses Std.Console as C; begin C.WriteLn(''host''); end program;'
   );
   Assert.ContainsText('FP3095', Build(Root, Args, 1));
   Assert.Equal(Saved, File.ReadBytes(Path).Unwrap());
@@ -167,10 +167,11 @@ begin
   );
   Harness.Write(
     Root, 'calc.fpas',
-    'unit Calc; var Count: int32 := 10;'#10
-    'public function Add(X: int32): int32; begin Count := Count + X; return Count; end function;'#10
-    'public function Echo(X: int32): int32; begin return X; end function;'#10
-    'public function Wrong(X: int64): int64; begin return X; end function;'#10
+    'unit Calc; var Count: int32 := 10;' + #10 +
+    'public function Add(X: int32): int32; begin Count := Count + X; return Count; end function;' +
+    #10 +
+    'public function Echo(X: int32): int32; begin return X; end function;' + #10 +
+    'public function Wrong(X: int64): int64; begin return X; end function;' + #10 +
     'function Hidden(X: int32): int32; begin return X; end function; end unit;'
   );
   const One: array of string := ['--export', 'Calc.Add', 'calc.fpasproj'];

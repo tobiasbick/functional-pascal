@@ -50,14 +50,14 @@ begin
 end function;
 
 // Encode characters as one byte each. Reject control characters other than horizontal tab.
-public function EncodeValue(Value: string): result of (array of uint8, Model.HttpError);
+public function EncodeValue(Value: string): result of [array of uint8, Model.HttpError];
 begin
   const Input: array of uint8 := Value.ToUtf8Bytes();
   if Plain(Input, 0) then
     return Ok(Input);
   end if;
 
-  var Output: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   var Offset: int64 := 0;
   while Offset < Input.Length() do
     const Scalar: Utf8.Scalar := Utf8.DecodeAt(Input, Offset).Unwrap();
@@ -76,14 +76,14 @@ end function;
 public function DecodeValue(
   Data: array of uint8;
   First: int64
-): result of (string, Model.HttpError);
+): result of [string, Model.HttpError];
 requires (First >= 0) and (First <= Data.Length());
 begin
   if Plain(Data, First) then
     return Ok(Utf8.DecodeSlice(Data, First, Data.Length() - First).Unwrap());
   end if;
 
-  var Chunks: ArrayList.Buffer of string := ArrayList.Empty();
+  var Chunks: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Index: int64 := First to Data.Length() - 1 do
     const Scalar: int64 := cast Data[Index] as int64;
     if not ValueByte(Scalar) then
@@ -97,7 +97,7 @@ begin
 end function;
 
 // Parse one header field, removing leading and trailing HTTP optional whitespace.
-public function Decode(Line: array of uint8): result of (Model.Header, Model.HttpError);
+public function Decode(Line: array of uint8): result of [Model.Header, Model.HttpError];
 begin
   var At: int64 := 0;
   while (At < Line.Length()) and TokenByte(Line[At]) do
@@ -109,14 +109,14 @@ begin
   end if;
   const Name: string := Utf8.DecodeSlice(Line, 0, At).Unwrap();
   const Value: string := try DecodeValue(Line, At + 1);
-  return Ok(Model.Header(Name := Name, Value := Strings.TrimCharacters(Value, #9' ')));
+  return Ok(Model.Header(Name := Name, Value := Strings.TrimCharacters(Value, #9 + ' ')));
 end function;
 
 // Return all values named Name, in their original order.
 public function Values(Fields: array of Model.Header; Name: string): array of string;
 begin
   const Key: string := Strings.LowerAscii(Name);
-  var Found: ArrayList.Buffer of string := ArrayList.Empty();
+  var Found: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Field: Model.Header in Fields do
     if Strings.LowerAscii(Field.Name) = Key then
       ArrayList.Append(var Found, Field.Value);

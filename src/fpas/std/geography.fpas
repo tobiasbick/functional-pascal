@@ -71,7 +71,7 @@ end function;
 // Returns a `GeographyError` when `System` has no associated ellipsoid.
 public function EllipsoidForSystem(
   System: CoordinateReferenceSystem
-): result of (Ellipsoid, GeographyError);
+): result of [Ellipsoid, GeographyError];
 begin
   return Model.EllipsoidForSystem(System);
 end function;
@@ -81,7 +81,7 @@ end function;
 public function ConvertSystem(
   Point: GeographicCoordinate;
   Target: CoordinateReferenceSystem
-): result of (GeographicCoordinate, GeographyError);
+): result of [GeographicCoordinate, GeographyError];
 begin
   return Model.ConvertSystem(Point, Target);
 end function;
@@ -90,7 +90,7 @@ end function;
 // Returns a `GeographyError` if `Point` or its reference ellipsoid is invalid.
 public function ToEcefPosition(
   Point: GeographicCoordinate
-): result of (Vec.Position3, GeographyError);
+): result of [Vec.Position3, GeographyError];
 begin
   return Model.ToEcefPosition(Point);
 end function;
@@ -101,7 +101,7 @@ public function SphericalInverse(
   Start: GeographicCoordinate;
   Finish: GeographicCoordinate;
   Radius: Units.Length
-): result of (DistanceResult, GeographyError);
+): result of [DistanceResult, GeographyError];
 begin
   return Spherical.SphericalInverse(Start, Finish, Radius);
 end function;
@@ -113,7 +113,7 @@ public function SphericalDirect(
   InitialBearing: Units.Angle;
   Distance: Units.Length;
   Radius: Units.Length
-): result of (DirectResult, GeographyError);
+): result of [DirectResult, GeographyError];
 begin
   return Spherical.SphericalDirect(Start, InitialBearing, Distance, Radius);
 end function;
@@ -124,7 +124,7 @@ public function GeodesicInverse(
   Start: GeographicCoordinate;
   Finish: GeographicCoordinate;
   Surface: Ellipsoid
-): result of (DistanceResult, GeographyError);
+): result of [DistanceResult, GeographyError];
 begin
   return Geodesic.GeodesicInverse(Start, Finish, Surface);
 end function;
@@ -136,7 +136,7 @@ public function GeodesicDirect(
   InitialBearing: Units.Angle;
   Distance: Units.Length;
   Surface: Ellipsoid
-): result of (DirectResult, GeographyError);
+): result of [DirectResult, GeographyError];
 begin
   return Geodesic.GeodesicDirect(Start, InitialBearing, Distance, Surface);
 end function;
@@ -146,7 +146,7 @@ end function;
 public function Inverse(
   Start: GeographicCoordinate;
   Finish: GeographicCoordinate
-): result of (DistanceResult, GeographyError);
+): result of [DistanceResult, GeographyError];
 begin
   return Geodesic.Inverse(Start, Finish);
 end function;
@@ -157,7 +157,7 @@ public function Direct(
   Start: GeographicCoordinate;
   InitialBearing: Units.Angle;
   Distance: Units.Length
-): result of (DirectResult, GeographyError);
+): result of [DirectResult, GeographyError];
 begin
   return Geodesic.Direct(Start, InitialBearing, Distance);
 end function;

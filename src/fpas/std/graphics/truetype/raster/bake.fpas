@@ -19,7 +19,7 @@ uses Std.Math as Math;
 
 type Selection = record
   Mapping: dict of int64 to int64 := [:];
-  Items: List.Buffer of R.Tile := List.Empty();
+  Items: List.Buffer of [R.Tile] := List.Empty();
   Ids: dict of int64 to boolean := [:];
   Used: Raw.Usage := Raw.Usage();
   Segments: int64 := 0;
@@ -29,7 +29,7 @@ type Size = record
   Layout: float64;
   Raster: float64;
   PixelsPerEm: float64;
-  Sdf: option of R.SdfOptions;
+  Sdf: option of [R.SdfOptions];
 end record;
 
 function Include(
@@ -38,7 +38,7 @@ function Include(
   Id: int64;
   Scale: Size;
   Bounds: B.Limits
-): result of (boolean, B.FontError);
+): result of [boolean, B.FontError];
 begin
   if Id in Work.Ids then
     return Ok(false);
@@ -88,10 +88,10 @@ public function Make(
   Face: M.Face;
   Scalars: array of int64;
   PixelsPerEm: float64;
-  Sdf: option of R.SdfOptions;
+  Sdf: option of [R.SdfOptions];
   Bounds: B.Limits
-): result of (R.Atlas, B.FontError);
-ensures (Result: result of (R.Atlas, B.FontError)): not Result.IsOk()
+): result of [R.Atlas, B.FontError];
+ensures (Result: result of [R.Atlas, B.FontError]): not Result.IsOk()
   or (Result.Unwrap().Image.IsValid() and (0 in Result.Unwrap().Glyphs));
 begin
   if not Bounds.IsValid() then

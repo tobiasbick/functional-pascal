@@ -118,10 +118,10 @@ type Order = enum
   EndTurn;
 end enum;
 
-function Update(Player: int64; Tick: Game.Tick of Order): Game.Transition of (int64, string);
+function Update(Player: int64; Tick: Game.Tick of [Order]): Game.Transition of [int64, string];
 begin
   var Next: int64 := Player;
-  for Item: Game.Action of Order in Tick.Actions do
+  for Item: Game.Action of [Order] in Tick.Actions do
     if Item.Value = Order.EndTurn then
       Next := 3 - Next;
     end if;
@@ -138,14 +138,14 @@ end function;
 
 begin
   const Settings: Game.Options := Game.Options(Mode := Game.Mode.TurnBased);
-  var State: Game.Session of (int64, Order, string, string) := Game.Start(
+  var State: Game.Session of [int64, Order, string, string] := Game.Start(
     1,
     Update,
     View,
     Settings
   ).Unwrap();
   for Value: Order in [Order.Move, Order.Move, Order.EndTurn] do
-    const Item: Game.Action of Order := Game.Action(
+    const Item: Game.Action of [Order] := Game.Action(
       Target := State.StepNumber() + 1,
       Sequence := 0,
       Value := Value
@@ -157,8 +157,6 @@ begin
     discard Game.Step(var State).Unwrap();
     Console.WriteLn(Game.Describe(State));
   end for;
-end;
-
 end program;
 
 ```
@@ -180,7 +178,7 @@ Compare the returned values during replay and skip device calls.
 
 ## Save a step
 
-Call `State.Capture()` after a commit to get a `Game.Checkpoint of (TModel, TAction)`.
+Call `State.Capture()` after a commit to get a `Game.Checkpoint of [TModel, TAction]`.
 The checkpoint contains only values that the next step needs.
 
 | Field | Contents |

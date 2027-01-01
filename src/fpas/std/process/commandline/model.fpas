@@ -26,7 +26,7 @@ public type OptionSpec = record
   // Whether the option may be supplied more than once.
   public Repeatable: boolean := false;
   // Text parsed as the option value when an optional option is absent.
-  public DefaultValue: option of string := None;
+  public DefaultValue: option of [string] := None;
   // Exact allowed value spellings. An empty list allows any value of the specified kind.
   public Choices: array of string := [];
 end record;

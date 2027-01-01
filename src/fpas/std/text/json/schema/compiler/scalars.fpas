@@ -20,7 +20,7 @@ public function ApplyValidationKeyword(
   ValIdx: int64;
   KeyLoc: string;
   var Compiled: Model.CompiledNode
-): result of (boolean, Model.SchemaError);
+): result of [boolean, Model.SchemaError];
 begin
   if Key = 'type' then
     Compiled.HasTypeMask := true;
@@ -149,7 +149,7 @@ begin
   elsif Key = 'dependentRequired' then
     case Doc.GetNode(ValIdx).Value of
       when Json.JsonValue.ObjectValue(const DKeys: array of string, const DVals: array of int64):
-        var Entries: ArrayList.Buffer of Model.DependentRequiredEntry := ArrayList.Empty();
+        var Entries: ArrayList.Buffer of [Model.DependentRequiredEntry] := ArrayList.Empty();
         for D: int64 := 0 to DKeys.Length() - 1 do
           const ReqList: array of string := try Kw.ParseStringArray(
             Doc,

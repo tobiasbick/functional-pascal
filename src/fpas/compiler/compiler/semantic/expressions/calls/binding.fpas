@@ -309,7 +309,7 @@ begin
 end function;
 
 // Return the element or factory argument, with or without a label.
-public function ArrayInput(Name: string; Args: array of Argument): option of Argument;
+public function ArrayInput(Name: string; Args: array of Argument): option of [Argument];
 begin
   const Index: int64 := if Name = 'Count' then
     0

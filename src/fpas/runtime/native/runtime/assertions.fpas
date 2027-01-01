@@ -94,7 +94,7 @@ begin
   if Framed then
     const Scratch: Mem.Address := Values.Scratch(Context);
     const Literal: Mem.Address := Objects.Get(Heap, Message);
-    Text.Append(Out, Mem.Text(#30'{"fpasAssertion":1,"message":'));
+    Text.Append(Out, Mem.Text(#30 + '{"fpasAssertion":1,"message":'));
     Json.Span(Out, Objects.Fields(Literal), Mem.LoadU64(Literal, Layout.ObjectLength), Scratch);
     if Frame <> Mem.NullAddress then
       Text.Append(Out, Mem.Text(',"file":'));
@@ -112,7 +112,7 @@ begin
       Json.Span(Out, Text.Data(ActualText), Text.Length(ActualText), Scratch);
     end if;
 
-    Text.Append(Out, Mem.Text('}'#10));
+    Text.Append(Out, Mem.Text('}' + #10));
     return;
   end if;
 
@@ -129,7 +129,7 @@ begin
     const ActualText: Mem.Address := Values.Buffer(Actual);
     Text.Append(Out, Mem.Text('  Expected  '));
     Text.AppendBytes(Out, Text.Data(ExpectedText), Text.Length(ExpectedText));
-    Text.Append(Out, Mem.Text(#10'  Actual    '));
+    Text.Append(Out, Mem.Text(#10 + '  Actual    '));
     Text.AppendBytes(Out, Text.Data(ActualText), Text.Length(ActualText));
     Text.AppendByte(Out, cast 10 as uint8);
   end if;
@@ -148,7 +148,7 @@ begin
   const BreakText: Mem.Address := if Framed then
     Mem.NullAddress
   else
-    Mem.Text(#10'            ')
+    Mem.Text(#10 + '            ')
   end if;
   const Expected: Mem.Address := Values.NewPreview(BreakText);
   const Actual: Mem.Address := Values.NewPreview(BreakText);

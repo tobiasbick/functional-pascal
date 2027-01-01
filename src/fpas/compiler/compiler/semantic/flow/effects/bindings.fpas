@@ -14,7 +14,7 @@ function FindCycle(
   Id: int64;
   Edges: Graphs.EdgeMap;
   var Marks: dict of int64 to int64;
-  var Path: ArrayList.Buffer of int64
+  var Path: ArrayList.Buffer of [int64]
 ): array of int64;
 begin
   if not (Id in Marks) then
@@ -57,7 +57,7 @@ begin
   for Id: int64 in Group do
     Marks[Id] := 0;
   end for;
-  var Path: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Path: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Id: int64 in Group do
     const Cycle: array of int64 := FindCycle(Id, Dependencies, var Marks, var Path);
     if Cycle.Length() > 0 then

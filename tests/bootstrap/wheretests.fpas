@@ -1,0 +1,140 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.WhereTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+
+@Test.Theory
+@Test.InlineData('type Box of [T] where T: Numeric = record Value: T; end record;')
+@Test.InlineData('type Choice of [T] where T: Equatable = enum Data(Value: T); end enum;')
+@Test.InlineData('type Fault of [T] where T: Printable = error Bad(Detail: T); end error;')
+@Test.InlineData('type Source of [T] where T: Printable = constraint end constraint;')
+@Test.InlineData('type Pair of [K, V] where K: Equatable where V: Numeric = record end record;')
+procedure RejectsClausesBeforeTheEqualsSign(Declaration: string);
+begin
+  Bootstrap.RejectBoth(
+    Declaration, 'null;', 'FP1300: Place where inside the type before its members.'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  'type Box of [T] = record' + #10 + '  where T: Numeric' + #10 + '  Value: T; end record;'
+)
+@Test.InlineData(
+  'type Choice of [T] = enum' + #10 + '  where T: Equatable' + #10 + '  Data(Value: T); end enum;'
+)
+@Test.InlineData(
+  'type Fault of [T] = error' + #10 + '  where T: Printable' + #10 + '  Bad(Detail: T); end error;'
+)
+@Test.InlineData(
+  'type Source of [T] = constraint' + #10 + '  where T: Printable' + #10 + 'end constraint;'
+)
+@Test.InlineData(
+  'type Pair of [K, V] = record' + #10 + '  where K: Equatable' + #10 + '  where V: Printable;' +
+  #10 + 'end record;'
+)
+@Test.InlineData(
+  'function F of [T](X: T): T' + #10 + 'where T: Numeric;' + #10 + 'begin return X; end function;'
+)
+@Test.InlineData(
+  'function F of [T](X: T): T;' + #10 + 'where T: Numeric' + #10 + 'begin return X; end function;'
+)
+@Test.InlineData(
+  'procedure P of [T](X: T);' + #10 + 'where T: Equatable' + #10 + 'begin null; end procedure;'
+)
+procedure RequiresEverySemicolon(Declaration: string);
+begin
+  Bootstrap.RejectBoth(Declaration, 'null;', 'FP1300: Expected ;.');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('where U: Numeric;', 'Unknown type parameter in where clause: U')
+@Test.InlineData(
+  'where T: Numeric;' + #10 + '  where T: Printable;',
+  'Use one where clause per type parameter.'
+)
+@Test.InlineData('where T: Numeric, Numeric;', 'Duplicate constraint Numeric')
+procedure ChecksParameterAndRequirementNames(Clauses: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth(
+    'type Box of [T] = record' + #10 + '  ' + Clauses + #10 + '  Value: T; end record;',
+    'null;',
+    Diagnostic
+  );
+end procedure;
+
+@Test.Fact
+procedure KeepsRecordConformanceSeparateFromTypeRequirements();
+begin
+  Bootstrap.RunBoth(
+    'program Requirements;' + #10 +
+    'type Source of [T] = constraint' + #10 +
+    '  where T: Printable;' + #10 + #10 +
+    '  function Read(Self: Source of [T]): T;' + #10 +
+    'end constraint;' + #10 +
+    'type Box of [T] = record is Source of [T]' + #10 +
+    '  where T: Printable;' + #10 + #10 +
+    '  public Value: T;' + #10 +
+    '  public function Read(Self: Box of [T]): T;' + #10 +
+    '  begin return Self.Value; end function;' + #10 +
+    'end record;' + #10 +
+    'function Fetch of [U](Item: U): int64;' + #10 +
+    'where U: Source of [int64];' + #10 +
+    'begin return Item.Read(); end function;' + #10 +
+    'begin' + #10 +
+    '  const Item: Box of [int64] := Box(Value := 42);' + #10 +
+    '  if Fetch(Item) <> 42 then panic(''conformance''); end if;' + #10 +
+    'end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure ChecksEachTypeParameterAndKeepsContractsAfterClauses();
+begin
+  Bootstrap.RunBoth(
+    'program MultipleRequirements;' + #10 +
+    'type Pair of [K, V] = record' + #10 +
+    '  where K: Equatable;' + #10 +
+    '  where V: Numeric, Printable;' + #10 + #10 +
+    '  public Key: K; public Value: V;' + #10 +
+    'end record;' + #10 +
+    'function Double of [K, V](Item: Pair of [K, V]; Key: K): V;' + #10 +
+    'where K: Equatable;' + #10 +
+    'where V: Numeric, Printable;' + #10 +
+    'requires Item.Key = Key;' + #10 +
+    'ensures (Output: V): Output = Item.Value + Item.Value;' + #10 +
+    'begin return Item.Value + Item.Value; end function;' + #10 +
+    'begin' + #10 +
+    '  const Entry: Pair of [string, int64] := Pair(Key := ''x'', Value := 21);' + #10 +
+    '  if Double(Entry, ''x'') <> 42 then panic(''contracts''); end if;' + #10 +
+    'end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure MatchesConstrainedEnumAndErrorPayloads();
+begin
+  Bootstrap.RunBoth(
+    'program Variants;' + #10 +
+    'type Choice of [T] = enum' + #10 +
+    '  where T: Equatable;' + #10 + #10 +
+    '  Data(Value: T); Missing;' + #10 +
+    'end enum;' + #10 +
+    'type Fault of [T] = error' + #10 +
+    '  where T: Printable;' + #10 + #10 +
+    '  Bad(Detail: T);' + #10 +
+    'end error;' + #10 +
+    'begin' + #10 +
+    '  const Item: Choice of [int64] := Choice.Data(42);' + #10 +
+    '  const Cause: Fault of [int64] := Fault.Bad(7);' + #10 +
+    '  if not (Item is Choice.Data(42)) or not (Cause is Fault.Bad(7)) then panic(''payload''); end if;' +
+    #10 +
+    'end program;'
+  );
+end procedure;
+
+end unit;
+

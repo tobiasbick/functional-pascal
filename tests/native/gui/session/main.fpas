@@ -21,7 +21,5 @@ begin
   const Passed: int64 := ExecuteSuite();
   Assert.Equal(12, Passed);
   Console.WriteLn('PASS Phase 2 GUI session parity and lifecycle');
-end;
-
 end program;
 

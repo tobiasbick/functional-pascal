@@ -19,7 +19,7 @@ public type TestCase = record
   // Seconds or negative if pending.
   public Duration: float32;
   // Failure detail.
-  public Message: option of N.Text;
+  public Message: option of [N.Text];
 end record;
 
 // CUI StackFrame data.
@@ -36,7 +36,7 @@ public type StackFrame = record
   // Fold with library calls.
   public LibraryCode: boolean;
   // Excerpt.
-  public Source: option of cpointer of N.Text;
+  public Source: option of [cpointer of N.Text];
   // Number of lines.
   public Count: int32;
   // First excerpt line.
@@ -104,7 +104,7 @@ public type Endpoint = record
   // Mark obsolete.
   public Deprecated: boolean;
   // Parameters.
-  public Params: option of cpointer of Parameter;
+  public Params: option of [cpointer of Parameter];
   // Argument count.
   public Count: int32;
 end record;
@@ -241,7 +241,7 @@ public type RequestOptions = record
   // Show cancel.
   public Loading: boolean;
   // Empty hint.
-  public Placeholder: option of N.Text := None;
+  public Placeholder: option of [N.Text] := None;
 end record;
 
 // CUI ApiOptions layout.
@@ -339,7 +339,7 @@ public type RegexResult = record
   // Match count.
   public Matches: int32;
   // Pattern diagnostic.
-  public ErrorText: option of N.Text;
+  public ErrorText: option of [N.Text];
 end record;
 
 // CUI RequestResult layout.

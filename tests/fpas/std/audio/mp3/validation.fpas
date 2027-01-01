@@ -8,7 +8,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Audio.Mp3.Signal as Signal;
 
-function Decode(Data: array of uint8): result of (A.Clip, A.AudioError);
+function Decode(Data: array of uint8): result of [A.Clip, A.AudioError];
 begin
   return A.Clip.Decode(Data, A.Limits());
 end function;
@@ -82,7 +82,8 @@ begin
   Assert.IsTrue(Decode(Header + Data) is Error(A.AudioError.InvalidData));
   Assert.IsTrue(Decode(Header + Footer[0..8]) is Error(A.AudioError.Truncated));
   const Many: array of uint8 := array.Generate(
-    180, function(I: int64): uint8 begin
+    180, function(I: int64): uint8;
+    begin
       return (Header + Footer)[I mod 20];
     end function
   );

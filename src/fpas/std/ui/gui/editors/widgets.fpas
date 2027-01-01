@@ -9,7 +9,9 @@ uses Std.Ui.Gui.Desktop as D;
 uses Std.Ui.Gui.Editors as E;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 type Name = cpointer of C.Char;
 
@@ -42,7 +44,7 @@ type FlameOptions = record
   // Minimum visible interval in seconds.
   public MinRange: float64 := 0.0;
   // Optional palette borrowed for this call.
-  public Colors: option of cpointer of C.Untyped := None;
+  public Colors: option of [cpointer of C.Untyped] := None;
   // Number of palette entries.
   public ColorCount: int32 := 0;
   // Unix seconds at time zero. Zero keeps the elapsed time ruler.
@@ -82,10 +84,10 @@ type CurveOptions = record
   public YMax: float32;
   public Width: R.Extent := R.Extent();
   public Height: float32;
-  public XFormat: option of Name := None;
-  public YFormat: option of Name := None;
-  public XLabel: option of Name;
-  public YLabel: option of Name;
+  public XFormat: option of [Name] := None;
+  public YFormat: option of [Name] := None;
+  public XLabel: option of [Name];
+  public YLabel: option of [Name];
   public Selected: cpointer of int32;
   public Snap: boolean := false;
   public Marker: boolean;
@@ -138,12 +140,12 @@ function EditGradient(
 ): GradientResult external Cui name 'cui_gradient_editor_ex';
 
 // Draw depth-ordered Spans with the supplied View. Return changes in the original index space.
-public function Flame of M(
-  var F: W.FrameState of M;
+public function Flame of [M](
+  var F: W.FrameState of [M];
   Id: Name;
   Spans: array of E.Span;
   View: E.Profile
-): option of D.Event;
+): option of [D.Event];
 begin
   if (Spans.Length() = 0) or (Spans.Length() > 2147483647) or (View.Selected < -1)
     or (cast View.Selected as int64 >= Spans.Length())
@@ -152,7 +154,7 @@ begin
     return None;
   end if;
 
-  using const Data: C.Block of Span := C.Allocate(Spans.Length());
+  using const Data: C.Block of [Span] := C.Allocate(Spans.Length());
   for I: int64 := 0 to Spans.Length() - 1 do
     const S: E.Span := Spans[I];
     if (S.Start >= S.Finish) or (S.Depth < 0) or (cast S.Depth as int64 > I) or ((I > 0)
@@ -163,7 +165,7 @@ begin
       F.Failure := Some('Order flame spans by depth and time without overlap in a row.');
       return None;
     end if;
-    const Label: option of Name := W.Text(var F, S.Name);
+    const Label: option of [Name] := W.Text(var F, S.Name);
     if Label is None then
       return None;
     end if;
@@ -182,7 +184,7 @@ begin
 
   var V: Viewport := Viewport(Start := View.Start, Finish := View.Finish, Scroll := View.Scroll);
   var Selected: int32 := View.Selected;
-  using const Options: C.Block of FlameOptions := C.Allocate(1);
+  using const Options: C.Block of [FlameOptions] := C.Allocate(1);
   Options.Store(0, FlameOptions(ClockEpoch := View.ClockEpoch, Utc := View.Utc));
   const Change: FlameResult := Graph(
     F.Ui,
@@ -215,7 +217,11 @@ begin
 end function;
 
 // Draw the editable Curve and return a proposal when keys or selection change.
-public function Plot of M(var F: W.FrameState of M; Id: Name; Curve: E.Curve): option of D.Event;
+public function Plot of [M](
+  var F: W.FrameState of [M];
+  Id: Name;
+  Curve: E.Curve
+): option of [D.Event];
 begin
   const Size: int64 := Curve.Keys.Length();
   if not Fits(
@@ -233,7 +239,7 @@ begin
   else
     Curve.Capacity
   end if;
-  using const Data: C.Block of E.Key := C.Allocate(cast Capacity as int64);
+  using const Data: C.Block of [E.Key] := C.Allocate(cast Capacity as int64);
   for I: int64 := 0 to Size - 1 do
     if (Curve.Keys[I].Mode > E.Step) or ((I > 0) and (Curve.Keys[I].X < Curve.Keys[I - 1].X)) then
       F.Failure := Some('Use ordered keys with a supported interpolation mode.');
@@ -243,7 +249,7 @@ begin
     Data.Store(I, Curve.Keys[I]);
   end for;
 
-  using const Index: C.Block of int32 := C.Allocate(1);
+  using const Index: C.Block of [int32] := C.Allocate(1);
   Index.Store(0, Curve.Selected);
   var Count: int32 := cast Size as int32;
   var Style: CurveOptions := CurveOptions(
@@ -272,11 +278,11 @@ begin
 end function;
 
 // Draw the gradient Ramp and return its edited stops and selection together.
-public function Gradient of M(
-  var F: W.FrameState of M;
+public function Gradient of [M](
+  var F: W.FrameState of [M];
   Id: Name;
   Ramp: E.Gradient
-): option of D.Event;
+): option of [D.Event];
 begin
   const Size: int64 := Ramp.Stops.Length();
   if (Size < 2) or not Fits(Size, Ramp.Capacity, Ramp.Selected) then
@@ -288,7 +294,7 @@ begin
   else
     Ramp.Capacity
   end if;
-  using const Data: C.Block of E.Stop := C.Allocate(cast Capacity as int64);
+  using const Data: C.Block of [E.Stop] := C.Allocate(cast Capacity as int64);
   for I: int64 := 0 to Size - 1 do
     const P: float32 := Ramp.Stops[I].Position;
     if (P < 0.0) or (P > 1.0) or ((I > 0) and (P < Ramp.Stops[I - 1].Position)) then
@@ -299,7 +305,7 @@ begin
     Data.Store(I, Ramp.Stops[I]);
   end for;
 
-  using const Index: C.Block of int32 := C.Allocate(1);
+  using const Index: C.Block of [int32] := C.Allocate(1);
   Index.Store(0, Ramp.Selected);
   var Count: int32 := cast Size as int32;
   var Style: GradientOptions := GradientOptions(Selected := Index.Address());

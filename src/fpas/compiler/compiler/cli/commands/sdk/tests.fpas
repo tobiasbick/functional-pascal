@@ -30,7 +30,7 @@ begin
   end if;
 end function;
 
-function RunSuite(Suite: Suites.Suite; UseHost: boolean): result of (boolean, string);
+function RunSuite(Suite: Suites.Suite; UseHost: boolean): result of [boolean, string];
 begin
   if Suite.CheckOnly then
     return Steps.Run(
@@ -64,7 +64,7 @@ begin
   );
 end function;
 
-function Full(UseHost: boolean): result of (boolean, string);
+function Full(UseHost: boolean): result of [boolean, string];
 begin
   discard try Storage.Save(Layout.Tests + 'full.pending', '1');
   discard try Native.TestTools();
@@ -77,18 +77,18 @@ public type Request = record
   // Input digests to record only after all selected tests pass.
   public Snapshot: dict of string to string := [:];
   // None selects the complete workspace.
-  public Plan: option of array of Suites.Suite := None;
+  public Plan: option of [array of Suites.Suite] := None;
 end record;
 
 // Select the checks for Build. AllTests ignores the last successful test run.
-public function Choose(Build: Inputs.Snapshot; AllTests: boolean): result of (Request, string);
+public function Choose(Build: Inputs.Snapshot; AllTests: boolean): result of [Request, string];
 requires Build.Producer <> '';
 begin
   discard try Storage.Local(Layout.Cache + '/.check');
   discard try Storage.Prepare(Layout.Tests + 'tested.files');
   const Before: dict of string to string := try TestInputs.Baseline();
   const Current: dict of string to string := try TestInputs.Capture(Build, Before);
-  var Plan: option of array of Suites.Suite := None;
+  var Plan: option of [array of Suites.Suite] := None;
   if not AllTests then
     if (Before.Length() = 0) or (try Storage.Present(
       Layout.Tests + 'full.pending',
@@ -105,7 +105,7 @@ begin
 end function;
 
 // Run the selected checks in Work against the installed SDK for Build. Return true after all checks pass.
-public function Run(Build: Inputs.Snapshot; Work: Request): result of (boolean, string);
+public function Run(Build: Inputs.Snapshot; Work: Request): result of [boolean, string];
 requires Build.Producer <> '';
 begin
   const Current: dict of string to string := Work.Snapshot;

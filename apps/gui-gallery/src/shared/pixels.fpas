@@ -26,12 +26,14 @@ begin
   const Count: int64 := Stride * (cast Height as int64);
   // Fill each array in one pass so an indexed write never copies a complete image.
   const Pixels: array of uint32 := array.Generate(
-    Count, function(Index: int64): uint32 begin
+    Count, function(Index: int64): uint32;
+    begin
       return At(Index mod Stride, Index div Stride);
     end function
   );
   const Data: array of uint8 := array.Generate(
-    Count * 4, function(Index: int64): uint8 begin
+    Count * 4, function(Index: int64): uint8;
+    begin
       const Shift: uint32 := cast (8 * (Index mod 4)) as uint32;
       return cast ((Pixels[Index div 4] shr Shift) and 255) as uint8;
     end function

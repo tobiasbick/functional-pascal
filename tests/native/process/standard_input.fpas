@@ -21,7 +21,5 @@ begin
   end while;
 
   discard File.WriteAll(ErrorOutput, [cast 0 as uint8, cast 255 as uint8]).Unwrap();
-end;
-
 end program;
 

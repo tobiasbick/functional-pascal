@@ -54,7 +54,7 @@ end function;
 function ScanRecursiveCaches(
   CleanRoot: string;
   Style: Paths.Style
-): result of (array of string, Fs.IoError);
+): result of [array of string, Fs.IoError];
 begin
   using const Cursor: Native.DirectoryCursor := try Directory.OpenTree(CleanRoot);
   var Found: array of string := [];
@@ -93,7 +93,7 @@ begin
   end case;
 end function;
 
-function NormalizeDirectory(Path: string): result of (string, string);
+function NormalizeDirectory(Path: string): result of [string, string];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   case Paths.Absolute(Path) of
@@ -109,7 +109,7 @@ function ResolveTarget(
   InputPath: string;
   Recursive: boolean;
   JsonMode: boolean
-): option of TargetSelection;
+): option of [TargetSelection];
 begin
   const Raw: string := if InputPath = '' then
     '.'
@@ -320,7 +320,7 @@ public procedure Show(
   KindFilter: string;
   SortKey: string;
   Limit: int64;
-  Cursor: option of string;
+  Cursor: option of [string];
   JsonMode: boolean
 );
 begin

@@ -242,7 +242,7 @@ begin
 
   const Reach: Paths.Routes := Paths.Search(Island, F.Pos);
   if (F.Order = Job.Visit) and (Island.Tiles[F.Goal.Id()].Sight = World.Fog.Hidden) then
-    const Edge: option of Tm.Cell := Paths.Frontier(Island, Reach, [F.Goal]);
+    const Edge: option of [Tm.Cell] := Paths.Frontier(Island, Reach, [F.Goal]);
     if Edge is Some(_) then
       Travel(Reach, Edge.Unwrap(), var F);
       return;
@@ -285,7 +285,7 @@ begin
     return;
   end if;
 
-  const Site: option of Tm.Cell := if F.Order = Job.Plant then
+  const Site: option of [Tm.Cell] := if F.Order = Job.Plant then
     Some(F.Goal)
   else
     District.Destination(F.Sites, Island, Reach)
@@ -362,10 +362,7 @@ begin
         ) and ((F.Order = Job.Plant) or (F.Pos.Id() in F.Sites))
         then
           const Id: int64 := F.Pos.Id();
-          Island.Tiles[Id] := Island.Tiles[Id] with
-            Trees := World.Cover.Tree;
-            PlantedAt := Time;
-          end with;
+          Island.Tiles[Id] := Island.Tiles[Id] with (Trees := World.Cover.Tree, PlantedAt := Time);
           F.Stock := F.Stock - 1;
         end if;
 

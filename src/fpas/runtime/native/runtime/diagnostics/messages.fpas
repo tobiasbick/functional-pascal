@@ -95,25 +95,27 @@ end function;
 @Rt.Routine
 public function StackOverflow(): Mem.Address;
 begin
-  return Mem.Text('fpas-native: FP5108: Stack overflow'#10);
+  return Mem.Text('fpas-native: FP5108: Stack overflow' + #10);
 end function;
 
 @Rt.Routine
 public function CallbackSuspended(): Mem.Address;
 begin
-  return Mem.Text('fpas-native: FP5206: A C callback cannot suspend its task'#10);
+  return Mem.Text('fpas-native: FP5206: A C callback cannot suspend its task' + #10);
 end function;
 
 @Rt.Routine
 public function CallbackThread(): Mem.Address;
 begin
-  return Mem.Text('fpas-native: FP5206: A C callback requires a managed thread inside a C call'#10);
+  return Mem.Text(
+    'fpas-native: FP5206: A C callback requires a managed thread inside a C call' + #10
+  );
 end function;
 
 @Rt.Routine
 public function RuntimeFailure(): Mem.Address;
 begin
-  return Mem.Text('FP5101: Runtime routine failed'#10);
+  return Mem.Text('FP5101: Runtime routine failed' + #10);
 end function;
 
 @Rt.Routine

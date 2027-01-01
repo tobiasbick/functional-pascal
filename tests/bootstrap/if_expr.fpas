@@ -128,7 +128,5 @@ begin
   end;
 
   Expect(Released = [20], 'Released resource');
-end;
-
 end program;
 

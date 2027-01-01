@@ -17,7 +17,7 @@ uses Std.Ui.Window.X11.Properties as Properties;
 uses Std.Ui.Window.X11.Services as X11Services;
 
 // Initialize the wake descriptor for Data. Return an error on failure.
-public function Open(Data: Storage.View): option of Model.WindowError;
+public function Open(Data: Storage.View): option of [Model.WindowError];
 begin
   return Signals.Open(Data);
 end function;
@@ -29,13 +29,13 @@ begin
 end procedure;
 
 // Notify the owner of Signal, returning true on success.
-public function Wake(Signal: uint64): result of (boolean, Model.WindowError);
+public function Wake(Signal: uint64): result of [boolean, Model.WindowError];
 begin
   return Signals.Wake(Signal);
 end function;
 
 // Set Title for Data through its selected protocol. Return true on success.
-public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+public function SetTitle(Data: Storage.View; Title: string): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return Desktop.SetTitle(Data, Title);
@@ -45,9 +45,9 @@ begin
 end function;
 
 // Consume coalesced wake notifications and one bounded batch of native events for Data.
-public function Poll(Data: Storage.View): option of Model.WindowError;
+public function Poll(Data: Storage.View): option of [Model.WindowError];
 begin
-  const Failure: option of Model.WindowError := Signals.Drain(Data);
+  const Failure: option of [Model.WindowError] := Signals.Drain(Data);
   if Failure is Some(_) then
     return Failure;
   end if;
@@ -60,7 +60,7 @@ begin
 end function;
 
 // Wait for events on Data for at most Timeout milliseconds. A negative timeout is infinite.
-public function Wait(Data: Storage.View; Timeout: int32): option of Model.WindowError;
+public function Wait(Data: Storage.View; Timeout: int32): option of [Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return Wayland.Wait(Data, Timeout);
@@ -70,7 +70,7 @@ begin
 end function;
 
 // Minimize Data through its selected Linux protocol.
-public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Minimize(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.Minimize(Data);
@@ -80,7 +80,7 @@ begin
 end function;
 
 // Maximize Data through its selected Linux protocol.
-public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Maximize(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.Maximize(Data);
@@ -90,7 +90,7 @@ begin
 end function;
 
 // Restore Data through its selected Linux protocol.
-public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Restore(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.Restore(Data);
@@ -104,7 +104,7 @@ public function SetPosition(
   Data: Storage.View;
   X: int32;
   Y: int32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.SetPosition(Data, X, Y);
@@ -119,7 +119,7 @@ public function SetSize(
   Data: Storage.View;
   Width: int32;
   Height: int32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.SetSize(Data, Width, Height);
@@ -129,7 +129,7 @@ begin
 end function;
 
 // Read placement and state for Data through its selected Linux protocol.
-public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
+public function PlacementOf(Data: Storage.View): result of [Model.Placement, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.PlacementOf(Data);
@@ -142,7 +142,7 @@ end function;
 public function SetCursor(
   Data: Storage.View;
   Shape: Model.Cursor
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.SetCursor(Data, Shape);
@@ -155,7 +155,7 @@ end function;
 public function SetTextInputRect(
   Data: Storage.View;
   Area: Model.CaretRect
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.SetTextInputRect(Data, Area);
@@ -168,7 +168,7 @@ end function;
 public function BeginMove(
   Data: Storage.View;
   Serial: uint32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.BeginMove(Data, Serial);
@@ -180,7 +180,7 @@ end function;
 // Return the borrowed native display handle for Data.
 public function NativeHandle(
   Data: Storage.View
-): result of (Model.NativeDisplay, Model.WindowError);
+): result of [Model.NativeDisplay, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandServices.NativeHandle(Data);
@@ -190,7 +190,7 @@ begin
 end function;
 
 // Advance pending clipboard transfers for Data through its selected Linux protocol.
-public function PollClipboard(Data: Storage.View): option of Model.WindowError;
+public function PollClipboard(Data: Storage.View): option of [Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandData.Poll(Data);
@@ -200,7 +200,7 @@ begin
 end function;
 
 // Start or return a clipboard transfer for Data through its selected Linux protocol.
-public function RequestClipboard(Data: Storage.View): result of (uint64, Model.WindowError);
+public function RequestClipboard(Data: Storage.View): result of [uint64, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandData.Request(Data);
@@ -213,7 +213,7 @@ end function;
 public function SetClipboard(
   Data: Storage.View;
   Text: string
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return WaylandData.SetText(Data, Text);

@@ -9,7 +9,7 @@ Pass `Paths.Style.Posix` or `Paths.Style.Windows` to select the rules explicitly
 | `Normalize(Raw, Rules)` | A lexical path with repeated separators and `.` removed and eligible `..` components folded. |
 | `IsAbsolute(Raw, Rules)` | Whether the path is fully qualified under the selected rules. |
 | `Join(Base, Relative, Rules)` | The normalized path assembled from both operands. An absolute second path selects its own location. |
-| `RelativeTo(Base, Target, Rules)` | An `option of string` containing the lexical path from directory `Base` to `Target` |
+| `RelativeTo(Base, Target, Rules)` | An `option of [string]` containing the lexical path from directory `Base` to `Target` |
 | `Parent(Raw, Rules)` | The parent of the normalized path, or an empty string for a single relative component. Roots are their own parents. |
 | `Name(Raw, Rules)` | The final component of the normalized path. Roots and the empty input have no name. |
 | `Stem(Raw, Rules)` | The name with its last extension removed. |
@@ -40,7 +40,7 @@ Use [Resolve.Planned](resolve.md) for a path that can have missing components.
 | `Absolute(Raw)` | An absolute path based on the process working directory |
 | `Canonical(Raw)` | The absolute path of the existing entry reached through the filesystem |
 
-Both return a `result of (string, Fs.IoError)` and use native path rules.
+Both return a `result of [string, Fs.IoError]` and use native path rules.
 `Absolute` applies lexical path rules and accepts proposed paths.
 `Canonical` follows symlinks, including in intermediate directories.
 The queried entry must exist. A missing entry returns `NotFound`.
@@ -58,8 +58,6 @@ uses Std.Io.Fs.Path as Paths;
 
 begin
   Console.WriteLn(Paths.Canonical('.').Unwrap());
-end;
-
 end program;
 
 ```

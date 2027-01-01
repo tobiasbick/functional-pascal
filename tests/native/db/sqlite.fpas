@@ -70,52 +70,50 @@ end function;
 
 function LockHolderSource(): string;
 begin
-  return 'program SqliteLockHolder;'#10
-  'uses Std.Db.Sqlite as Sqlite;'#10
-  'uses Std.Execution.Timers as Timers;'#10
-  'uses Std.Io.Fs as Fs;'#10
-  'uses Std.Io.Fs.File as File;'#10
-  'uses Std.Process as Process;'#10
-  'uses Std.Time as Time;'#10
-  ''#10
-  'begin'#10
-  '  const Args: array of string := Process.Arguments();'#10
-  '  if Args.Length() <> 3 then'#10
-  '    Process.SetExitCode(2);'#10
-  '    return;'#10
-  '  end if;'#10
-  ''#10
-  '  const DbPath: string := Args[0];'#10
-  '  const ReadyPath: string := Args[1];'#10
-  '  const ReleasePath: string := Args[2];'#10
-  '  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with'#10
-  '    BusyTimeoutMs := 500;'#10
-  '  end with;'#10
-  ''#10
-  '  using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions('#10
-  '    DbPath,'#10
-  '    Sqlite.OpenMode.ReadWrite,'#10
-  '    Options'#10
-  '  ).Unwrap();'#10
-  '  using const Tx: Sqlite.Transaction := Sqlite.BeginTransactionMode('#10
-  '    Conn,'#10
-  '    Sqlite.TransactionMode.Immediate'#10
-  '  ).Unwrap();'#10
-  '  discard Conn.Execute('#10
-  '    ''INSERT INTO proc_log (id, owner) VALUES (?, ?);'','#10
-  '    [Sqlite.Value.Integer(1), Sqlite.Value.Text(''child'')]'#10
-  '  ).Unwrap();'#10
-  ''#10
-  '  discard File.WriteText(ReadyPath, ''ready'').Unwrap();'#10
-  '  var Waited: int64 := 0;'#10
-  '  while (not Fs.Exists(ReleasePath).Unwrap()) and (Waited < 1000) do'#10
-  '    discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();'#10
-  '    Waited := Waited + 1;'#10
-  '  end while;'#10
-  ''#10
-  '  discard Tx.Commit().Unwrap();'#10
-  'end;'#10
-  'end program;'#10;
+  return 'program SqliteLockHolder;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'uses Std.Execution.Timers as Timers;' + #10 +
+    'uses Std.Io.Fs as Fs;' + #10 +
+    'uses Std.Io.Fs.File as File;' + #10 +
+    'uses Std.Process as Process;' + #10 +
+    'uses Std.Time as Time;' + #10 +
+    '' + #10 +
+    'begin' + #10 +
+    '  const Args: array of string := Process.Arguments();' + #10 +
+    '  if Args.Length() <> 3 then' + #10 +
+    '    Process.SetExitCode(2);' + #10 +
+    '    return;' + #10 +
+    '  end if;' + #10 +
+    '' + #10 +
+    '  const DbPath: string := Args[0];' + #10 +
+    '  const ReadyPath: string := Args[1];' + #10 +
+    '  const ReleasePath: string := Args[2];' + #10 +
+    '  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with (BusyTimeoutMs := 500);' +
+    #10 +
+    '' + #10 +
+    '  using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(' + #10 +
+    '    DbPath,' + #10 +
+    '    Sqlite.OpenMode.ReadWrite,' + #10 +
+    '    Options' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  using const Tx: Sqlite.Transaction := Sqlite.BeginTransactionMode(' + #10 +
+    '    Conn,' + #10 +
+    '    Sqlite.TransactionMode.Immediate' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  discard Conn.Execute(' + #10 +
+    '    ''INSERT INTO proc_log (id, owner) VALUES (?, ?);'',' + #10 +
+    '    [Sqlite.Value.Integer(1), Sqlite.Value.Text(''child'')]' + #10 +
+    '  ).Unwrap();' + #10 +
+    '' + #10 +
+    '  discard File.WriteText(ReadyPath, ''ready'').Unwrap();' + #10 +
+    '  var Waited: int64 := 0;' + #10 +
+    '  while (not Fs.Exists(ReleasePath).Unwrap()) and (Waited < 1000) do' + #10 +
+    '    discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();' + #10 +
+    '    Waited := Waited + 1;' + #10 +
+    '  end while;' + #10 +
+    '' + #10 +
+    '  discard Tx.Commit().Unwrap();' + #10 +
+    'end program;' + #10;
 end function;
 
 function WaitForFile(Path: string; MaxSteps: int64): boolean;
@@ -174,7 +172,8 @@ begin
 
     const Committed: int64 := Sqlite.WithTransaction(
       Conn,
-      function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+      function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+      begin
         discard Tx;
         discard try Conn.Execute(
           'INSERT INTO items (id, label, score) VALUES (?, ?, ?);',
@@ -191,7 +190,8 @@ begin
 
     case Sqlite.WithTransaction(
       Conn,
-      function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+      function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+      begin
         discard Tx;
         discard try Conn.Execute(
           'INSERT INTO items (id, label, score) VALUES (?, ?, ?);',
@@ -300,9 +300,7 @@ begin
   Assert.IsTrue(Sqlite.IsAvailable());
   using const Work: Harness.Scratch := Harness.NewScratch();
   const DbPath: string := Harness.Join(Work.Directory, 'contend.db');
-  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-    BusyTimeoutMs := 150;
-  end with;
+  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with (BusyTimeoutMs := 150);
 
   begin
     using const InitConn: Sqlite.Connection := Sqlite.OpenWithOptions(
@@ -349,7 +347,8 @@ begin
 
   const WriteB: int64 := Sqlite.WithTransaction(
     ConnB,
-    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+    function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+    begin
       discard Tx;
       const Res: Sqlite.ExecResult := try ConnB.Execute(
         'INSERT INTO log (id, tag) VALUES (?, ?);',
@@ -410,9 +409,7 @@ begin
     Assert.Fail('Child lock holder did not signal readiness');
   end if;
 
-  const FastOptions: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-    BusyTimeoutMs := 150;
-  end with;
+  const FastOptions: Sqlite.OpenOptions := Sqlite.OpenOptions() with (BusyTimeoutMs := 150);
   using const ParentConn: Sqlite.Connection := Sqlite.OpenWithOptions(
     DbPath,
     Sqlite.OpenMode.ReadWrite,
@@ -459,19 +456,21 @@ end procedure;
 procedure InterruptActiveQueryAndReuseConnection();
 begin
   Assert.IsTrue(Sqlite.IsAvailable());
-  const HandleBox: Mailboxes.Mailbox of Sqlite.InterruptHandle := Mailboxes.Open(1);
+  const HandleBox: Mailboxes.Mailbox of [Sqlite.InterruptHandle] := Mailboxes.Open(1);
   const Done: Atomics.U64 := Atomics.NewU64(0);
   const IssuedAny: Atomics.U64 := Atomics.NewU64(0);
 
   const Outcome: InterruptOutcome := Threads.Run(
-    function(Within: Threads.Scope): result of (InterruptOutcome, WorkerFault) begin
-      const QueryJob: Threads.Handle of (InterruptOutcome, WorkerFault) := Threads.Start(
+    function(Within: Threads.Scope): result of [InterruptOutcome, WorkerFault];
+    begin
+      const QueryJob: Threads.Handle of [InterruptOutcome, WorkerFault] := Threads.Start(
         Within,
-        function(): result of (InterruptOutcome, WorkerFault) begin
+        function(): result of [InterruptOutcome, WorkerFault];
+        begin
           using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
           const Handle: Sqlite.InterruptHandle := Conn.GetInterruptHandle();
           discard Mailboxes.Send(HandleBox, Handle);
-          const QueryRes: result of (option of Sqlite.Row, Sqlite.SqliteError) := Conn.QueryOne(
+          const QueryRes: result of [option of [Sqlite.Row], Sqlite.SqliteError] := Conn.QueryOne(
             'WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 50000000) SELECT sum(x) FROM cnt;',
             []
           );
@@ -493,9 +492,10 @@ begin
         Threads.Options(Name := 'sqlite-query')
       );
 
-      const StopJob: Threads.Handle of (boolean, WorkerFault) := Threads.Start(
+      const StopJob: Threads.Handle of [boolean, WorkerFault] := Threads.Start(
         Within,
-        function(): result of (boolean, WorkerFault) begin
+        function(): result of [boolean, WorkerFault];
+        begin
           case Mailboxes.Receive(HandleBox, 5000) of
             when Mailboxes.Delivery.Received(const Handle: Sqlite.InterruptHandle):
               discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
@@ -590,9 +590,7 @@ begin
   Assert.IsTrue(Sqlite.IsAvailable());
   using const Work: Harness.Scratch := Harness.NewScratch();
   const MissingPath: string := Harness.Join(Work.Directory, 'does-not-exist.db');
-  const BadOptions: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-    BusyTimeoutMs := -1;
-  end with;
+  const BadOptions: Sqlite.OpenOptions := Sqlite.OpenOptions() with (BusyTimeoutMs := -1);
 
   const DbPath: string := Harness.Join(Work.Directory, 'reuse.db');
   begin
@@ -643,7 +641,8 @@ begin
     const Delivered: int64 := Conn.QueryEach(
       'SELECT id FROM items ORDER BY id;',
       [],
-      function(Item: Sqlite.Row): boolean begin
+      function(Item: Sqlite.Row): boolean;
+      begin
         discard Item;
         return false;
       end function
@@ -665,42 +664,38 @@ end procedure;
 procedure RejectsInternalDbUnitImports();
 begin
   Harness.RejectSource(
-    'program BadDbNativeImport;'#10
-    'uses Std.Db.Sqlite.Native as Native;'#10
-    'begin'#10
-    '  discard Native.IsAvailable();'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbNativeImport;' + #10 +
+    'uses Std.Db.Sqlite.Native as Native;' + #10 +
+    'begin' + #10 +
+    '  discard Native.IsAvailable();' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 
   Harness.RejectSource(
-    'program BadDbErrorsImport;'#10
-    'uses Std.Db.Sqlite.Errors as Errors;'#10
-    'begin'#10
-    '  discard Errors.StatementError(''x'');'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbErrorsImport;' + #10 +
+    'uses Std.Db.Sqlite.Errors as Errors;' + #10 +
+    'begin' + #10 +
+    '  discard Errors.StatementError(''x'');' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 
   Harness.RejectSource(
-    'program BadDbValuesImport;'#10
-    'uses Std.Db.Sqlite.Values as Values;'#10
-    'begin'#10
-    '  discard Values.NewRow([], []);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbValuesImport;' + #10 +
+    'uses Std.Db.Sqlite.Values as Values;' + #10 +
+    'begin' + #10 +
+    '  discard Values.NewRow([], []);' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 
   Harness.RejectSource(
-    'program BadDbSessionImport;'#10
-    'uses Std.Db.Sqlite.Session as Session;'#10
-    'begin'#10
-    '  discard Session.OpenMemory();'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbSessionImport;' + #10 +
+    'uses Std.Db.Sqlite.Session as Session;' + #10 +
+    'begin' + #10 +
+    '  discard Session.OpenMemory();' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 end procedure;
@@ -710,111 +705,101 @@ end procedure;
 procedure RejectsPrivateDbFieldAccessAndConstruction();
 begin
   Harness.RejectSource(
-    'program BadDbConnField;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();'#10
-    '  discard Conn.DbBits;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbConnField;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();' + #10 +
+    '  discard Conn.DbBits;' + #10 +
+    'end program;' + #10,
     ['DbBits']
   );
 
   Harness.RejectSource(
-    'program BadDbConnConstruct;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  discard Sqlite.Connection(DbBits := 0);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbConnConstruct;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  discard Sqlite.Connection(DbBits := 0);' + #10 +
+    'end program;' + #10,
     ['DbBits']
   );
 
   Harness.RejectSource(
-    'program BadDbStmtField;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();'#10
-    '  using const Stmt: Sqlite.Statement := Sqlite.Prepare(Conn, ''SELECT 1;'').Unwrap();'#10
-    '  discard Stmt.StmtBits;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbStmtField;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();' + #10 +
+    '  using const Stmt: Sqlite.Statement := Sqlite.Prepare(Conn, ''SELECT 1;'').Unwrap();' + #10 +
+    '  discard Stmt.StmtBits;' + #10 +
+    'end program;' + #10,
     ['StmtBits']
   );
 
   Harness.RejectSource(
-    'program BadDbStmtConstruct;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  discard Sqlite.Statement(DbBits := 0);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbStmtConstruct;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  discard Sqlite.Statement(DbBits := 0);' + #10 +
+    'end program;' + #10,
     ['DbBits']
   );
 
   Harness.RejectSource(
-    'program BadDbTxField;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();'#10
-    '  using const Tx: Sqlite.Transaction := Sqlite.BeginTransaction(Conn).Unwrap();'#10
-    '  discard Tx.ActiveTx;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbTxField;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();' + #10 +
+    '  using const Tx: Sqlite.Transaction := Sqlite.BeginTransaction(Conn).Unwrap();' + #10 +
+    '  discard Tx.ActiveTx;' + #10 +
+    'end program;' + #10,
     ['ActiveTx']
   );
 
   Harness.RejectSource(
-    'program BadDbTxConstruct;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  discard Sqlite.Transaction(DbBits := 0);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbTxConstruct;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  discard Sqlite.Transaction(DbBits := 0);' + #10 +
+    'end program;' + #10,
     ['DbBits']
   );
 
   Harness.RejectSource(
-    'program BadDbRowField;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();'#10
-    '  const Row: Sqlite.Row := Conn.QueryOne(''SELECT 1;'', []).Unwrap().Unwrap();'#10
-    '  discard Row.Cells;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbRowField;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();' + #10 +
+    '  const Row: Sqlite.Row := Conn.QueryOne(''SELECT 1;'', []).Unwrap().Unwrap();' + #10 +
+    '  discard Row.Cells;' + #10 +
+    'end program;' + #10,
     ['Cells']
   );
 
   Harness.RejectSource(
-    'program BadDbRowConstruct;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  discard Sqlite.Row(Cells := []);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbRowConstruct;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  discard Sqlite.Row(Cells := []);' + #10 +
+    'end program;' + #10,
     ['Cells']
   );
 
   Harness.RejectSource(
-    'program BadDbInterruptField;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();'#10
-    '  const Handle: Sqlite.InterruptHandle := Conn.GetInterruptHandle();'#10
-    '  discard Handle.Closing;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbInterruptField;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();' + #10 +
+    '  const Handle: Sqlite.InterruptHandle := Conn.GetInterruptHandle();' + #10 +
+    '  discard Handle.Closing;' + #10 +
+    'end program;' + #10,
     ['Closing']
   );
 
   Harness.RejectSource(
-    'program BadDbInterruptConstruct;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    'begin'#10
-    '  discard Sqlite.InterruptHandle(Closing := default);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDbInterruptConstruct;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    'begin' + #10 +
+    '  discard Sqlite.InterruptHandle(Closing := default);' + #10 +
+    'end program;' + #10,
     ['Closing']
   );
 end procedure;
@@ -831,42 +816,44 @@ begin
   Harness.Write(
     Project,
     'sqlite_parity.fpas',
-    'program SqliteParity;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Db.Sqlite as Sqlite;'#10
-    ''#10
-    'begin'#10
-    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();'#10
-    '  discard Conn.Execute('#10
-    '    ''CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL, flag INTEGER NOT NULL);'','#10
-    '    []'#10
-    '  ).Unwrap();'#10
-    '  discard Sqlite.WithTransaction('#10
-    '    Conn,'#10
-    '    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin'#10
-    '      discard Tx;'#10
-    '      discard try Conn.Execute('#10
-    '        ''INSERT INTO items (id, label, flag) VALUES (?, ?, ?);'','#10
-    '        [Sqlite.Value.Integer(1), Sqlite.Value.Text(''alpha''), Sqlite.Value.Bool(true)]'#10
-    '      );'#10
-    '      discard try Conn.ExecuteNamed('#10
-    '        ''INSERT INTO items (id, label, flag) VALUES (:id, :label, :flag);'','#10
-    '        ['#10
-    '          Sqlite.NamedParam(Name := '':id'', Item := Sqlite.Value.Integer(2)),'#10
-    '          Sqlite.NamedParam(Name := '':label'', Item := Sqlite.Value.Text(''beta'')),'#10
-    '          Sqlite.NamedParam(Name := '':flag'', Item := Sqlite.Value.Bool(false))'#10
-    '        ]'#10
-    '      );'#10
-    '      return Ok(2);'#10
-    '    end function'#10
-    '  ).Unwrap();'#10
-    '  const Rows: Sqlite.RowSet := Conn.QueryAll('#10
-    '    ''SELECT id, label, flag FROM items ORDER BY id;'','#10
-    '    []'#10
-    '  ).Unwrap();'#10
-    '  Console.WriteLn($''ok count={Rows.Rows.Length()} first={Rows.Rows[0].GetTextByName(''label'').Unwrap()} second={Rows.Rows[1].GetBoolByName(''flag'').Unwrap()}'');'#10
-    'end;'#10
-    'end program;'#10
+    'program SqliteParity;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Db.Sqlite as Sqlite;' + #10 +
+    '' + #10 +
+    'begin' + #10 +
+    '  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();' + #10 +
+    '  discard Conn.Execute(' + #10 +
+    '    ''CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL, flag INTEGER NOT NULL);'',' +
+    #10 +
+    '    []' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  discard Sqlite.WithTransaction(' + #10 +
+    '    Conn,' + #10 +
+    '    function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError]; begin' + #10 +
+    '      discard Tx;' + #10 +
+    '      discard try Conn.Execute(' + #10 +
+    '        ''INSERT INTO items (id, label, flag) VALUES (?, ?, ?);'',' + #10 +
+    '        [Sqlite.Value.Integer(1), Sqlite.Value.Text(''alpha''), Sqlite.Value.Bool(true)]' +
+    #10 +
+    '      );' + #10 +
+    '      discard try Conn.ExecuteNamed(' + #10 +
+    '        ''INSERT INTO items (id, label, flag) VALUES (:id, :label, :flag);'',' + #10 +
+    '        [' + #10 +
+    '          Sqlite.NamedParam(Name := '':id'', Item := Sqlite.Value.Integer(2)),' + #10 +
+    '          Sqlite.NamedParam(Name := '':label'', Item := Sqlite.Value.Text(''beta'')),' + #10 +
+    '          Sqlite.NamedParam(Name := '':flag'', Item := Sqlite.Value.Bool(false))' + #10 +
+    '        ]' + #10 +
+    '      );' + #10 +
+    '      return Ok(2);' + #10 +
+    '    end function' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  const Rows: Sqlite.RowSet := Conn.QueryAll(' + #10 +
+    '    ''SELECT id, label, flag FROM items ORDER BY id;'',' + #10 +
+    '    []' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  Console.WriteLn($''ok count={Rows.Rows.Length()} first={Rows.Rows[0].GetTextByName(''label'').Unwrap()} second={Rows.Rows[1].GetBoolByName(''flag'').Unwrap()}'');' +
+    #10 +
+    'end program;' + #10
   );
 
   const DebugExe: string := if Process.Platform() = 'windows' then
@@ -906,13 +893,12 @@ begin
   Harness.Write(
     Project,
     'hello.fpas',
-    'program HelloWorld;'#10
-    'uses Std.Console as Console;'#10
-    ''#10
-    'begin'#10
-    '  Console.WriteLn(''hello'');'#10
-    'end;'#10
-    'end program;'#10
+    'program HelloWorld;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    '' + #10 +
+    'begin' + #10 +
+    '  Console.WriteLn(''hello'');' + #10 +
+    'end program;' + #10
   );
 
   const ExeName: string := if Process.Platform() = 'windows' then

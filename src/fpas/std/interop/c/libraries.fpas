@@ -23,7 +23,7 @@ public type Library = record
   public Handle: cpointer of Untyped;
 
   // Resolve Symbol in Self. The returned pointer is valid while Self stays alive.
-  public function Find(Self: Library; Symbol: string): option of cpointer of Untyped;
+  public function Find(Self: Library; Symbol: string): option of [cpointer of Untyped];
   begin
     if (Symbol = '') or (#0 in Symbol) then
       return None;
@@ -41,12 +41,12 @@ public type Library = record
 end record;
 
 // Open the C library at Path and return the owner of the loader reference.
-public function Open(Path: string): result of (Library, LoadError);
+public function Open(Path: string): result of [Library, LoadError];
 begin
   if (Path = '') or (#0 in Path) then
     return Error(LoadError.InvalidPath(Path));
   end if;
-  const Found: option of cpointer of Untyped := Native.LibraryOpen(Path);
+  const Found: option of [cpointer of Untyped] := Native.LibraryOpen(Path);
   return case Found of
     when Some(const Value: cpointer of Untyped): Ok(Library(Handle := Value));
     when None: Error(LoadError.CannotOpen(Path));

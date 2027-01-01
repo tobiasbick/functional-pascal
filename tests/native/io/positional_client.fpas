@@ -9,16 +9,17 @@ uses Std.Io.Fs.File as File;
 uses Std.Test.Assert as Assert;
 uses Std.Time as Time;
 
-function Exercise(Scope: Tasks.Scope; Mode: string): result of (boolean, Fs.IoError);
+function Exercise(Scope: Tasks.Scope; Mode: string): result of [boolean, Fs.IoError];
 begin
-  var Saved: option of Tasks.Handle of (uint64, Fs.IoError) := None;
+  var Saved: option of [Tasks.Handle of [uint64, Fs.IoError]] := None;
   begin
     using const Output: File.Writer := try File.OpenWrite(
       Mode, File.WriteMode.Truncate, File.LinkPolicy.Reject
     );
     const View: File.FileChannel := try File.Share(Output);
-    const Pending: Tasks.Handle of (uint64, Fs.IoError) := Tasks.Start(
-      Scope, function(): result of (uint64, Fs.IoError) begin
+    const Pending: Tasks.Handle of [uint64, Fs.IoError] := Tasks.Start(
+      Scope, function(): result of [uint64, Fs.IoError];
+      begin
         return View.WriteAt(1, [42]);
       end function
     );
@@ -58,7 +59,8 @@ procedure Run(Mode: string);
 begin
   Assert.IsTrue(
     Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Fs.IoError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Fs.IoError];
+      begin
         return Exercise(Scope, Mode);
       end function, 1
     ).Unwrap()
@@ -69,7 +71,5 @@ begin
   Run('cancel');
   Run('truncate');
   Run('release');
-end;
-
 end program;
 

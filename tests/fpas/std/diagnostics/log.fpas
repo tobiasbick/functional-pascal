@@ -20,14 +20,14 @@ type WorkerError = error
   Failed;
 end error;
 
-function MakeCounter(): Mailboxes.Mailbox of int64;
+function MakeCounter(): Mailboxes.Mailbox of [int64];
 begin
-  const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Box: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   discard Mailboxes.Send(Box, 0);
   return Box;
 end function;
 
-function IncCounter(Box: Mailboxes.Mailbox of int64): int64;
+function IncCounter(Box: Mailboxes.Mailbox of [int64]): int64;
 begin
   case Mailboxes.Receive(Box, 5000) of
     when Mailboxes.Delivery.Received(const Current: int64):
@@ -40,7 +40,7 @@ begin
   end case;
 end function;
 
-function ReadCounter(Box: Mailboxes.Mailbox of int64): int64;
+function ReadCounter(Box: Mailboxes.Mailbox of [int64]): int64;
 begin
   case Mailboxes.Receive(Box, 5000) of
     when Mailboxes.Delivery.Received(const Current: int64):
@@ -72,7 +72,7 @@ begin
     Timestamp := FixedInstant(),
     Level := Log.Severity.Warn,
     Category := 'app.auth',
-    Message := 'line1'#10'tab'#9'quote"slash\',
+    Message := 'line1' + #10 + 'tab' + #9 + 'quote"slash\',
     Trace := Some(FixedTrace()),
     Fields := [
       Log.TextField('message', 'user-message'),
@@ -137,14 +137,14 @@ begin
   const ExpectedText: string := '2026-01-02T03:04:05Z WARN app.auth "line1\ntab\tquote\"slash\\" trace=' +
     TraceHex +
     ' span=' + SpanHex + ' | message="user-message" severity="override" ok=true delta=-42' +
-    ' count=99 ratio=1.5 token=[REDACTED] pin=[REDACTED]'#10;
+    ' count=99 ratio=1.5 token=[REDACTED] pin=[REDACTED]' + #10;
   const ActualText: array of uint8 := Log.EncodeEvent(Item, Log.FormatKind.Text, 4096).Unwrap();
   Assert.Equal(ExpectedText.ToUtf8Bytes(), ActualText);
 
   const ExpectedJson: string := '{"time":"2026-01-02T03:04:05Z","severity":"warn","category":"app.auth",' +
     '"message":"line1\u000atab\u0009quote\"slash\\","traceId":"' + TraceHex + '","spanId":"' +
     SpanHex + '","fields":{"message":"user-message","severity":"override","ok":true,' +
-    '"delta":-42,"count":99,"ratio":1.5,"token":"[REDACTED]","pin":"[REDACTED]"}}'#10;
+    '"delta":-42,"count":99,"ratio":1.5,"token":"[REDACTED]","pin":"[REDACTED]"}}' + #10;
   const ActualJson: array of uint8 := Log.EncodeEvent(
     Item,
     Log.FormatKind.JsonLines,
@@ -157,7 +157,7 @@ begin
   Assert.Equal(1, Docs.Length());
   const Doc: Json.JsonDocument := Docs[0];
   Assert.Equal('warn', StringField(Doc, Doc.Root, 'severity'));
-  Assert.Equal('line1'#10'tab'#9'quote"slash\', StringField(Doc, Doc.Root, 'message'));
+  Assert.Equal('line1' + #10 + 'tab' + #9 + 'quote"slash\', StringField(Doc, Doc.Root, 'message'));
   const FieldsObj: int64 := Json.Field(Doc, Doc.Root, 'fields').Unwrap();
   Assert.Equal('user-message', StringField(Doc, FieldsObj, 'message'));
   Assert.Equal('override', StringField(Doc, FieldsObj, 'severity'));
@@ -169,12 +169,13 @@ end procedure;
 procedure FiltersBeforeCallingClockOrFieldBuilder();
 begin
   const Dest: Log.Destination := Log.OpenMemory(Log.MemoryOptions()).Unwrap();
-  const ClockCalls: Mailboxes.Mailbox of int64 := MakeCounter();
-  const BuilderCalls: Mailboxes.Mailbox of int64 := MakeCounter();
+  const ClockCalls: Mailboxes.Mailbox of [int64] := MakeCounter();
+  const BuilderCalls: Mailboxes.Mailbox of [int64] := MakeCounter();
   const Logger: Log.Logger := Log.NewLoggerWithClock(
     Log.Severity.Warn,
     Dest,
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       discard IncCounter(ClockCalls);
       return Ok(FixedInstant());
     end function
@@ -187,7 +188,7 @@ begin
   Assert.IsTrue(Log.IsEnabled(Logger, Log.Severity.Err));
   Assert.IsTrue(Log.IsEnabled(Logger, Log.Severity.Fatal));
 
-  const FilteredEager: result of (boolean, Log.LogError) := Log.Emit(
+  const FilteredEager: result of [boolean, Log.LogError] := Log.Emit(
     Logger,
     Log.Severity.Info,
     'net',
@@ -197,12 +198,13 @@ begin
   Assert.Equal(Ok(false), FilteredEager);
   Assert.Equal(0, ReadCounter(ClockCalls));
 
-  const FilteredLazy: result of (boolean, Log.LogError) := Log.EmitLazy(
+  const FilteredLazy: result of [boolean, Log.LogError] := Log.EmitLazy(
     Logger,
     Log.Severity.Debug,
     'net',
     'ignored-lazy',
-    function(): array of Log.Field begin
+    function(): array of Log.Field;
+    begin
       discard IncCounter(BuilderCalls);
       return [Log.SignedField('cost', 1)];
     end function
@@ -211,12 +213,13 @@ begin
   Assert.Equal(0, ReadCounter(ClockCalls));
   Assert.Equal(0, ReadCounter(BuilderCalls));
 
-  const EmittedLazy: result of (boolean, Log.LogError) := Log.EmitLazy(
+  const EmittedLazy: result of [boolean, Log.LogError] := Log.EmitLazy(
     Logger,
     Log.Severity.Err,
     'net',
     'recorded',
-    function(): array of Log.Field begin
+    function(): array of Log.Field;
+    begin
       discard IncCounter(BuilderCalls);
       return [Log.SignedField('cost', 1)];
     end function
@@ -236,12 +239,13 @@ begin
   const Logger: Log.Logger := Log.NewLoggerWithClock(
     Log.Severity.Trace,
     Dest,
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       return Ok(FixedInstant());
     end function
   );
 
-  const DupRes: result of (boolean, Log.LogError) := Log.Emit(
+  const DupRes: result of [boolean, Log.LogError] := Log.Emit(
     Logger,
     Log.Severity.Info,
     'cfg',
@@ -251,7 +255,7 @@ begin
   Assert.IsTrue(DupRes is Error(Log.LogError.DuplicateField('id')));
   Assert.Equal(0, Log.MemoryEntries(Dest).Length());
 
-  const DupText: result of (array of uint8, Log.LogError) := Log.EncodeEvent(
+  const DupText: result of [array of uint8, Log.LogError] := Log.EncodeEvent(
     Log.Event(
       Timestamp := FixedInstant(),
       Level := Log.Severity.Info,
@@ -265,7 +269,7 @@ begin
   Assert.IsTrue(DupText is Error(Log.LogError.DuplicateField('k')));
 
   // Invalid timestamp fraction reports EncodingFailed before writing.
-  const BadTime: result of (array of uint8, Log.LogError) := Log.EncodeEvent(
+  const BadTime: result of [array of uint8, Log.LogError] := Log.EncodeEvent(
     Log.Event(
       Timestamp := Time.Instant(Seconds := 1767323045, Fraction := 1000000000),
       Level := Log.Severity.Info,
@@ -279,7 +283,7 @@ begin
   Assert.IsTrue(BadTime is Error(Log.LogError.EncodingFailed(_)));
 
   // Sensitive real field is redacted before formatting its value.
-  const RedactedReal: result of (array of uint8, Log.LogError) := Log.EncodeEvent(
+  const RedactedReal: result of [array of uint8, Log.LogError] := Log.EncodeEvent(
     Log.Event(
       Timestamp := FixedInstant(),
       Level := Log.Severity.Info,
@@ -300,7 +304,7 @@ begin
   for Index: int64 := 0 to 160 do
     BigMsg := BigMsg + 'x';
   end for;
-  const Oversized: result of (boolean, Log.LogError) := Log.Emit(
+  const Oversized: result of [boolean, Log.LogError] := Log.Emit(
     Logger,
     Log.Severity.Info,
     'size',
@@ -321,14 +325,15 @@ begin
   const Logger: Log.Logger := Log.NewLoggerWithClock(
     Log.Severity.Info,
     ByteDest,
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       return Ok(FixedInstant());
     end function
   );
 
   Assert.Equal(Ok(true), Log.Emit(Logger, Log.Severity.Info, 'a', 'one', []));
   const FirstBytes: array of uint8 := Log.MemoryBytes(ByteDest);
-  const FullByteRes: result of (boolean, Log.LogError) := Log.Emit(
+  const FullByteRes: result of [boolean, Log.LogError] := Log.Emit(
     Logger,
     Log.Severity.Info,
     'a',
@@ -350,7 +355,8 @@ begin
   const EntryLogger: Log.Logger := Log.NewLoggerWithClock(
     Log.Severity.Info,
     EntryDest,
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       return Ok(FixedInstant());
     end function
   );
@@ -372,23 +378,25 @@ end procedure;
 @Test.Fact
 procedure HandlesCustomPartialWriteIoErrorFlushFailureAndClose();
 begin
-  const ShortCalls: Mailboxes.Mailbox of int64 := MakeCounter();
+  const ShortCalls: Mailboxes.Mailbox of [int64] := MakeCounter();
   const ShortDest: Log.Destination := Log.OpenCustom(
     Log.FormatKind.Text,
     256,
     false,
-    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+    function(Data: array of uint8): result of [uint64, Fs.IoError];
+    begin
       discard IncCounter(ShortCalls);
       return Ok(cast (Data.Length() - 1) as uint64);
     end function,
-    function(): result of (boolean, Fs.IoError) begin
+    function(): result of [boolean, Fs.IoError];
+    begin
       return Ok(true);
     end function
   ).Unwrap();
 
-  const ShortRes: result of (boolean, Log.LogError) := Log.WriteRaw(
+  const ShortRes: result of [boolean, Log.LogError] := Log.WriteRaw(
     ShortDest,
-    'hello'#10.ToUtf8Bytes()
+    ('hello' + #10).ToUtf8Bytes()
   );
   Assert.IsTrue(ShortRes is Error(Log.LogError.PartialWrite(5, 6)));
   Assert.Equal(1, ReadCounter(ShortCalls));
@@ -397,39 +405,43 @@ begin
     Log.FormatKind.Text,
     256,
     false,
-    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+    function(Data: array of uint8): result of [uint64, Fs.IoError];
+    begin
       discard Data;
       return Error(Fs.IoError.DiskFull);
     end function,
-    function(): result of (boolean, Fs.IoError) begin
+    function(): result of [boolean, Fs.IoError];
+    begin
       return Ok(true);
     end function
   ).Unwrap();
   Assert.IsTrue(
-    Log.WriteRaw(IoDest, 'hi'#10.ToUtf8Bytes()) is Error(Log.LogError.Io(Fs.IoError.DiskFull))
+    Log.WriteRaw(IoDest, ('hi' + #10).ToUtf8Bytes()) is Error(Log.LogError.Io(Fs.IoError.DiskFull))
   );
 
   const FlushDest: Log.Destination := Log.OpenCustom(
     Log.FormatKind.Text,
     256,
     true,
-    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+    function(Data: array of uint8): result of [uint64, Fs.IoError];
+    begin
       return Ok(cast Data.Length() as uint64);
     end function,
-    function(): result of (boolean, Fs.IoError) begin
+    function(): result of [boolean, Fs.IoError];
+    begin
       return Error(Fs.IoError.Other);
     end function
   ).Unwrap();
   Assert.IsTrue(
     Log.WriteRaw(
       FlushDest,
-      'hi'#10.ToUtf8Bytes()
+      ('hi' + #10).ToUtf8Bytes()
     ) is Error(Log.LogError.FlushFailed(Fs.IoError.Other))
   );
   Assert.IsTrue(Log.Flush(FlushDest) is Error(Log.LogError.FlushFailed(Fs.IoError.Other)));
 
   Log.Close(FlushDest);
-  Assert.IsTrue(Log.WriteRaw(FlushDest, 'hi'#10.ToUtf8Bytes()) is Error(Log.LogError.Closed));
+  Assert.IsTrue(Log.WriteRaw(FlushDest, ('hi' + #10).ToUtf8Bytes()) is Error(Log.LogError.Closed));
   Assert.IsTrue(Log.Flush(FlushDest) is Error(Log.LogError.Closed));
 end procedure;
 
@@ -439,7 +451,7 @@ begin
   using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-log-').Unwrap();
   const LogPath: string := Temp.Path(Dir).Unwrap() + '/events.jsonl';
 
-  var EscapedDest: option of Log.Destination := None;
+  var EscapedDest: option of [Log.Destination] := None;
   begin
     using const Session: Log.FileSession := Log.OpenFile(
       LogPath,
@@ -451,7 +463,8 @@ begin
     const Logger: Log.Logger := Log.NewLoggerWithClock(
       Log.Severity.Info,
       Dest,
-      function(): result of (Time.Instant, Time.IoError) begin
+      function(): result of [Time.Instant, Time.IoError];
+      begin
         return Ok(FixedInstant());
       end function
     );
@@ -460,7 +473,7 @@ begin
   end;
 
   Assert.IsTrue(
-    Log.WriteRaw(EscapedDest.Unwrap(), '{}'#10.ToUtf8Bytes()) is Error(Log.LogError.Closed)
+    Log.WriteRaw(EscapedDest.Unwrap(), ('{}' + #10).ToUtf8Bytes()) is Error(Log.LogError.Closed)
   );
 
   begin
@@ -471,7 +484,8 @@ begin
     const Logger: Log.Logger := Log.NewLoggerWithClock(
       Log.Severity.Info,
       Log.FileDestination(Session),
-      function(): result of (Time.Instant, Time.IoError) begin
+      function(): result of [Time.Instant, Time.IoError];
+      begin
         return Ok(FixedInstant());
       end function
     );
@@ -490,10 +504,10 @@ function WriteBatch(
   Logger: Log.Logger;
   WorkerId: int64;
   Count: int64
-): result of (int64, WorkerError);
+): result of [int64, WorkerError];
 begin
   for Index: int64 := 0 to Count - 1 do
-    const Outcome: result of (boolean, Log.LogError) := Log.Emit(
+    const Outcome: result of [boolean, Log.LogError] := Log.Emit(
       Logger,
       Log.Severity.Info,
       'worker',
@@ -509,17 +523,19 @@ begin
   return Ok(Count);
 end function;
 
-function RunConcurrent(Logger: Log.Logger): result of (int64, WorkerError);
+function RunConcurrent(Logger: Log.Logger): result of [int64, WorkerError];
 begin
   return Tasks.Run(
-    function(Scope: Tasks.Scope): result of (int64, WorkerError) begin
-      var Handles: array of Tasks.Handle of (int64, WorkerError) := [];
+    function(Scope: Tasks.Scope): result of [int64, WorkerError];
+    begin
+      var Handles: array of Tasks.Handle of [int64, WorkerError] := [];
       for Worker: int64 := 0 to 3 do
         const Id: int64 := Worker;
         Handles := Handles + [
           Tasks.Start(
             Scope,
-            function(): result of (int64, WorkerError) begin
+            function(): result of [int64, WorkerError];
+            begin
               return WriteBatch(Logger, Id, 16);
             end function
           )
@@ -527,7 +543,7 @@ begin
       end for;
 
       var Total: int64 := 0;
-      for Handle: Tasks.Handle of (int64, WorkerError) in Handles do
+      for Handle: Tasks.Handle of [int64, WorkerError] in Handles do
         case Tasks.Join(Handle) of
           when Some(Ok(const Written: int64)):
             Total := Total + Written;
@@ -551,7 +567,8 @@ begin
   const MemLogger: Log.Logger := Log.NewLoggerWithClock(
     Log.Severity.Info,
     MemDest,
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       return Ok(FixedInstant());
     end function
   );
@@ -565,7 +582,8 @@ begin
   const TextMemLogger: Log.Logger := Log.NewLoggerWithClock(
     Log.Severity.Info,
     TextMemDest,
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       return Ok(FixedInstant());
     end function
   );
@@ -589,7 +607,8 @@ begin
   const FileLogger: Log.Logger := Log.NewLoggerWithClock(
     Log.Severity.Info,
     Log.FileDestination(Session),
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       return Ok(FixedInstant());
     end function
   );

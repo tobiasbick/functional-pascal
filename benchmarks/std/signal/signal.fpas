@@ -115,7 +115,8 @@ function BuildInputReal(Length: int64; SampleRateHzVal: float64): array of float
 begin
   return array.Generate(
     Length,
-    function(I: int64): float64 begin
+    function(I: int64): float64;
+    begin
       const T: float64 := (cast I as float64) / SampleRateHzVal;
       return 0.75 * Math.Sin(Math.Tau * ToneFreqHz * T) +
         0.25 * Math.Cos(Math.Tau * 3750.0 * T);
@@ -127,7 +128,8 @@ function BuildFirInput(InterleavedLen: int64): array of float64;
 begin
   return array.Generate(
     InterleavedLen,
-    function(I: int64): float64 begin
+    function(I: int64): float64;
+    begin
       const Frame: int64 := I div StereoChannels;
       const Ch: int64 := I mod StereoChannels;
       const T: float64 := (cast Frame as float64) / SampleRateHz;
@@ -478,7 +480,8 @@ begin
     const FirInput: array of float64 := BuildFirInput(InterleavedLen);
     const BiquadInput32: array of float32 := array.Generate(
       InterleavedLen,
-      function(I: int64): float32 begin
+      function(I: int64): float32;
+      begin
         return cast FirInput[I] as float32;
       end function
     );
@@ -575,7 +578,5 @@ begin
     PrintFftDetail('fft_1024_roundtrip', FftRes);
     ReportThroughput('window_analysis_1024', WinRes.Iterations, WinRes.ElapsedNs);
   end if;
-end;
-
 end program;
 

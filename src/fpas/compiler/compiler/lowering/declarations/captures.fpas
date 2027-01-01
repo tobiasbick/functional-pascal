@@ -14,7 +14,10 @@ uses Compiler.Source.Diagnostics.Origin as Origin;
 function Register(Binding: Model.Symbol; Position: int64): Routines.CaptureInfo;
 begin
   const Name: string := Binding.Name;
-  const Resolved: option of Symbols.Symbol := case Bindings.CheckedBinding(Binding.Id, Position) of
+  const Resolved: option of [Symbols.Symbol] := case Bindings.CheckedBinding(
+    Binding.Id,
+    Position
+  ) of
     when Some(const Active: Symbols.Symbol): Some(Active);
     when None: Bindings.LookupEnclosingLocal(Name, Position);
   end case;

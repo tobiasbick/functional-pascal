@@ -56,7 +56,8 @@ begin
     const Batch: array of int64 := Tasks.MapBounded(
       Inputs,
       4,
-      function(Item: int64): result of (int64, TaskError) begin
+      function(Item: int64): result of [int64, TaskError];
+      begin
         return Ok(ComputeItem(Item));
       end function
     ).Unwrap();
@@ -65,14 +66,16 @@ begin
     end for;
 
     const Scoped: int64 := Tasks.Run(
-      function(Within: Tasks.Scope): result of (int64, TaskError) begin
-        var Handles: array of Tasks.Handle of (int64, TaskError) := [];
+      function(Within: Tasks.Scope): result of [int64, TaskError];
+      begin
+        var Handles: array of Tasks.Handle of [int64, TaskError] := [];
         for I: int64 := 0 to 7 do
           const Seed: int64 := Round * 8 + I + 100;
           Handles := Handles + [
             Tasks.Start(
               Within,
-              function(): result of (int64, TaskError) begin
+              function(): result of [int64, TaskError];
+              begin
                 return Ok(ComputeItem(Seed));
               end function
             )
@@ -80,7 +83,7 @@ begin
         end for;
 
         var Part: int64 := 0;
-        for Handle: Tasks.Handle of (int64, TaskError) in Handles do
+        for Handle: Tasks.Handle of [int64, TaskError] in Handles do
           Part := (Part + Tasks.Join(Handle).Unwrap().Unwrap()) mod 1000000007;
         end for;
 
@@ -98,25 +101,28 @@ function RunActorsTell(PerProducer: int64): int64;
 begin
   const Producers: int64 := 4;
   return Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, TaskError) begin
-      const Target: Actors.Actor of (CounterState, int64, int64, TaskError) := Actors.Spawn(
+    function(Within: Tasks.Scope): result of [int64, TaskError];
+    begin
+      const Target: Actors.Actor of [CounterState, int64, int64, TaskError] := Actors.Spawn(
         Within,
         CounterState(),
-        function(var State: CounterState; Value: int64): result of (int64, TaskError) begin
+        function(var State: CounterState; Value: int64): result of [int64, TaskError];
+        begin
           State.Total := State.Total + Value;
           State.Count := State.Count + 1;
           return Ok(State.Total);
         end function,
         Actors.SpawnOptions(Capacity := 64)
       );
-      const Addr: Actors.Ref of (int64, int64, TaskError) := Actors.Address(Target);
-      var Handles: array of Tasks.Handle of (int64, TaskError) := [];
+      const Addr: Actors.Ref of [int64, int64, TaskError] := Actors.Address(Target);
+      var Handles: array of Tasks.Handle of [int64, TaskError] := [];
       for P: int64 := 0 to Producers - 1 do
         const ProducerId: int64 := P;
         Handles := Handles + [
           Tasks.Start(
             Within,
-            function(): result of (int64, TaskError) begin
+            function(): result of [int64, TaskError];
+            begin
               var Sent: int64 := 0;
               for I: int64 := 1 to PerProducer do
                 const Value: int64 := ProducerId * PerProducer + I;
@@ -133,7 +139,7 @@ begin
         ];
       end for;
 
-      for Handle: Tasks.Handle of (int64, TaskError) in Handles do
+      for Handle: Tasks.Handle of [int64, TaskError] in Handles do
         discard Tasks.Join(Handle).Unwrap().Unwrap();
       end for;
 
@@ -154,18 +160,20 @@ end function;
 function RunActorsAsk(Calls: int64): int64;
 begin
   return Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, TaskError) begin
-      const Target: Actors.Actor of (CounterState, int64, int64, TaskError) := Actors.Spawn(
+    function(Within: Tasks.Scope): result of [int64, TaskError];
+    begin
+      const Target: Actors.Actor of [CounterState, int64, int64, TaskError] := Actors.Spawn(
         Within,
         CounterState(),
-        function(var State: CounterState; Value: int64): result of (int64, TaskError) begin
+        function(var State: CounterState; Value: int64): result of [int64, TaskError];
+        begin
           State.Total := State.Total + Value;
           State.Count := State.Count + 1;
           return Ok(State.Total);
         end function,
         Actors.SpawnOptions(Capacity := 16)
       );
-      const Addr: Actors.Ref of (int64, int64, TaskError) := Actors.Address(Target);
+      const Addr: Actors.Ref of [int64, int64, TaskError] := Actors.Address(Target);
       var Sum: int64 := 0;
       for I: int64 := 1 to Calls do
         case Actors.Ask(Addr, I, 10000) of
@@ -222,7 +230,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Checksum}');
-end;
-
 end program;
 

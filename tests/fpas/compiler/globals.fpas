@@ -52,7 +52,5 @@ begin
   end if;
 
   Console.WriteLn('globals ok');
-end;
-
 end program;
 

@@ -50,17 +50,17 @@ begin
   return true;
 end function;
 
-procedure Invalid of M(var F: W.FrameState of M);
+procedure Invalid of [M](var F: W.FrameState of [M]);
 begin
   F.Failure := Some('Invalid audio control settings.');
 end procedure;
 
-function Guide of M(
-  var F: W.FrameState of M;
+function Guide of [M](
+  var F: W.FrameState of [M];
   Scope: string;
   Key: cpointer of C.Char;
   O: A.Guide
-): option of A.Event;
+): option of [A.Event];
 begin
   const Count: int64 := O.Steps.Length();
   if (Count > 2147483647) or (O.Index < 0) or (O.Index >= Count) or not S.Nonnegative(
@@ -71,7 +71,7 @@ begin
     return None;
   end if;
 
-  using const Items: C.Block of N.Step := C.Allocate(Count);
+  using const Items: C.Block of [N.Step] := C.Allocate(Count);
   for J: int64 := 0 to Count - 1 do
     const Entry: A.Step := O.Steps[J];
     var Target: uint32 := 0;
@@ -101,7 +101,7 @@ begin
     );
   end for;
 
-  using const Opt: C.Block of N.Guide := C.Allocate(1);
+  using const Opt: C.Block of [N.Guide] := C.Allocate(1);
   Opt.Store(
     0,
     N.Guide(
@@ -117,7 +117,7 @@ begin
     return None;
   end if;
 
-  using const Index: C.Block of int32 := C.Allocate(1);
+  using const Index: C.Block of [int32] := C.Allocate(1);
   Index.Store(0, cast O.Index as int32);
   const Action: int32 := N.Tour(
     F.Ui,
@@ -135,14 +135,14 @@ begin
 end function;
 
 // Draw Scene in F under Scope. Only normal frames report messages.
-public procedure Paint of M(var F: W.FrameState of M; Scope: string; Scene: A.Scene of M);
+public procedure Paint of [M](var F: W.FrameState of [M]; Scope: string; Scene: A.Scene of [M]);
 begin
-  const Name: option of cpointer of C.Char := W.IdText(var F, Scene.Id);
+  const Name: option of [cpointer of C.Char] := W.IdText(var F, Scene.Id);
   if Name is None then
     return;
   end if;
   const Key: cpointer of C.Char := Name.Unwrap();
-  var Event: option of A.Event := None;
+  var Event: option of [A.Event] := None;
 
   case Scene.Content of
     when A.Item.VoiceWave(const Strip: A.Wave):
@@ -161,7 +161,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Knob := C.Allocate(1);
+      using const Opt: C.Block of [N.Knob] := C.Allocate(1);
       Opt.Store(
         0,
         N.Knob(
@@ -188,7 +188,7 @@ begin
         return;
       end if;
 
-      using const Value: C.Block of float32 := C.Allocate(1);
+      using const Value: C.Block of [float32] := C.Allocate(1);
       Value.Store(0, R.Value);
       if N.DrawKnob(F.Ui, Key, Value.Address(), R.Minimum, R.Maximum, Opt.Address()) then
         Event := Some(A.Event.Adjust(Value.Load(0)));
@@ -199,7 +199,7 @@ begin
       end if;
     when A.Item.Fader(const O: A.Track):
       const R: A.Control := O.Range;
-      using const Peaks: C.Block of float32 := C.Allocate(8);
+      using const Peaks: C.Block of [float32] := C.Allocate(8);
       if not Valid(R) or not S.Nonnegative(O.Length) or (O.Ticks.Length() > 32) or not CopyLevels(
         O.Levels,
         Peaks.Address()
@@ -209,7 +209,7 @@ begin
         return;
       end if;
 
-      using const Marks: C.Block of float32 := C.Allocate(32);
+      using const Marks: C.Block of [float32] := C.Allocate(32);
       for J: int64 := 0 to O.Ticks.Length() - 1 do
         if not S.Finite(O.Ticks[J]) then
           Invalid(var F);
@@ -219,7 +219,7 @@ begin
         Marks.Store(J, O.Ticks[J]);
       end for;
 
-      using const Opt: C.Block of N.Fader := C.Allocate(1);
+      using const Opt: C.Block of [N.Fader] := C.Allocate(1);
       Opt.Store(
         0, N.Fader(
           Label := Text.OptionalText(
@@ -255,7 +255,7 @@ begin
         return;
       end if;
 
-      using const Value: C.Block of float32 := C.Allocate(1);
+      using const Value: C.Block of [float32] := C.Allocate(1);
       Value.Store(0, R.Value);
       if N.DrawFader(F.Ui, Key, Value.Address(), R.Minimum, R.Maximum, Opt.Address()) then
         Event := Some(A.Event.Adjust(Value.Load(0)));
@@ -265,7 +265,7 @@ begin
         W.Focus(var F, Scope, Scene.Id);
       end if;
     when A.Item.LevelMeter(const O: A.Meter):
-      using const Peaks: C.Block of float32 := C.Allocate(8);
+      using const Peaks: C.Block of [float32] := C.Allocate(8);
       if (O.Levels.Length() < 1) or not CopyLevels(
         O.Levels,
         Peaks.Address()
@@ -281,7 +281,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Meter := C.Allocate(1);
+      using const Opt: C.Block of [N.Meter] := C.Allocate(1);
       Opt.Store(
         0,
         N.Meter(

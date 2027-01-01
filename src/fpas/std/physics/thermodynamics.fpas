@@ -15,7 +15,7 @@ public function SensibleHeat(
   SampleMass: Units.Mass;
   SpecificHeatJPerKgK: float64;
   DeltaTemperature: Units.TemperatureDifference
-): result of (Units.Energy, PhysicsError);
+): result of [Units.Energy, PhysicsError];
 begin
   if SpecificHeatJPerKgK <= 0.0 then
     return Error(PhysicsError.NonPositiveValue);
@@ -37,7 +37,7 @@ public function IdealGasPressure(
   Amount: Units.AmountOfSubstance;
   AbsoluteTemperature: Units.Temperature;
   ContainerVolume: Units.Volume
-): result of (Units.Pressure, PhysicsError);
+): result of [Units.Pressure, PhysicsError];
 begin
   const VolumeM3: float64 := ContainerVolume.ToCubicMeters();
   if VolumeM3 <= 0.0 then
@@ -62,7 +62,7 @@ public function IdealGasVolume(
   Amount: Units.AmountOfSubstance;
   AbsoluteTemperature: Units.Temperature;
   GasPressure: Units.Pressure
-): result of (Units.Volume, PhysicsError);
+): result of [Units.Volume, PhysicsError];
 begin
   const Pascals: float64 := GasPressure.ToPascals();
   if Pascals <= 0.0 then
@@ -88,7 +88,7 @@ public function IdealGasTemperature(
   GasPressure: Units.Pressure;
   ContainerVolume: Units.Volume;
   Amount: Units.AmountOfSubstance
-): result of (Units.Temperature, PhysicsError);
+): result of [Units.Temperature, PhysicsError];
 begin
   const Pascals: float64 := GasPressure.ToPascals();
   const VolumeM3: float64 := ContainerVolume.ToCubicMeters();
@@ -116,7 +116,7 @@ end function;
 public function ConstantVolumePressureRatio(
   InitialTemperature: Units.Temperature;
   FinalTemperature: Units.Temperature
-): result of (float64, PhysicsError);
+): result of [float64, PhysicsError];
 begin
   const InitialK: float64 := InitialTemperature.ToKelvin();
   if InitialK = 0.0 then
@@ -139,7 +139,7 @@ public function SteadyConductionHeatRate(
   CrossSection: Units.Area;
   TemperatureDrop: Units.TemperatureDifference;
   Thickness: Units.Length
-): result of (Units.Power, PhysicsError);
+): result of [Units.Power, PhysicsError];
 begin
   const AreaM2: float64 := CrossSection.ToSquareMeters();
   const ThicknessM: float64 := Thickness.ToMeters();

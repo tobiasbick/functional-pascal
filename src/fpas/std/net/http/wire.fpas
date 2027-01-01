@@ -17,12 +17,12 @@ public type Input = record
   public Ended: boolean := false;
 end record;
 
-function Fill of T(
+function Fill of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Input
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   const Budget: Transport.Window := try Transport.Remaining(Horizon);
   if State.Offset < State.Buffered.Length() then
@@ -46,13 +46,13 @@ begin
 end function;
 
 // Read one CRLF-terminated line and deduct its wire size from Allowance.
-public function ReadLine of T(
+public function ReadLine of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Input;
   var Allowance: uint64
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   var Line: Bytes.Buffer := Bytes.Empty();
   while try Fill(Link, Ops, var Horizon, var State) do
@@ -96,13 +96,13 @@ begin
 end function;
 
 // Read up to Count payload bytes, preserving any excess data for the next operation.
-public function ReadSome of T(
+public function ReadSome of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Input;
   Count: uint64
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   if (Count = 0) or not (try Fill(Link, Ops, var Horizon, var State)) then
     return Ok([]);
@@ -123,12 +123,12 @@ begin
 end function;
 
 // Write all bytes within Horizon and fail on a stream that stops making progress.
-public function WriteAll of T(
+public function WriteAll of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   Data: array of uint8
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   var Offset: int64 := 0;
   while Offset < Data.Length() do

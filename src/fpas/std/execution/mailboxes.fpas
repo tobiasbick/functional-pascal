@@ -15,7 +15,7 @@ public type Admission = enum
 end enum;
 
 // Result of a receive with value type `T`.
-public type Delivery of T = enum
+public type Delivery of [T] = enum
   // The next queued `Value`.
   Received(Value: T);
   // No value arrived before the timeout.
@@ -25,16 +25,16 @@ public type Delivery of T = enum
 end enum;
 
 // Bounded FIFO of non-owning values of type `T` that all tasks can use. Copies share one queue.
-public type Mailbox of T = record
+public type Mailbox of [T] = record
   // Runtime storage. Only the runtime reads its fields.
-  public Slots: array of Delivery of T;
+  public Slots: array of Delivery of [T];
 end record;
 
 // Return an empty mailbox for at most `Capacity` values of type `T`.
-public function Open of T(Capacity: int64): Mailbox of T;
+public function Open of [T](Capacity: int64): Mailbox of [T];
 requires Capacity > 0;
 begin
-  const Replies: array of Delivery of T := [Delivery.TimedOut, Delivery.Closed];
+  const Replies: array of Delivery of [T] := [Delivery.TimedOut, Delivery.Closed];
   return Mailbox(Slots := Native.OpenMailbox(Capacity, Replies));
 end function;
 
@@ -49,14 +49,14 @@ end function;
 
 // Add `Value` of type `T` to `Box`. Wait for space while `Box` is full. Return `Accepted`, or
 // `Closed` after `Close`. Cancellation of the waiting task stops the wait.
-public function Send of T(Box: Mailbox of T; Value: T): Admission;
+public function Send of [T](Box: Mailbox of [T]; Value: T): Admission;
 begin
   return AdmissionOf(Native.Send(Box.Slots, Delivery.Received(Value)));
 end function;
 
 // Add `Value` of type `T` to `Box` if it has space. Do not wait. Return `Accepted`, `Full`, or
 // `Closed`.
-public function Offer of T(Box: Mailbox of T; Value: T): Admission;
+public function Offer of [T](Box: Mailbox of [T]; Value: T): Admission;
 begin
   return AdmissionOf(Native.Offer(Box.Slots, Delivery.Received(Value)));
 end function;
@@ -64,14 +64,14 @@ end function;
 // Remove the next value of type `T` from `Box`. Wait at most `TimeoutMs` milliseconds. Zero
 // checks once. Return `Closed` after `Close` once `Box` is empty. Cancellation of the waiting
 // task stops the wait.
-public function Receive of T(Box: Mailbox of T; TimeoutMs: uint64): Delivery of T;
+public function Receive of [T](Box: Mailbox of [T]; TimeoutMs: uint64): Delivery of [T];
 begin
   return Native.Receive(Box.Slots, TimeoutMs);
 end function;
 
 // Stop admission to `Box` with value type `T`. Queued values stay available to receivers.
 // Waiting senders receive `Closed`.
-public procedure Close of T(Box: Mailbox of T);
+public procedure Close of [T](Box: Mailbox of [T]);
 begin
   discard Native.Close(Box.Slots);
 end procedure;

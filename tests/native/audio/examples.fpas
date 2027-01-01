@@ -15,8 +15,8 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 function StartVoice(
   Audio: A.Session;
   Sound: A.Clip;
-  Path: option of string
-): result of (A.Voice, A.AudioError);
+  Path: option of [string]
+): result of [A.Voice, A.AudioError];
 begin
   const Id: A.Voice := try (if Path is Some(_) then
     Audio.PlayStream(Path.Unwrap(), A.Playback())
@@ -40,8 +40,8 @@ end function;
 function Replay(
   Within: Threads.Scope;
   Sound: A.Clip;
-  Path: option of string
-): result of (int64, A.AudioError);
+  Path: option of [string]
+): result of [int64, A.AudioError];
 begin
   const Samples: array of float32 := Sound.Samples();
   const Limits: A.Options := A.Options(BlockFrames := 512);
@@ -130,7 +130,8 @@ begin
   Assert.Equal(cast 0.0 as float32, Samples[Samples.Length() - 1]);
 
   const Frames: int64 := Threads.Run(
-    function(Within: Threads.Scope): result of (int64, A.AudioError) begin
+    function(Within: Threads.Scope): result of [int64, A.AudioError];
+    begin
       return Replay(Within, Sound, None);
     end function,
     1
@@ -138,7 +139,8 @@ begin
   Assert.Equal(384000, Frames);
   const Path: string := Harness.Join(Work.Directory, 'bells.wav');
   const Streamed: int64 := Threads.Run(
-    function(Within: Threads.Scope): result of (int64, A.AudioError) begin
+    function(Within: Threads.Scope): result of [int64, A.AudioError];
+    begin
       return Replay(Within, Sound, Some(Path));
     end function,
     2

@@ -181,7 +181,7 @@ public type AmountConcentration = Chemistry.AmountConcentration;
 public type MassConcentration = Chemistry.MassConcentration;
 
 // Construct an exact duration from signed Nanoseconds, or return OutOfRange.
-public function DurationFromNanoseconds(Nanoseconds: int128): result of (Duration, UnitError);
+public function DurationFromNanoseconds(Nanoseconds: int128): result of [Duration, UnitError];
 begin
   case Time.FromNanoseconds(Nanoseconds) of
     when Ok(const Elapsed: Duration):
@@ -204,13 +204,13 @@ begin
 end function;
 
 // Construct an exact duration from signed whole Minutes, or return OutOfRange.
-public function DurationFromMinutes(Minutes: int64): result of (Duration, UnitError);
+public function DurationFromMinutes(Minutes: int64): result of [Duration, UnitError];
 begin
   return Scale.DurationFromWholeSecondsScaled(Minutes, 60);
 end function;
 
 // Construct an exact duration from signed whole Hours, or return OutOfRange.
-public function DurationFromHours(Hours: int64): result of (Duration, UnitError);
+public function DurationFromHours(Hours: int64): result of [Duration, UnitError];
 begin
   return Scale.DurationFromWholeSecondsScaled(Hours, 3600);
 end function;
@@ -241,7 +241,7 @@ begin
 end function;
 
 // Compute signed area from the product of First and Second lengths, or return OutOfRange.
-public function AreaFromLengths(First: Length; Second: Length): result of (Area, UnitError);
+public function AreaFromLengths(First: Length; Second: Length): result of [Area, UnitError];
 begin
   const SquareMeters: float64 := try Scale.Product(First.ToMeters(), Second.ToMeters());
   return Ok(Area.FromSquareMeters(SquareMeters));
@@ -251,7 +251,7 @@ end function;
 public function VolumeFromAreaAndLength(
   Surface: Area;
   Height: Length
-): result of (Volume, UnitError);
+): result of [Volume, UnitError];
 begin
   const CubicMeters: float64 := try Scale.Product(Surface.ToSquareMeters(), Height.ToMeters());
   return Ok(Volume.FromCubicMeters(CubicMeters));
@@ -259,14 +259,14 @@ end function;
 
 // Compute speed from signed Distance and strictly positive Elapsed duration.
 // Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
-public function TravelSpeed(Distance: Length; Elapsed: Duration): result of (Speed, UnitError);
+public function TravelSpeed(Distance: Length; Elapsed: Duration): result of [Speed, UnitError];
 begin
   return Speed.FromTravel(Distance, Elapsed);
 end function;
 
 // Compute signed distance traveled at Rate over nonnegative Elapsed duration.
 // Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
-public function TravelDistance(Rate: Speed; Elapsed: Duration): result of (Length, UnitError);
+public function TravelDistance(Rate: Speed; Elapsed: Duration): result of [Length, UnitError];
 begin
   const Meters: float64 := try Scale.MultiplyByDuration(Rate.ToMetersPerSecond(), Elapsed);
   return Ok(Length.FromMeters(Meters));
@@ -277,7 +277,7 @@ end function;
 public function AccelerationFromSpeedChange(
   DeltaSpeed: Speed;
   Elapsed: Duration
-): result of (Acceleration, UnitError);
+): result of [Acceleration, UnitError];
 begin
   const MetersPerSecondSquared: float64 := try Scale.DivideByPositiveDuration(
     DeltaSpeed.ToMetersPerSecond(),
@@ -291,7 +291,7 @@ end function;
 public function SpeedChangeFromAcceleration(
   Rate: Acceleration;
   Elapsed: Duration
-): result of (Speed, UnitError);
+): result of [Speed, UnitError];
 begin
   const MetersPerSecond: float64 := try Scale.MultiplyByDuration(
     Rate.ToMetersPerSecondSquared(),
@@ -305,7 +305,7 @@ end function;
 public function FrequencyFromCycles(
   Count: Cycles;
   Elapsed: Duration
-): result of (Frequency, UnitError);
+): result of [Frequency, UnitError];
 begin
   const Hertz: float64 := try Scale.DivideByPositiveDuration(Count.ToCycles(), Elapsed);
   return Ok(Frequency.FromHertz(Hertz));
@@ -313,14 +313,14 @@ end function;
 
 // Compute frequency as the reciprocal of strictly positive Period.
 // Return NonPositiveDuration if Period is not positive, or OutOfRange on bounds failure.
-public function FrequencyFromPeriod(Period: Duration): result of (Frequency, UnitError);
+public function FrequencyFromPeriod(Period: Duration): result of [Frequency, UnitError];
 begin
   const Hertz: float64 := try Scale.DivideByPositiveDuration(1.0, Period);
   return Ok(Frequency.FromHertz(Hertz));
 end function;
 
 // Area and volume divisors must be positive. Scale.Ratio handles zero.
-function PerMeasure(Amount: float64; Measure: float64): result of (float64, UnitError);
+function PerMeasure(Amount: float64; Measure: float64): result of [float64, UnitError];
 begin
   if Measure < 0.0 then
     return Error(UnitError.NegativeValue);
@@ -335,7 +335,7 @@ end function;
 public function DensityFromMassAndVolume(
   Matter: Mass;
   Space: Volume
-): result of (Density, UnitError);
+): result of [Density, UnitError];
 begin
   const Value: float64 := try PerMeasure(Matter.ToKilograms(), Space.ToCubicMeters());
   return Ok(Density.FromKilogramsPerCubicMeter(Value));
@@ -345,7 +345,7 @@ end function;
 public function ForceFromMassAndAcceleration(
   Matter: Mass;
   Rate: Acceleration
-): result of (Force, UnitError);
+): result of [Force, UnitError];
 begin
   const Newtons: float64 := try Scale.Product(
     Matter.ToKilograms(),
@@ -360,7 +360,7 @@ end function;
 public function PressureFromForceAndArea(
   Load: Force;
   Surface: Area
-): result of (Pressure, UnitError);
+): result of [Pressure, UnitError];
 begin
   const Pascals: float64 := try PerMeasure(Load.ToNewtons(), Surface.ToSquareMeters());
   return Ok(Pressure.FromPascals(Pascals));
@@ -371,7 +371,7 @@ end function;
 public function WorkFromForceAndDistance(
   Applied: Force;
   Displacement: Length
-): result of (Energy, UnitError);
+): result of [Energy, UnitError];
 begin
   const Joules: float64 := try Scale.Product(Applied.ToNewtons(), Displacement.ToMeters());
   return Ok(Energy.FromJoules(Joules));
@@ -382,7 +382,7 @@ end function;
 public function TorqueFromLeverAndForce(
   LeverArm: Length;
   PerpendicularForce: Force
-): result of (Torque, UnitError);
+): result of [Torque, UnitError];
 begin
   const NewtonMeters: float64 := try Scale.Product(
     LeverArm.ToMeters(),
@@ -396,7 +396,7 @@ end function;
 public function PowerFromEnergyAndDuration(
   Transferred: Energy;
   Elapsed: Duration
-): result of (Power, UnitError);
+): result of [Power, UnitError];
 begin
   const Watts: float64 := try Scale.DivideByPositiveDuration(Transferred.ToJoules(), Elapsed);
   return Ok(Power.FromWatts(Watts));
@@ -407,7 +407,7 @@ end function;
 public function EnergyFromPowerAndDuration(
   Rate: Power;
   Elapsed: Duration
-): result of (Energy, UnitError);
+): result of [Energy, UnitError];
 begin
   const Joules: float64 := try Scale.MultiplyByDuration(Rate.ToWatts(), Elapsed);
   return Ok(Energy.FromJoules(Joules));
@@ -418,7 +418,7 @@ end function;
 public function ChargeFromCurrentAndDuration(
   Current: ElectricCurrent;
   Elapsed: Duration
-): result of (ElectricCharge, UnitError);
+): result of [ElectricCharge, UnitError];
 begin
   const Coulombs: float64 := try Scale.MultiplyByDuration(Current.ToAmperes(), Elapsed);
   return Ok(ElectricCharge.FromCoulombs(Coulombs));
@@ -429,7 +429,7 @@ end function;
 public function CurrentFromChargeAndDuration(
   Stored: ElectricCharge;
   Elapsed: Duration
-): result of (ElectricCurrent, UnitError);
+): result of [ElectricCurrent, UnitError];
 begin
   const Amperes: float64 := try Scale.DivideByPositiveDuration(Stored.ToCoulombs(), Elapsed);
   return Ok(ElectricCurrent.FromAmperes(Amperes));
@@ -439,14 +439,14 @@ end function;
 public function VoltageFromCurrentAndResistance(
   Current: ElectricCurrent;
   Load: Resistance
-): result of (Voltage, UnitError);
+): result of [Voltage, UnitError];
 begin
   const Volts: float64 := try Scale.Product(Current.ToAmperes(), Load.ToOhms());
   return Ok(Voltage.FromVolts(Volts));
 end function;
 
 // Check the sign before division so a negative result cannot become a range error.
-function NonnegativeRatio(Value: float64; Divisor: float64): result of (float64, UnitError);
+function NonnegativeRatio(Value: float64; Divisor: float64): result of [float64, UnitError];
 begin
   if ((Value < 0.0) and (Divisor > 0.0)) or ((Value > 0.0) and (Divisor < 0.0)) then
     return Error(UnitError.NegativeValue);
@@ -461,7 +461,7 @@ end function;
 public function ResistanceFromVoltageAndCurrent(
   Potential: Voltage;
   Current: ElectricCurrent
-): result of (Resistance, UnitError);
+): result of [Resistance, UnitError];
 begin
   const Ohms: float64 := try NonnegativeRatio(Potential.ToVolts(), Current.ToAmperes());
   return Ok(Resistance.FromOhms(Ohms));
@@ -473,7 +473,7 @@ end function;
 public function CapacitanceFromChargeAndVoltage(
   Stored: ElectricCharge;
   Potential: Voltage
-): result of (Capacitance, UnitError);
+): result of [Capacitance, UnitError];
 begin
   const Farads: float64 := try NonnegativeRatio(Stored.ToCoulombs(), Potential.ToVolts());
   return Ok(Capacitance.FromFarads(Farads));
@@ -483,7 +483,7 @@ end function;
 public function ElectricPower(
   Potential: Voltage;
   Current: ElectricCurrent
-): result of (Power, UnitError);
+): result of [Power, UnitError];
 begin
   const Watts: float64 := try Scale.Product(Potential.ToVolts(), Current.ToAmperes());
   return Ok(Power.FromWatts(Watts));
@@ -494,7 +494,7 @@ end function;
 public function MolarMassFromMassAndAmount(
   SampleMass: Mass;
   Amount: AmountOfSubstance
-): result of (MolarMass, UnitError);
+): result of [MolarMass, UnitError];
 begin
   const Value: float64 := try Scale.Ratio(SampleMass.ToKilograms(), Amount.ToMoles());
   return Ok(MolarMass.FromKilogramsPerMole(Value));
@@ -506,7 +506,7 @@ end function;
 public function AmountConcentrationFromAmountAndVolume(
   Solute: AmountOfSubstance;
   SolutionVolume: Volume
-): result of (AmountConcentration, UnitError);
+): result of [AmountConcentration, UnitError];
 begin
   const Value: float64 := try PerMeasure(Solute.ToMoles(), SolutionVolume.ToCubicMeters());
   return Ok(AmountConcentration.FromMolesPerCubicMeter(Value));
@@ -518,7 +518,7 @@ end function;
 public function MassConcentrationFromMassAndVolume(
   SoluteMass: Mass;
   SolutionVolume: Volume
-): result of (MassConcentration, UnitError);
+): result of [MassConcentration, UnitError];
 begin
   const Value: float64 := try PerMeasure(SoluteMass.ToKilograms(), SolutionVolume.ToCubicMeters());
   return Ok(MassConcentration.FromKilogramsPerCubicMeter(Value));

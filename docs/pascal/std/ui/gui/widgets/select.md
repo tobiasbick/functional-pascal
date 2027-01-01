@@ -12,7 +12,8 @@ Choose one item. Supply the ID, labels, selected index, style and change handler
   const Sample: View := View.Select(
     'language', ['C99', 'Zig'], -1,
     Inputs.SelectStyle(Label := 'Language', Searchable := true),
-    function(Value: int64): string begin
+    function(Value: int64): string;
+    begin
       return if Value = 0 then
         'C99'
       else

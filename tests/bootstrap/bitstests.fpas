@@ -66,7 +66,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + Declarations + #10 + 'begin' + #10 + Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
   Assert.IsError(Fs.Stat(Harness.Join(Work.Directory, 'program.exe')));
@@ -93,7 +93,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + Declarations + #10 + 'begin' + #10 + Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 1, '', ['FP5101']);

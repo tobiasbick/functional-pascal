@@ -38,7 +38,7 @@ begin
   var Text: string := if Args[0] in ['unicode-ascii', 'utf8-ascii'] then
     'Abc 123 test '
   else
-    'Straße e'#769'界🙂 '
+    'Straße e' + #769 + '界🙂 '
   end if;
   for I: int64 := 1 to 5 do
     Text := Text + Text;
@@ -68,7 +68,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

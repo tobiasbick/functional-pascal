@@ -127,7 +127,7 @@ begin
     end if;
   end for;
 
-  var RoutinesVec: ArrayList.Buffer of Program.Routine := ArrayList.Empty();
+  var RoutinesVec: ArrayList.Buffer of [Program.Routine] := ArrayList.Empty();
   ArrayList.Reserve(var RoutinesVec, Prog.Routines.Length());
   for Index: int64 := 0 to Prog.Routines.Length() - 1 do
     var Item: Program.Routine := Prog.Routines[Index];

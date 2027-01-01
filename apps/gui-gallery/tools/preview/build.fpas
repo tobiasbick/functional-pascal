@@ -17,7 +17,7 @@ public const Output: string := '.temp-data/site';
 
 function Compiler(): string;
 begin
-  const Info: result of (Child.RunOutput, Fs.IoError) := Child.Run(
+  const Info: result of [Child.RunOutput, Fs.IoError] := Child.Run(
     'fpas',
     ['env', '--json'],
     Child.RunLimits()
@@ -26,12 +26,12 @@ begin
     return '';
   end if;
 
-  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(Info.Unwrap().Stdout);
+  const Parsed: result of [Json.JsonDocument, Json.ParseError] := Json.Parse(Info.Unwrap().Stdout);
   if Parsed is Error(_) then
     return '';
   end if;
   const Doc: Json.JsonDocument := Parsed.Unwrap();
-  const Index: option of int64 := Json.Field(Doc, Doc.Root, 'compiler');
+  const Index: option of [int64] := Json.Field(Doc, Doc.Root, 'compiler');
   if Index is None then
     return '';
   end if;
@@ -42,7 +42,7 @@ begin
   end case;
 end function;
 
-function CopyFiles(Source: string; Target: string; Suffix: string): result of (boolean, Fs.IoError);
+function CopyFiles(Source: string; Target: string; Suffix: string): result of [boolean, Fs.IoError];
 begin
   discard try Directory.CreateAll(Target);
   for Name: string in try Directory.List(Source) do
@@ -54,7 +54,7 @@ begin
   return Ok(true);
 end function;
 
-function Package(Tool: string): result of (boolean, Fs.IoError);
+function Package(Tool: string): result of [boolean, Fs.IoError];
 begin
   const Sdk: string := Paths.Parent(Tool, Paths.NativeStyle());
   for Name: string in [

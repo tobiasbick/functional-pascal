@@ -188,7 +188,5 @@ begin
       Console.WriteErrorLn(Why);
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

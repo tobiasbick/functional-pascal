@@ -60,7 +60,7 @@ begin
 end function;
 
 // Narrow a wide Value only when its magnitude fits a float64.
-public function Narrow(Value: float128): result of (float64, SpectralError);
+public function Narrow(Value: float128): result of [float64, SpectralError];
 begin
   const Limit: float128 := cast Math.MaxFinite as float128;
   if (Value < -Limit) or (Value > Limit) then
@@ -145,7 +145,7 @@ public function Restore(
   Values: array of float64;
   Indices: array of int64;
   Scale: float64
-): result of (Storage.Vector, SpectralError);
+): result of [Storage.Vector, SpectralError];
 requires (Values.Length() = Indices.Length()) and (Scale > 0.0);
 begin
   var Sorted: array of float64 := array.CreateFilled(Values.Length(), 0.0);

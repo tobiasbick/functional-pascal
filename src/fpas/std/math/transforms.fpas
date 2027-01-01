@@ -25,7 +25,7 @@ begin
 end function;
 
 // Return the normalized signed frequency ratio in [-0.5, 0.5] for Bin of a transform of Length.
-public function BinFrequencyRatio(Bin: int64; Length: int64): result of (float64, TransformError);
+public function BinFrequencyRatio(Bin: int64; Length: int64): result of [float64, TransformError];
 begin
   return Model.BinFrequencyRatio(Bin, Length);
 end function;
@@ -43,16 +43,16 @@ begin
 end function;
 
 // Return the time-domain signal energy sum(r^2 + i^2) of non-empty Data.
-public function EnergyTime(Data: ComplexBuffer): result of (float64, TransformError);
-ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+public function EnergyTime(Data: ComplexBuffer): result of [float64, TransformError];
+ensures (Energy: result of [float64, TransformError]): not Energy.IsOk()
   or (Energy.Unwrap() >= 0.0);
 begin
   return Model.EnergyTime(Data);
 end function;
 
 // Return the frequency-domain signal energy (1 / N) * sum(r^2 + i^2), the Parseval partner of EnergyTime.
-public function EnergyFrequency(Spectrum: ComplexBuffer): result of (float64, TransformError);
-ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+public function EnergyFrequency(Spectrum: ComplexBuffer): result of [float64, TransformError];
+ensures (Energy: result of [float64, TransformError]): not Energy.IsOk()
   or (Energy.Unwrap() >= 0.0);
 begin
   return Model.EnergyFrequency(Spectrum);
@@ -63,7 +63,7 @@ public function DirectComplex(
   Input: ComplexBuffer;
   Dir: Direction;
   var Output: ComplexBuffer
-): result of (boolean, TransformError);
+): result of [boolean, TransformError];
 begin
   return Fft.DirectComplex(Input, Dir, var Output);
 end function;
@@ -73,7 +73,7 @@ public function DirectComplexInPlace(
   Dir: Direction;
   var Data: ComplexBuffer;
   var Scratch: ComplexBuffer
-): result of (boolean, TransformError);
+): result of [boolean, TransformError];
 begin
   return Fft.DirectComplexInPlace(Dir, var Data, var Scratch);
 end function;
@@ -82,7 +82,7 @@ end function;
 public function DirectReal(
   Input: array of float64;
   var Output: ComplexBuffer
-): result of (boolean, TransformError);
+): result of [boolean, TransformError];
 begin
   return Fft.DirectReal(Input, var Output);
 end function;
@@ -91,13 +91,13 @@ end function;
 public function DirectComplexAlloc(
   Input: ComplexBuffer;
   Dir: Direction
-): result of (ComplexBuffer, TransformError);
+): result of [ComplexBuffer, TransformError];
 begin
   return Fft.DirectComplexAlloc(Input, Dir);
 end function;
 
 // Allocate a result buffer and compute the exact forward direct DFT of real Input samples.
-public function DirectRealAlloc(Input: array of float64): result of (ComplexBuffer, TransformError);
+public function DirectRealAlloc(Input: array of float64): result of [ComplexBuffer, TransformError];
 begin
   return Fft.DirectRealAlloc(Input);
 end function;
@@ -107,7 +107,7 @@ public function ExecuteInPlace(
   Plan: FftPlan;
   Dir: Direction;
   var Data: ComplexBuffer
-): result of (boolean, TransformError);
+): result of [boolean, TransformError];
 begin
   return Fft.ExecuteInPlace(Plan, Dir, var Data);
 end function;
@@ -118,7 +118,7 @@ public function Execute(
   Dir: Direction;
   Input: ComplexBuffer;
   var Output: ComplexBuffer
-): result of (boolean, TransformError);
+): result of [boolean, TransformError];
 begin
   return Fft.Execute(Plan, Dir, Input, var Output);
 end function;
@@ -128,7 +128,7 @@ public function ExecuteReal(
   Plan: FftPlan;
   Input: array of float64;
   var Output: ComplexBuffer
-): result of (boolean, TransformError);
+): result of [boolean, TransformError];
 begin
   return Fft.ExecuteReal(Plan, Input, var Output);
 end function;
@@ -138,7 +138,7 @@ public function ExecuteAlloc(
   Plan: FftPlan;
   Dir: Direction;
   Input: ComplexBuffer
-): result of (ComplexBuffer, TransformError);
+): result of [ComplexBuffer, TransformError];
 begin
   return Fft.ExecuteAlloc(Plan, Dir, Input);
 end function;
@@ -147,7 +147,7 @@ end function;
 public function ExecuteRealAlloc(
   Plan: FftPlan;
   Input: array of float64
-): result of (ComplexBuffer, TransformError);
+): result of [ComplexBuffer, TransformError];
 begin
   return Fft.ExecuteRealAlloc(Plan, Input);
 end function;
@@ -157,7 +157,7 @@ public function FftValues(
   Plan: FftPlan;
   Dir: Direction;
   Values: array of Complex.Value
-): result of (array of Complex.Value, TransformError);
+): result of [array of Complex.Value, TransformError];
 begin
   return Fft.FftValues(Plan, Dir, Values);
 end function;

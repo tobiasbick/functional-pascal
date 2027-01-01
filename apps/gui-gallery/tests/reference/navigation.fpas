@@ -45,7 +45,9 @@ uses Tests.Reference.SocialPage as SocialPage;
 uses Tests.Reference.VizPage as Viz;
 uses Tests.Reference.VoicePage as Voice;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
 const Background: Raw.Color := Raw.Color(Red := 1, Green := 197, Blue := 29);
@@ -68,7 +70,7 @@ procedure InputScroll(
 
 procedure InputFocus(Ui: Raw.Context; Focused: boolean) external Cui name 'cui_input_focus';
 
-function CheckedBytes(Width: int32; Height: int32): option of int64;
+function CheckedBytes(Width: int32; Height: int32): option of [int64];
 begin
   if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
     return None;
@@ -91,7 +93,7 @@ function RenderFrame(
   User: cpointer of C.Untyped
 ): boolean;
 begin
-  const SnapRes: result of (Window.Snapshot, Window.WindowError) := Window.Inspect(HostWindow);
+  const SnapRes: result of [Window.Snapshot, Window.WindowError] := Window.Inspect(HostWindow);
   if SnapRes is Error(_) then
     return false;
   end if;
@@ -121,17 +123,17 @@ begin
   Draw(Ui, User);
   Raw.EndFrame(Ui);
 
-  const BytesOpt: option of int64 := CheckedBytes(Snap.Width, Snap.Height);
+  const BytesOpt: option of [int64] := CheckedBytes(Snap.Width, Snap.Height);
   if BytesOpt is None then
     return false;
   end if;
 
-  const DrawDataOpt: option of cpointer of Raw.DrawData := Raw.GetDrawData(Ui);
+  const DrawDataOpt: option of [cpointer of Raw.DrawData] := Raw.GetDrawData(Ui);
   if DrawDataOpt is None then
     return false;
   end if;
 
-  using const Pixels: C.Block of uint8 := C.Allocate(BytesOpt.Unwrap());
+  using const Pixels: C.Block of [uint8] := C.Allocate(BytesOpt.Unwrap());
   const Stride: int32 := Snap.Width * 4;
   Raw.SwRender(
     Sw,
@@ -170,9 +172,9 @@ function PumpSoftware(
 ): boolean;
 begin
   const Sw: Raw.SwRenderer := Raw.SwCreate().Unwrap();
-  using const Iface: C.Block of Raw.RendererIface := C.Allocate(1);
+  using const Iface: C.Block of [Raw.RendererIface] := C.Allocate(1);
   Iface.Store(0, Raw.SwIface(Sw));
-  using const Desc: C.Block of Raw.ContextDesc := C.Allocate(1);
+  using const Desc: C.Block of [Raw.ContextDesc] := C.Allocate(1);
   Desc.Store(0, Raw.ContextDesc());
   const Ui: Raw.Context := Raw.CreateContext(Some(Desc.Address())).Unwrap();
   Raw.SetRenderer(Ui, Some(Iface.Address()));
@@ -181,7 +183,7 @@ begin
   var NeedsRedraw: boolean := true;
   while Running do
     while Running do
-      const Polled: result of (option of Window.Event, Window.WindowError) := Window.Poll(
+      const Polled: result of [option of [Window.Event], Window.WindowError] := Window.Poll(
         HostWindow
       );
       case Polled of
@@ -253,12 +255,13 @@ function OpenAndRunSoftware(
   WinOpts: Window.Options;
   Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped);
   User: cpointer of C.Untyped
-): result of (boolean, Window.WindowError);
+): result of [boolean, Window.WindowError];
 begin
   using const Win: Window.Handle := try Window.Open(WinOpts);
   return Window.WithSoftware(
     Win,
-    function(HostWindow: Window.Handle; Presenter: Window.SoftwarePresenter): boolean begin
+    function(HostWindow: Window.Handle; Presenter: Window.SoftwarePresenter): boolean;
+    begin
       return PumpSoftware(HostWindow, Presenter, Draw, User);
     end function
   );
@@ -272,15 +275,15 @@ function CaptureHeadless(
   User: cpointer of C.Untyped
 ): boolean;
 begin
-  const BytesOpt: option of int64 := CheckedBytes(Width, Height);
+  const BytesOpt: option of [int64] := CheckedBytes(Width, Height);
   if BytesOpt is None then
     return false;
   end if;
 
   const Sw: Raw.SwRenderer := Raw.SwCreate().Unwrap();
-  using const Iface: C.Block of Raw.RendererIface := C.Allocate(1);
+  using const Iface: C.Block of [Raw.RendererIface] := C.Allocate(1);
   Iface.Store(0, Raw.SwIface(Sw));
-  using const Desc: C.Block of Raw.ContextDesc := C.Allocate(1);
+  using const Desc: C.Block of [Raw.ContextDesc] := C.Allocate(1);
   var Style: Raw.ContextDesc := Raw.ContextDesc();
   if Process.Environment('CUI_THEME') is Ok('dark') then
     Style.Theme := Raw.Theme.Dark;
@@ -308,7 +311,7 @@ begin
   var Saved: boolean := false;
   case Raw.GetDrawData(Ui) of
     when Some(const DrawData: cpointer of Raw.DrawData):
-      using const Pixels: C.Block of uint8 := C.Allocate(BytesOpt.Unwrap());
+      using const Pixels: C.Block of [uint8] := C.Allocate(BytesOpt.Unwrap());
       const Stride: int32 := Width * 4;
       Raw.SwRender(
         Sw,
@@ -319,7 +322,7 @@ begin
         Stride,
         Raw.SwFormat.Rgba
       );
-      using const PathBuf: C.Block of C.Char := C.TextBlock(Path);
+      using const PathBuf: C.Block of [C.Char] := C.TextBlock(Path);
       Saved := Raw.WritePng(PathBuf.Address(), C.Erase(Pixels.Address()), Width, Height, Stride);
     when None:
       Saved := false;
@@ -363,7 +366,7 @@ begin
     MinHeight := MinHeight,
     CustomTitleBar := CustomTitleBar
   );
-  const Opened: result of (boolean, Window.WindowError) := OpenAndRunSoftware(
+  const Opened: result of [boolean, Window.WindowError] := OpenAndRunSoftware(
     WinOpts, Draw, User
   );
   if Opened is Error(_) then
@@ -378,21 +381,21 @@ end function;
 
 procedure BeginBox(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Options: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Options: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Options.Store(0, Value);
   discard Raw.Box(Ui, Options.Address());
 end procedure;
 
 procedure BeginScroll(Ui: Raw.Context; Value: Raw.ScrollOptions);
 begin
-  using const Options: C.Block of Raw.ScrollOptions := C.Allocate(1);
+  using const Options: C.Block of [Raw.ScrollOptions] := C.Allocate(1);
   Options.Store(0, Value);
   Raw.Scroll(Ui, Options.Address());
 end procedure;
 
 procedure Styled(Ui: Raw.Context; Value: string; Style: Native.TextOptions);
 begin
-  using const Options: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.TextOptions] := C.Allocate(1);
   Options.Store(0, Style);
   Native.Text(Ui, Text(Ui, Value), Options.Address());
 end procedure;
@@ -424,7 +427,7 @@ begin
     Native.TextOptions(Typeface := Nav.Font.Medium, Points := 12.0, NoWrap := true)
   );
   Raw.Spacer(Ui);
-  using const Options: C.Block of Native.BadgeOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.BadgeOptions] := C.Allocate(1);
   Options.Store(0, Native.BadgeOptions(Size := Nav.Size.Small));
   Native.Badge(Ui, Text(Ui, 'v1.6'), Options.Address());
   Raw.EndBox(Ui);
@@ -434,7 +437,7 @@ procedure PagesList(Ui: Raw.Context; PageIndex: int64);
 begin
   BeginScroll(Ui, Raw.ScrollOptions(Id := Some(Text(Ui, 'nav')), Height := Fill, Gap := 2.0));
   Native.Section(Ui, Text(Ui, 'Components'));
-  using const Options: C.Block of Native.ItemOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.ItemOptions] := C.Allocate(1);
   const GroupId: cpointer of C.Char := Text(Ui, 'pages');
   for Index: int64 := 0 to Catalog.Items.Length() - 1 do
     if Index = Catalog.Extended then
@@ -491,9 +494,9 @@ end function;
 procedure Footer(Ui: Raw.Context; Dark: boolean; Violet: boolean);
 begin
   BeginBox(Ui, Raw.BoxOptions(Gap := 12.0, Padding := 8.0));
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(2);
-  using const Glyphs: C.Block of option of cpointer of C.Char := C.Allocate(2);
-  using const Options: C.Block of Native.SegmentOptions := C.Allocate(1);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(2);
+  using const Glyphs: C.Block of [option of [cpointer of C.Char]] := C.Allocate(2);
+  using const Options: C.Block of [Native.SegmentOptions] := C.Allocate(1);
   Labels.Store(0, Text(Ui, 'Light'));
   Labels.Store(1, Text(Ui, 'Dark'));
   Glyphs.Store(0, Some(Text(Ui, Catalog.Sun)));
@@ -524,7 +527,7 @@ begin
     Nav.Accent.Neutral, Nav.Accent.Violet, Nav.Accent.Blue, Nav.Accent.Green,
     Nav.Accent.Amber, Nav.Accent.Orange, Nav.Accent.Coral, Nav.Accent.Rose
   ];
-  using const Data: C.Block of Swatch := C.Allocate(1);
+  using const Data: C.Block of [Swatch] := C.Allocate(1);
   const Size: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 22.0);
   for Index: int64 := 0 to Colors.Length() - 1 do
     Data.Store(
@@ -638,7 +641,7 @@ begin
   );
   if Narrow then
     BeginBox(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Width := Fill, Gap := 8.0));
-    using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+    using const Button: C.Block of [Native.ButtonOptions] := C.Allocate(1);
     Button.Store(0, Native.ButtonOptions(Tooltip := Some(Text(Ui, 'Components'))));
     discard Native.IconButton(Ui, Text(Ui, Catalog.Menu), Button.Address());
     const Title: string := 'FPas GUI based on CUI';
@@ -738,7 +741,7 @@ begin
   C.Store(Pointer, Style);
   Raw.EndBox(Ui);
   Raw.EndBox(Ui);
-  using const Options: C.Block of Native.SheetOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.SheetOptions] := C.Allocate(1);
   Options.Store(0, Native.SheetOptions(Side := Nav.Edge.Left, Size := 280.0));
   var Showing: boolean := Narrow and Style.Drawer;
   if Native.Sheet(Ui, Text(Ui, 'FPas GUI based on CUI'), var Showing, Options.Address()) then
@@ -768,14 +771,14 @@ requires Width >= 720;
 begin
   const Height: int32 := Scenes.HeightFor(Mode, Width);
   const CustomTitleBar: boolean := Process.Platform() = 'windows';
-  using const Flags: C.Block of boolean := C.Allocate(8);
+  using const Flags: C.Block of [boolean] := C.Allocate(8);
   for I: int64 := 0 to 7 do
     Flags.Store(I, I in [0, 2, 5]);
   end for;
 
-  using const Last: C.Block of C.Char := C.Allocate(256);
-  using const Storage: C.Block of C.Char := C.Allocate(SmartPage.Bytes);
-  using const Data: C.Block of Scene := C.Allocate(1);
+  using const Last: C.Block of [C.Char] := C.Allocate(256);
+  using const Storage: C.Block of [C.Char] := C.Allocate(SmartPage.Bytes);
+  using const Data: C.Block of [Scene] := C.Allocate(1);
   Data.Store(
     0, Scene(
       Capture := CapturePage.State(Last := Last.Address()),

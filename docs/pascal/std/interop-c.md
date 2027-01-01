@@ -40,9 +40,9 @@ fields. C imports pass and return them in floating-point registers.
 
 | Routine | Behavior |
 | --- | --- |
-| `C.ToFloat32(Value: C.Float32Bits): option of float32` | Return `None` for NaN or infinity, otherwise `Some(Value)` |
+| `C.ToFloat32(Value: C.Float32Bits): option of [float32]` | Return `None` for NaN or infinity, otherwise `Some(Value)` |
 | `C.FromFloat32(Value: float32): C.Float32Bits` | Return the IEEE 754 binary32 bits of `Value` |
-| `C.ToFloat64(Value: C.Float64Bits): option of float64` | Return `None` for NaN or infinity, otherwise `Some(Value)` |
+| `C.ToFloat64(Value: C.Float64Bits): option of [float64]` | Return `None` for NaN or infinity, otherwise `Some(Value)` |
 | `C.FromFloat64(Value: float64): C.Float64Bits` | Return the IEEE 754 binary64 bits of `Value` |
 | `C.NaN64(): C.Float64Bits` | Return a quiet IEEE 754 binary64 NaN |
 | `C.Infinity64(Negative: boolean): C.Float64Bits` | Return positive or negative binary64 infinity |
@@ -65,7 +65,7 @@ A C-compatible type has a defined C layout:
 | `C.Float32Bits`, `C.Float64Bits` | Raw IEEE 754 `float`, `double` | 4 and 8 |
 | `boolean` | `_Bool` | 1 |
 | The target types | See [target types](#target-types) | Target-dependent |
-| `cpointer of T`, `option of cpointer of T` | `T *` | 8 |
+| `cpointer of T`, `option of [cpointer of T]` | `T *` | 8 |
 | `array of T length N` with a C-compatible `T` | `T[N]` | `N` times the size of `T`, alignment of `T` |
 | Record with `@C.Layout` | `struct` | See [C layout records](../language/types/records.md#c-layout-records) |
 | Union with `@C.Layout` | `union` | See [C unions](../language/types/records.md#c-unions) |
@@ -114,21 +114,21 @@ end enum;
 
 ## Blocks
 
-`C.Block of T` owns zeroed C memory for `Count` elements of a C-compatible `T`.
+`C.Block of [T]` owns zeroed C memory for `Count` elements of a C-compatible `T`.
 The memory has the C alignment of `T`. The block is a resource. Bind it with
 `using const`, and release it after C stops using its address.
 
 | Routine | Behavior |
 | --- | --- |
-| `C.Allocate(Count: int64): C.Block of T` | Allocate `Count` zeroed elements. `Count` must be positive |
+| `C.Allocate(Count: int64): C.Block of [T]` | Allocate `Count` zeroed elements. `Count` must be positive |
 | `Block.Count(): int64` | Return the element count |
 | `Block.ElementSize(): int64` | Return the C `sizeof` of `T` |
 | `Block.Address(): cpointer of T` | Return the address of element 0 |
 | `Block.Load(Index: int64): T` | Copy one element into FPAS. `Index` must be in the block |
 | `Block.Store(Index: int64; Value: T)` | Copy one FPAS value to the element. `Index` must be in the block |
-| `Block.Text(): string` | Copy UTF-8 text from a `C.Block of C.Char` up to the first NUL. Fails with `FP5206` without NUL or on invalid UTF-8 |
-| `C.TextBlock(Text: string): C.Block of C.Char` | Allocate a writable `C.Block of C.Char` with the UTF-8 bytes of `Text` and a terminating NUL |
-| `C.AllocateTrailing(Count: int64): C.Block of T` | Allocate one zero-initialized C-layout record with space for `Count` elements of its flexible array member |
+| `Block.Text(): string` | Copy UTF-8 text from a `C.Block of [C.Char]` up to the first NUL. Fails with `FP5206` without NUL or on invalid UTF-8 |
+| `C.TextBlock(Text: string): C.Block of [C.Char]` | Allocate a writable `C.Block of [C.Char]` with the UTF-8 bytes of `Text` and a terminating NUL |
+| `C.AllocateTrailing(Count: int64): C.Block of [T]` | Allocate one zero-initialized C-layout record with space for `Count` elements of its flexible array member |
 
 `Load` and `Store` convert between the FPAS value and the C bytes. A `_Bool`
 byte other than 0 or 1 fails with `FP5206`. An enum value without a variant
@@ -148,7 +148,7 @@ Use the [mapping API](io/fs/mapping.md) to check offsets and lengths within a fi
 ## C string fields
 
 Use `cpointer of C.Char` for a `const char *` field in a `@C.Layout` record.
-Use `option of cpointer of C.Char` for a field that can be null. `None` writes a C
+Use `option of [cpointer of C.Char]` for a field that can be null. `None` writes a C
 `NULL` pointer. `Some(Block.Address())` writes the address of the block.
 
 Reject embedded NUL characters with `#0 in Text` before creating the block.
@@ -213,7 +213,7 @@ back into FPAS. A call from any other thread or outside a C call fails with
 or a panic stops the program.
 
 Use `C.Pin(Value)` to retain a non-owning value, such as a closure or a record.
-Bind the returned `C.Pinned of T` with `using const`. Pass `Pin.Handle()` to
+Bind the returned `C.Pinned of [T]` with `using const`. Pass `Pin.Handle()` to
 C as a `cpointer of C.Untyped`. The handle identifies the pin for as long
 as the resource is alive. In the callback, use `C.Recall(Handle)` with the
 expected type `T`. An expired handle or a type mismatch fails with `FP5206`.
@@ -263,14 +263,14 @@ type State = opaque;
 
 @C.Layout
 type FfiStream = record
-  public NextIn: option of cpointer of uint8;
+  public NextIn: option of [cpointer of uint8];
   public AvailIn: uint32;
   TotalIn: C.ULong;
-  public NextOut: option of cpointer of uint8;
+  public NextOut: option of [cpointer of uint8];
   public AvailOut: uint32;
   public TotalOut: C.ULong;
-  Message: option of cpointer of C.Char;
-  Internal: option of cpointer of State;
+  Message: option of [cpointer of C.Char];
+  Internal: option of [cpointer of State];
   public Tag: array of uint8 length 3;
   Mode: int32;
 end record;
@@ -295,9 +295,9 @@ function Run(
 function Close(Stream: cpointer of FfiStream): int32 external StreamLibrary name 'ffi_stream_end';
 
 begin
-  using const Input: C.Block of uint8 := C.Allocate(64);
-  using const Output: C.Block of uint8 := C.Allocate(64);
-  using const Stream: C.Block of FfiStream := C.Allocate(1);
+  using const Input: C.Block of [uint8] := C.Allocate(64);
+  using const Output: C.Block of [uint8] := C.Allocate(64);
+  using const Stream: C.Block of [FfiStream] := C.Allocate(1);
 
   for Index: int64 := 0 to Input.Count() - 1 do
     Input.Store(Index, cast (Index mod 26 + 97) as uint8);
@@ -308,12 +308,12 @@ begin
   end if;
 
   Stream.Store(
-    0, Stream.Load(0) with
-      NextIn := Some(Input.Address());
-      AvailIn := cast Input.Count() as uint32;
-      NextOut := Some(Output.Address());
-      AvailOut := cast Output.Count() as uint32;
-    end with
+    0, Stream.Load(0) with (
+      NextIn := Some(Input.Address()),
+      AvailIn := cast Input.Count() as uint32,
+      NextOut := Some(Output.Address()),
+      AvailOut := cast Output.Count() as uint32
+    )
   );
 
   if Run(Stream.Address(), Flush.Finish) <> 1 then
@@ -325,8 +325,6 @@ begin
   if (C.FromULong(Final.TotalOut) <> 64) or (Final.Tag <> [70, 70, 73]) then
     panic('unexpected stream state');
   end if;
-end;
-
 end program;
 
 ```
@@ -336,12 +334,12 @@ The example calls them directly to show the C layer.
 
 ## Libraries opened at run time
 
-`C.Open(Path: string): result of (C.Library, C.LoadError)` opens a library by
+`C.Open(Path: string): result of [C.Library, C.LoadError]` opens a library by
 path. It returns `InvalidPath` for an empty path or a path containing NUL and
 `CannotOpen` if the platform loader fails. Bind a successful result with
 `using const` to close it at scope exit.
 
-`Library.Find(Symbol: string): option of cpointer of C.Untyped` searches the
+`Library.Find(Symbol: string): option of [cpointer of C.Untyped]` searches the
 open library for a case-sensitive export. Use `C.Assume` with the expected C
 function or data pointer type. Keep the library alive while using any address obtained from it. Neither
 operation requires a `library` declaration.

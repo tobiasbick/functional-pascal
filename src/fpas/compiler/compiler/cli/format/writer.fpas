@@ -34,8 +34,8 @@ end record;
 
 type Writer = record
   public Content: Builder.Buffer := Builder.Empty();
-  public Locations: ArrayList.Buffer of Position := ArrayList.Empty();
-  public Widths: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Locations: ArrayList.Buffer of [Position] := ArrayList.Empty();
+  public Widths: ArrayList.Buffer of [int64] := ArrayList.Empty();
   public Line: int64 := 0;
   public Column: int64 := 0;
   public CodeWidth: int64 := 0;
@@ -170,9 +170,9 @@ begin
     return;
   end if;
 
-  const CompilationEnd: boolean := Index = Input.Words.Length() - 4;
+  const UnitEnd: boolean := Source.IsUnitEnd(Input, Index);
   const AtEnd: boolean := Input.Words[Index].Tag = Tokens.Kind.Eof;
-  var Requested: int64 := if CompilationEnd then
+  var Requested: int64 := if UnitEnd then
     0
   else
     Edge.Lines
@@ -221,7 +221,7 @@ begin
     return;
   end if;
 
-  const Tail: int64 := if CompilationEnd or ((Trivia.Lines > 1) and not AtEnd) then
+  const Tail: int64 := if UnitEnd or ((Trivia.Lines > 1) and not AtEnd) then
     2
   else
     1
@@ -238,7 +238,7 @@ end procedure;
 function SpaceBefore(
   Left: Tokens.Token;
   Right: Tokens.Token;
-  Signs: Maps.Table of (int64, boolean);
+  Signs: Maps.Table of [int64, boolean];
   Kernel: boolean
 ): boolean;
 begin

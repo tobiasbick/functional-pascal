@@ -307,13 +307,16 @@ begin
 end procedure;
 
 // Decode the text literal beginning at StartByte in the active document, or None if not text.
-public function DecodeText(StartByte: int64): option of array of uint8;
+public function DecodeText(StartByte: int64): option of [array of uint8];
 begin
   return Literals.DecodeText(StartByte);
 end function;
 
 // Decode the numeric literal beginning at StartByte in the active document, or None if not numeric.
-public function DecodeNumber(StartByte: int64; Negative: boolean): option of NumLiteral.LiteralSpec;
+public function DecodeNumber(
+  StartByte: int64;
+  Negative: boolean
+): option of [NumLiteral.LiteralSpec];
 begin
   return Literals.DecodeNumber(StartByte, Negative);
 end function;

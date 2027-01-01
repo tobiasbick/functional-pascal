@@ -9,16 +9,16 @@ uses Std.Io.Fs as Fs;
 public type Reader = function(
   Offset: uint64;
   MaxBytes: uint64
-): result of (array of uint8, Fs.IoError);
+): result of [array of uint8, Fs.IoError];
 
 // Return exactly Size bytes from ReadAt starting at At. Join short reads before parsing.
 public function Exact(
   ReadAt: Reader;
   At: int64;
   Size: int64
-): result of (array of uint8, Pcm.AudioError);
+): result of [array of uint8, Pcm.AudioError];
 requires (At >= 0) and (At <= 4294967303) and (Size >= 1) and (Size <= 65536);
-ensures (Value: result of (array of uint8, Pcm.AudioError)): not Value.IsOk()
+ensures (Value: result of [array of uint8, Pcm.AudioError]): not Value.IsOk()
   or (Value.Unwrap().Length() = Size);
 begin
   var Data: array of uint8 := [];

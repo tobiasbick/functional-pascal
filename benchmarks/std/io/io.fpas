@@ -33,7 +33,7 @@ begin
 
   var Content: string := '';
   for Line: int64 := 0 to 63 do
-    Content := Content + 'record-line-0123456789-abcdef'#10;
+    Content := Content + 'record-line-0123456789-abcdef' + #10;
   end for;
 
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'bench-io-').Unwrap();
@@ -54,7 +54,5 @@ begin
   end for;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

@@ -12,12 +12,12 @@ type Grade = enum
   Middle = 6;
 end enum;
 
-type Packet of T = enum
+type Packet of [T] = enum
   Pair(Left: T; Right: T);
   Idle;
 end enum;
 
-const IdlePacket: Packet of boolean := Packet.Idle;
+const IdlePacket: Packet of [boolean] := Packet.Idle;
 
 var Closed: int64 := 0;
 
@@ -38,12 +38,12 @@ begin
   return false;
 end function;
 
-function Acquire(): option of Tracked;
+function Acquire(): option of [Tracked];
 begin
   return Some(Tracked(Id := 1));
 end function;
 
-function Label(Item: Packet of boolean): int64;
+function Label(Item: Packet of [boolean]): int64;
 begin
   return case Item of
     when Packet.Pair(Left := true, Right := _): 1;
@@ -111,7 +111,5 @@ begin
   if (Closed <> 1) or not (Acquire() is Some(_)) or (Closed <> 2) then
     panic('Pattern subject cleanup');
   end if;
-end;
-
 end program;
 

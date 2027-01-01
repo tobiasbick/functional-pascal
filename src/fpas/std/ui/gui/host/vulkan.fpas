@@ -16,7 +16,7 @@ library Memory
   freebsd 'libc.so.7';
 end library;
 
-function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+function RawAlloc(Bytes: uint64): option of [cpointer of uint8] external Memory name 'malloc';
 
 procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
 
@@ -38,7 +38,7 @@ end record;
 @C.Layout
 type RetainedState = record
   Valid: boolean;
-  Storage: option of cpointer of uint8;
+  Storage: option of [cpointer of uint8];
   Capacity: int64;
   List: Vulkan.UiDrawList;
 end record;
@@ -48,7 +48,7 @@ type RetainedGuard = record
 
   release procedure Close(Self: RetainedGuard);
   begin
-    const Storage: option of cpointer of uint8 := C.Load(Self.State.Storage);
+    const Storage: option of [cpointer of uint8] := C.Load(Self.State.Storage);
     if Storage is Some(_) then
       RawFree(Storage.Unwrap());
     end if;
@@ -68,12 +68,12 @@ function OnTextureCreate(
   Width: int32;
   Height: int32;
   Format: Core.TextureFormat;
-  Pixels: option of cpointer of C.Untyped
+  Pixels: option of [cpointer of C.Untyped]
 ): uint64;
 begin
   const Box: cpointer of CallbackBox := C.Assume(User);
   const Layer: Vulkan.UiLayer := C.Load(Box.Layer);
-  const PixelPtr: option of cpointer of uint8 := case Pixels of
+  const PixelPtr: option of [cpointer of uint8] := case Pixels of
     when Some(const Ptr: cpointer of C.Untyped): Some(C.Assume(Ptr));
     when None: None;
   end case;
@@ -90,7 +90,7 @@ procedure OnTextureUpdate(
   Y: int32;
   Width: int32;
   Height: int32;
-  Pixels: option of cpointer of C.Untyped;
+  Pixels: option of [cpointer of C.Untyped];
   Stride: int32
 );
 begin
@@ -122,11 +122,11 @@ end procedure;
 // Convert a borrowed CUI DrawData record into a zero-copy Vulkan UiDrawList view.
 public function ToDrawList(Data: Core.DrawData): Vulkan.UiDrawList;
 begin
-  const Verts: option of cpointer of Vulkan.UiVertex := case Data.Vertices of
+  const Verts: option of [cpointer of Vulkan.UiVertex] := case Data.Vertices of
     when Some(const Ptr: cpointer of Core.DrawVertex): Some(C.Assume(C.Erase(Ptr)));
     when None: None;
   end case;
-  const Cmds: option of cpointer of Vulkan.UiCommand := case Data.Commands of
+  const Cmds: option of [cpointer of Vulkan.UiCommand] := case Data.Commands of
     when Some(const Ptr: cpointer of Core.DrawCmd): Some(C.Assume(C.Erase(Ptr)));
     when None: None;
   end case;
@@ -152,9 +152,9 @@ function RetainList(Buf: cpointer of RetainedState; List: Vulkan.UiDrawList): bo
 begin
   C.Store(Buf.Valid, false);
   const Bytes: int64 := Geometry.Bytes(List, true);
-  var Storage: option of cpointer of uint8 := C.Load(Buf.Storage);
+  var Storage: option of [cpointer of uint8] := C.Load(Buf.Storage);
   if Bytes > C.Load(Buf.Capacity) then
-    const Fresh: option of cpointer of uint8 := RawAlloc(cast Bytes as uint64);
+    const Fresh: option of [cpointer of uint8] := RawAlloc(cast Bytes as uint64);
     if Fresh is None then
       return false;
     end if;
@@ -203,10 +203,10 @@ public type TextureBridge = record
 end record;
 
 // Allocate a heap-owned CUI texture callback bridge bound to Layer.
-public function OpenTextureCallbacks(Layer: Vulkan.UiLayer): option of TextureBridge;
+public function OpenTextureCallbacks(Layer: Vulkan.UiLayer): option of [TextureBridge];
 begin
-  using const Probe: C.Block of CallbackBox := C.Allocate(1);
-  const Raw: option of cpointer of uint8 := RawAlloc(cast Probe.ElementSize() as uint64);
+  using const Probe: C.Block of [CallbackBox] := C.Allocate(1);
+  const Raw: option of [cpointer of uint8] := RawAlloc(cast Probe.ElementSize() as uint64);
   if Raw is None then
     return None;
   end if;
@@ -223,12 +223,12 @@ end procedure;
 
 // Scope CUI texture callbacks bound to Layer and run Body with the resulting RendererIface.
 // Keep the surrounding Layer alive until after Body destroys its CUI context.
-public function WithTextureCallbacks of T(
+public function WithTextureCallbacks of [T](
   Layer: Vulkan.UiLayer;
   Body: function(Iface: Core.RendererIface): T
 ): T;
 begin
-  using const BoxBlock: C.Block of CallbackBox := C.Allocate(1);
+  using const BoxBlock: C.Block of [CallbackBox] := C.Allocate(1);
   return Body(Callbacks(BoxBlock.Address(), Layer));
 end function;
 
@@ -240,7 +240,7 @@ function Submit(
   Retry: boolean
 ): Session.PresentOutcome;
 begin
-  const Frame: result of (Vulkan.Frame, Vulkan.VulkanError) := Vulkan.PresentUi(
+  const Frame: result of [Vulkan.Frame, Vulkan.VulkanError] := Vulkan.PresentUi(
     Layer,
     Revision,
     List
@@ -271,7 +271,7 @@ begin
   end case;
 end function;
 
-function RunOnLayer of T(
+function RunOnLayer of [T](
   Layer: Vulkan.UiLayer;
   Buf: cpointer of RetainedState;
   Info: Vulkan.Info;
@@ -280,7 +280,7 @@ function RunOnLayer of T(
   Body: function(Present: Session.Presenter; Details: Vulkan.Info): T
 ): T;
   function PresentFrame(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -319,7 +319,7 @@ function RunOnLayer of T(
 
 begin
   const PresentFn: function(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -347,24 +347,25 @@ end function;
 
 // Claim native Vulkan UI presentation on Win, check RequireHardware against CPU adapters,
 // and run Body with a Session.Presenter backed by Std.Graphics.Vulkan.
-public function WithPresenter of T(
+public function WithPresenter of [T](
   Win: Window.Handle;
   Settings: Vulkan.Options;
   RequireHardware: boolean;
   Body: function(Present: Session.Presenter; Details: Vulkan.Info): T
-): result of (T, VulkanGuiError);
+): result of [T, VulkanGuiError];
 begin
   const RefreshHz: int32 := Session.ActiveRefreshHz(Win);
-  const Outer: result of (result of (T, VulkanGuiError), Vulkan.VulkanError) := Vulkan.WithUiPresentation(
+  const Outer: result of [result of [T, VulkanGuiError], Vulkan.VulkanError] := Vulkan.WithUiPresentation(
     Win,
     Settings,
     function(
       HostWindow: Window.Handle;
       View: Vulkan.Presenter;
       Layer: Vulkan.UiLayer
-    ): result of (T, VulkanGuiError) begin
+    ): result of [T, VulkanGuiError];
+    begin
       discard HostWindow;
-      const Inspected: result of (Vulkan.Info, Vulkan.VulkanError) := Vulkan.Inspect(View);
+      const Inspected: result of [Vulkan.Info, Vulkan.VulkanError] := Vulkan.Inspect(View);
       case Inspected of
         when Error(const Cause: Vulkan.VulkanError):
           return Error(VulkanGuiError.Unavailable(Cause));
@@ -377,11 +378,12 @@ begin
         return Error(VulkanGuiError.SoftwareAdapter(SavedDetails.Name));
       end if;
 
-      using const BufBlock: C.Block of RetainedState := C.Allocate(1);
+      using const BufBlock: C.Block of [RetainedState] := C.Allocate(1);
       using const BufOwner: RetainedGuard := RetainedGuard(State := BufBlock.Address());
       const Answer: T := WithTextureCallbacks(
         Layer,
-        function(Iface: Core.RendererIface): T begin
+        function(Iface: Core.RendererIface): T;
+        begin
           return RunOnLayer(Layer, BufBlock.Address(), SavedDetails, RefreshHz, Iface, Body);
         end function
       );
@@ -390,7 +392,7 @@ begin
   );
 
   return case Outer of
-    when Ok(const Inner: result of (T, VulkanGuiError)): Inner;
+    when Ok(const Inner: result of [T, VulkanGuiError]): Inner;
     when Error(const Cause: Vulkan.VulkanError): Error(VulkanGuiError.Unavailable(Cause));
   end case;
 end function;

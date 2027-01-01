@@ -37,7 +37,7 @@ original indentation.
 The UI examples use two body contexts with string messages.
 See the [desktop imports](../../std/ui/gui/README.md#example-context) for `gui-view`
 and the [terminal imports](../../std/ui/tui/README.md#example-context) for `tui-view`.
-Both declare `type View = Views.View of string;`.
+Both declare `type View = Views.View of [string];`.
 
 Put companion units on the same Markdown page as the program that imports
 them. The test writes a unit to the path derived from its qualified name.

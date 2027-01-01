@@ -16,7 +16,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'Annotations require a type declaration, record member or routine'
 )
 @Test.InlineData(
-  'type An = annotation Z: int64; end annotation; @An(1) function Q of T(X: T): T; begin return X; end function;',
+  'type An = annotation Z: int64; end annotation; @An(1) function Q of [T](X: T): T; begin return X; end function;',
   'Annotations require a non-generic routine'
 )
 @Test.InlineData(
@@ -28,11 +28,11 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'Annotations require a type declaration with its own identity'
 )
 @Test.InlineData(
-  'type An = annotation Z: int64; end annotation; @An(1) type T3 of T = record public A: T; end record;',
+  'type An = annotation Z: int64; end annotation; @An(1) type T3 of [T] = record public A: T; end record;',
   'Annotate members of a generic record or a concrete type declaration'
 )
 @Test.InlineData(
-  'type An = annotation Z: int64; end annotation; type T3 = record @An(1) procedure M of T(Self: T3; X: T); begin null; end procedure; end record;',
+  'type An = annotation Z: int64; end annotation; type T3 = record @An(1) procedure M of [T](Self: T3; X: T); begin null; end procedure; end record;',
   'Annotations require a non-generic method'
 )
 @Test.InlineData(

@@ -12,7 +12,9 @@ uses Tests.Reference.Actions.Native as Api;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -23,7 +25,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -41,7 +43,7 @@ end procedure;
 
 procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
 begin
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
@@ -110,9 +112,9 @@ procedure MutedLabel(Ui: Raw.Context; Value: cpointer of C.Char) external Cui na
 
 procedure Split(Ui: Raw.Context; var S: State);
 begin
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(3);
-  using const Glyphs: C.Block of option of cpointer of C.Char := C.Allocate(3);
-  using const Options: C.Block of Api.SplitOptions := C.Allocate(1);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(3);
+  using const Glyphs: C.Block of [option of [cpointer of C.Char]] := C.Allocate(3);
+  using const Options: C.Block of [Api.SplitOptions] := C.Allocate(1);
   SetLabels(Ui, Labels.Address(), ['Save as draft', 'Save and publish', 'Schedule…']);
   Glyphs.Store(0, Some(Text(Ui, Icons.FileText)));
   Glyphs.Store(1, Some(Text(Ui, Icons.Send)));
@@ -140,10 +142,10 @@ end procedure;
 
 procedure Toggles(Ui: Raw.Context; var S: State);
 begin
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(4);
-  using const Glyphs: C.Block of option of cpointer of C.Char := C.Allocate(4);
-  using const Flags: C.Block of boolean := C.Allocate(4);
-  using const Options: C.Block of Api.ToggleOptions := C.Allocate(1);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(4);
+  using const Glyphs: C.Block of [option of [cpointer of C.Char]] := C.Allocate(4);
+  using const Flags: C.Block of [boolean] := C.Allocate(4);
+  using const Options: C.Block of [Api.ToggleOptions] := C.Allocate(1);
   SetLabels(Ui, Labels.Address(), ['Bold', 'Italic', 'Underline', 'Code']);
   Glyphs.Store(0, Some(Text(Ui, Icons.Bold)));
   Flags.Store(0, S.Bold);
@@ -195,8 +197,8 @@ end procedure;
 
 procedure Morph(Ui: Raw.Context; var S: State);
 begin
-  using const Delete: C.Block of Api.ConfirmOptions := C.Allocate(1);
-  using const Save: C.Block of Api.StatusOptions := C.Allocate(1);
+  using const Delete: C.Block of [Api.ConfirmOptions] := C.Allocate(1);
+  using const Save: C.Block of [Api.StatusOptions] := C.Allocate(1);
   Delete.Store(0, Api.ConfirmOptions(Icon := Some(Text(Ui, Icons.Trash))));
   Save.Store(
     0,
@@ -217,7 +219,7 @@ end procedure;
 
 procedure Pills(Ui: Raw.Context; var S: State);
 begin
-  using const Data: C.Block of Api.Reaction := C.Allocate(4);
+  using const Data: C.Block of [Api.Reaction] := C.Allocate(4);
   Data.Store(
     0, Api.Reaction(
       Icon := Text(Ui, Icons.ThumbsUp), Active := S.Up, Count := if S.Up then
@@ -263,7 +265,7 @@ end procedure;
 
 procedure Account(Ui: Raw.Context);
 begin
-  using const Options: C.Block of Api.UserOptions := C.Allocate(1);
+  using const Options: C.Block of [Api.UserOptions] := C.Allocate(1);
   Options.Store(
     0,
     Api.UserOptions(
@@ -272,7 +274,7 @@ begin
     )
   );
   if Api.BeginUser(Ui, Text(Ui, 'Maya Okafor'), Options.Address()) then
-    using const Item: C.Block of Native.MenuItemOptions := C.Allocate(1);
+    using const Item: C.Block of [Native.MenuItemOptions] := C.Allocate(1);
     Item.Store(
       0,
       Native.MenuItemOptions(
@@ -300,10 +302,10 @@ end procedure;
 
 procedure Tasks(Ui: Raw.Context);
 begin
-  using const Left: C.Block of Api.Swipe := C.Allocate(1);
-  using const Right: C.Block of Api.Swipe := C.Allocate(2);
-  using const Style: C.Block of Native.TextOptions := C.Allocate(1);
-  using const Toast: C.Block of Native.ToastOptions := C.Allocate(1);
+  using const Left: C.Block of [Api.Swipe] := C.Allocate(1);
+  using const Right: C.Block of [Api.Swipe] := C.Allocate(2);
+  using const Style: C.Block of [Native.TextOptions] := C.Allocate(1);
+  using const Toast: C.Block of [Native.ToastOptions] := C.Allocate(1);
   Left.Store(
     0,
     Api.Swipe(Icon := Text(Ui, Icons.Check), Label := Text(Ui, 'Done'), Tone := F.Tone.Success)
@@ -361,11 +363,11 @@ end procedure;
 
 procedure Dial(Ui: Raw.Context; var S: State);
 begin
-  using const Data: C.Block of Api.Speed := C.Allocate(3);
+  using const Data: C.Block of [Api.Speed] := C.Allocate(3);
   Data.Store(0, Api.Speed(Icon := Text(Ui, Icons.FileText), Label := Text(Ui, 'New note')));
   Data.Store(1, Api.Speed(Icon := Text(Ui, Icons.Image), Label := Text(Ui, 'Upload image')));
   Data.Store(2, Api.Speed(Icon := Text(Ui, Icons.Mic), Label := Text(Ui, 'Record memo')));
-  using const Options: C.Block of Api.DialOptions := C.Allocate(1);
+  using const Options: C.Block of [Api.DialOptions] := C.Allocate(1);
   Options.Store(0, Api.DialOptions(Tooltip := Some(Text(Ui, 'Create'))));
   const Index: int32 := Api.Dial(Ui, Text(Ui, 'dial'), Data.Address(), 3, Options.Address());
   if Index >= 0 then
@@ -404,7 +406,7 @@ begin
   Pills(Ui, var S);
   Section(Ui, 'Theme', 'A compact switcher and a single toggle that morphs between sun and moon.');
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 16.0, Wrap := true));
-  using const Mode: C.Block of int32 := C.Allocate(1);
+  using const Mode: C.Block of [int32] := C.Allocate(1);
   Mode.Store(0, S.Mode);
   if Api.Switcher(Ui, Mode.Address(), true) and (Mode.Load(0) <> 2) then
     S.Dark := Mode.Load(0) = 1;

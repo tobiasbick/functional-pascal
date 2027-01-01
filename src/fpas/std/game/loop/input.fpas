@@ -34,7 +34,7 @@ end enum;
 
 // A value snapshot of the keys held after the ordered changes in one step.
 public type Keys = record
-  Down: Set.Set of int32 := Set.Empty();
+  Down: Set.Set of [int32] := Set.Empty();
 
   // Return whether the physical key Code is down in Self.
   public function Held(Self: Keys; Code: int32): boolean;
@@ -67,24 +67,24 @@ begin
 end procedure;
 
 // A bounded sequence of values of type T in step and sequence order.
-public type Queue of T = record
+public type Queue of [T] = record
   // Maximum number of pending values.
   public Capacity: int64;
-  Items: Map.Table of (int128, T) := Map.Empty();
+  Items: Map.Table of [int128, T] := Map.Empty();
 
   // Return the number of pending values of type T in Self.
-  public function Count(Self: Queue of T): int64;
+  public function Count(Self: Queue of [T]): int64;
   ensures (Size: int64): (Size >= 0) and (Size <= Self.Capacity);
   begin
     return Map.Length(Self.Items);
   end function;
 
   // Return every pending value of type T in Self in delivery order.
-  public function Ordered(Self: Queue of T): array of T;
+  public function Ordered(Self: Queue of [T]): array of T;
   ensures (Values: array of T): Values.Length() = Self.Count();
   begin
-    var Values: List.Buffer of T := List.Empty();
-    for Item: Map.Entry of (int128, T) in Self.Items do
+    var Values: List.Buffer of [T] := List.Empty();
+    for Item: Map.Entry of [int128, T] in Self.Items do
       List.Append(var Values, Item.Value);
     end for;
 
@@ -99,8 +99,8 @@ begin
 end function;
 
 // Insert Value of type T into Pending after Completed. Reject invalid or occupied slots.
-public function Offer of T(
-  var Pending: Queue of T;
+public function Offer of [T](
+  var Pending: Queue of [T];
   Completed: int64;
   Target: int64;
   Sequence: int64;
@@ -130,13 +130,13 @@ begin
 end function;
 
 // Remove the values of type T due on Number from Pending in ascending sequence order.
-public function Take of T(var Pending: Queue of T; Number: int64): array of T;
+public function Take of [T](var Pending: Queue of [T]; Number: int64): array of T;
 requires Number > 0;
 ensures (Due: array of T): Due.Length() <= Pending.Capacity;
 begin
-  var Due: List.Buffer of T := List.Empty();
+  var Due: List.Buffer of [T] := List.Empty();
   while Pending.Count() > 0 do
-    const First: Map.Entry of (int128, T) := Map.FirstEntry(Pending.Items).Unwrap();
+    const First: Map.Entry of [int128, T] := Map.FirstEntry(Pending.Items).Unwrap();
     if (First.Key shr 64) <> (cast Number as int128) then
       break;
     end if;

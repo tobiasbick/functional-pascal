@@ -152,9 +152,7 @@ begin
   Assert.Equal(Julia.Scene, Text(Changed, 'r').Scene);
   const Back: Model.State := Send(
     Changed, Console.Event.KeyPressed(
-      Console.Key.Tab, Held with
-        Shift := true;
-      end with
+      Console.Key.Tab, Held with (Shift := true)
     )
   );
   Assert.IsFalse(Back.InPlot);
@@ -230,9 +228,7 @@ begin
   Assert.IsTrue(
     Send(
       Initial, Console.Event.TextEntered(
-        'C', Held with
-          Ctrl := true;
-        end with
+        'C', Held with (Ctrl := true)
       )
     ).Closing
   );
@@ -367,9 +363,9 @@ begin
   Assert.Equal(Model.Camera(), Key(State, Console.Key.Home).Scene);
 end procedure;
 
-type Session = Mvu.Session of (Model.State, Actions.Message, Console.Event, boolean);
+type Session = Mvu.Session of [Model.State, Actions.Message, Console.Event, boolean];
 
-procedure Notify(State: Model.State; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: Model.State; Request: Mvu.HostRequest of [boolean]);
 begin
   discard State;
   discard Request;
@@ -380,12 +376,12 @@ procedure OnlyTheLatestImageReachesTheFrame();
 begin
   var State: Session := Mvu.Start(Model.State(), Actions.Update, Notify, 1);
   Mvu.Dispatch(var State, Actions.Message.Input(Console.Event.Resized(Normal)));
-  const Old: Mvu.Job of Actions.Message := Mvu.TakeWork(var State).Unwrap();
+  const Old: Mvu.Job of [Actions.Message] := Mvu.TakeWork(var State).Unwrap();
   const Pending: View.Picture := View.Render(Mvu.Model(State));
   Assert.ContainsText('Rendering', Frames.Line(Pending, 20).Unwrap());
 
   Mvu.Dispatch(var State, Actions.Message.Input(Console.Event.TextEntered('+', Held)));
-  const Latest: Mvu.Job of Actions.Message := Mvu.TakeWork(var State).Unwrap();
+  const Latest: Mvu.Job of [Actions.Message] := Mvu.TakeWork(var State).Unwrap();
   Assert.Equal(Mvu.Admission.Stale, Mvu.Complete(var State, Old, Some(Mvu.Run(Old))));
   Assert.IsTrue(Mvu.Model(State).Rendering);
   Assert.Empty(Mvu.Model(State).Image);

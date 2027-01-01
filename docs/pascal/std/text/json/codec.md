@@ -77,7 +77,7 @@ This loses the distinction between an omitted field and an explicit `null` durin
 
 ## Scalar decoders
 
-All scalar decoders accept `(Doc, Index, Path)` and return `result of (T, CodecError)`.
+All scalar decoders accept `(Doc, Index, Path)` and return `result of [T, CodecError]`.
 
 - `DecodeBool`, `DecodeString`
 - `DecodeInt8`, `DecodeInt16`, `DecodeInt32`, `DecodeInt64`, `DecodeInt128`
@@ -129,7 +129,7 @@ fpas codec json app.fpasproj --type App.Model.Profile --unit App.JsonCodecs --ou
 
 The generator checks `INPUT` with the compiler's parser and semantic driver.
 It rejects private fields, generic records, recursive record cycles, owned resources,
-enums with payload variants, `option of option`, and unsupported field types before emitting code.
+enums with payload variants, `option of [option]`, and unsupported field types before emitting code.
 The generator formats the complete unit with the compiler formatter before publishing it.
 Run `fpas fmt --check` on the generated file to check the layout.
 Each generated unit carries a `// fpas-json-codec-key: <hex>` stamp over the generator version,

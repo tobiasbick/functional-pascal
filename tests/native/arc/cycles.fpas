@@ -11,17 +11,18 @@ type Message = record
   public Read: function(): int64;
 end record;
 
-function Retain(Box: Mailboxes.Mailbox of Message; Data: array of int64): Message;
+function Retain(Box: Mailboxes.Mailbox of [Message]; Data: array of int64): Message;
 begin
   return Message(
-    Read := function(): int64 begin
+    Read := function(): int64;
+    begin
       Mailboxes.Close(Box);
       return Data[0];
     end function
   );
 end function;
 
-function Alive(Cell: Memory.Weak of array of int64): boolean;
+function Alive(Cell: Memory.Weak of [array of int64]): boolean;
 begin
   return case Memory.Target(Cell) of
     when Some(const Data: array of int64): Data[0] = 31;
@@ -29,16 +30,16 @@ begin
   end case;
 end function;
 
-function Link(Single: boolean): Memory.Weak of array of int64;
+function Link(Single: boolean): Memory.Weak of [array of int64];
 begin
-  const Left: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
-  const Right: Mailboxes.Mailbox of Message := if Single then
+  const Left: Mailboxes.Mailbox of [Message] := Mailboxes.Open(1);
+  const Right: Mailboxes.Mailbox of [Message] := if Single then
     Left
   else
     Mailboxes.Open(1)
   end if;
   const Payload: array of int64 := [31];
-  const Watch: Memory.Weak of array of int64 := Memory.Weaken(Payload);
+  const Watch: Memory.Weak of [array of int64] := Memory.Weaken(Payload);
   discard Mailboxes.Send(Left, Retain(Right, Payload));
   if not Single then
     discard Mailboxes.Send(Right, Retain(Left, Payload));
@@ -52,7 +53,7 @@ begin
   return Watch;
 end function;
 
-procedure RemoveOne(Box: Mailboxes.Mailbox of Message);
+procedure RemoveOne(Box: Mailboxes.Mailbox of [Message]);
 begin
   case Mailboxes.Receive(Box, 0) of
     when Mailboxes.Delivery.Received(_):
@@ -65,9 +66,9 @@ end procedure;
 // Exercise the middle, head and tail of the nonempty list in two consecutive rounds.
 procedure CheckRefill();
 begin
-  const First: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
-  const Middle: Mailboxes.Mailbox of Message := Mailboxes.Open(2);
-  const Last: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
+  const First: Mailboxes.Mailbox of [Message] := Mailboxes.Open(1);
+  const Middle: Mailboxes.Mailbox of [Message] := Mailboxes.Open(2);
+  const Last: Mailboxes.Mailbox of [Message] := Mailboxes.Open(1);
   const Payload: array of int64 := [31];
   for I: int64 := 1 to 2 do
     discard Mailboxes.Send(First, Retain(First, Payload));
@@ -83,9 +84,9 @@ end procedure;
 
 procedure CheckLive();
 begin
-  const Box: Mailboxes.Mailbox of Message := Mailboxes.Open(1);
+  const Box: Mailboxes.Mailbox of [Message] := Mailboxes.Open(1);
   const Payload: array of int64 := [31];
-  const Watch: Memory.Weak of array of int64 := Memory.Weaken(Payload);
+  const Watch: Memory.Weak of [array of int64] := Memory.Weaken(Payload);
   discard Mailboxes.Offer(Box, Retain(Box, Payload));
   Mailboxes.Close(Box);
   if not Alive(Watch) then
@@ -110,7 +111,5 @@ begin
   end if;
 
   Console.WriteLn('cycles-ok');
-end;
-
 end program;
 

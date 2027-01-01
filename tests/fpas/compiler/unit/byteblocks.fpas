@@ -27,7 +27,8 @@ begin
     42
   ];
   const Large: array of int64 := array.Generate(
-    4097, function(Index: int64): int64 begin
+    4097, function(Index: int64): int64;
+    begin
       return Values[Index mod Values.Length()];
     end function
   );

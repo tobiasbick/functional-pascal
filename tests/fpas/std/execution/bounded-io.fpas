@@ -19,7 +19,7 @@ type OutputFile = record
 end record;
 
 // Atomically acquire a new destination. A second writer cannot truncate its contents.
-function Create(Item: OutputFile): result of (uint64, Fs.IoError);
+function Create(Item: OutputFile): result of [uint64, Fs.IoError];
 begin
   using const Writer: File.Writer := try File.OpenWrite(
     Item.Path, File.WriteMode.CreateNew, File.LinkPolicy.Reject
@@ -32,7 +32,8 @@ begin
   const Paths: array of string := [Root + '/first', Root + '/second', Root + '/third'];
   const Data: array of string := ['abc', '', 'xy'];
   const Files: array of OutputFile := array.GenerateParallel(
-    Paths.Length(), function(Index: int64): OutputFile begin
+    Paths.Length(), function(Index: int64): OutputFile;
+    begin
       return OutputFile(Path := Paths[Index], Data := Data[Index]);
     end function
   );
@@ -73,7 +74,7 @@ begin
   Console.Write(Own);
 end procedure;
 
-function Launch(Args: array of string): result of (Child.RunOutput, Fs.IoError);
+function Launch(Args: array of string): result of [Child.RunOutput, Fs.IoError];
 begin
   return Child.Run(Process.ExecutablePath(), Args, Child.RunLimits(TimeoutMs := 12000));
 end function;
@@ -109,7 +110,5 @@ begin
   then
     panic('Child batch');
   end if;
-end;
-
 end program;
 

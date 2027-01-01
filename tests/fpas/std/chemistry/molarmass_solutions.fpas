@@ -204,9 +204,7 @@ begin
       ''
     ) is Error(MolarMass.ChemistryError.OutOfRange)
   );
-  const O: MolarMass.WeightOverride := H with
-    AtomicNumber := 8;
-  end with;
+  const O: MolarMass.WeightOverride := H with (AtomicNumber := 8);
   Assert.IsTrue(
     MolarMass.CalculateWithOverrides(
       Formula.Parse('HO').Unwrap(),

@@ -118,9 +118,9 @@ uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 
-type View = Views.View of boolean;
+type View = Views.View of [boolean];
 
-type Transition = Mvu.Transition of (boolean, boolean, boolean);
+type Transition = Mvu.Transition of [boolean, boolean, boolean];
 
 function Update(Model: boolean; Message: boolean): Transition;
 begin
@@ -138,14 +138,12 @@ begin
   );
 end function;
 
-procedure Notify(Model: boolean; Request: Mvu.HostRequest of boolean);
+procedure Notify(Model: boolean; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 
 begin
   discard Gui.Run(false, Update, Screen, Notify, Gui.Options(Title := 'Desktop grid')).Unwrap();
-end;
-
 end program;
 
 ```

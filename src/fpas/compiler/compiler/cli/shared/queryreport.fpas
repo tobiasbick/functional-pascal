@@ -73,8 +73,8 @@ public function CoverageJson(
   Details: string
 ): string;
 begin
-  var Files: ArrayList.Buffer of string := ArrayList.Empty();
-  var Checked: ArrayList.Buffer of string := ArrayList.Empty();
+  var Files: ArrayList.Buffer of [string] := ArrayList.Empty();
+  var Checked: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Source: Model.UnitSemantics in World.Units do
     const Path: string := OutputPaths.Absolute(Source.Source.Document.Path);
     ArrayList.Append(var Files, Path);
@@ -165,10 +165,7 @@ begin
     end if;
   end if;
   const Edge: int64 := SourceText.BoundedPast(Target.Bytes, First, Past, InspectionLimit);
-  const Span: Query.Span := Target with
-    StartByte := First;
-    EndByte := Edge;
-  end with;
+  const Span: Query.Span := Target with (StartByte := First, EndByte := Edge);
   const Text: string := SourceText.Decode(Target.Bytes, First, Edge);
   const Truncated: string := if Shortened or (Edge < Past) then
     'true'

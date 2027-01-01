@@ -11,7 +11,7 @@ uses Pages.Buttons.State as Local;
 uses Pages.Buttons.Widgets.Choices as Choices;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Sample(Caption: string; Style: Nav.ButtonStyle): View;
 begin

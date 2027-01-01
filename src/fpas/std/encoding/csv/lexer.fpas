@@ -59,8 +59,8 @@ public type Header = record
   public Names: array of string;
 
   // Return the zero-based column index for Name, or None when absent.
-  public function IndexOf(Self: Header; Name: string): option of int64;
-  ensures (Found: option of int64): (Found is None)
+  public function IndexOf(Self: Header; Name: string): option of [int64];
+  ensures (Found: option of [int64]): (Found is None)
     or ((Found.Unwrap() >= 0) and (Found.Unwrap() < Self.Names.Length()));
   begin
     for Index: int64 := 0 to Self.Names.Length() - 1 do
@@ -73,7 +73,7 @@ public type Header = record
   end function;
 
   // Return the field value at column Name in Row, or None when Name or index is absent.
-  public function FieldOf(Self: Header; Row: array of string; Name: string): option of string;
+  public function FieldOf(Self: Header; Row: array of string; Name: string): option of [string];
   begin
     case Self.IndexOf(Name) of
       when Some(const Index: int64):
@@ -91,7 +91,7 @@ end record;
 // Complete CSV parse result with an optional header and data rows.
 public type Table = record
   // Header row when HasHeader is true, or None otherwise.
-  public Header: option of Header;
+  public Header: option of [Header];
   // Data rows in input order.
   public Rows: array of array of string;
 end record;
@@ -137,7 +137,7 @@ public type Reader = record
   State: LexState := LexState.RowStart;
   PendingCr: boolean := false;
   Done: boolean := false;
-  LastError: option of CsvError := None;
+  LastError: option of [CsvError] := None;
   TotalBytes: int64 := 0;
   Offset: int64 := 0;
   Line: int64 := 1;
@@ -153,7 +153,7 @@ public type Reader = record
   RowFields: array of string := [];
   RowFieldLen: int64 := 0;
   HeaderPositions: array of FieldPos := [];
-  HeaderValue: option of Header := None;
+  HeaderValue: option of [Header] := None;
   HeaderSeen: boolean := false;
   HasExpectedWidth: boolean := false;
   ExpectedWidth: int64 := 0;
@@ -174,7 +174,7 @@ begin
 end function;
 
 // Validate a CSV delimiter byte. Reject quote, CR, LF, and non-ASCII values.
-public function ValidateDelimiter(Delimiter: uint8): result of (uint8, CsvError);
+public function ValidateDelimiter(Delimiter: uint8): result of [uint8, CsvError];
 begin
   if (Delimiter = QuoteByte) or (Delimiter = CarriageReturn) or (Delimiter = LineFeed) then
     return Error(
@@ -190,7 +190,7 @@ begin
 end function;
 
 // Validate resource limits. Every limit must be positive and within buffer bounds.
-public function ValidateLimits(Budget: Limits): result of (Limits, CsvError);
+public function ValidateLimits(Budget: Limits): result of [Limits, CsvError];
 begin
   if (Budget.MaxInputBytes <= 0) or (Budget.MaxInputBytes > Bytes.MaxLength) then
     return Error(
@@ -486,7 +486,7 @@ function FinishRowCore(
   var R: Reader;
   RowFields: array of string;
   var RowFieldLen: int64;
-  var RowsOut: ArrayList.Buffer of array of string
+  var RowsOut: ArrayList.Buffer of [array of string]
 ): boolean;
 begin
   const RowCount: int64 := RowFieldLen;
@@ -501,7 +501,7 @@ begin
   if R.Options.HasHeader and (not R.HeaderSeen) then
     const Positions: array of FieldPos := R.HeaderPositions;
     R.HeaderPositions := [];
-    var Seen: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+    var Seen: Maps.Table of [string, int64] := Maps.Empty(Maps.HashText);
     for Index: int64 := 0 to RowCount - 1 do
       const Name: string := Row[Index];
       if Maps.Contains(Seen, Name) then
@@ -597,8 +597,8 @@ begin
 end function;
 
 // Create a streaming CSV reader after validating Options.
-public function NewReader(Options: ReadOptions): result of (Reader, CsvError);
-ensures (Out: result of (Reader, CsvError)): (Out is Error(_))
+public function NewReader(Options: ReadOptions): result of [Reader, CsvError];
+ensures (Out: result of [Reader, CsvError]): (Out is Error(_))
   or ((Out.Unwrap().Options.Delimiter < 128) and (Out.Unwrap().TotalBytes = 0));
 begin
   discard try ValidateDelimiter(Options.Delimiter);
@@ -627,15 +627,15 @@ end function;
 public function Feed(
   var R: Reader;
   Chunk: array of uint8
-): result of (array of array of string, CsvError);
-ensures (Out: result of (array of array of string, CsvError)): (Out is Error(_))
+): result of [array of array of string, CsvError];
+ensures (Out: result of [array of array of string, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= R.Options.Budget.MaxRows);
 begin
   if R.Done then
     return Error(CsvError.StreamClosed(R.Offset, R.Line, R.Column, 'CSV reader is already closed'));
   end if;
 
-  var RowsOut: ArrayList.Buffer of array of string := ArrayList.Empty();
+  var RowsOut: ArrayList.Buffer of [array of string] := ArrayList.Empty();
   const ChunkLen: int64 := Chunk.Length();
   const Delim: uint8 := R.Options.Delimiter;
   const MaxInputBytes: int64 := R.Options.Budget.MaxInputBytes;
@@ -1481,8 +1481,8 @@ end function;
 
 // Finalize R and return any trailing row completed by end of input.
 // Rejects incomplete UTF-8 sequences and unterminated quoted fields.
-public function Finish(var R: Reader): result of (array of array of string, CsvError);
-ensures (Out: result of (array of array of string, CsvError)): (Out is Error(_))
+public function Finish(var R: Reader): result of [array of array of string, CsvError];
+ensures (Out: result of [array of array of string, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Length() <= R.Options.Budget.MaxRows);
 begin
   if R.Done then
@@ -1502,7 +1502,7 @@ begin
   end if;
 
   R.PendingCr := false;
-  var RowsOut: ArrayList.Buffer of array of string := ArrayList.Empty();
+  var RowsOut: ArrayList.Buffer of [array of string] := ArrayList.Empty();
   case R.State of
     when LexState.RowStart:
       return Ok([]);
@@ -1582,16 +1582,16 @@ begin
 end function;
 
 // Return the parsed header row when HasHeader is true and the header has completed.
-public function HeaderOf(R: Reader): option of Header;
-ensures (Found: option of Header): (Found is None)
+public function HeaderOf(R: Reader): option of [Header];
+ensures (Found: option of [Header]): (Found is None)
   or (Found.Unwrap().Names.Length() <= R.Options.Budget.MaxFieldsPerRow);
 begin
   return R.HeaderValue;
 end function;
 
 // Parse a complete UTF-8 byte array into a Table according to Options.
-public function Parse(Input: array of uint8; Options: ReadOptions): result of (Table, CsvError);
-ensures (Out: result of (Table, CsvError)): (Out is Error(_))
+public function Parse(Input: array of uint8; Options: ReadOptions): result of [Table, CsvError];
+ensures (Out: result of [Table, CsvError]): (Out is Error(_))
   or (Out.Unwrap().Rows.Length() <= Options.Budget.MaxRows);
 begin
   var R: Reader := try NewReader(Options);
@@ -1605,7 +1605,7 @@ begin
     return Ok(Table(Header := HeaderOf(R), Rows := LastRows));
   end if;
 
-  var AllRows: ArrayList.Buffer of array of string := ArrayList.Empty();
+  var AllRows: ArrayList.Buffer of [array of string] := ArrayList.Empty();
   ArrayList.Reserve(var AllRows, FirstRows.Length() + LastRows.Length());
   for Row: array of string in FirstRows do
     ArrayList.Append(var AllRows, Row);

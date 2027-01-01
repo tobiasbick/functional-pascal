@@ -216,7 +216,5 @@ begin
   CheckWideTree(Root);
   using const Idle: Native.WatchHandle := Watch.Open(Root).Unwrap();
   Check(not Watch.Wait(Idle, 0).Unwrap(), 'Scope exit can close an armed idle watch');
-end;
-
 end program;
 

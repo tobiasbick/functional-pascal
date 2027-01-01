@@ -40,7 +40,7 @@ begin
     Harness.Write(
       Work.Directory,
       'probe.fpas',
-      'program Probe; uses ' + Name + ' as X; begin null; end; end program;'
+      'program Probe; uses ' + Name + ' as X; begin null; end program;'
     );
     const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);
     Assert.ContainsText('FP3002', Denied.Diagnostic);
@@ -59,7 +59,7 @@ begin
     'var Mix: A.Mixer := A.Mixer.Create(A.Options()).Unwrap(); ' +
     'const Sound: A.Clip := A.Clip.Tone(440.0, 100).Unwrap(); ' +
     'const Playing: A.Voice := A.Play(var Mix, Sound, A.Playback()).Unwrap(); ' +
-    'discard Playing.Push(var Mix, Sound); end; end program;'
+    'discard Playing.Push(var Mix, Sound); end program;'
   );
 
   const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);
@@ -75,10 +75,10 @@ begin
     Work.Directory,
     'probe.fpas',
     'program Probe; uses Std.Audio as A; uses Std.Execution.Threads as Threads; ' +
-    'function Start(Within: Threads.Scope): result of (int64, A.AudioError); begin ' +
+    'function Start(Within: Threads.Scope): result of [int64, A.AudioError]; begin ' +
     'const Bad: A.Session := try A.Session.OpenSimulated(Within, A.Options()); ' +
     'Bad.Close(); return Ok(0); end function; ' +
-    'begin discard Threads.Run(Start, 1); end; end program;'
+    'begin discard Threads.Run(Start, 1); end program;'
   );
 
   const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);

@@ -37,7 +37,7 @@ begin
     'file:///etc/hosts',
     'urn:example:example',
     'http://example.test:',
-    '//user:pass'#64'example.test',
+    '//user:pass' + #64 + 'example.test',
     '//[::ffff:192.0.2.1]/',
     '//[vF.alpha:beta]/',
     './a:b'
@@ -53,8 +53,8 @@ begin
     'a%2',
     'a%gg',
     'a b',
-    'a' #233,
-    'a' #0 'b',
+    'a' + #233,
+    'a' + #0 + 'b',
     'a#b#c',
     '1bad:scheme',
     '//one@two@host',
@@ -153,8 +153,8 @@ end procedure;
 @Test.Fact
 procedure EncodesAndDecodesComponents();
 begin
-  Assert.Equal('a-._~%2F%C3%A9%20%2B%25', Uri.EncodeComponent('a-._~/'#233' +%'));
-  Assert.Equal('a-._~/'#233' +%', Uri.DecodeComponent('a-._~%2f%c3%A9%20+%25').Unwrap());
+  Assert.Equal('a-._~%2F%C3%A9%20%2B%25', Uri.EncodeComponent('a-._~/' + #233 + ' +%'));
+  Assert.Equal('a-._~/' + #233 + ' +%', Uri.DecodeComponent('a-._~%2f%c3%A9%20+%25').Unwrap());
   Assert.Equal('%2F', Uri.DecodeComponent('%252F').Unwrap());
   Assert.IsTrue(Uri.DecodeComponent('%FF') is Error(Uri.UriError.InvalidUtf8));
   Assert.IsTrue(Uri.DecodeComponent('%') is Error(Uri.UriError.InvalidEscape));

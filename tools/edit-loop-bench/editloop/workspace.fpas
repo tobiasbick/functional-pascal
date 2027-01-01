@@ -19,7 +19,7 @@ begin
 end procedure;
 
 // Remove any existing tree at Path and recreate it as an empty directory.
-public function ResetDirectory(Path: string): result of (boolean, string);
+public function ResetDirectory(Path: string): result of [boolean, string];
 requires Path <> '';
 begin
   if Fs.Stat(Path) is Ok(_) then
@@ -39,7 +39,7 @@ begin
   end case;
 end function;
 
-function CopyTreeIo(SourceDir: string; DestDir: string): result of (boolean, Fs.IoError);
+function CopyTreeIo(SourceDir: string; DestDir: string): result of [boolean, Fs.IoError];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   using const Cursor: Dir.Cursor := try Dir.OpenTree(SourceDir);
@@ -87,7 +87,7 @@ begin
 end function;
 
 // Copy SourceDir to a fresh DestDir, skipping hidden dot entries and top-level build directories.
-public function CopySourceTree(SourceDir: string; DestDir: string): result of (boolean, string);
+public function CopySourceTree(SourceDir: string; DestDir: string): result of [boolean, string];
 requires (SourceDir <> '') and (DestDir <> '');
 begin
   discard try ResetDirectory(DestDir);
@@ -100,7 +100,7 @@ begin
 end function;
 
 // Read FilePath as raw bytes.
-public function ReadOriginal(FilePath: string): result of (array of uint8, string);
+public function ReadOriginal(FilePath: string): result of [array of uint8, string];
 requires FilePath <> '';
 begin
   case Fs.ReadBytes(FilePath) of
@@ -117,7 +117,7 @@ public function WritePatched(
   OriginalBytes: array of uint8;
   OldText: string;
   NewText: string
-): result of (boolean, string);
+): result of [boolean, string];
 requires (FilePath <> '') and (OldText <> '');
 begin
   var Original: string := '';
@@ -147,7 +147,7 @@ public function WritePatchedLast(
   OriginalBytes: array of uint8;
   OldText: string;
   NewText: string
-): result of (boolean, string);
+): result of [boolean, string];
 requires (FilePath <> '') and (OldText <> '');
 begin
   var Original: string := '';
@@ -193,7 +193,7 @@ end function;
 public function RestoreFile(
   FilePath: string;
   OriginalBytes: array of uint8
-): result of (boolean, string);
+): result of [boolean, string];
 requires FilePath <> '';
 begin
   case File.WriteBytes(FilePath, OriginalBytes) of

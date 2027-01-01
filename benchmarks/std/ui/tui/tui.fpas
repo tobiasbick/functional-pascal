@@ -12,7 +12,8 @@ uses Std.Ui.Tui.Views as Views;
 function MakeStyledGrid(Size: Console.Dimensions): array of Frames.Cell;
 begin
   return array.Generate(
-    Size.Columns * Size.Rows, function(Index: int64): Frames.Cell begin
+    Size.Columns * Size.Rows, function(Index: int64): Frames.Cell;
+    begin
       const Col: int64 := Index mod Size.Columns;
       const Row: int64 := Index div Size.Columns;
       return Frames.Cell(
@@ -46,7 +47,7 @@ begin
     128
   end if;
   const Size: Console.Dimensions := Console.Dimensions(Columns := 200, Rows := 50);
-  const Frame: Frames.Frame of int64 := Frames.Frame(
+  const Frame: Frames.Frame of [int64] := Frames.Frame(
     Area := Size,
     Grid := MakeStyledGrid(Size),
     Targets := []
@@ -86,7 +87,7 @@ begin
   return Count;
 end function;
 
-function BuildDashboard(Round: int64): Views.View of int64;
+function BuildDashboard(Round: int64): Views.View of [int64];
 begin
   const Accent: Tui.Style := Tui.Style(
     Bold := true,
@@ -101,12 +102,12 @@ begin
     Background := Some(Tui.Rgb(Red := 35, Green := 45, Blue := 60))
   );
 
-  var NavItems: array of Views.View of int64 := [];
+  var NavItems: array of Views.View of [int64] := [];
   for I: int64 := 0 to 11 do
     const Label: string := if (I mod 3) = 0 then
       $'Overview 界 {I}'
     elsif (I mod 3) = 1 then
-      'Metrics e'#769 + $' {I}'
+      'Metrics e' + #769 + $' {I}'
     else
       $'Logs 🙂 {I}'
     end if;
@@ -114,7 +115,7 @@ begin
       Views.MenuItem($'nav-{I}', Label, 28, I = (Round mod 12), I + Round, Accent)
     ];
   end for;
-  const Sidebar: Views.View of int64 := Views.ScrollPanel(
+  const Sidebar: Views.View of [int64] := Views.ScrollPanel(
     Views.View.Column(NavItems, Views.Flow()),
     'Navigation 界',
     30,
@@ -128,7 +129,7 @@ begin
   const Samples: array of int64 := [12, 24, 18, 36, 48, 42, 60, 54, 72, 66, 84, 78, 90, 64, 52];
   const Spark: string := Views.Sparkline(Samples, 96);
   const Meter: string := Views.Progress((Round * 17) mod 101, 44);
-  var TableRows: array of Views.View of int64 := [];
+  var TableRows: array of Views.View of [int64] := [];
   for R: int64 := 0 to 15 do
     const RowText: string := Views.TableRow(
       [
@@ -137,7 +138,7 @@ begin
           Text := if (R mod 2) = 0 then
             '界 active'
           else
-            'e'#769' ready'
+            'e' + #769 + ' ready'
           end if, Width := 16
         ),
         Views.ColumnValue(Text := $'{(R * 7 + Round) mod 100}%', Width := 8),
@@ -152,7 +153,7 @@ begin
     TableRows := TableRows + [Views.View.Text(RowText, Dim)];
   end for;
 
-  const Header: Views.View of int64 := Views.View.Row(
+  const Header: Views.View of [int64] := Views.View.Row(
     [
       Views.Tab('tab-0', 'Status', 100, (Round mod 3) = 0, Accent),
       Views.Tab('tab-1', 'Jobs 界', 101, (Round mod 3) = 1, Accent),
@@ -160,7 +161,7 @@ begin
     ],
     Views.Flow(Gap := 2)
   );
-  const MainBody: Views.View of int64 := Views.View.Column(
+  const MainBody: Views.View of [int64] := Views.View.Column(
     [
       Header,
       Views.View.Text('CPU  ' + Spark + '  ' + Meter, Accent),
@@ -175,14 +176,14 @@ begin
     ],
     Views.Flow(Gap := 1)
   );
-  const MainPanel: Views.View of int64 := Views.Panel(
+  const MainPanel: Views.View of [int64] := Views.Panel(
     MainBody,
     'Cluster Dashboard',
     90,
     34,
     Accent
   );
-  const Body: Views.View of int64 := Views.View.Row([Sidebar, MainPanel], Views.Flow());
+  const Body: Views.View of [int64] := Views.View.Row([Sidebar, MainPanel], Views.Flow());
   return Views.WithStatus(
     Body,
     120,
@@ -206,8 +207,8 @@ begin
   const Size: Console.Dimensions := Console.Dimensions(Columns := 120, Rows := 40);
   var Sum: int64 := 0;
   for I: int64 := 1 to Rounds do
-    const Root: Views.View of int64 := BuildDashboard(I);
-    const Frame: Frames.Frame of int64 := Frames.Render(Root, Size, Some('nav-2')).Unwrap();
+    const Root: Views.View of [int64] := BuildDashboard(I);
+    const Frame: Frames.Frame of [int64] := Frames.Render(Root, Size, Some('nav-2')).Unwrap();
     const Line: string := Frames.Line(Frame, 4).Unwrap();
     Sum := Sum + Line.Length() + Frames.Activate(Frame, 'nav-2').Unwrap();
   end for;
@@ -228,7 +229,7 @@ begin
   const DirtyCount: int64 := TotalCells * 3 div 100;
   var Grid: array of Frames.Cell := MakeStyledGrid(Size);
   var Front: Frames.Buffer := Frames.Buffer();
-  const InitialFrame: Frames.Frame of int64 := Frames.Frame(
+  const InitialFrame: Frames.Frame of [int64] := Frames.Frame(
     Area := Size,
     Grid := Grid,
     Targets := []
@@ -253,7 +254,7 @@ begin
       );
     end for;
 
-    const NextFrame: Frames.Frame of int64 := Frames.Frame(
+    const NextFrame: Frames.Frame of [int64] := Frames.Frame(
       Area := Size,
       Grid := NextGrid,
       Targets := []
@@ -279,7 +280,7 @@ begin
     Console.Event.KeyPressed(Console.Key.Right, Plain),
     Console.Event.KeyPressed(Console.Key.Right, Plain),
     Console.Event.KeyPressed(Console.Key.Down, Shift),
-    Console.Event.TextEntered('界e'#769'!', Plain),
+    Console.Event.TextEntered('界e' + #769 + '!', Plain),
     Console.Event.KeyPressed(Console.Key.Enter, Plain),
     Console.Event.TextEntered('🙂 ok', Plain),
     Console.Event.KeyPressed(Console.Key.Left, Plain),
@@ -288,7 +289,8 @@ begin
     Console.Event.KeyPressed(Console.Key.EndKey, Plain),
     Console.Event.KeyPressed(Console.Key.Delete, Plain)
   ];
-  const Seed: string := 'alpha 界 beta'#10'café e'#769' 🙂 delta'#10'gamma epsilon';
+  const Seed: string := 'alpha 界 beta' + #10 + 'café e' + #769 + ' 🙂 delta' + #10 +
+    'gamma epsilon';
   const Size: Console.Dimensions := Console.Dimensions(Columns := 40, Rows := 6);
   var Sum: int64 := 0;
   for I: int64 := 1 to Rounds do
@@ -298,8 +300,8 @@ begin
     end for;
 
     const Line: string := Editor.Line(Draft, 32);
-    const Field: Views.View of int64 := Editor.Field('ed', 'Notes', Draft, true, 36, 4, I);
-    const Frame: Frames.Frame of int64 := Frames.Render(Field, Size, Some('ed')).Unwrap();
+    const Field: Views.View of [int64] := Editor.Field('ed', 'Notes', Draft, true, 36, 4, I);
+    const Frame: Frames.Frame of [int64] := Frames.Render(Field, Size, Some('ed')).Unwrap();
     Sum := Sum + Draft.Text.Length() + Draft.Caret + Draft.Anchor + Line.Length() +
       Frames.Line(Frame, 1).Unwrap().Length();
   end for;
@@ -320,11 +322,11 @@ begin
     const Label: string := if I mod 2 = 0 then
       'Build project and run tests'
     else
-      'Run 界 e'#769' 🙂'
+      'Run 界 e' + #769 + ' 🙂'
     end if;
-    const Row: Views.View of int64 := Views.MenuItem('run', Label, 78, true, I, Tui.Style());
-    const Panel: Views.View of int64 := Views.Panel(Row, 'Actions', 80, 1, Tui.Style());
-    const Frame: Frames.Frame of int64 := Frames.Render(Panel, Size, None).Unwrap();
+    const Row: Views.View of [int64] := Views.MenuItem('run', Label, 78, true, I, Tui.Style());
+    const Panel: Views.View of [int64] := Views.Panel(Row, 'Actions', 80, 1, Tui.Style());
+    const Frame: Frames.Frame of [int64] := Frames.Render(Panel, Size, None).Unwrap();
     const Line: string := Frames.Line(Frame, 1).Unwrap();
     if not (Label in Line) then
       panic('Missing rendered label');
@@ -354,7 +356,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Checksum}');
-end;
-
 end program;
 

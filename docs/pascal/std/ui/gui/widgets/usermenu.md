@@ -15,7 +15,8 @@ Open an account menu.
     'Design',
     'online',
     [Nav.MenuEntry.Item('Profile', Icons.User, 'Ctrl P', false, false)],
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return 'selected';
     end function
   );

@@ -20,16 +20,16 @@ const PathBreaks: int64 := 4;
 const PathContinues: int64 := 8;
 
 type CallerGraph = record
-  public Head: ArrayList.Buffer of int64 := ArrayList.Empty();
-  public Caller: ArrayList.Buffer of int64 := ArrayList.Empty();
-  public Next: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Head: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  public Caller: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  public Next: ArrayList.Buffer of [int64] := ArrayList.Empty();
 end record;
 
 type ReturnFacts = record
   public TypeTable: Types.Table;
-  public Bodies: ArrayList.Buffer of int64 := ArrayList.Empty();
-  public HasBody: ArrayList.Buffer of boolean := ArrayList.Empty();
-  public MayReturn: ArrayList.Buffer of boolean := ArrayList.Empty();
+  public Bodies: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  public HasBody: ArrayList.Buffer of [boolean] := ArrayList.Empty();
+  public MayReturn: ArrayList.Buffer of [boolean] := ArrayList.Empty();
 end record;
 
 function HasFlag(Paths: int64; Flag: int64): boolean;
@@ -346,13 +346,13 @@ end function;
 
 procedure DiscoverReturns(
   State: Model.WorkspaceSemantics;
-  Routines: ArrayList.Buffer of int64;
+  Routines: ArrayList.Buffer of [int64];
   var Facts: ReturnFacts
 );
 begin
   const Callers: CallerGraph := CallersOf(State, Facts);
-  var Pending: ArrayList.Buffer of int64 := Routines;
-  var Queued: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var Pending: ArrayList.Buffer of [int64] := Routines;
+  var Queued: ArrayList.Buffer of [boolean] := ArrayList.Empty();
   for Id: int64 := 0 to State.SymbolCount - 1 do
     ArrayList.Append(var Queued, ArrayList.Get(Facts.Bodies, Id) >= 0);
   end for;
@@ -405,7 +405,7 @@ begin
   end if;
 
   var Facts: ReturnFacts := ReturnFacts(TypeTable := State.TypeTable);
-  var Routines: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Routines: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Id: int64 := 0 to State.SymbolCount - 1 do
     if (Id mod 64) = 0 then
       Inputs.OnPulse();
@@ -457,7 +457,7 @@ begin
     else
       Item.Symbols.Length()
     end if;
-    var SavedFacts: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var SavedFacts: ArrayList.Buffer of [int64] := ArrayList.Empty();
     for Slot: int64 := 0 to InterfaceLimit - 1 do
       const SymId: int64 := Item.Symbols[Slot];
       if ArrayList.Get(Facts.HasBody, SymId) and not ArrayList.Get(Facts.MayReturn, SymId) then

@@ -148,8 +148,8 @@ begin
   ];
 end function;
 
-// Return whether Id is a string type accepted at the C call boundary (`string`, `option of string`,
-// `C.WString`, or `option of C.WString`). Sets Wide to true for the UTF-16 forms.
+// Return whether Id is a string type accepted at the C call boundary (`string`, `option of [string]`,
+// `C.WString`, or `option of [C.WString]`). Sets Wide to true for the UTF-16 forms.
 public function BoundaryString(
   State: Model.WorkspaceSemantics;
   Id: int64;

@@ -67,7 +67,7 @@ function QueryExtensionReply(
   Connection: uint64;
   Request: Properties.Cookie;
   ErrorOut: uint64
-): option of cpointer of ExtensionReply external Xcb name 'xcb_query_extension_reply';
+): option of [cpointer of ExtensionReply] external Xcb name 'xcb_query_extension_reply';
 
 function XFixesQueryVersion(
   Connection: uint64;
@@ -79,7 +79,7 @@ function XFixesQueryVersionReply(
   Connection: uint64;
   Request: Properties.Cookie;
   ErrorOut: uint64
-): option of cpointer of XFixesVersionReply external XFixes name 'xcb_xfixes_query_version_reply';
+): option of [cpointer of XFixesVersionReply] external XFixes name 'xcb_xfixes_query_version_reply';
 
 function XFixesSelectSelection(
   Connection: uint64;
@@ -113,7 +113,7 @@ function GetSelectionOwnerReply(
   Connection: uint64;
   Request: Properties.Cookie;
   ErrorOut: uint64
-): option of cpointer of OwnerReply external Xcb name 'xcb_get_selection_owner_reply';
+): option of [cpointer of OwnerReply] external Xcb name 'xcb_get_selection_owner_reply';
 
 function SendSelectionNotify(
   Connection: uint64;
@@ -180,7 +180,7 @@ begin
     return true;
   end if;
 
-  using const Scratch: C.Block of uint8 := C.Allocate(ByteLen * 2);
+  using const Scratch: C.Block of [uint8] := C.Allocate(ByteLen * 2);
   var OutLen: int64 := 0;
   for I: int64 := 0 to ByteLen - 1 do
     const Byte: uint8 := C.Load(C.Offset(Source, I));
@@ -209,7 +209,7 @@ begin
   end if;
 
   const Connection: uint64 := C.Load(Data.Instance);
-  const ExtFound: option of cpointer of ExtensionReply := QueryExtensionReply(
+  const ExtFound: option of [cpointer of ExtensionReply] := QueryExtensionReply(
     Connection,
     QueryExtension(Connection, 6, 'XFIXES'),
     0
@@ -226,7 +226,7 @@ begin
     return;
   end if;
 
-  const VerFound: option of cpointer of XFixesVersionReply := XFixesQueryVersionReply(
+  const VerFound: option of [cpointer of XFixesVersionReply] := XFixesQueryVersionReply(
     Connection,
     XFixesQueryVersion(Connection, 5, 0),
     0
@@ -341,7 +341,7 @@ begin
     Clip.DefaultMaxBytes
   end if;
   const MaxWords: uint32 := cast (MaxBytes div 4 + 16) as uint32;
-  const Found: option of cpointer of Properties.PropertyReply := Properties.Read(
+  const Found: option of [cpointer of Properties.PropertyReply] := Properties.Read(
     Connection,
     Properties.Get(Connection, 1, Id, ClipProp, 0, 0, MaxWords),
     0
@@ -415,7 +415,7 @@ begin
     Clip.DefaultMaxBytes
   end if;
   const MaxWords: uint32 := cast (MaxBytes div 4 + 16) as uint32;
-  const Found: option of cpointer of Properties.PropertyReply := Properties.Read(
+  const Found: option of [cpointer of Properties.PropertyReply] := Properties.Read(
     Connection,
     Properties.Get(Connection, 1, Id, ClipProp, 0, 0, MaxWords),
     0
@@ -494,7 +494,7 @@ begin
     const Utf8Atom: uint32 := C.Load(Data.X.Utf8);
     const StringAtom: uint32 := C.Load(Data.X.StringAtom);
     if (TargetsAtom <> 0) and (Target = TargetsAtom) then
-      using const Offered: C.Block of uint32 := C.Allocate(3);
+      using const Offered: C.Block of [uint32] := C.Allocate(3);
       Offered.Store(0, TargetsAtom);
       Offered.Store(1, Utf8Atom);
       Offered.Store(2, StringAtom);
@@ -513,10 +513,10 @@ begin
       or ((StringAtom <> 0) and (Target = StringAtom))
     then
       const OwnedLen: int64 := C.Load(Data.Clipboard.OwnedLen);
-      const OwnedPtr: option of cpointer of uint8 := C.Load(Data.Clipboard.OwnedPtr);
+      const OwnedPtr: option of [cpointer of uint8] := C.Load(Data.Clipboard.OwnedPtr);
       const ValidPayload: boolean := (OwnedLen > 0) and (OwnedLen <= 4294967295)
         and (OwnedPtr is Some(_));
-      const Payload: option of cpointer of C.Untyped := if ValidPayload then
+      const Payload: option of [cpointer of C.Untyped] := if ValidPayload then
         Some(C.Erase(OwnedPtr.Unwrap()))
       else
         None
@@ -545,7 +545,7 @@ begin
 end procedure;
 
 // Advance pending X11 clipboard transfers for Data outside frame callbacks.
-public function Poll(Data: Storage.View): option of Model.WindowError;
+public function Poll(Data: Storage.View): option of [Model.WindowError];
 begin
   if C.Load(Data.X.IncrActive) and (C.Load(Data.Clipboard.StatusCode) <> 1) then
     C.Store(Data.X.IncrActive, false);
@@ -561,7 +561,7 @@ begin
 end function;
 
 // Request UTF-8 text from the current X11 CLIPBOARD owner and return the active generation.
-public function Request(Data: Storage.View): result of (uint64, Model.WindowError);
+public function Request(Data: Storage.View): result of [uint64, Model.WindowError];
 begin
   if C.Load(Data.X.ClipboardAtom) = 0 then
     return Error(Model.WindowError.Unsupported);
@@ -584,7 +584,7 @@ begin
 end function;
 
 // Take X11 CLIPBOARD ownership and serve UTF-8 Text for Data.
-public function SetText(Data: Storage.View; Text: string): result of (boolean, Model.WindowError);
+public function SetText(Data: Storage.View; Text: string): result of [boolean, Model.WindowError];
 begin
   const Selection: uint32 := C.Load(Data.X.ClipboardAtom);
   if Selection = 0 then
@@ -605,7 +605,7 @@ begin
     return Error(Model.WindowError.Native('xcb_set_selection_owner', Status));
   end if;
 
-  const Found: option of cpointer of OwnerReply := GetSelectionOwnerReply(
+  const Found: option of [cpointer of OwnerReply] := GetSelectionOwnerReply(
     Connection,
     GetSelectionOwner(Connection, Selection),
     0

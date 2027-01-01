@@ -54,7 +54,7 @@ public type State = record
   // Last tree action.
   public Status: string := 'Drag files and folders to move them. Hold over a closed folder to open it.';
   // ANSI transcript.
-  public Output: string := 'Type ' #27 '[1mhelp' #27 '[0m for the commands.' #10;
+  public Output: string := 'Type ' + #27 + '[1mhelp' + #27 + '[0m for the commands.' + #10;
 end record;
 
 // Page actions.
@@ -66,7 +66,7 @@ public type Action = enum
   // Accept a control event.
   Edit(Value: D.Event);
   // Resolve the ls command using a snapshot supplied by the host.
-  Listed(Items: option of array of string);
+  Listed(Items: option of [array of string]);
 end enum;
 
 // Format N for file details.
@@ -163,17 +163,17 @@ begin
   return Next;
 end function;
 
-function Listing(Items: option of array of string): string;
+function Listing(Items: option of [array of string]): string;
 begin
   var Text: string := '';
   case Items of
     when None:
-      return #27 '[31mls: cannot read this folder' #27 '[0m' #10;
+      return #27 + '[31mls: cannot read this folder' + #27 + '[0m' + #10;
     when Some(const Names: array of string):
       var Count: int64 := 0;
       for Name: string in Names do
         if Strings.EndsWith(Name, '/') then
-          Text := Text + #27 '[1;34m' + Name + #27 '[0m' #10;
+          Text := Text + #27 + '[1;34m' + Name + #27 + '[0m' + #10;
         else
           Text := Text + Name + #10;
         end if;
@@ -189,23 +189,26 @@ begin
 end function;
 
 // Interpret Line with the gallery commands and a host-provided directory snapshot. Never launch a process.
-public function Reply(Items: option of array of string; Line: string): string;
+public function Reply(Items: option of [array of string]; Line: string): string;
 begin
   var Text: string := '';
   case Line of
     when 'help':
-      return '  ' #27 '[36mls' #27 '[0m      the folder above' #10 '  ' #27 '[36mcolors' #27 '[0m  the 16 colors' #10 '  ' #27 '[36mbuild' #27 '[0m   a progress bar' #10 '  ' #27 '[36mecho' #27 '[0m    prints its words' #10 '  ' #27 '[36mclear' #27 '[0m   empties the screen' #10;
+      return '  ' + #27 + '[36mls' + #27 + '[0m      the folder above' + #10 + '  ' + #27 +
+        '[36mcolors' + #27 + '[0m  the 16 colors' + #10 + '  ' + #27 + '[36mbuild' + #27 +
+        '[0m   a progress bar' + #10 + '  ' + #27 + '[36mecho' + #27 + '[0m    prints its words' +
+        #10 + '  ' + #27 + '[36mclear' + #27 + '[0m   empties the screen' + #10;
     when 'ls':
       return Listing(Items);
     when 'colors':
       for J: int64 := 0 to 15 do
-        Text := Text + #27 '[' + Num(
+        Text := Text + #27 + '[' + Num(
           if J < 8 then
             30 + J
           else
             82 + J
           end if
-        ) + 'm██' #27 '[0m' + (if J in [7, 15] then
+        ) + 'm██' + #27 + '[0m' + (if J in [7, 15] then
           #10
         else
           ' '
@@ -213,7 +216,7 @@ begin
       end for;
     when 'build':
       for K: int64 := 0 to 20 do
-        Text := Text + #13 #27 '[32m';
+        Text := Text + #13 + #27 + '[32m';
         for J: int64 := 0 to 19 do
           Text := Text + (if J < K then
             '█'
@@ -222,7 +225,7 @@ begin
           end if);
         end for;
 
-        Text := Text + #27 '[0m ' + (if K < 2 then
+        Text := Text + #27 + '[0m ' + (if K < 2 then
           '  '
         elsif K < 20 then
           ' '
@@ -231,7 +234,7 @@ begin
         end if) + Num(K * 5) + '%';
       end for;
 
-      Text := Text + #10 #27 '[32mdone' #27 '[0m' #10;
+      Text := Text + #10 + #27 + '[32mdone' + #27 + '[0m' + #10;
     when 'echo':
       return #10;
     when '', 'clear':
@@ -241,7 +244,7 @@ begin
         return Strings.Slice(Line, 5, Line.Length() - 5) + #10;
       end if;
 
-      return #27 '[31m' + Line + ': command not found' #27 '[0m' #10;
+      return #27 + '[31m' + Line + ': command not found' + #27 + '[0m' + #10;
   end case;
 
   return Text;

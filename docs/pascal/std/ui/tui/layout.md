@@ -1,6 +1,6 @@
 # Terminal view layout
 
-Import `uses Std.Ui.Tui.Views as Views;`. A `Views.View of TMsg` is a tree of
+Import `uses Std.Ui.Tui.Views as Views;`. A `Views.View of [TMsg]` is a tree of
 terminal elements. `TMsg` is the application's message type. Use
 [Std.Ui.Tui.Frames](frames.md) to lay out and paint a view.
 

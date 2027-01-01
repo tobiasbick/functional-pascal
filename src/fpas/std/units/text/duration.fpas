@@ -30,7 +30,7 @@ end function;
 
 function MultiplyDigits(Digits: array of uint8; Multiplier: int64): array of uint8;
 begin
-  var Reversed: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Reversed: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   var Carry: int64 := 0;
   for Index: int64 := Digits.Length() - 1 downto 0 do
     const Product: int64 := (cast Digits[Index] as int64 - 48) * Multiplier + Carry;
@@ -46,7 +46,8 @@ begin
   const Raw: array of uint8 := ArrayList.Finish(Reversed);
   const Count: int64 := Raw.Length();
   return array.Generate(
-    Count, function(Index: int64): uint8 begin
+    Count, function(Index: int64): uint8;
+    begin
       return Raw[Count - 1 - Index];
     end function
   );
@@ -56,7 +57,7 @@ function ParseDigitsBounded(
   Digits: array of uint8;
   Count: int64;
   Bound: uint128
-): option of uint128;
+): option of [uint128];
 begin
   const Quotient: uint128 := Bound div 10;
   const Remainder: uint128 := Bound mod 10;
@@ -76,7 +77,7 @@ end function;
 function FinishDuration(
   Negative: boolean;
   Whole: uint128
-): result of (Units.Duration, Units.UnitError);
+): result of [Units.Duration, Units.UnitError];
 begin
   var Nanos: int128 := 0;
   if Whole <> 0 then
@@ -100,7 +101,7 @@ end function;
 public function Parse(
   Scanned: Input.Spelling;
   Unit: Units.DurationUnit
-): result of (Units.Duration, Units.UnitError);
+): result of [Units.Duration, Units.UnitError];
 begin
   if Scanned.Digits.Length() = 0 then
     return Ok(Time.FromSeconds(0));

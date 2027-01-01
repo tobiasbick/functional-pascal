@@ -13,7 +13,8 @@ function Split(Data: array of uint8): A.Stream;
 begin
   return A.Stream.Open(
     cast Data.Length() as uint64,
-    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+    function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+    begin
       Assert.IsTrue((Count > 0) and (Count <= 65536));
       return Ok([Data[cast At as int64]]);
     end function

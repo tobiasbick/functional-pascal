@@ -58,7 +58,8 @@ FPAS can complete an unfinished expression. If an error prevents analysis from r
 | `totalCount` | Prefix matches before `--limit` (1 to 1000, default 100). |
 
 For a `var` argument, `newText` supplies the `var ` prefix if missing.
-After a named argument, a positional argument uses the first unassigned parameter. Callable values use names from their static type.
+Arguments follow declaration order. Name all arguments after the first named argument.
+Callable values use names from their static type.
 
 Sources [completion command](../../../../src/fpas/compiler/compiler/cli/refactor/complete.fpas),
 and [completion analysis](../../../../src/fpas/compiler/compiler/analysis/query/completion.fpas).

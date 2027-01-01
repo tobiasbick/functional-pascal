@@ -15,7 +15,7 @@ type WriterState = record
   Doc: Parser.TomlDocument;
   Budget: Lexer.Limits;
   OutputBytes: int64 := 0;
-  Visiting: LinkedHashMap.Table of (int64, boolean);
+  Visiting: LinkedHashMap.Table of [int64, boolean];
   WroteSection: boolean := false;
 end record;
 
@@ -24,7 +24,7 @@ function EmitText(
   var Output: ByteBuf.Buffer;
   Text: string;
   Path: string
-): result of (boolean, Lexer.TomlError);
+): result of [boolean, Lexer.TomlError];
 begin
   const Raw: array of uint8 := Text.ToUtf8Bytes();
   const Added: int64 := Raw.Length();
@@ -54,7 +54,7 @@ function CheckNodeIndex(
   State: WriterState;
   Index: int64;
   Path: string
-): result of (Parser.TomlNode, Lexer.TomlError);
+): result of [Parser.TomlNode, Lexer.TomlError];
 begin
   if (Index < 0) or (Index >= State.Doc.NodeCount()) then
     return Error(
@@ -69,7 +69,7 @@ function CheckDepth(
   State: WriterState;
   Depth: int64;
   Path: string
-): result of (boolean, Lexer.TomlError);
+): result of [boolean, Lexer.TomlError];
 begin
   if Depth > State.Budget.MaxDepth then
     return Error(
@@ -84,7 +84,7 @@ function EnterNode(
   var State: WriterState;
   Index: int64;
   Path: string
-): result of (boolean, Lexer.TomlError);
+): result of [boolean, Lexer.TomlError];
 begin
   if LinkedHashMap.Contains(State.Visiting, Index) then
     return Error(
@@ -101,9 +101,9 @@ begin
   discard LinkedHashMap.Remove(var State.Visiting, Index);
 end procedure;
 
-function CheckUniqueKeys(Keys: array of string; Path: string): result of (boolean, Lexer.TomlError);
+function CheckUniqueKeys(Keys: array of string; Path: string): result of [boolean, Lexer.TomlError];
 begin
-  var Seen: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(LinkedHashMap.HashText);
+  var Seen: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(LinkedHashMap.HashText);
   for Key: string in Keys do
     if LinkedHashMap.Contains(Seen, Key) then
       return Error(
@@ -182,7 +182,7 @@ function WriteInlineValue(
   Index: int64;
   Path: array of string;
   Depth: int64
-): result of (boolean, Lexer.TomlError);
+): result of [boolean, Lexer.TomlError];
 begin
   const PathText: string := Lexer.FormatPath(Path);
   discard try CheckDepth(State, Depth, PathText);
@@ -297,7 +297,7 @@ function WriteTableSection(
   Depth: int64;
   ForceHeader: boolean;
   ArrayHeader: boolean
-): result of (boolean, Lexer.TomlError);
+): result of [boolean, Lexer.TomlError];
 begin
   const PathText: string := Lexer.FormatPath(Path);
   discard try CheckDepth(State, Depth, PathText);
@@ -465,7 +465,7 @@ end function;
 public function Write(
   Doc: Parser.TomlDocument;
   Options: Parser.WriteOptions
-): result of (array of uint8, Lexer.TomlError);
+): result of [array of uint8, Lexer.TomlError];
 begin
   discard try Lexer.ValidateLimits(Options.Budget);
   if (Doc.Root < 0) or (Doc.Root >= Doc.NodeCount()) then

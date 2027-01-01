@@ -48,7 +48,7 @@ begin
   return Left.Order < Right.Order;
 end function;
 
-function Estimate(Grid: T.Grid; Position: T.Cell; Goal: option of T.Cell): int64;
+function Estimate(Grid: T.Grid; Position: T.Cell; Goal: option of [T.Cell]): int64;
 begin
   // The topology ignores obstacles. Every legal edge costs at least one.
   return if Goal is Some(_) then
@@ -60,7 +60,7 @@ end function;
 
 function Path(Reached: Prices; Parent: Parents; Goal: T.Cell): array of M.Visit;
 begin
-  var Reverse: List.Buffer of M.Visit := List.Empty();
+  var Reverse: List.Buffer of [M.Visit] := List.Empty();
   var Position: T.Cell := Goal;
   while true do
     const Cost: int64 := Reached[Position.Id()];
@@ -74,7 +74,8 @@ begin
 
   const Values: array of M.Visit := List.Finish(Reverse);
   return array.Generate(
-    Values.Length(), function(I: int64): M.Visit begin
+    Values.Length(), function(I: int64): M.Visit;
+    begin
       return Values[Values.Length() - 1 - I];
     end function
   );
@@ -85,10 +86,10 @@ end function;
 public function Explore(
   Board: T.Board;
   Start: T.Cell;
-  Goal: option of T.Cell;
+  Goal: option of [T.Cell];
   Budget: int64;
   Rules: M.Rules
-): result of (Report, M.NavigationError);
+): result of [Report, M.NavigationError];
 requires Budget >= 0;
 begin
   const Grid: T.Grid := Board.Config().Grid;
@@ -111,7 +112,7 @@ begin
   var Reached: Prices := [:];
   var Parent: Parents := [:];
   Reached[Start.Id()] := 0;
-  var Queue: Heap.Queue of Candidate := Heap.Empty(Before);
+  var Queue: Heap.Queue of [Candidate] := Heap.Empty(Before);
   var Order: int64 := 0;
   Heap.Push(
     var Queue, Candidate(
@@ -119,7 +120,7 @@ begin
       Remaining := Estimate(Grid, Start, Goal), Order := Order
     )
   );
-  var Area: List.Buffer of M.Visit := List.Empty();
+  var Area: List.Buffer of [M.Visit] := List.Empty();
   while Heap.Length(Queue) > 0 do
     const Current: Candidate := Heap.Pop(var Queue).Unwrap();
     const Here: T.Cell := Current.Position;
@@ -149,7 +150,7 @@ begin
       if Known and (Reached[Id] <= Current.Cost + 1) then
         continue;
       end if;
-      const Price: option of int32 := try Access.Edge(var Reader, Here, Next);
+      const Price: option of [int32] := try Access.Edge(var Reader, Here, Next);
       if Price is None then
         continue;
       end if;

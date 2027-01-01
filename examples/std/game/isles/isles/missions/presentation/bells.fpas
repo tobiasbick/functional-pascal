@@ -13,7 +13,8 @@ uses Isles.Missions.Orders as O;
 function Strike(Pitch: float64): A.Clip;
 begin
   const Samples: array of float32 := array.Generate(
-    5760, function(Index: int64): float32 begin
+    5760, function(Index: int64): float32;
+    begin
       const Time: float64 := (cast Index as float64) / 48000.0;
       const Decay: float64 := 1.0 - Time / 0.12;
       const Phase: float64 := Math.Tau * Pitch * Time;
@@ -26,12 +27,13 @@ begin
 end function;
 
 // Return a live effect adapter. Build the three buffered chimes once per window.
-public function Open(): function(Item: G.Effect of O.Bell): option of D.Cue;
+public function Open(): function(Item: G.Effect of [O.Bell]): option of [D.Cue];
 begin
   const Low: A.Clip := Strike(330.0);
   const Mid: A.Clip := Strike(494.0);
   const High: A.Clip := Strike(660.0);
-  return function(Item: G.Effect of O.Bell): option of D.Cue begin
+  return function(Item: G.Effect of [O.Bell]): option of [D.Cue];
+  begin
     const Note: A.Clip := case Item.Value of
       when O.Bell.Build, O.Bell.Move: Low;
       when O.Bell.Cross, O.Bell.Depart, O.Bell.Relief: Mid;

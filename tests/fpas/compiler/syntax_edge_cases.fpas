@@ -173,7 +173,7 @@ begin
   Check(MaxU64 is 18446744073709551615, 'uint64 is literal');
   Check((MaxU64 - 1) is (MaxU64 - 1), 'uint64 is expr');
 
-  const OptU64: option of uint64 := Some(MaxU64);
+  const OptU64: option of [uint64] := Some(MaxU64);
   const MatchedOpt: boolean := case OptU64 of
     when Some(18446744073709551615): true;
     when Some(_), None: false;
@@ -206,7 +206,5 @@ begin
   TestStringChr();
   TestSubrangeFor();
   TestWideIntegerPatterns();
-end;
-
 end program;
 

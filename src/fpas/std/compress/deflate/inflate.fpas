@@ -175,7 +175,7 @@ begin
   return -2;
 end function;
 
-function FinishDynTrees(var S: State): option of StepError;
+function FinishDynTrees(var S: State): option of [StepError];
 begin
   if S.DynLengths[256] = 0 then
     return Some(StepError.InvalidStream);
@@ -267,7 +267,7 @@ function Decode(
   var Output: array of uint8;
   TotalLimit: uint64;
   StepCap: int64
-): result of (StepOutcome, StepError);
+): result of [StepOutcome, StepError];
 begin
   const AllocCap: uint64 := if TotalLimit < cast StepCap as uint64 then
     TotalLimit
@@ -811,7 +811,7 @@ public function FeedStep(
   var Output: array of uint8;
   TotalLimit: uint64;
   StepLimit: int64
-): result of (StepOutcome, StepError);
+): result of [StepOutcome, StepError];
 requires (Pos >= 0) and (Pos <= Input.Length()) and (Output.Length() = 0) and (StepLimit >= 1);
 ensures (Pos <= Input.Length()) and (cast Output.Length() as uint64 <= TotalLimit)
   and (Output.Length() <= StepLimit);
@@ -857,7 +857,7 @@ public function Feed(
   var Pos: int64;
   var Output: array of uint8;
   Limit: uint64
-): result of (boolean, StepError);
+): result of [boolean, StepError];
 requires (Pos >= 0) and (Pos <= Input.Length()) and (Output.Length() = 0);
 ensures (Pos <= Input.Length()) and (cast Output.Length() as uint64 <= Limit);
 begin

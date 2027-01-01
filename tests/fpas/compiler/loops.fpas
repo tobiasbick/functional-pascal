@@ -68,7 +68,5 @@ begin
   if not ((2) = Narrow) or not (3 < Wide) or not (9 in Digits) or not (5 in Map) then
     panic('literal types from the right operand');
   end if;
-end;
-
 end program;
 

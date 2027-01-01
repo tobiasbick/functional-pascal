@@ -11,10 +11,10 @@ uses Std.Text.Strings as S;
 uses Compiler.Source.Files.Fingerprints as Prints;
 
 // Add the affected Path to an I/O failure. Return the successful value of type T unchanged.
-public function AtPath of T(
-  Attempt: result of (T, Fs.IoError);
+public function AtPath of [T](
+  Attempt: result of [T, Fs.IoError];
   Path: string
-): result of (T, string);
+): result of [T, string];
 requires Path <> '';
 begin
   case Attempt of
@@ -26,7 +26,7 @@ begin
 end function;
 
 // Return whether Path exists with the requested Kind. Reject links and other file kinds.
-public function Present(Path: string; Kind: Fs.EntryKind): result of (boolean, string);
+public function Present(Path: string; Kind: Fs.EntryKind): result of [boolean, string];
 requires Path <> '';
 begin
   case Fs.Stat(Path) of
@@ -48,7 +48,7 @@ end function;
 public function Parents(
   Path: string;
   var Seen: dict of string to boolean
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   if (S.IndexOf(Path, '\') <> None) or (S.IndexOf(Path, ':') <> None)
     or (S.IndexOf(Path, #10) <> None) or (S.IndexOf(Path, #13) <> None)
@@ -77,7 +77,7 @@ begin
 end function;
 
 // Check all components of a checkout-relative file Path. Return true for a safe file name.
-public function Local(Path: string): result of (boolean, string);
+public function Local(Path: string): result of [boolean, string];
 begin
   var Seen: dict of string to boolean := [:];
   discard try Parents(Path, var Seen);
@@ -86,7 +86,7 @@ begin
 end function;
 
 // Read a small state file at Path. An absent file has no recorded value.
-public function Read(Path: string): result of (string, string);
+public function Read(Path: string): result of [string, string];
 requires Path <> '';
 begin
   if not try Present(Path, Fs.EntryKind.RegularFile) then
@@ -104,7 +104,7 @@ begin
 end function;
 
 // Return the file digest at Path, or an empty string if the file is absent.
-public function Key(Path: string): result of (string, string);
+public function Key(Path: string): result of [string, string];
 requires Path <> '';
 begin
   case Prints.InventoryDigest(Path) of
@@ -118,7 +118,7 @@ begin
 end function;
 
 // Create the parent directories for a checked Destination. Return true on success.
-public function Prepare(Destination: string): result of (boolean, string);
+public function Prepare(Destination: string): result of [boolean, string];
 requires Destination <> '';
 begin
   discard try Local(Destination);
@@ -128,7 +128,7 @@ begin
 end function;
 
 // Save Value under Path by replacing a complete file. Return true when the file changed.
-public function Save(Path: string; Value: string): result of (boolean, string);
+public function Save(Path: string; Value: string): result of [boolean, string];
 requires Path <> '';
 begin
   discard try Prepare(Path);
@@ -143,7 +143,7 @@ begin
 end function;
 
 // Copy a regular Source to Destination. Return true when the copy succeeds.
-public function Copy(Source: string; Destination: string): result of (boolean, string);
+public function Copy(Source: string; Destination: string): result of [boolean, string];
 requires (Source <> '') and (Destination <> '');
 begin
   discard try Prepare(Destination);
@@ -164,7 +164,7 @@ begin
 end function;
 
 // Delete a regular file at Path if present. Return whether the file existed.
-public function Remove(Path: string): result of (boolean, string);
+public function Remove(Path: string): result of [boolean, string];
 requires Path <> '';
 begin
   discard try Local(Path);
@@ -176,7 +176,7 @@ begin
 end function;
 
 // Remove the private directory at Path without following a redirected parent.
-public function Clear(Path: string): result of (boolean, string);
+public function Clear(Path: string): result of [boolean, string];
 requires S.StartsWith(Path, '.bootstrap/');
 begin
   discard try Local(Path + '/.check');

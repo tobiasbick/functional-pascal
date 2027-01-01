@@ -46,8 +46,8 @@ public type Clip = record
   public static function FromPcm(
     Layout: Pcm.Format;
     Data: array of float32
-  ): result of (Clip, Pcm.AudioError);
-  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() >
+  ): result of [Clip, Pcm.AudioError];
+  ensures (Value: result of [Clip, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap().Frames() >
     0);
   begin
     if not Layout.IsValid() or (Data.Length() = 0) or ((Data.Length() mod Layout.Channels) <>
@@ -70,8 +70,8 @@ public type Clip = record
   end function;
 
   // Generate Frames mono samples of a unit sine at Hertz, starting at phase zero.
-  public static function Tone(Hertz: float64; Frames: int64): result of (Clip, Pcm.AudioError);
-  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
+  public static function Tone(Hertz: float64; Frames: int64): result of [Clip, Pcm.AudioError];
+  ensures (Value: result of [Clip, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap().Frames() =
     Frames);
   begin
     if not ((Hertz > 0.0) and (Hertz < 24000.0)) or (Frames < 1) then
@@ -95,8 +95,8 @@ public type Clip = record
   public static function Decode(
     Data: array of uint8;
     Bounds: Pcm.Limits
-  ): result of (Clip, Pcm.AudioError);
-  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+  ): result of [Clip, Pcm.AudioError];
+  ensures (Value: result of [Clip, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Samples().Length() * 4 <= Bounds.MaxClipBytes);
   begin
     if not Bounds.IsValid() then
@@ -104,7 +104,8 @@ public type Clip = record
     end if;
     const Input: Stream := try Stream.Open(
       cast Data.Length() as uint64,
-      function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+      function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+      begin
         const Total: uint64 := cast Data.Length() as uint64;
         if (Count = 0) or (At >= Total) then
           return Ok([]);
@@ -122,8 +123,8 @@ public type Clip = record
   end function;
 
   // Open Path for the duration of a complete decode within Bounds.
-  public static function Load(Path: string; Bounds: Pcm.Limits): result of (Clip, Pcm.AudioError);
-  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+  public static function Load(Path: string; Bounds: Pcm.Limits): result of [Clip, Pcm.AudioError];
+  ensures (Value: result of [Clip, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Samples().Length() * 4 <= Bounds.MaxClipBytes);
   begin
     if not Bounds.IsValid() then
@@ -133,7 +134,7 @@ public type Clip = record
     case ReadFile(Path, Bounds) of
       when Error(const Cause: Fs.IoError):
         return Error(Pcm.AudioError.Io(Cause));
-      when Ok(const Decoded: result of (Clip, Pcm.AudioError)):
+      when Ok(const Decoded: result of [Clip, Pcm.AudioError]):
         return Decoded;
     end case;
   end function;
@@ -149,9 +150,9 @@ end record;
 public type Stream = record
   Layout: Pcm.Format;
   Length: int64;
-  Wave: option of Header.Info := None;
-  Song: option of Mp3.Track := None;
-  LosslessTrack: option of Flac.Track := None;
+  Wave: option of [Header.Info] := None;
+  Song: option of [Mp3.Track] := None;
+  LosslessTrack: option of [Flac.Track] := None;
   ReadAt: Reader;
 
   // Return the decoded rate and channel count of Self.
@@ -168,8 +169,8 @@ public type Stream = record
   end function;
 
   // Read at most Count frames from First in Self. Return an empty clip at the exact end.
-  public function Read(Self: Stream; First: int64; Count: int64): result of (Clip, Pcm.AudioError);
-  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+  public function Read(Self: Stream; First: int64; Count: int64): result of [Clip, Pcm.AudioError];
+  ensures (Value: result of [Clip, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Frames() <= Count);
   begin
     if (First < 0) or (First > Self.Length) or (Count < 1) or (Count > 8192) then
@@ -180,8 +181,8 @@ public type Stream = record
   end function;
 
   // Decode all frames of Self within Bounds. Charge the decoded bytes before allocating.
-  public function Load(Self: Stream; Bounds: Pcm.Limits): result of (Clip, Pcm.AudioError);
-  ensures (Value: result of (Clip, Pcm.AudioError)): not Value.IsOk()
+  public function Load(Self: Stream; Bounds: Pcm.Limits): result of [Clip, Pcm.AudioError];
+  ensures (Value: result of [Clip, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Samples().Length() * 4 <= Bounds.MaxClipBytes);
   begin
     if not Bounds.IsValid() then
@@ -200,8 +201,8 @@ public type Stream = record
   public static function Open(
     Size: uint64;
     ReadAt: escaping Reader
-  ): result of (Stream, Pcm.AudioError);
-  ensures (Value: result of (Stream, Pcm.AudioError)): not Value.IsOk()
+  ): result of [Stream, Pcm.AudioError];
+  ensures (Value: result of [Stream, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Frames() >
     0);
   begin
@@ -238,8 +239,8 @@ public type Stream = record
   end function;
 
   // Borrow Input for positional reads. The caller must keep the file open and unchanged.
-  public static function FromFile(Input: File.Reader): result of (Stream, Pcm.AudioError);
-  ensures (Value: result of (Stream, Pcm.AudioError)): not Value.IsOk()
+  public static function FromFile(Input: File.Reader): result of [Stream, Pcm.AudioError];
+  ensures (Value: result of [Stream, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Frames() >
     0);
   begin
@@ -253,7 +254,8 @@ public type Stream = record
           when Ok(const Channel: File.FileChannel):
             return Stream.Open(
               Size,
-              function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+              function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+              begin
                 return Channel.ReadAt(At, Count);
               end function
             );
@@ -268,10 +270,10 @@ public function ReadBlock(
   var State: Cursor;
   First: int64;
   Count: int64
-): result of (Clip, Pcm.AudioError);
+): result of [Clip, Pcm.AudioError];
 requires (First >= 0) and (First <= Input.Length) and (Count > 0) and (Count <= Pcm.MaxBytes div
   (4 * Input.Layout.Channels));
-ensures (R: result of (Clip, Pcm.AudioError)): not R.IsOk() or (R.Unwrap().Frames() <= Count);
+ensures (R: result of [Clip, Pcm.AudioError]): not R.IsOk() or (R.Unwrap().Frames() <= Count);
 begin
   const Left: int64 := Input.Length - First;
   const N: int64 := if Count < Left then
@@ -292,7 +294,7 @@ end function;
 function ReadFile(
   Path: string;
   Bounds: Pcm.Limits
-): result of (result of (Clip, Pcm.AudioError), Fs.IoError);
+): result of [result of [Clip, Pcm.AudioError], Fs.IoError];
 begin
   using const Input: File.Reader := try File.OpenRead(Path);
   case Stream.FromFile(Input) of

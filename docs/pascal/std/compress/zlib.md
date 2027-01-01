@@ -21,8 +21,6 @@ begin
   const Packed: array of uint8 := Zlib.Compress('Hello, zlib!'.ToUtf8Bytes()).Unwrap();
   const Plain: array of uint8 := Zlib.DecompressExact(Packed, 12).Unwrap();
   Console.WriteLn(Utf8.Decode(Plain).Unwrap());
-end;
-
 end program;
 
 ```

@@ -14,7 +14,7 @@ uses Tests.Support.Evidence as Evidence;
 
 // Keep the rendered frame separate from the model after dispatch.
 public type Presentation = record
-  public Shot: Gui.Snapshot of Model.Message;
+  public Shot: Gui.Snapshot of [Model.Message];
   public After: Model.State;
 end record;
 
@@ -50,10 +50,10 @@ public function Present(
 begin
   const Path: string := Evidence.Target();
   Evidence.Stimulus(Path, Events);
-  const Describe: function(State: Model.State): Views.View of Model.Message := Scene.WindowView(
+  const Describe: function(State: Model.State): Views.View of [Model.Message] := Scene.WindowView(
     AppHost.Settings(Scene.WindowTitle, 1240, 820)
   );
-  const Shot: Gui.Snapshot of Model.Message := Gui.StepWithShortcuts(
+  const Shot: Gui.Snapshot of [Model.Message] := Gui.StepWithShortcuts(
     var Driver,
     Describe(Before),
     Events,

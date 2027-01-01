@@ -55,8 +55,6 @@ begin
   using const Scratch: Temp.Entry := Temp.CreateFile('.', 'example-').Unwrap();
   const ScratchPath: string := Temp.Path(Scratch).Unwrap();
   discard File.WriteText(ScratchPath, 'Temporary contents').Unwrap();
-end;
-
 end program;
 
 ```

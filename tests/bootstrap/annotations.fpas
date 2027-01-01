@@ -51,7 +51,7 @@ type UserId = distinct int64;
 @Tag('small')
 type Small = int64 range 0..3;
 
-type Box of T = record
+type Box of [T] = record
   @Tag('item')
   Item: T;
 end record;
@@ -61,7 +61,7 @@ type User = record
   @Route(Value := '/users')
   public Name: string;
 
-  @Route(Verb := 'POST', Value := '/users')
+  @Route('/users', Verb := 'POST')
   public static function Create(Name: string): string;
   begin
     return Name;
@@ -85,7 +85,7 @@ begin
   return 'list';
 end function;
 
-@Flag(Enabled := false, Count := 4)
+@Flag(false, 4)
 procedure Marked();
 begin
   null;
@@ -112,7 +112,5 @@ begin
   Expect(Id = cast 4 as UserId, 'id');
   Expect(Limit = 2, 'small');
   Expect(Color.Red <> Color.Blue, 'color');
-end;
-
 end program;
 

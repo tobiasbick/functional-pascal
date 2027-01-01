@@ -20,30 +20,24 @@ type Message = enum
   Close;
 end enum;
 
-type Screen = Views.View of Message;
+type Screen = Views.View of [Message];
 
-type Change = Mvu.Transition of (Model, Message, boolean);
+type Change = Mvu.Transition of [Model, Message, boolean];
 
 function Update(State: Model; Msg: Message): Change;
 begin
   case Msg of
     when Message.Increment:
       return Change(
-        Model := State with
-          Count := State.Count + 1;
-        end with
+        Model := State with (Count := State.Count + 1)
       );
     when Message.Theme:
       return Change(
-        Model := State with
-          Dark := not State.Dark;
-        end with
+        Model := State with (Dark := not State.Dark)
       );
     when Message.Rename(const Value: string):
       return Change(
-        Model := State with
-          Name := Value;
-        end with
+        Model := State with (Name := Value)
       );
     when Message.Close:
       return Change(
@@ -85,14 +79,14 @@ begin
   );
 end function;
 
-procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   discard State;
   discard Request;
 end procedure;
 
 #if target.os = 'web'
-var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+var Session: Mvu.Session of [Model, Message, boolean, boolean] := Mvu.Start(
   Model(),
   Update,
   Notify,
@@ -112,7 +106,5 @@ begin
     Gui.Options(Title := 'Field notes', Renderer := Gui.Renderer.Software)
   ).Unwrap();
 #endif
-end;
-
 end program;
 

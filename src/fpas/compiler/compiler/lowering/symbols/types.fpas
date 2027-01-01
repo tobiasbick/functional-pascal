@@ -98,7 +98,7 @@ begin
 end procedure;
 
 // Return the primitive numeric type ID for Name, or None if it is not recognized.
-public function NumericTypeByName(Name: string): option of int64;
+public function NumericTypeByName(Name: string): option of [int64];
 begin
   case Name of
     when 'int8':
@@ -137,7 +137,7 @@ begin
 end function;
 
 // Return the type layout registered under scoped Key, or None if absent.
-public function LookupNamedType(Key: string): option of int64;
+public function LookupNamedType(Key: string): option of [int64];
 begin
   if Key in NamedTypes then
     return Some(NamedTypes[Key]);
@@ -180,10 +180,7 @@ public procedure SetRecordRoutines(
   Methods: dict of string to RecordMethod
 );
 begin
-  Records[Described] := Records[Described] with
-    Defaults := Defaults;
-    Methods := Methods;
-  end with;
+  Records[Described] := Records[Described] with (Defaults := Defaults, Methods := Methods);
 end procedure;
 
 // Return member metadata of registered record layout Described.

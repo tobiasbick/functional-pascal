@@ -27,9 +27,10 @@ end record;
 
 function Clean(Value: string; Multiline: boolean): string;
 begin
-  const Lines: string := Strings.Replace(Strings.Replace(Value, #13#10, #10), #13, #10);
+  const Lines: string := Strings.Replace(Strings.Replace(Value, #13 + #10, #10), #13, #10);
   return Strings.Filter(
-    Lines, function(Scalar: string): boolean begin
+    Lines, function(Scalar: string): boolean;
+    begin
       const Code: int64 := cast Scalar[0] as int64;
       return (Multiline and (Code = 10)) or (Code >= 160) or ((Code >= 32) and (Code < 127));
     end function
@@ -108,15 +109,13 @@ end function;
 
 function Move(S: State; At: int64; Extend: boolean): State;
 begin
-  return S with
-    Caret := At;
-    Anchor := if Extend then
+  return S with (
+    Caret := At, Anchor := if Extend then
       S.Anchor
     else
       At
-    end if;
-    Goal := -1;
-  end with;
+    end if, Goal := -1
+  );
 end function;
 
 function Replace(S: State; First: int64; Past: int64; Added: string): State;
@@ -174,9 +173,7 @@ begin
     Past + 1
   end if;
   const Destination: string := Strings.Slice(S.Text, Next, LineEnd(S.Text, Next) - Next);
-  return Move(S, Next + OffsetAtColumn(Destination, Goal), Extend) with
-    Goal := Goal;
-  end with;
+  return Move(S, Next + OffsetAtColumn(Destination, Goal), Extend) with (Goal := Goal);
 end function;
 
 // Apply one keyboard Input to draft S. Keep other events and unsupported keys unchanged.
@@ -326,7 +323,7 @@ end function;
 
 // Draw a focusable Label with Id and activation message Action of type M.
 // Show S in Height lines of Width cells below the label. Editing reveals the caret and selection.
-public function Field of M(
+public function Field of [M](
   Id: string;
   Label: string;
   S: State;
@@ -334,7 +331,7 @@ public function Field of M(
   Width: int64;
   Height: int64;
   Action: M
-): Views.View of M;
+): Views.View of [M];
 requires (Id <> '') and (S.Caret >= 0) and (S.Caret <= S.Text.Length())
   and (Height > 0) and (Height < Layout.AxisLimit);
 begin
@@ -346,7 +343,7 @@ begin
       Label
     end if, Columns
   );
-  var Rows: array of Views.View of M := [
+  var Rows: array of Views.View of [M] := [
     Views.View.Link(
       Id, if Caption = '' then
         '…'

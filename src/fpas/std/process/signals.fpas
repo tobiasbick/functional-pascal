@@ -29,7 +29,7 @@ public type Signal = enum
 end enum;
 
 // Own delivery of the process's first termination request. A second owner gets Busy.
-public function Subscribe(): result of (Subscription, Fs.IoError);
+public function Subscribe(): result of [Subscription, Fs.IoError];
 begin
   return Native.SubscribeSignals();
 end function;
@@ -38,7 +38,7 @@ end function;
 public function Wait(
   Source: Subscription;
   TimeoutMs: uint64
-): result of (option of Signal, Fs.IoError);
+): result of [option of [Signal], Fs.IoError];
 begin
   const Encoded: uint64 := try Native.WaitSignal(Source, TimeoutMs);
   if Encoded = 0 then
@@ -63,7 +63,7 @@ begin
 end function;
 
 // Return the first pending request immediately, or None.
-public function Poll(Source: Subscription): result of (option of Signal, Fs.IoError);
+public function Poll(Source: Subscription): result of [option of [Signal], Fs.IoError];
 begin
   return Wait(Source, 0);
 end function;

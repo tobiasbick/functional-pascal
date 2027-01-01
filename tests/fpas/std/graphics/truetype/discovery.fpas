@@ -20,7 +20,7 @@ const Marker: string := 'FPAS_TEST_TRUETYPE_CHILD';
 
 procedure ChildChecks(Mode: string);
 begin
-  const Family: string := '  CAFE'#769'  ';
+  const Family: string := '  CAFE' + #769 + '  ';
   const Limits: T.Limits := T.Limits();
   Assert.IsTrue(T.LoadSystem('   ', Limits) is Error(T.FontError.InvalidFamily));
   Assert.IsTrue(T.LoadSystem('Old', Limits) is Error(T.FontError.FamilyNotFound));
@@ -50,7 +50,7 @@ begin
 
   const Font: T.Font := T.LoadSystem(Family, Limits).Unwrap();
   Assert.Equal(601, Font.ReadGlyph(1).Unwrap().Advance);
-  Assert.Equal(601, T.LoadSystem('BAUM'#128512, Limits).Unwrap().ReadGlyph(1).Unwrap().Advance);
+  Assert.Equal(601, T.LoadSystem('BAUM' + #128512, Limits).Unwrap().ReadGlyph(1).Unwrap().Advance);
   Assert.IsTrue(T.LoadSystem('tree', Limits).IsOk());
   Assert.IsTrue(
     T.LoadSystem(Family, T.Limits(MaxCandidates := 1)) is Error(T.FontError.LimitExceeded)
@@ -126,7 +126,7 @@ begin
   else
     '/system/fonts'
   end if);
-  const Nested: string := User + '/a/#'#252;
+  const Nested: string := User + '/a/#' + #252;
   discard Dir.CreateAll(Root + '/relative/fonts').Unwrap();
   discard File.WriteBytes(Root + '/relative/fonts/a.ttf', F.Named(500, 400, false, false)).Unwrap();
   Probe(Root, 'empty');
@@ -178,7 +178,7 @@ end procedure;
 procedure ChecksExplicitFileErrorsAndSize();
 begin
   using const Work: Temp.Entry := Temp.CreateDirectory('', 'fpas-font-file-').Unwrap();
-  const Path: string := Temp.Path(Work).Unwrap() + '/file'#252;
+  const Path: string := Temp.Path(Work).Unwrap() + '/file' + #252;
   Assert.IsTrue(T.LoadFile(Path, T.Limits()) is Error(T.FontError.IoFailure(Fs.IoError.NotFound)));
   const Data: array of uint8 := F.Named(600, 400, true, false);
   discard File.WriteBytes(Path, Data).Unwrap();

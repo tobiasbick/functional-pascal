@@ -12,7 +12,8 @@ uses Compiler.Cli.Shared.TestSources as Sources;
 function Select(Changed: array of string; Files: dict of string to string): Sources.Selection;
 begin
   return Sources.Select(
-    Changed, Files, function(Path: string): result of (array of uint8, Fs.IoError) begin
+    Changed, Files, function(Path: string): result of [array of uint8, Fs.IoError];
+    begin
       return Ok(Files[Path].ToUtf8Bytes());
     end function
   ).Unwrap();
@@ -20,7 +21,8 @@ end function;
 
 const Kernel: string := 'src/fpas/std/probe/raw.fpasm';
 const Wrapper: string := 'src/fpas/std/probe.fpas';
-const Fact: string := 'uses Std.Test as T;'#10'@T.Fact procedure Run(); begin null; end procedure; end unit;';
+const Fact: string := 'uses Std.Test as T;' + #10 +
+  '@T.Fact procedure Run(); begin null; end procedure; end unit;';
 
 @Test.Fact
 procedure SharedKernelReachesOnlyActiveConsumersOnce();
@@ -30,10 +32,11 @@ begin
     Wrapper: 'unit Std.Probe; uses Std.Probe.Raw as Raw; end unit;',
     'tests/helper.fpas': 'unit Tests.Helper; uses Std.Probe as P; end unit;',
     'tests/hit.fpas': 'unit Tests.Hit; uses Tests.Helper as Helper; uses Std.Probe as P; ' + Fact,
-    'tests/miss.fpas': 'unit Tests.Miss;'#10'#if target.arch = ''wasm32'''#10'uses Std.Probe as P;'#10'#endif'#10 +
+    'tests/miss.fpas': 'unit Tests.Miss;' + #10 + '#if target.arch = ''wasm32''' + #10 +
+      'uses Std.Probe as P;' + #10 + '#endif' + #10 +
       Fact,
-    'benchmarks/measure.fpas': 'program Measure; uses Std.Probe as P; begin null; end; end program;',
-    'examples/unrelated.fpas': 'program Other; begin null; end; end program;'
+    'benchmarks/measure.fpas': 'program Measure; uses Std.Probe as P; begin null; end program;',
+    'examples/unrelated.fpas': 'program Other; begin null; end program;'
   ];
   const Found: Sources.Selection := Select([Kernel], Files);
   Assert.Equal(['tests/hit.fpas': 'Tests.Hit'], Found.Tests);
@@ -47,7 +50,7 @@ procedure TestHarnessUsesEmbeddedAndExternalPrograms();
 begin
   const Files: dict of string to string := [
     Wrapper: 'unit Std.Probe; end unit;',
-    'tests/fpas/demo.fpas': 'program Demo; uses Std.Probe as P; begin null; end; end program;',
+    'tests/fpas/demo.fpas': 'program Demo; uses Std.Probe as P; begin null; end program;',
     'tests/external.fpas': 'unit Tests.External; ' + S.Replace(
       Fact,
       'null;',

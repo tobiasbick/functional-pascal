@@ -12,7 +12,7 @@ public type Client = record
   // Absolute HTTP or HTTPS API root, including the version path.
   public BaseUrl: string;
   // Send this token in a Bearer authorization header when present.
-  public ApiKey: option of string := None;
+  public ApiKey: option of [string] := None;
   // Maximum milliseconds between successful transfers.
   public IdleTimeoutMs: uint64 := 120000;
   // Maximum milliseconds for the whole HTTP exchange.
@@ -84,9 +84,9 @@ public type ChatRequest = record
   // Conversation in chronological order.
   public Messages: array of Message;
   // Sampling temperature between zero and two.
-  public Temperature: option of float64 := None;
+  public Temperature: option of [float64] := None;
   // Positive generation limit in tokens.
-  public MaxTokens: option of uint64 := None;
+  public MaxTokens: option of [uint64] := None;
   // Functions available in this turn.
   public Tools: array of Tool := [];
   // How the model can select a function.
@@ -116,7 +116,7 @@ public type Completion = record
   // Server termination reason, such as stop, length or tool_calls.
   public FinishReason: string;
   // Parsed and checked final JSON answer, absent for text and tool turns.
-  public Structured: option of Json.JsonDocument := None;
+  public Structured: option of [Json.JsonDocument] := None;
 end record;
 
 // Failures never include credentials, request data or server-provided messages.

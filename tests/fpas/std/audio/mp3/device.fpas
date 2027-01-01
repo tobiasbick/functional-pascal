@@ -12,7 +12,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Audio.Mp3.Signal as Signal;
 
-function Drain(Within: Threads.Scope): result of (int64, A.AudioError);
+function Drain(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'mp3-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();

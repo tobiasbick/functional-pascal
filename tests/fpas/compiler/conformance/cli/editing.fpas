@@ -60,7 +60,7 @@ procedure SavedPreviewChecksAllBytesBeforeApplication();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  const Source: string := 'ü Name'#13#10'content'#13#10;
+  const Source: string := 'ü Name' + #13 + #10 + 'content' + #13 + #10;
   Harness.Write(Root, 'my notes.md', Source);
   const Args: array of string := ['edit', 'my notes.md', '--replace', 'Name', '--with', 'Title'];
   const Plan: string := Run(Root, Args + ['--dry-run'], 0);
@@ -87,7 +87,7 @@ begin
   Assert.Equal(Source, Read(Root, 'my notes.md'));
   Harness.Write(Root, 'plan.json', Plan);
   discard Run(Root, Apply, 0);
-  Assert.Equal('ü Title'#13#10'content'#13#10, Read(Root, 'my notes.md'));
+  Assert.Equal('ü Title' + #13 + #10 + 'content' + #13 + #10, Read(Root, 'my notes.md'));
   discard Run(Root, Apply, 1);
 end procedure;
 
@@ -96,7 +96,7 @@ procedure RejectsMissingAndOverlappingMatchesAndInvalidRanges();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  Harness.Write(Root, 'note.md', 'aaa'#10);
+  Harness.Write(Root, 'note.md', 'aaa' + #10);
   for Needle: string in ['aa', 'missing', ''] do
     discard Run(Root, ['edit', 'note.md', '--replace', Needle, '--with', 'b'], 1);
   end for;
@@ -105,7 +105,7 @@ begin
     discard Run(Root, ['edit', 'note.md', '--lines=' + Pair, '--with', 'b'], 1);
   end for;
 
-  Assert.Equal('aaa'#10, Read(Root, 'note.md'));
+  Assert.Equal('aaa' + #10, Read(Root, 'note.md'));
   discard Run(Root, ['edit', 'note.md', '--lines', '1:1', '--with', ''], 0);
   Assert.Equal('', Read(Root, 'note.md'));
 end procedure;
@@ -118,16 +118,18 @@ begin
   Harness.Write(
     Root,
     'demo.fpas',
-    'unit Demo;'#13#10'procedure Step();'#13#10'begin null; end procedure;'#13#10'end unit;'
+    'unit Demo;' + #13 + #10 + 'procedure Step();' + #13 + #10 + 'begin null; end procedure;' +
+    #13 + #10 + 'end unit;'
   );
   discard Harness.CompilerStdin(
     Root,
     ['edit', 'demo.fpas', '--lines', '2:3', '--stdin'],
-    ('procedure Next();'#10'begin null; end procedure;').ToUtf8Bytes(),
+    ('procedure Next();' + #10 + 'begin null; end procedure;').ToUtf8Bytes(),
     0
   );
   Assert.Equal(
-    'unit Demo;'#13#10'procedure Next();'#13#10'begin null; end procedure;'#13#10'end unit;',
+    'unit Demo;' + #13 + #10 + 'procedure Next();' + #13 + #10 + 'begin null; end procedure;' +
+    #13 + #10 + 'end unit;',
     Read(Root, 'demo.fpas')
   );
   discard Harness.CompilerStdin(
@@ -140,7 +142,11 @@ begin
   discard Harness.CompilerStdin(Root, ['edit', 'demo.fpas', '--lines', '1:1', '--stdin'], [255], 1);
 end procedure;
 
-const Both: string := '--- a/file.md'#10'+++ b/file.md'#10'@@ -1,2 +1,3 @@'#10' first'#10'-second'#10'+new'#10'+more'#10'@@ -4 +5 @@'#10'-last'#10'+end'#10'--- app.fpasproj'#10'+++ app.fpasproj'#10'@@ -1 +1 @@'#10'-{}'#10#92' No newline at end of file'#10'+{"version":1}'#10#92' No newline at end of file'#10;
+const Both: string := '--- a/file.md' + #10 + '+++ b/file.md' + #10 + '@@ -1,2 +1,3 @@' + #10 +
+  ' first' + #10 + '-second' + #10 + '+new' + #10 + '+more' + #10 + '@@ -4 +5 @@' + #10 + '-last' +
+  #10 + '+end' + #10 + '--- app.fpasproj' + #10 + '+++ app.fpasproj' + #10 + '@@ -1 +1 @@' + #10 +
+  '-{}' + #10 + #92 + ' No newline at end of file' + #10 + '+{"version":1}' + #10 + #92 +
+  ' No newline at end of file' + #10;
 
 @Test.Theory
 @Test.InlineData('@@ -1 +1,2 @@', 'expected old=1, new=2, found old=2, new=2')
@@ -151,10 +157,12 @@ procedure ReportsDiagnosticHunkCounts(Header: string; Counts: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  Harness.Write(Root, 'first.md', 'a'#10);
-  Harness.Write(Root, 'second file.md', 'b'#10'c'#10);
-  const Patch: string := '--- first.md'#10'+++ first.md'#10'@@ -1 +1 @@'#10'-a'#10'+A'#10'--- second file.md'#10'+++ second file.md'#10 +
-    Header + #10'-b'#10'+B'#10' c'#10'--- third.md'#10'+++ third.md'#10;
+  Harness.Write(Root, 'first.md', 'a' + #10);
+  Harness.Write(Root, 'second file.md', 'b' + #10 + 'c' + #10);
+  const Patch: string := '--- first.md' + #10 + '+++ first.md' + #10 + '@@ -1 +1 @@' + #10 + '-a' +
+    #10 + '+A' + #10 + '--- second file.md' + #10 + '+++ second file.md' + #10 +
+    Header + #10 + '-b' + #10 + '+B' + #10 + ' c' + #10 + '--- third.md' + #10 + '+++ third.md' +
+    #10;
   const Args: array of string := ['edit', '--patch', '--stdin'];
   const Plain: Harness.Execution := Harness.CompilerStdin(Root, Args, Patch.ToUtf8Bytes(), 1);
   Harness.ExpectText(Plain.Diagnostic, ['second file.md', Header, Counts]);
@@ -165,23 +173,24 @@ begin
     1
   );
   Harness.ExpectText(Structured.Output, ['second file.md', Header, Counts]);
-  Assert.Equal('a'#10, Read(Root, 'first.md'));
-  Assert.Equal('b'#10'c'#10, Read(Root, 'second file.md'));
+  Assert.Equal('a' + #10, Read(Root, 'first.md'));
+  Assert.Equal('b' + #10 + 'c' + #10, Read(Root, 'second file.md'));
 end procedure;
 
 @Test.Fact
 procedure ReportsDiagnosticOnlyForRealHeaders();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'file.md', '-- old'#10);
-  const Patch: string := '--- file.md'#10'+++ file.md'#10'@@ -1 +1 @@'#10'--- old'#10'+++ new'#10;
+  Harness.Write(Work.Directory, 'file.md', '-- old' + #10);
+  const Patch: string := '--- file.md' + #10 + '+++ file.md' + #10 + '@@ -1 +1 @@' + #10 +
+    '--- old' + #10 + '+++ new' + #10;
   discard Harness.CompilerStdin(
     Work.Directory,
     ['edit', '--patch', '--stdin'],
     Patch.ToUtf8Bytes(),
     0
   );
-  Assert.Equal('++ new'#10, Read(Work.Directory, 'file.md'));
+  Assert.Equal('++ new' + #10, Read(Work.Directory, 'file.md'));
 end procedure;
 
 @Test.Fact
@@ -189,7 +198,8 @@ procedure PatchChecksEveryTargetBeforeWriting();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  const Original: string := 'first'#13#10'second'#13#10'third'#13#10'last'#13#10;
+  const Original: string := 'first' + #13 + #10 + 'second' + #13 + #10 + 'third' + #13 + #10 +
+    'last' + #13 + #10;
   const Args: array of string := ['edit', '--patch', '--stdin'];
   Harness.Write(Root, 'file.md', Original);
   Harness.Write(Root, 'app.fpasproj', '{}');
@@ -207,7 +217,11 @@ begin
   Assert.Equal(Original, Read(Root, 'file.md'));
   Harness.Write(Root, 'app.fpasproj', '{}');
   discard Run(Root, ['edit', '--plan', 'plan.json'], 0);
-  Assert.Equal('first'#13#10'new'#13#10'more'#13#10'third'#13#10'end'#13#10, Read(Root, 'file.md'));
+  Assert.Equal(
+    'first' + #13 + #10 + 'new' + #13 + #10 + 'more' + #13 + #10 + 'third' + #13 + #10 + 'end' +
+    #13 + #10,
+    Read(Root, 'file.md')
+  );
   Assert.Equal('{"version":1}', Read(Root, 'app.fpasproj'));
 end procedure;
 
@@ -216,23 +230,23 @@ procedure PatchRejectsOverlapsAndTraversal();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  Harness.Write(Root, 'file.md', 'old'#10);
-  const Header: string := '--- file.md'#10'+++ file.md'#10;
-  const Hunk: string := '@@ -1 +1 @@'#10'-old'#10'+new'#10;
+  Harness.Write(Root, 'file.md', 'old' + #10);
+  const Header: string := '--- file.md' + #10 + '+++ file.md' + #10;
+  const Hunk: string := '@@ -1 +1 @@' + #10 + '-old' + #10 + '+new' + #10;
   const Args: array of string := ['edit', '--patch', '--stdin'];
   for Invalid: string in [
     Header + Hunk + Hunk,
     Header + Hunk + Header + Hunk,
-    Header + '@@ -1 +1 @@'#10'-old'#10,
-    Header + '@@ -1 +2 @@'#10'-old'#10'+x'#10,
-    '--- ../file.md'#10'+++ ../file.md'#10 + Hunk
+    Header + '@@ -1 +1 @@' + #10 + '-old' + #10,
+    Header + '@@ -1 +2 @@' + #10 + '-old' + #10 + '+x' + #10,
+    '--- ../file.md' + #10 + '+++ ../file.md' + #10 + Hunk
   ] do
     discard Harness.CompilerStdin(Root, Args, Invalid.ToUtf8Bytes(), 1);
   end for;
 
-  Assert.Equal('old'#10, Read(Root, 'file.md'));
+  Assert.Equal('old' + #10, Read(Root, 'file.md'));
   discard Harness.CompilerStdin(Root, Args, (Header + Hunk).ToUtf8Bytes(), 0);
-  Assert.Equal('new'#10, Read(Root, 'file.md'));
+  Assert.Equal('new' + #10, Read(Root, 'file.md'));
 end procedure;
 
 @Test.Fact
@@ -240,20 +254,20 @@ procedure PreviewRoundTripsAsUnifiedDiff();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  Harness.Write(Root, 'source file.md', 'first'#10'old');
+  Harness.Write(Root, 'source file.md', 'first' + #10 + 'old');
   const Report: Harness.Execution := Harness.Compiler(
     Root,
     ['edit', 'source file.md', '--replace', 'old', '--with', 'new', '--dry-run'],
     0
   );
-  Assert.Equal('first'#10'old', Read(Root, 'source file.md'));
+  Assert.Equal('first' + #10 + 'old', Read(Root, 'source file.md'));
   discard Harness.CompilerStdin(
     Root,
     ['edit', '--patch', '--stdin'],
     Report.Output.ToUtf8Bytes(),
     0
   );
-  Assert.Equal('first'#10'new', Read(Root, 'source file.md'));
+  Assert.Equal('first' + #10 + 'new', Read(Root, 'source file.md'));
 end procedure;
 
 @Test.Fact
@@ -290,7 +304,7 @@ procedure UnifiedPlansWorkAcrossEditCheckFixAndRefactorApply();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  Harness.Write(Root, 'notes.md', 'Draft value'#10);
+  Harness.Write(Root, 'notes.md', 'Draft value' + #10);
   const EditPlan: string := Run(
     Root,
     ['edit', 'notes.md', '--replace', 'Draft', '--with', 'Ready', '--dry-run'],
@@ -303,14 +317,14 @@ begin
     0
   );
   Harness.ExpectText(PreviewApply, ['"status":"preview"', '"planId":', '"files":[']);
-  Assert.Equal('Draft value'#10, Read(Root, 'notes.md'));
+  Assert.Equal('Draft value' + #10, Read(Root, 'notes.md'));
   const Applied: string := Run(Root, ['refactor', 'apply', '--plan', 'edit-plan.json'], 0);
   Assert.ContainsText('"status":"applied"', Applied);
-  Assert.Equal('Ready value'#10, Read(Root, 'notes.md'));
+  Assert.Equal('Ready value' + #10, Read(Root, 'notes.md'));
   const Again: string := Run(Root, ['refactor', 'apply', '--plan', 'edit-plan.json'], 0);
   Assert.ContainsText('"status":"already_applied"', Again);
 
-  const Broken: string := 'program FixMe; begin const X: int64 = 1; end; end program;'#10;
+  const Broken: string := 'program FixMe; begin const X: int64 = 1; end program;' + #10;
   Harness.Write(Root, 'fixme.fpas', Broken);
   const FixReport: string := Run(Root, ['check', '--fix', '--dry-run', 'fixme.fpas'], 1);
   Harness.ExpectText(FixReport, ['"planId":', '"files":[', '"beforeHash":', '"afterHash":']);

@@ -48,7 +48,5 @@ begin
   if Trace <> 21 then
     panic('cleanup order');
   end if;
-end;
-
 end program;
 

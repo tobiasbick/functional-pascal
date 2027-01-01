@@ -7,7 +7,7 @@ uses Std.Encoding.Base32 as Codec;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-procedure AssertClosedAt(Outcome: result of (array of uint8, Codec.CodecError); Expected: int64);
+procedure AssertClosedAt(Outcome: result of [array of uint8, Codec.CodecError]; Expected: int64);
 begin
   case Outcome of
     when Error(const Cause: Codec.CodecError):
@@ -28,7 +28,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertPaddingAt(Outcome: result of (array of uint8, Codec.CodecError); Expected: int64);
+procedure AssertPaddingAt(Outcome: result of [array of uint8, Codec.CodecError]; Expected: int64);
 begin
   case Outcome of
     when Error(const Cause: Codec.CodecError):
@@ -49,7 +49,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertTailAt(Outcome: result of (array of uint8, Codec.CodecError); Expected: int64);
+procedure AssertTailAt(Outcome: result of [array of uint8, Codec.CodecError]; Expected: int64);
 begin
   case Outcome of
     when Error(const Cause: Codec.CodecError):

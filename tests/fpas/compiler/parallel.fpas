@@ -5,7 +5,8 @@ program ParallelCompiler;
 uses Std.Io.Fs as Fs;
 
 const One: int64 := 1;
-const ReadOne: function(): int64 := function(): int64 begin
+const ReadOne: function(): int64 := function(): int64;
+begin
   return One;
 end function;
 
@@ -51,13 +52,14 @@ begin
     const Total: int64 := Left + Right;
     const Left: int64 := Inner(Root);
     const Right: int64 := AddOffset(Root);
-    const AddOffset: function(X: int64): int64 := function(X: int64): int64 begin
+    const AddOffset: function(X: int64): int64 := function(X: int64): int64;
+    begin
       return X + Captured;
     end function;
     const Captured: int64 := Offset;
     const Root: int64 := Base + Offset;
-    const FirstRead: result of (array of uint8, Fs.IoError) := Fs.ReadBytes('missing-first');
-    const SecondRead: result of (array of uint8, Fs.IoError) := Fs.ReadBytes('missing-second');
+    const FirstRead: result of [array of uint8, Fs.IoError] := Fs.ReadBytes('missing-first');
+    const SecondRead: result of [array of uint8, Fs.IoError] := Fs.ReadBytes('missing-second');
     const Missing: boolean := (FirstRead is Error(_)) and (SecondRead is Error(_));
   end parallel;
 
@@ -75,7 +77,5 @@ begin
   if Compute(10) <> 28 then
     panic('incorrect parallel result');
   end if;
-end;
-
 end program;
 

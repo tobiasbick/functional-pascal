@@ -85,7 +85,7 @@ end function;
 public function Read(
   Monitor: cpointer of Layout.Monitor;
   Index: uint32
-): option of Layout.Configuration;
+): option of [Layout.Configuration];
 begin
   var Value: Layout.Configuration := Layout.Configuration(Size := 220);
   if Settings(C.Element(Monitor.Name, 0), Index, var Value, 0) = 0 then
@@ -135,9 +135,9 @@ function Describe(
   Id: uint64;
   Key: Display.Id;
   Current: boolean
-): result of (Display.Output, Model.WindowError);
+): result of [Display.Output, Model.WindowError];
 begin
-  using const Block: C.Block of Layout.Monitor := C.Allocate(1);
+  using const Block: C.Block of [Layout.Monitor] := C.Allocate(1);
   const Monitor: cpointer of Layout.Monitor := Block.Address();
   C.Store(Monitor.Size, cast Block.ElementSize() as uint32);
   if Info(Id, Monitor) = 0 then
@@ -159,14 +159,14 @@ begin
     CanTarget := true,
     CanPosition := true
   );
-  const Active: option of Layout.Configuration := Read(Monitor, $ffffffff);
+  const Active: option of [Layout.Configuration] := Read(Monitor, $ffffffff);
   if Active is None then
     return Ok(Result);
   end if;
 
   Result.Active := Some(Choice(Key, $ffffffff, Active.Unwrap()));
   for I: uint32 := 0 to 16383 do
-    const Found: option of Layout.Configuration := Read(Monitor, I);
+    const Found: option of [Layout.Configuration] := Read(Monitor, I);
     if Found is None then
       break;
     end if;
@@ -185,9 +185,9 @@ end function;
 // Enumerate output identities, modes and capabilities for Data.
 public function Displays(
   Data: Storage.View
-): result of (array of Display.Output, Model.WindowError);
+): result of [array of Display.Output, Model.WindowError];
 begin
-  using const Block: C.Block of Collection := C.Allocate(1);
+  using const Block: C.Block of [Collection] := C.Allocate(1);
   const List: cpointer of Collection := Block.Address();
   if not Collect(List) then
     return Error(Model.WindowError.Native('EnumDisplayMonitors', 0));
@@ -218,7 +218,7 @@ begin
     return false;
   end if;
 
-  using const Block: C.Block of Collection := C.Allocate(1);
+  using const Block: C.Block of [Collection] := C.Allocate(1);
   const List: cpointer of Collection := Block.Address();
   if not Collect(List) or (cast Key.Index as int64 >= C.Load(List.Count)) then
     return false;
@@ -234,7 +234,7 @@ public function Refresh(
   Target: cpointer of Layout.Monitor
 ): boolean;
 begin
-  using const Block: C.Block of Collection := C.Allocate(1);
+  using const Block: C.Block of [Collection] := C.Allocate(1);
   const List: cpointer of Collection := Block.Address();
   if not Collect(List) then
     return false;

@@ -11,7 +11,8 @@ Edit a labeled line, a project query or a multiline value. Pass the ID, current 
 ```pascal fragment=gui-view
   const Sample: View := View.Field(
     'search', '', Inputs.FieldStyle(Mode := Inputs.Kind.Search, Label := 'Search'),
-    function(Value: string): string begin
+    function(Value: string): string;
+    begin
       return Value;
     end function
   );

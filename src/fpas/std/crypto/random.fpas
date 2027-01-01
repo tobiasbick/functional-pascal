@@ -13,7 +13,7 @@ public type RandomError = error
 end error;
 
 // Return Count secure random bytes from the operating system.
-public function RandomBytes(Count: int64): result of (array of uint8, RandomError);
+public function RandomBytes(Count: int64): result of [array of uint8, RandomError];
 begin
   if Count < 0 then
     return Error(RandomError.InvalidCount);

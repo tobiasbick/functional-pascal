@@ -26,22 +26,22 @@ begin
 
   // Use one slot. Let the worker publish its completion before another request checks admission.
   // The collector must change the ticket again when it releases the slot.
-  const Check: string := 'Lock(Pool); WaitForSlot(Pool, Slot); Unlock(Pool);'#10
-    'const Full: boolean := not AdmissionAvailable(Pool, true);'#10
-    'const Ticket: uint64 := Wakeup.Snapshot();'#10 +
+  const Check: string := 'Lock(Pool); WaitForSlot(Pool, Slot); Unlock(Pool);' + #10 +
+    'const Full: boolean := not AdmissionAvailable(Pool, true);' + #10 +
+    'const Ticket: uint64 := Wakeup.Snapshot();' + #10 +
     Poll + #10 +
-    'if not Full or (Wakeup.Snapshot() = Ticket) or not AdmissionAvailable(Pool, true) then'#10
-    '  Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);'#10
+    'if not Full or (Wakeup.Snapshot() = Ticket) or not AdmissionAvailable(Pool, true) then' + #10 +
+    '  Mem.StoreU64(Reply, cast 0 as uint64, Layout.HostStatusInvalid);' + #10 +
     'end if;';
   const Limited: string := Strings.Replace(Original, Limit, 'Count < cast 1 as uint64');
   discard File.WriteText(Path, Strings.Replace(Limited, Poll, Check)).Unwrap();
   Harness.Write(
     Work.Directory, 'write.fpas',
-    'program Write; uses Std.Execution.Tasks as Tasks; uses Std.Io.Fs as Fs;'#10
-    'function Run(Scope: Tasks.Scope): result of (boolean, Fs.IoError);'#10
-    'begin discard try Fs.WriteBytes(''output'', []);'#10
-    '  discard try Fs.WriteBytes(''output'', [1]); return Ok(true); end function;'#10
-    'begin discard Tasks.Run(Run, 1).Unwrap(); end; end program;'
+    'program Write; uses Std.Execution.Tasks as Tasks; uses Std.Io.Fs as Fs;' + #10 +
+    'function Run(Scope: Tasks.Scope): result of [boolean, Fs.IoError];' + #10 +
+    'begin discard try Fs.WriteBytes(''output'', []);' + #10 +
+    '  discard try Fs.WriteBytes(''output'', [1]); return Ok(true); end function;' + #10 +
+    'begin discard Tasks.Run(Run, 1).Unwrap(); end program;'
   );
   discard Harness.Compiler(
     Work.Directory,

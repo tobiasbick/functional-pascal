@@ -9,9 +9,9 @@ uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Mapping as Mapping;
 uses Std.Ui.Gui.Views as Views;
 
-type View = Views.View of boolean;
+type View = Views.View of [boolean];
 
-type Shot = Gui.Snapshot of boolean;
+type Shot = Gui.Snapshot of [boolean];
 
 function Forward(Value: boolean): boolean;
 begin

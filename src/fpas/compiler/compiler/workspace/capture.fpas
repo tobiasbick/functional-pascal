@@ -18,12 +18,13 @@ uses Compiler.Workspace.Store as Store;
 public function BeforeStdRead(Path: string): FpLib.ArchiveDigest;
 requires Path <> '';
 begin
-  const Before: option of Fs.EntryInfo := case Fs.Stat(Path) of
+  const Before: option of [Fs.EntryInfo] := case Fs.Stat(Path) of
     when Ok(const Info: Fs.EntryInfo): Some(Info);
     when Error(_): None;
   end case;
 
-  return function(Data: array of uint8): array of uint8 begin
+  return function(Data: array of uint8): array of uint8;
+  begin
     return Fingerprints.LoadedDigest(Path, Data, Before);
   end function;
 end function;

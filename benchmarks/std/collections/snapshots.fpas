@@ -14,38 +14,42 @@ uses Std.Process as Process;
 uses Std.Time as Time;
 
 function ReplacePath(
-  Source: Map.Table of (int64, int64);
+  Source: Map.Table of [int64, int64];
   Key: int64;
   Value: int64
-): Map.Table of (int64, int64);
+): Map.Table of [int64, int64];
 begin
   return Map.Set(Source, Key, Value);
 end function;
 
-function ReadPath(Source: Map.Table of (int64, int64); Key: int64): int64;
+function ReadPath(Source: Map.Table of [int64, int64]; Key: int64): int64;
 begin
   return Map.TryGet(Source, Key).Unwrap();
 end function;
 
 function ReplaceTree(
-  Source: Tree.Table of (int64, int64);
+  Source: Tree.Table of [int64, int64];
   Key: int64;
   Value: int64
-): Tree.Table of (int64, int64);
+): Tree.Table of [int64, int64];
 begin
-  var Updated: Tree.Table of (int64, int64) := Source;
+  var Updated: Tree.Table of [int64, int64] := Source;
   Tree.Set(var Updated, Key, Value);
   return Updated;
 end function;
 
-function ReadTree(Source: Tree.Table of (int64, int64); Key: int64): int64;
+function ReadTree(Source: Tree.Table of [int64, int64]; Key: int64): int64;
 begin
   return Tree.TryGet(Source, Key).Unwrap();
 end function;
 
-function ReplaceList(Source: List.Buffer of int64; Key: int64; Value: int64): List.Buffer of int64;
+function ReplaceList(
+  Source: List.Buffer of [int64];
+  Key: int64;
+  Value: int64
+): List.Buffer of [int64];
 begin
-  var Updated: List.Buffer of int64 := Source;
+  var Updated: List.Buffer of [int64] := Source;
   List.Set(var Updated, Key, Value);
   return Updated;
 end function;
@@ -86,7 +90,7 @@ begin
   panic('Missing profiler snapshot');
 end procedure;
 
-function History of S(
+function History of [S](
   Initial: S;
   Count: int64;
   Writes: int64;
@@ -126,7 +130,7 @@ begin
   return Sum;
 end function;
 
-function Measure of S(
+function Measure of [S](
   Initial: S;
   Count: int64;
   Writes: int64;
@@ -158,7 +162,7 @@ begin
   return Sum;
 end function;
 
-function ReadList(Source: List.Buffer of int64; Key: int64): int64;
+function ReadList(Source: List.Buffer of [int64]; Key: int64): int64;
 begin
   return List.Get(Source, Key);
 end function;
@@ -176,21 +180,21 @@ begin
     1024
   end if;
   if Name = 'snapshot-path' then
-    var Items: Map.Table of (int64, int64) := Map.Empty();
+    var Items: Map.Table of [int64, int64] := Map.Empty();
     for I: int64 := 0 to Count - 1 do
       Items := Map.Set(Items, I, I);
     end for;
 
     return Measure(Items, Count, Writes, ReplacePath, ReadPath, Args);
   elsif Name = 'snapshot-tree' then
-    var Items: Tree.Table of (int64, int64) := Tree.Empty();
+    var Items: Tree.Table of [int64, int64] := Tree.Empty();
     for I: int64 := 0 to Count - 1 do
       Tree.Set(var Items, I, I);
     end for;
 
     return Measure(Items, Count, Writes, ReplaceTree, ReadTree, Args);
   elsif Name = 'snapshot-list' then
-    var Items: List.Buffer of int64 := List.Empty();
+    var Items: List.Buffer of [int64] := List.Empty();
     for I: int64 := 0 to Count - 1 do
       List.Append(var Items, I);
     end for;
@@ -198,7 +202,8 @@ begin
     return Measure(Items, Count, Writes, ReplaceList, ReadList, Args);
   elsif Name = 'snapshot-array' then
     const Items: array of int64 := array.Generate(
-      Count, function(I: int64): int64 begin
+      Count, function(I: int64): int64;
+      begin
         return I;
       end function
     );
@@ -233,7 +238,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

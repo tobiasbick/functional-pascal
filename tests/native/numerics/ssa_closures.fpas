@@ -57,13 +57,15 @@ begin
   const Bias: int64 := 7;
   const Generated: array of int64 := array.Generate(
     2000,
-    function(I: int64): int64 begin
+    function(I: int64): int64;
+    begin
       return I + Bias;
     end function
   );
   const Labels: array of string := array.Generate(
     400,
-    function(I: int64): string begin
+    function(I: int64): string;
+    begin
       return 'v' + FormatInt(I);
     end function
   );
@@ -75,7 +77,5 @@ begin
     FormatInt(Generated.Length()) + ' ' + FormatInt(Filtered.Length()) + ' ' +
     FormatInt(Folded) + ' ' + Labels[399]
   );
-end;
-
 end program;
 

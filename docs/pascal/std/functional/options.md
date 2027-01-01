@@ -33,7 +33,7 @@ program ChooseName;
 uses Std.Console as Console;
 uses Std.Functional.Options as Options;
 
-function DefaultName(): option of string;
+function DefaultName(): option of [string];
 begin
   return Some('guest');
 end function;
@@ -44,10 +44,8 @@ begin
 end function;
 
 begin
-  const Name: option of string := None;
+  const Name: option of [string] := None;
   Console.WriteLn(Options.Map(Options.OrElse(Name, DefaultName), Welcome).Unwrap());
-end;
-
 end program;
 
 ```

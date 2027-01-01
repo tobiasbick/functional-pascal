@@ -35,7 +35,7 @@ public type Region = record
   end function;
 
   // Return the tile at absolute Position in Self or None outside the saved cells.
-  public function Read(Self: Region; Position: C.Cell): option of F.Tile;
+  public function Read(Self: Region; Position: C.Cell): option of [F.Tile];
   begin
     if not Self.Layout.Grid.Contains(Position) then
       return None;
@@ -53,7 +53,7 @@ end record;
 public type Storage = dict of C.Cell to Region;
 
 // Return an admission error for Key in Store with Limits, or None before any generation work.
-public function Admission(Store: Storage; Limits: P.Settings; Key: C.Cell): option of E.TileError;
+public function Admission(Store: Storage; Limits: P.Settings; Key: C.Cell): option of [E.TileError];
 requires Limits.IsValid();
 begin
   if not Limits.Includes(Key) then
@@ -86,7 +86,8 @@ begin
   const Grid: C.Grid := Limits.Grid;
 
   const Values: array of F.Tile := array.Generate(
-    D * D, function(I: int64): F.Tile begin
+    D * D, function(I: int64): F.Tile;
+    begin
       const X: int64 := Left + I mod D;
       const Y: int64 := Top + I div D;
       if (X < cast Grid.First.X as int64) or (Y < cast Grid.First.Y as int64)
@@ -107,7 +108,7 @@ function Conflict(
   Item: F.Occupant;
   Block: Region;
   Pending: dict of C.Cell to boolean
-): option of E.TileError;
+): option of [E.TileError];
 begin
   const Id: int64 := Item.Id();
   if Id in Block.Shared then
@@ -128,7 +129,11 @@ begin
 end function;
 
 // Check Block against Limits and the cross-region footprints in Store before attaching it.
-public function Validate(Store: Storage; Limits: P.Settings; Block: Region): option of E.TileError;
+public function Validate(
+  Store: Storage;
+  Limits: P.Settings;
+  Block: Region
+): option of [E.TileError];
 requires Limits.IsValid();
 begin
   if (Block.Layout.Side <> Limits.Side) or (Block.Layout.Grid <> Limits.Grid) then
@@ -154,7 +159,7 @@ begin
     const Other: Region := Store[Key];
     for Id: int64 in Other.Shared do
       if not (Id in Seen) then
-        const Problem: option of E.TileError := Conflict(Other.Shared[Id], Block, Pending);
+        const Problem: option of [E.TileError] := Conflict(Other.Shared[Id], Block, Pending);
         if Problem is Some(_) then
           return Problem;
         end if;

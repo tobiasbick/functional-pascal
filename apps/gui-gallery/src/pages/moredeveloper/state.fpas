@@ -172,7 +172,8 @@ public type State = record
   // Expression with named captures.
   public Pattern: string := '(?<user>[\w.]+)@(?<host>[\w-]+)\.(com|org)';
   // Test input from the regex example.
-  public Subject: string := 'Contact maya.okafor@example.com or jonas@cui-lib.org for access.'#10'Old address: priya@legacy.net (no longer read).'#10'Support: help@example.com';
+  public Subject: string := 'Contact maya.okafor@example.com or jonas@cui-lib.org for access.' +
+    #10 + 'Old address: priya@legacy.net (no longer read).' + #10 + 'Support: help@example.com';
   // CUI regular expression options.
   public Bits: int32 := 0;
   // Sample request with a fixed local response.

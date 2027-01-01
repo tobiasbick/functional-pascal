@@ -47,9 +47,12 @@ end function;
 procedure PreviewsByteEditsForCapturedBindingsWithoutWritingFiles();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Before: string := 'program Sample;'#13#10'begin'#13#10'  const Intro: string := ''é''; const Seed: int64 := 3;'#13#10
-    '  const ReadSeed: function(): int64 := function(): int64'#13#10'  begin return Seed; end function;'#13#10
-    '  discard Seed;'#13#10'  discard ReadSeed();'#13#10'end; end program;'#13#10;
+  const Before: string := 'program Sample;' + #13 + #10 + 'begin' + #13 + #10 +
+    '  const Intro: string := ''é''; const Seed: int64 := 3;' + #13 + #10 +
+    '  const ReadSeed: function(): int64 := function(): int64;' + #13 + #10 +
+    '  begin return Seed; end function;' + #13 + #10 +
+    '  discard Seed;' + #13 + #10 + '  discard ReadSeed();' + #13 + #10 + 'end program;' + #13 +
+    #10;
   Harness.Write(Work.Directory, 'main.fpas', Before);
 
   const Plan: string := Preview(
@@ -93,14 +96,18 @@ procedure FollowsBoundUnitAliasesAcrossSelectedWorkspaceProjects();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
-  const LibraryText: string := 'unit Demo.Left;'#10'public function Read(): int64;'#10
-    'begin return 1; end function;'#10'end unit;'#10;
-  const ProgramText: string := 'program Sample;'#10'uses Demo.Left as Left; uses Demo.Right as Right;'#10
-    'begin'#10'  discard Left.Read();'#10'  discard Right.Read();'#10'end; end program;'#10;
+  const LibraryText: string := 'unit Demo.Left;' + #10 + 'public function Read(): int64;' + #10 +
+    'begin return 1; end function;' + #10 + 'end unit;' + #10;
+  const ProgramText: string := 'program Sample;' + #10 +
+    'uses Demo.Left as Left; uses Demo.Right as Right;' + #10 +
+    'begin' + #10 + '  discard Left.Read();' + #10 + '  discard Right.Read();' + #10 +
+    'end program;' + #10;
   Harness.Write(Work.Directory, 'demo/left.fpas', LibraryText);
   Harness.Write(
-    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;'#10'public function Read(): int64;'#10
-    'begin return 2; end function;'#10'end unit;'#10
+    Work.Directory,
+    'demo/right.fpas',
+    'unit Demo.Right;' + #10 + 'public function Read(): int64;' + #10 +
+    'begin return 2; end function;' + #10 + 'end unit;' + #10
   );
   Harness.Write(
     Work.Directory, 'lib.fpasproj',
@@ -160,9 +167,10 @@ end procedure;
 procedure RejectsConflictsAndChangesToExistingSymbolBindings();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Before: string := 'program Sample;'#10'type Score = distinct int64;'#10
-    'function Convert(Value: int64): Score;'#10'begin return cast Value as Score; end function;'#10
-    'begin const Taken: int64 := 42; discard Convert(1); discard Taken; end; end program;'#10;
+  const Before: string := 'program Sample;' + #10 + 'type Score = distinct int64;' + #10 +
+    'function Convert(Value: int64): Score;' + #10 +
+    'begin return cast Value as Score; end function;' + #10 +
+    'begin const Taken: int64 := 42; discard Convert(1); discard Taken; end program;' + #10;
   Harness.Write(Work.Directory, 'main.fpas', Before);
 
   const Changed: string := Preview(Work.Directory, 'main.fpas', 'main.fpas', '3', '10', 'Score', 1);
@@ -189,9 +197,9 @@ procedure ReportsInvalidNamesUnsupportedTargetsAndInitialCompilerErrors();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10
-    'function Read(Input: int64): int64;'#10'begin return Input; end function;'#10
-    'begin discard Read(1); end; end program;'#10
+    Work.Directory, 'main.fpas', 'program Sample;' + #10 +
+      'function Read(Input: int64): int64;' + #10 + 'begin return Input; end function;' + #10 +
+      'begin discard Read(1); end program;' + #10
   );
   Assert.ContainsText(
     '"status":"usage_error"',
@@ -209,7 +217,7 @@ begin
   Harness.Write(
     Work.Directory,
     'broken.fpas',
-    'program Sample; begin Missing(); end; end program;'
+    'program Sample; begin Missing(); end program;'
   );
   const Failed: string := Preview(
     Work.Directory,
@@ -232,12 +240,14 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
   Harness.Write(
-    Work.Directory, 'demo/left.fpas', 'unit Demo.Left;'#10
-    'public function Read(Input: int64): int64;'#10'begin return Input; end function;'#10'end unit;'#10
+    Work.Directory, 'demo/left.fpas', 'unit Demo.Left;' + #10 +
+      'public function Read(Input: int64): int64;' + #10 + 'begin return Input; end function;' +
+      #10 + 'end unit;' + #10
   );
   Harness.Write(
-    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;'#10
-    'public function Read(): int64;'#10'begin return 2; end function;'#10'end unit;'#10
+    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;' + #10 +
+      'public function Read(): int64;' + #10 + 'begin return 2; end function;' + #10 + 'end unit;' +
+      #10
   );
   Harness.Write(
     Work.Directory, 'lib.fpasproj',
@@ -246,8 +256,8 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Sample;'#10'uses Demo.Left as Left; uses Demo.Right as Right;'#10
-    'begin discard Left.Read(1); discard Right.Read(); end; end program;'#10
+    'program Sample;' + #10 + 'uses Demo.Left as Left; uses Demo.Right as Right;' + #10 +
+    'begin discard Left.Read(1); discard Right.Read(); end program;' + #10
   );
   Harness.Write(
     Work.Directory, 'app.fpasproj',
@@ -358,8 +368,9 @@ end procedure;
 procedure RenamesMultipleOccurrencesOnSameLineWithMultiByteUtf8();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Before: string := 'program Utf8Line;'#10 +
-    'begin const Tag: string := ''αβγ''; const Seed: int64 := 1; const Note: string := ''é''; const Sum: int64 := Seed + Seed; discard Tag; discard Note; discard Sum; end; end program;'#10;
+  const Before: string := 'program Utf8Line;' + #10 +
+    'begin const Tag: string := ''αβγ''; const Seed: int64 := 1; const Note: string := ''é''; const Sum: int64 := Seed + Seed; discard Tag; discard Note; discard Sum; end program;' +
+    #10;
   Harness.Write(Work.Directory, 'main.fpas', Before);
 
   // 'Seed' starts at byte column 44 (1-based) on line 2 after 'αβγ' (6 UTF-8 bytes).

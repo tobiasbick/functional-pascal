@@ -16,7 +16,7 @@ public type Part = enum
 end enum;
 
 // Find the group corresponding to Name in Names.
-public function GroupIndex(Names: array of string; Name: string): option of int64;
+public function GroupIndex(Names: array of string; Name: string): option of [int64];
 begin
   if Name <> '' then
     for Index: int64 := 1 to Names.Length() - 1 do
@@ -34,7 +34,7 @@ begin
   return (Code >= 48) and (Code <= 57);
 end function;
 
-function Group(var Input: Set.Cursor; Names: array of string): result of (int64, Model.RegexError);
+function Group(var Input: Set.Cursor; Names: array of string): result of [int64, Model.RegexError];
 begin
   const Start: int64 := Input.At;
   const Braced: boolean := Set.Take(var Input, 123);
@@ -77,10 +77,10 @@ end function;
 public function Read(
   Template: string;
   Names: array of string
-): result of (array of Part, Model.RegexError);
+): result of [array of Part, Model.RegexError];
 begin
   var Input: Set.Cursor := Set.Cursor(Points := Tables.Points(Template));
-  var Parts: ArrayList.Buffer of Part := ArrayList.Empty();
+  var Parts: ArrayList.Buffer of [Part] := ArrayList.Empty();
   var Literal: Text.Buffer := Text.Empty();
   while Set.Peek(Input) >= 0 do
     const Code: int64 := Set.Next(var Input);

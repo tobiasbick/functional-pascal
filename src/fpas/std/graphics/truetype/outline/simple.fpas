@@ -13,7 +13,7 @@ function Flags(
   var At: int64;
   Past: int64;
   Count: int64
-): result of (array of uint8, Failure);
+): result of [array of uint8, Failure];
 begin
   var Values: array of uint8 := array.CreateFilled(Count, cast 0 as uint8);
   var I: int64 := 0;
@@ -113,10 +113,10 @@ public function Decode(
   Contours: int64;
   Bounds: B.Limits;
   var Used: Raw.Usage
-): result of (array of Raw.Vertex, Failure);
+): result of [array of Raw.Vertex, Failure];
 requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length()) and (Contours > 0)
   and (Contours <= 32767);
-ensures (Result: result of (array of Raw.Vertex, Failure)): not Result.IsOk()
+ensures (Result: result of [array of Raw.Vertex, Failure]): not Result.IsOk()
   or (Result.Unwrap().Length() <= Bounds.MaxPoints);
 begin
   if Contours > Bounds.MaxContours - Used.Contours then

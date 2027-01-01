@@ -19,7 +19,7 @@ uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.Store as Workspace;
 
 // Build std.fplib directly from StandardRoot sources in one invocation.
-public function Build(StandardRoot: string): result of (array of uint8, string);
+public function Build(StandardRoot: string): result of [array of uint8, string];
 requires StandardRoot <> '';
 begin
   const TargetName: string := Target.Current().Name;
@@ -58,7 +58,7 @@ begin
   const Code: dict of string to StdArchive.Compiled := try StdArchive.Compile(
     StandardRoot, Snapshot.Context, var World
   );
-  var Packed: ArrayList.Buffer of FpLib.UnitEntry := ArrayList.Empty();
+  var Packed: ArrayList.Buffer of [FpLib.UnitEntry] := ArrayList.Empty();
   for UnitName: string in Built.Paths do
     const RelPath: string := Built.Paths[UnitName];
     if not (RelPath in Semantic) then

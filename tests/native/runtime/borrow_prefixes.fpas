@@ -15,11 +15,13 @@ end procedure;
 procedure ReadDuringBorrow(Conflict: boolean);
 begin
   const ReadValue: function(): int64 := if Conflict then
-    function(): int64 begin
+    function(): int64;
+    begin
       return Shared;
     end function
   else
-    function(): int64 begin
+    function(): int64;
+    begin
       return Other;
     end function
   end if;
@@ -81,7 +83,5 @@ begin
   else
     discard Edit(0, 0, Arguments[0] = 'inner-first');
   end if;
-end;
-
 end program;
 

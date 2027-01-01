@@ -15,7 +15,7 @@ public function CheckName(
   Node: Nodes.Node;
   Info: Model.Expression;
   Role: Rules.Role
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   if Node.Tag = Nodes.Kind.Member then
     const Owner: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
@@ -48,7 +48,7 @@ public function CheckTrailing(
   UnitData: Model.UnitSemantics;
   Id: int64;
   Info: Model.Expression
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   if (Info.Substitutions.Length() <> 1) or (Info.SymbolId < 0)
     or (Model.SymbolAt(
@@ -72,7 +72,7 @@ public function CheckOpen(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Id: int64
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
   if not Types.Open(State.TypeTable, Model.ExpressionAt(UnitData, Id).TypeId) then
@@ -111,7 +111,7 @@ public function CheckResult(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Id: int64
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
   const TypeId: int64 := Model.ExpressionAt(UnitData, Id).TypeId;
@@ -132,7 +132,7 @@ public function CheckIgnored(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const TypeId: int64 := Model.ExpressionAt(UnitData, Node.FirstChild).TypeId;
   if (TypeId = Types.Pending)

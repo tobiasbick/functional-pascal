@@ -24,7 +24,7 @@ uses Std.Execution.Threads as Threads;
 const StartupMs: uint64 := 2000;
 const OutputMs: uint64 := 10000;
 
-type Handle = Threads.Handle of (int64, Pcm.AudioError);
+type Handle = Threads.Handle of [int64, Pcm.AudioError];
 
 // Join retired readers on the owner thread before the next admission or after closing Link.
 procedure Reap(Link: Protocol.Channels);
@@ -64,7 +64,8 @@ function Launch(Within: Threads.Scope; Link: Protocol.Channels): Handle;
 begin
   return Threads.Start(
     Within,
-    function(): result of (int64, Pcm.AudioError) begin
+    function(): result of [int64, Pcm.AudioError];
+    begin
       return Output.Run(Within, Link);
     end function,
     Threads.Options(Name := 'audio-output')
@@ -220,8 +221,8 @@ function Admit(
   Keys: Pool.Reservations;
   Input: Protocol.Source;
   Settings: Model.Playback
-): result of (Pool.Voice, Pcm.AudioError);
-ensures (Value: result of (Pool.Voice, Pcm.AudioError)): not Value.IsOk()
+): result of [Pool.Voice, Pcm.AudioError];
+ensures (Value: result of [Pool.Voice, Pcm.AudioError]): not Value.IsOk()
   or Keys.Owns(Value.Unwrap());
 begin
   DrainReleased(Link, var FreeSlots);
@@ -252,19 +253,19 @@ begin
 end function;
 
 // Send one request and close its private reply queue on every exit.
-function Ask of T(
+function Ask of [T](
   Link: Protocol.Channels;
   Item: Protocol.Request;
-  Reply: Boxes.Mailbox of T;
+  Reply: Boxes.Mailbox of [T];
   TimeoutMs: uint64
-): result of (Boxes.Delivery of T, Pcm.AudioError);
+): result of [Boxes.Delivery of [T], Pcm.AudioError];
 begin
   case Protocol.Submit(Link, Item) of
     when Error(const Problem: Pcm.AudioError):
       Boxes.Close(Reply);
       return Error(Problem);
     when Ok(_):
-      const Received: Boxes.Delivery of T := Boxes.Receive(Reply, TimeoutMs);
+      const Received: Boxes.Delivery of [T] := Boxes.Receive(Reply, TimeoutMs);
       Boxes.Close(Reply);
       return Ok(Received);
   end case;
@@ -276,15 +277,15 @@ public type Session = record
   Link: Protocol.Channels;
   Thread: Handle;
   Keys: Pool.Reservations;
-  Slots: Boxes.Mailbox of SlotPool;
-  Details: option of Model.OutputInfo;
+  Slots: Boxes.Mailbox of [SlotPool];
+  Details: option of [Model.OutputInfo];
 
   static function Start(
     Within: Threads.Scope;
     Settings: Model.Options;
     Native: boolean
-  ): result of (Session, Pcm.AudioError);
-  ensures (Value: result of (Session, Pcm.AudioError)): not Value.IsOk() or Settings.IsValid();
+  ): result of [Session, Pcm.AudioError];
+  ensures (Value: result of [Session, Pcm.AudioError]): not Value.IsOk() or Settings.IsValid();
   begin
     if not Settings.IsValid() then
       return Error(Pcm.AudioError.InvalidOptions);
@@ -296,10 +297,10 @@ public type Session = record
     const Link: Protocol.Channels := Protocol.Channels.Create(Settings, Notices);
     const Thread: Handle := Launch(Within, Link);
     case Boxes.Receive(Link.Ready, StartupMs) of
-      when Boxes.Delivery.Received(const Reply: result of (Protocol.Startup, Pcm.AudioError)):
+      when Boxes.Delivery.Received(const Reply: result of [Protocol.Startup, Pcm.AudioError]):
         case Reply of
           when Ok(const Ready: Protocol.Startup):
-            const Slots: Boxes.Mailbox of SlotPool := Boxes.Open(1);
+            const Slots: Boxes.Mailbox of [SlotPool] := Boxes.Open(1);
             Protocol.Publish(Slots, SlotPool.Create(Settings.MaxVoices));
             return Ok(
               Session(
@@ -321,7 +322,7 @@ public type Session = record
   end function;
 
   // Return a snapshot of playback endpoints or an error from the OS.
-  public static function Outputs(): result of (array of Model.Output, Pcm.AudioError);
+  public static function Outputs(): result of [array of Model.Output, Pcm.AudioError];
   begin
     return Endpoints.Outputs();
   end function;
@@ -331,8 +332,8 @@ public type Session = record
   public static function Open(
     Within: Threads.Scope;
     Settings: Model.Options
-  ): result of (Session, Pcm.AudioError);
-  ensures (Value: result of (Session, Pcm.AudioError)): not Value.IsOk() or Settings.IsValid();
+  ): result of [Session, Pcm.AudioError];
+  ensures (Value: result of [Session, Pcm.AudioError]): not Value.IsOk() or Settings.IsValid();
   begin
     return Session.Start(Within, Settings, true);
   end function;
@@ -342,14 +343,14 @@ public type Session = record
   public static function OpenSimulated(
     Within: Threads.Scope;
     Settings: Model.Options
-  ): result of (Session, Pcm.AudioError);
-  ensures (Value: result of (Session, Pcm.AudioError)): not Value.IsOk() or Settings.IsValid();
+  ): result of [Session, Pcm.AudioError];
+  ensures (Value: result of [Session, Pcm.AudioError]): not Value.IsOk() or Settings.IsValid();
   begin
     return Session.Start(Within, Settings, false);
   end function;
 
   // Return the endpoint properties from opening Self or None for simulated output.
-  public function OutputInfo(Self: Session): option of Model.OutputInfo;
+  public function OutputInfo(Self: Session): option of [Model.OutputInfo];
   begin
     return Self.Details;
   end function;
@@ -359,12 +360,12 @@ public type Session = record
     Self: Session;
     Input: Protocol.Source;
     Settings: Model.Playback
-  ): result of (Pool.Voice, Pcm.AudioError);
+  ): result of [Pool.Voice, Pcm.AudioError];
   begin
     case Boxes.Receive(Self.Slots, 0) of
       when Boxes.Delivery.Received(const Current: SlotPool):
         var FreeSlots: SlotPool := Current;
-        const Reply: result of (Pool.Voice, Pcm.AudioError) := Admit(
+        const Reply: result of [Pool.Voice, Pcm.AudioError] := Admit(
           var FreeSlots, Self.Link, Self.Keys, Input, Settings
         );
         Protocol.Publish(Self.Slots, FreeSlots);
@@ -381,8 +382,8 @@ public type Session = record
     Self: Session;
     Sound: Sources.Clip;
     Settings: Model.Playback
-  ): result of (Pool.Voice, Pcm.AudioError);
-  ensures (Value: result of (Pool.Voice, Pcm.AudioError)): not Value.IsOk()
+  ): result of [Pool.Voice, Pcm.AudioError];
+  ensures (Value: result of [Pool.Voice, Pcm.AudioError]): not Value.IsOk()
     or Self.Keys.Owns(Value.Unwrap());
   begin
     if Self.Link.Closed() then
@@ -406,8 +407,8 @@ public type Session = record
     Self: Session;
     Path: string;
     Settings: Model.Playback
-  ): result of (Pool.Voice, Pcm.AudioError);
-  ensures (Value: result of (Pool.Voice, Pcm.AudioError)): not Value.IsOk()
+  ): result of [Pool.Voice, Pcm.AudioError];
+  ensures (Value: result of [Pool.Voice, Pcm.AudioError]): not Value.IsOk()
     or Self.Keys.Owns(Value.Unwrap());
   begin
     if Self.Link.Closed() then
@@ -423,7 +424,7 @@ public type Session = record
       return Error(Pcm.AudioError.StreamLimit);
     end if;
 
-    const Reply: result of (Pool.Voice, Pcm.AudioError) := Self.Queue(
+    const Reply: result of [Pool.Voice, Pcm.AudioError] := Self.Queue(
       Protocol.Source.File(Path),
       Settings
     );
@@ -439,8 +440,8 @@ public type Session = record
     Self: Session;
     Id: Pool.Voice;
     Action: Model.Change
-  ): result of (boolean, Pcm.AudioError);
-  ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+  ): result of [boolean, Pcm.AudioError];
+  ensures (Value: result of [boolean, Pcm.AudioError]): not Value.IsOk() or Value.Unwrap();
   begin
     if Self.Link.Closed() then
       return Error(Pcm.AudioError.Closed);
@@ -459,8 +460,8 @@ public type Session = record
     Group: Model.Bus;
     Gain: float64;
     Frames: int64
-  ): result of (boolean, Pcm.AudioError);
-  ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+  ): result of [boolean, Pcm.AudioError];
+  ensures (Value: result of [boolean, Pcm.AudioError]): not Value.IsOk() or Value.Unwrap();
   begin
     if Self.Link.Closed() then
       return Error(Pcm.AudioError.Closed);
@@ -474,15 +475,15 @@ public type Session = record
   end function;
 
   // Return the oldest unread event on Self or None without waiting. Events survive Close.
-  public function Poll(Self: Session): option of Protocol.Event;
+  public function Poll(Self: Session): option of [Protocol.Event];
   begin
     return Protocol.Poll(Self.Link);
   end function;
 
   // Start measuring Self and return the interval since the preceding call.
   // The first call returns empty counters. Wait for the worker to process earlier commands.
-  public function Measure(Self: Session): result of (Metrics.Measurements, Pcm.AudioError);
-  ensures (Value: result of (Metrics.Measurements, Pcm.AudioError)): not Value.IsOk()
+  public function Measure(Self: Session): result of [Metrics.Measurements, Pcm.AudioError];
+  ensures (Value: result of [Metrics.Measurements, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Frames >= 0);
   begin
     if Self.Link.Closed() then
@@ -490,7 +491,7 @@ public type Session = record
     end if;
 
     const Reply: Protocol.MeasurementReply := Boxes.Open(1);
-    const Received: Boxes.Delivery of Metrics.Measurements := try Ask(
+    const Received: Boxes.Delivery of [Metrics.Measurements] := try Ask(
       Self.Link, Protocol.Request.Measure(Reply), Reply, OutputMs
     );
     case Received of
@@ -504,8 +505,8 @@ public type Session = record
 
   // Wait up to TimeoutMs milliseconds for the native output of Self to drain.
   // Return false on timeout. Paused voices can remain. Mixing continues after a timeout.
-  public function WaitIdle(Self: Session; TimeoutMs: uint64): result of (boolean, Pcm.AudioError);
-  ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or (Self.Details is
+  public function WaitIdle(Self: Session; TimeoutMs: uint64): result of [boolean, Pcm.AudioError];
+  ensures (Value: result of [boolean, Pcm.AudioError]): not Value.IsOk() or (Self.Details is
     Some(_));
   begin
     if Self.Link.Closed() then
@@ -516,11 +517,11 @@ public type Session = record
       return Error(Pcm.AudioError.InvalidState);
     end if;
     const Reply: Protocol.IdleReply := Boxes.Open(1);
-    const Received: Boxes.Delivery of result of (boolean, Pcm.AudioError) := try Ask(
+    const Received: Boxes.Delivery of [result of [boolean, Pcm.AudioError]] := try Ask(
       Self.Link, Protocol.Request.WaitIdle(Reply), Reply, TimeoutMs
     );
     case Received of
-      when Boxes.Delivery.Received(const Value: result of (boolean, Pcm.AudioError)):
+      when Boxes.Delivery.Received(const Value: result of [boolean, Pcm.AudioError]):
         return Value;
       when Boxes.Delivery.TimedOut:
         return Ok(false);
@@ -530,8 +531,8 @@ public type Session = record
   end function;
 
   // Request Frames from the simulated output on Self. Wait for this block and all earlier commands.
-  public function Advance(Self: Session; Frames: int64): result of (Model.Block, Pcm.AudioError);
-  ensures (Value: result of (Model.Block, Pcm.AudioError)): not Value.IsOk()
+  public function Advance(Self: Session; Frames: int64): result of [Model.Block, Pcm.AudioError];
+  ensures (Value: result of [Model.Block, Pcm.AudioError]): not Value.IsOk()
     or (Value.Unwrap().Frames() = Frames);
   begin
     if Self.Link.Closed() then
@@ -548,7 +549,7 @@ public type Session = record
 
     Protocol.Publish(Self.Link.Inbox, Protocol.Request.Pull(Frames));
     case Boxes.Receive(Self.Link.Output, OutputMs) of
-      when Boxes.Delivery.Received(const Reply: result of (Model.Block, Pcm.AudioError)):
+      when Boxes.Delivery.Received(const Reply: result of [Model.Block, Pcm.AudioError]):
         return Reply;
       when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
         Self.Close();

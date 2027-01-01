@@ -71,7 +71,8 @@ end procedure;
 procedure IncomingPrefixFitsAtEightSelectors();
 begin
   const Chain: array of Ssa.Graph := array.Generate(
-    10, function(I: int64): Ssa.Graph begin
+    10, function(I: int64): Ssa.Graph;
+    begin
       return Extend(cast (I + 2) as uint64);
     end function
   );

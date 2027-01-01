@@ -95,7 +95,7 @@ type RootSelection = record
   public Setting: string := '';
 end record;
 
-function OverrideRoot(Value: string; Setting: string): result of (RootSelection, string);
+function OverrideRoot(Value: string; Setting: string): result of [RootSelection, string];
 begin
   if Value = '' then
     return Error(Setting + ' requires a directory.');
@@ -117,7 +117,7 @@ function SelectDirectory(
   Name: string;
   Directory: string;
   EnvironmentName: string
-): result of (RootSelection, string);
+): result of [RootSelection, string];
 begin
   if Call.IsSupplied(Name) then
     return OverrideRoot(Options.TextOption(Call, Name), Name);
@@ -145,7 +145,7 @@ public function SelectRoot(
   Call: Cli.Invocation;
   Name: string;
   Directory: string
-): result of (string, string);
+): result of [string, string];
 begin
   const Selected: RootSelection := try SelectDirectory(Exe, Call, Name, Directory, '');
   return Ok(Selected.Path);
@@ -161,7 +161,7 @@ end function;
 
 // Resolve SDK source directories for Exe from Call, the environment, or the installed paths.
 // Resolve the runtime cache from Call. Validate overridden source roots for commands other than env.
-public function Resolve(Exe: string; Call: Cli.Invocation): result of (SdkSources, string);
+public function Resolve(Exe: string; Call: Cli.Invocation): result of [SdkSources, string];
 begin
   const Standard: RootSelection := try SelectDirectory(
     Exe,
@@ -224,9 +224,8 @@ begin
   Native.SaveDevObjects := ObjectCache.SaveDev;
   const Directory: string := Sources.RuntimeCacheDirectory;
 
-  Analysis.CheckBuildSources := function(
-    var Graph: Workspace.Snapshot
-  ): Model.WorkspaceSemantics begin
+  Analysis.CheckBuildSources := function(var Graph: Workspace.Snapshot): Model.WorkspaceSemantics;
+  begin
     if Graph.RuntimeSource = '' then
       return UnitCache.CheckForBuild(var Graph);
     end if;
@@ -261,7 +260,7 @@ end procedure;
 procedure PublishSdk(
   Call: Cli.Invocation;
   JsonMode: boolean;
-  Built: result of (array of uint8, string)
+  Built: result of [array of uint8, string]
 );
 begin
   const Path: string := Call.Arguments[0];

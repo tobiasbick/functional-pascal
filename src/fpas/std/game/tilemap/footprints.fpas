@@ -28,8 +28,8 @@ public type Footprint = record
   public static function At(
     Anchor: C.Cell;
     Offsets: array of C.Cell
-  ): result of (Footprint, E.TileError);
-  ensures (Value: result of (Footprint, E.TileError)): not Value.IsOk()
+  ): result of [Footprint, E.TileError];
+  ensures (Value: result of [Footprint, E.TileError]): not Value.IsOk()
     or (Value.Unwrap().Anchor() =
     Anchor);
   begin
@@ -40,7 +40,7 @@ public type Footprint = record
     const Ordered: array of C.Cell := Arrays.SortBy(Offsets, C.Before);
     var Members: array of C.Cell := array.CreateFilled(Ordered.Length(), C.Cell());
     for I: int64 := 0 to Ordered.Length() - 1 do
-      const Position: option of C.Cell := Anchor.Shift(Ordered[I]);
+      const Position: option of [C.Cell] := Anchor.Shift(Ordered[I]);
       if Position is None then
         return Error(E.TileError.Overflow);
       end if;
@@ -75,9 +75,9 @@ public type Tile = record
   // Game-defined terrain ID.
   public Terrain: int64 := 0;
   // Object covering this cell, if present.
-  public Object: option of Occupant := None;
+  public Object: option of [Occupant] := None;
   // Game-defined overlay ID, independent of placement.
-  public Overlay: option of int64 := None;
+  public Overlay: option of [int64] := None;
 end record;
 
 end unit;

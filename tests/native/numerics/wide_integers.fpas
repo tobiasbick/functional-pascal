@@ -124,7 +124,5 @@ begin
       panic('native subrange arithmetic');
     end if;
   end if;
-end;
-
 end program;
 

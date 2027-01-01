@@ -91,7 +91,7 @@ end function;
 function CollectUnitAliases(Plan: Validate.Plan): dict of string to string;
 begin
   var Seen: dict of string to boolean := [:];
-  var Units: List.Buffer of string := List.Empty();
+  var Units: List.Buffer of [string] := List.Empty();
   for Rec: Validate.RecordSpec in Plan.Records do
     if not (Rec.UnitName in Seen) then
       Seen[Rec.UnitName] := true;
@@ -120,7 +120,7 @@ begin
   const Ref: Validate.TypeRef := Plan.Types[TypeId];
   return case Ref.Kind of
     when Validate.TypeKind.ScalarType: ScalarTypeName(Ref.Scalar);
-    when Validate.TypeKind.OptionType: 'option of ' + TypeExpr(Plan, Aliases, Ref.Inner);
+    when Validate.TypeKind.OptionType: 'option of [' + TypeExpr(Plan, Aliases, Ref.Inner) + ']';
     when Validate.TypeKind.ArrayType: 'array of ' + TypeExpr(Plan, Aliases, Ref.Inner);
     when Validate.TypeKind.RecordType: Aliases[
       Plan.Records[Ref.TypeIndex].UnitName
@@ -192,44 +192,44 @@ begin
   const Id: string := IdText(EnumIndex);
   Builder.Append(
     var Out,
-    'function DecodeEnum' + Id + '('#10 +
-    '  Doc: Json.JsonDocument;'#10 +
-    '  Index: int64;'#10 +
-    '  Path: string'#10 +
-    '): result of (' + Qualified + ', Codec.CodecError);'#10 +
-    'requires (Index >= 0) and (Index < Doc.NodeCount());'#10 +
-    'begin'#10 +
-    '  const Raw: string := try Codec.DecodeString(Doc, Index, Path);'#10 +
-    '  return case Raw of'#10
+    'function DecodeEnum' + Id + '(' + #10 +
+    '  Doc: Json.JsonDocument;' + #10 +
+    '  Index: int64;' + #10 +
+    '  Path: string' + #10 +
+    '): result of [' + Qualified + ', Codec.CodecError];' + #10 +
+    'requires (Index >= 0) and (Index < Doc.NodeCount());' + #10 +
+    'begin' + #10 +
+    '  const Raw: string := try Codec.DecodeString(Doc, Index, Path);' + #10 +
+    '  return case Raw of' + #10
   );
   for Variant: string in Item.Variants do
     Builder.Append(
       var Out,
-      '    when ' + QuoteFpas(Variant) + ': Ok(' + Qualified + '.' + Variant + ');'#10
+      '    when ' + QuoteFpas(Variant) + ': Ok(' + Qualified + '.' + Variant + ');' + #10
     );
   end for;
 
   Builder.Append(
     var Out,
-    '    else Error('#10 +
+    '    else Error(' + #10 +
     '      Codec.InvalidVariantError(' + QuoteFpas(Item.FullName) +
-    ', Raw, Path, Doc.GetNode(Index).Position)'#10 +
-    '    );'#10 +
-    '  end case;'#10 +
-    'end function;'#10#10 +
-    'function EncodeEnum' + Id + '(Item: ' + Qualified + '): Writer.Value;'#10 +
-    'begin'#10 +
-    '  return case Item of'#10
+    ', Raw, Path, Doc.GetNode(Index).Position)' + #10 +
+    '    );' + #10 +
+    '  end case;' + #10 +
+    'end function;' + #10 + #10 +
+    'function EncodeEnum' + Id + '(Item: ' + Qualified + '): Writer.Value;' + #10 +
+    'begin' + #10 +
+    '  return case Item of' + #10
   );
   for Variant: string in Item.Variants do
     Builder.Append(
       var Out,
       '    when ' + Qualified + '.' + Variant + ': Codec.EncodeString(' + QuoteFpas(Variant) +
-      ');'#10
+      ');' + #10
     );
   end for;
 
-  Builder.Append(var Out, '  end case;'#10'end function;'#10#10);
+  Builder.Append(var Out, '  end case;' + #10 + 'end function;' + #10 + #10);
 end procedure;
 
 procedure EmitArrayHelpers(
@@ -246,49 +246,49 @@ begin
   const Id: string := IdText(TypeId);
   Builder.Append(
     var Out,
-    'function DecodeArray' + Id + '('#10 +
-    '  Doc: Json.JsonDocument;'#10 +
-    '  Index: int64;'#10 +
-    '  Path: string'#10 +
-    '): result of (array of ' + ElemType + ', Codec.CodecError);'#10 +
-    'requires (Index >= 0) and (Index < Doc.NodeCount());'#10 +
-    'begin'#10 +
-    '  const Raw: array of int64 := try Codec.RequireArray(Doc, Index, Path);'#10 +
-    '  var Items: List.Buffer of ' + ElemType + ' := List.Empty();'#10 +
-    '  for At: int64 := 0 to Raw.Length() - 1 do'#10
+    'function DecodeArray' + Id + '(' + #10 +
+    '  Doc: Json.JsonDocument;' + #10 +
+    '  Index: int64;' + #10 +
+    '  Path: string' + #10 +
+    '): result of [array of ' + ElemType + ', Codec.CodecError];' + #10 +
+    'requires (Index >= 0) and (Index < Doc.NodeCount());' + #10 +
+    'begin' + #10 +
+    '  const Raw: array of int64 := try Codec.RequireArray(Doc, Index, Path);' + #10 +
+    '  var Items: List.Buffer of [' + ElemType + '] := List.Empty();' + #10 +
+    '  for At: int64 := 0 to Raw.Length() - 1 do' + #10
   );
   if ElemRef.Kind = Validate.TypeKind.OptionType then
     const InnerType: string := TypeExpr(Plan, Aliases, ElemRef.Inner);
     Builder.Append(
       var Out,
-      '    var Item: ' + ElemType + ' := None;'#10 +
-      '    if not Codec.IsNull(Doc, Raw[At]) then'#10 +
+      '    var Item: ' + ElemType + ' := None;' + #10 +
+      '    if not Codec.IsNull(Doc, Raw[At]) then' + #10 +
       '      const Value: ' + InnerType + ' := try ' +
-      DecodeExpr(Plan, ElemRef.Inner, 'Raw[At]', 'Codec.IndexPath(Path, At)') + ';'#10 +
-      '      Item := Some(Value);'#10 +
-      '    end if;'#10
+      DecodeExpr(Plan, ElemRef.Inner, 'Raw[At]', 'Codec.IndexPath(Path, At)') + ';' + #10 +
+      '      Item := Some(Value);' + #10 +
+      '    end if;' + #10
     );
   else
     Builder.Append(
       var Out,
       '    const Item: ' + ElemType + ' := try ' +
-      DecodeExpr(Plan, ElemId, 'Raw[At]', 'Codec.IndexPath(Path, At)') + ';'#10
+      DecodeExpr(Plan, ElemId, 'Raw[At]', 'Codec.IndexPath(Path, At)') + ';' + #10
     );
   end if;
 
   Builder.Append(
     var Out,
-    '    List.Append(var Items, Item);'#10 +
-    '  end for;'#10#10 +
-    '  return Ok(List.Finish(Items));'#10 +
-    'end function;'#10#10 +
-    'function EncodeArray' + Id + '('#10 +
-    '  Items: array of ' + ElemType + ';'#10 +
-    '  Path: string'#10 +
-    '): result of (Writer.Value, Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  var Encoded: List.Buffer of Writer.Value := List.Empty();'#10 +
-    '  for At: int64 := 0 to Items.Length() - 1 do'#10
+    '    List.Append(var Items, Item);' + #10 +
+    '  end for;' + #10 + #10 +
+    '  return Ok(List.Finish(Items));' + #10 +
+    'end function;' + #10 + #10 +
+    'function EncodeArray' + Id + '(' + #10 +
+    '  Items: array of ' + ElemType + ';' + #10 +
+    '  Path: string' + #10 +
+    '): result of [Writer.Value, Codec.CodecError];' + #10 +
+    'begin' + #10 +
+    '  var Encoded: List.Buffer of [Writer.Value] := List.Empty();' + #10 +
+    '  for At: int64 := 0 to Items.Length() - 1 do' + #10
   );
   if ElemRef.Kind = Validate.TypeKind.OptionType then
     const InnerType: string := TypeExpr(Plan, Aliases, ElemRef.Inner);
@@ -299,14 +299,14 @@ begin
     end if;
     Builder.Append(
       var Out,
-      '    var Entry: Writer.Value := Codec.EncodeNull();'#10 +
-      '    case Items[At] of'#10 +
-      '      when Some(const Value: ' + InnerType + '):'#10 +
+      '    var Entry: Writer.Value := Codec.EncodeNull();' + #10 +
+      '    case Items[At] of' + #10 +
+      '      when Some(const Value: ' + InnerType + '):' + #10 +
       '        Entry := ' + Prefix +
-      EncodeExpr(Plan, ElemRef.Inner, 'Value', 'Codec.IndexPath(Path, At)') + ';'#10 +
-      '      when None:'#10 +
-      '        null;'#10 +
-      '    end case;'#10
+      EncodeExpr(Plan, ElemRef.Inner, 'Value', 'Codec.IndexPath(Path, At)') + ';' + #10 +
+      '      when None:' + #10 +
+      '        null;' + #10 +
+      '    end case;' + #10
     );
   else
     const Prefix: string := if EncodeNeedsTry(Plan, ElemId) then
@@ -317,16 +317,16 @@ begin
     Builder.Append(
       var Out,
       '    const Entry: Writer.Value := ' + Prefix +
-      EncodeExpr(Plan, ElemId, 'Items[At]', 'Codec.IndexPath(Path, At)') + ';'#10
+      EncodeExpr(Plan, ElemId, 'Items[At]', 'Codec.IndexPath(Path, At)') + ';' + #10
     );
   end if;
 
   Builder.Append(
     var Out,
-    '    List.Append(var Encoded, Entry);'#10 +
-    '  end for;'#10#10 +
-    '  return Codec.EncodeArray(List.Finish(Encoded), Path);'#10 +
-    'end function;'#10#10
+    '    List.Append(var Encoded, Entry);' + #10 +
+    '  end for;' + #10 + #10 +
+    '  return Codec.EncodeArray(List.Finish(Encoded), Path);' + #10 +
+    'end function;' + #10 + #10
   );
 end procedure;
 
@@ -342,29 +342,29 @@ begin
   const Id: string := IdText(RecordIndex);
   Builder.Append(
     var Out,
-    'function DecodeRecord' + Id + 'Node('#10 +
-    '  Doc: Json.JsonDocument;'#10 +
-    '  Index: int64;'#10 +
-    '  Path: string'#10 +
-    '): result of (' + Qualified + ', Codec.CodecError);'#10 +
-    'requires (Index >= 0) and (Index < Doc.NodeCount());'#10 +
-    'begin'#10 +
-    '  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);'#10
+    'function DecodeRecord' + Id + 'Node(' + #10 +
+    '  Doc: Json.JsonDocument;' + #10 +
+    '  Index: int64;' + #10 +
+    '  Path: string' + #10 +
+    '): result of [' + Qualified + ', Codec.CodecError];' + #10 +
+    'requires (Index >= 0) and (Index < Doc.NodeCount());' + #10 +
+    'begin' + #10 +
+    '  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);' + #10
   );
   if not Plan.AllowUnknown then
-    var KnownNames: List.Buffer of string := List.Empty();
+    var KnownNames: List.Buffer of [string] := List.Empty();
     for Field: Validate.FieldSpec in Rec.Fields do
       List.Append(var KnownNames, QuoteFpas(Field.Name));
     end for;
 
     Builder.Append(
       var Out,
-      '  discard try Codec.RejectUnknownFields('#10 +
-      '    Doc,'#10 +
-      '    Obj,'#10 +
-      '    [' + Strings.Join(List.Finish(KnownNames), ', ') + '],'#10 +
-      '    Path'#10 +
-      '  );'#10
+      '  discard try Codec.RejectUnknownFields(' + #10 +
+      '    Doc,' + #10 +
+      '    Obj,' + #10 +
+      '    [' + Strings.Join(List.Finish(KnownNames), ', ') + '],' + #10 +
+      '    Path' + #10 +
+      '  );' + #10
     );
   end if;
 
@@ -378,61 +378,66 @@ begin
       const InnerType: string := TypeExpr(Plan, Aliases, Ref.Inner);
       Builder.Append(
         var Out,
-        '  var Field' + Slot + ': ' + FieldType + ' := None;'#10 +
-        '  case Codec.OptionalField(Doc, Obj, ' + KeyLit + ') of'#10 +
-        '    when Some(const At' + Slot + ': int64):'#10 +
+        '  var Field' + Slot + ': ' + FieldType + ' := None;' + #10 +
+        '  case Codec.OptionalField(Doc, Obj, ' + KeyLit + ') of' + #10 +
+        '    when Some(const At' + Slot + ': int64):' + #10 +
         '      const Val' + Slot + ': ' + InnerType + ' := try ' +
-        DecodeExpr(Plan, Ref.Inner, 'At' + Slot, 'Codec.FieldPath(Path, ' + KeyLit + ')') + ';'#10 +
-        '      Field' + Slot + ' := Some(Val' + Slot + ');'#10 +
-        '    when None:'#10 +
-        '      null;'#10 +
-        '  end case;'#10
+        DecodeExpr(
+          Plan,
+          Ref.Inner,
+          'At' + Slot,
+          'Codec.FieldPath(Path, ' + KeyLit + ')'
+        ) + ';' + #10 +
+        '      Field' + Slot + ' := Some(Val' + Slot + ');' + #10 +
+        '    when None:' + #10 +
+        '      null;' + #10 +
+        '  end case;' + #10
       );
     else
       Builder.Append(
         var Out,
         '  const At' + Slot + ': int64 := try Codec.RequireField(Doc, Obj, ' + KeyLit +
-        ', Path);'#10 +
+        ', Path);' + #10 +
         '  const Field' + Slot + ': ' + FieldType + ' := try ' +
         DecodeExpr(
           Plan,
           Field.TypeId,
           'At' + Slot,
           'Codec.FieldPath(Path, ' + KeyLit + ')'
-        ) + ';'#10
+        ) + ';' + #10
       );
     end if;
   end for;
 
   if Rec.Fields.Length() = 0 then
-    Builder.Append(var Out, '  return Ok(' + Qualified + '());'#10);
+    Builder.Append(var Out, '  return Ok(' + Qualified + '());' + #10);
   else
-    var Args: List.Buffer of string := List.Empty();
+    var Args: List.Buffer of [string] := List.Empty();
     for Index: int64 := 0 to Rec.Fields.Length() - 1 do
       List.Append(var Args, Rec.Fields[Index].Name + ' := Field' + IdText(Index));
     end for;
 
     Builder.Append(
       var Out,
-      '  return Ok(' + Qualified + '(' + Strings.Join(List.Finish(Args), ', ') + '));'#10
+      '  return Ok(' + Qualified + '(' + Strings.Join(List.Finish(Args), ', ') + '));' + #10
     );
   end if;
 
   Builder.Append(
     var Out,
-    'end function;'#10#10 +
-    'function EncodeRecord' + Id + 'Value('#10 +
-    '  Item: ' + Qualified + ';'#10 +
-    '  Path: string'#10 +
-    '): result of (Writer.Value, Codec.CodecError);'#10 +
-    'begin'#10
+    'end function;' + #10 + #10 +
+    'function EncodeRecord' + Id + 'Value(' + #10 +
+    '  Item: ' + Qualified + ';' + #10 +
+    '  Path: string' + #10 +
+    '): result of [Writer.Value, Codec.CodecError];' + #10 +
+    'begin' + #10
   );
   if Rec.Fields.Length() = 0 then
     Builder.Append(
       var Out,
-      '  discard Item;'#10 +
-      '  return Codec.EncodeObject([], Path);'#10 +
-      'end function;'#10#10
+      '  discard Item;' + #10 +
+      '  return Codec.EncodeObject([], Path);' + #10 +
+      'end function;' + #10 + #10
     );
     return;
   end if;
@@ -451,19 +456,19 @@ begin
       end if;
       Builder.Append(
         var Out,
-        '  var Encoded' + Slot + ': Writer.Value := Codec.EncodeNull();'#10 +
-        '  case Item.' + Field.Name + ' of'#10 +
-        '    when Some(const Val' + Slot + ': ' + InnerType + '):'#10 +
+        '  var Encoded' + Slot + ': Writer.Value := Codec.EncodeNull();' + #10 +
+        '  case Item.' + Field.Name + ' of' + #10 +
+        '    when Some(const Val' + Slot + ': ' + InnerType + '):' + #10 +
         '      Encoded' + Slot + ' := ' + Prefix +
         EncodeExpr(
           Plan,
           Ref.Inner,
           'Val' + Slot,
           'Codec.FieldPath(Path, ' + KeyLit + ')'
-        ) + ';'#10 +
-        '    when None:'#10 +
-        '      null;'#10 +
-        '  end case;'#10
+        ) + ';' + #10 +
+        '    when None:' + #10 +
+        '      null;' + #10 +
+        '  end case;' + #10
       );
     else
       const Prefix: string := if EncodeNeedsTry(Plan, Field.TypeId) then
@@ -480,12 +485,12 @@ begin
           'Item.' + Field.Name,
           'Codec.FieldPath(Path, ' + KeyLit + ')'
         ) +
-        ';'#10
+        ';' + #10
       );
     end if;
   end for;
 
-  Builder.Append(var Out, '  return Codec.EncodeObject(['#10);
+  Builder.Append(var Out, '  return Codec.EncodeObject([' + #10);
   for Index: int64 := 0 to Rec.Fields.Length() - 1 do
     const Comma: string := if Index + 1 < Rec.Fields.Length() then
       ','
@@ -499,7 +504,7 @@ begin
     );
   end for;
 
-  Builder.Append(var Out, '  ], Path);'#10'end function;'#10#10);
+  Builder.Append(var Out, '  ], Path);' + #10 + 'end function;' + #10 + #10);
 end procedure;
 
 procedure EmitRootApi(
@@ -515,38 +520,39 @@ begin
   const Name: string := Root.CodecName;
   Builder.Append(
     var Out,
-    '// Decode a `' + Rec.FullName + '` from JSON node `Index` in `Doc` at `Path`.'#10 +
-    'public function Decode' + Name + 'Node('#10 +
-    '  Doc: Json.JsonDocument;'#10 +
-    '  Index: int64;'#10 +
-    '  Path: string'#10 +
-    '): result of (' + Qualified + ', Codec.CodecError);'#10 +
-    'requires (Index >= 0) and (Index < Doc.NodeCount());'#10 +
-    'begin'#10 +
-    '  return DecodeRecord' + Id + 'Node(Doc, Index, Path);'#10 +
-    'end function;'#10#10 +
-    '// Decode UTF-8 JSON `Bytes` into `' + Rec.FullName + '`.'#10 +
-    'public function Decode' + Name + '(Bytes: array of uint8): result of (' + Qualified +
-    ', Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  const Doc: Json.JsonDocument := try Codec.ParseDocument(Bytes);'#10 +
-    '  return DecodeRecord' + Id + 'Node(Doc, Doc.Root, Codec.RootPath());'#10 +
-    'end function;'#10#10 +
-    '// Encode `' + Rec.FullName + '` into a JSON writer value at `Path`.'#10 +
-    'public function Encode' + Name + 'Value('#10 +
-    '  Item: ' + Qualified + ';'#10 +
-    '  Path: string'#10 +
-    '): result of (Writer.Value, Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  return EncodeRecord' + Id + 'Value(Item, Path);'#10 +
-    'end function;'#10#10 +
-    '// Encode `' + Rec.FullName + '` into compact UTF-8 JSON bytes.'#10 +
+    '// Decode a `' + Rec.FullName + '` from JSON node `Index` in `Doc` at `Path`.' + #10 +
+    'public function Decode' + Name + 'Node(' + #10 +
+    '  Doc: Json.JsonDocument;' + #10 +
+    '  Index: int64;' + #10 +
+    '  Path: string' + #10 +
+    '): result of [' + Qualified + ', Codec.CodecError];' + #10 +
+    'requires (Index >= 0) and (Index < Doc.NodeCount());' + #10 +
+    'begin' + #10 +
+    '  return DecodeRecord' + Id + 'Node(Doc, Index, Path);' + #10 +
+    'end function;' + #10 + #10 +
+    '// Decode UTF-8 JSON `Bytes` into `' + Rec.FullName + '`.' + #10 +
+    'public function Decode' + Name + '(Bytes: array of uint8): result of [' + Qualified +
+    ', Codec.CodecError];' + #10 +
+    'begin' + #10 +
+    '  const Doc: Json.JsonDocument := try Codec.ParseDocument(Bytes);' + #10 +
+    '  return DecodeRecord' + Id + 'Node(Doc, Doc.Root, Codec.RootPath());' + #10 +
+    'end function;' + #10 + #10 +
+    '// Encode `' + Rec.FullName + '` into a JSON writer value at `Path`.' + #10 +
+    'public function Encode' + Name + 'Value(' + #10 +
+    '  Item: ' + Qualified + ';' + #10 +
+    '  Path: string' + #10 +
+    '): result of [Writer.Value, Codec.CodecError];' + #10 +
+    'begin' + #10 +
+    '  return EncodeRecord' + Id + 'Value(Item, Path);' + #10 +
+    'end function;' + #10 + #10 +
+    '// Encode `' + Rec.FullName + '` into compact UTF-8 JSON bytes.' + #10 +
     'public function Encode' + Name + '(Item: ' + Qualified +
-    '): result of (array of uint8, Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  const Value: Writer.Value := try EncodeRecord' + Id + 'Value(Item, Codec.RootPath());'#10 +
-    '  return Ok(Codec.FinishBytes(Value));'#10 +
-    'end function;'#10#10
+    '): result of [array of uint8, Codec.CodecError];' + #10 +
+    'begin' + #10 +
+    '  const Value: Writer.Value := try EncodeRecord' + Id + 'Value(Item, Codec.RootPath());' +
+    #10 +
+    '  return Ok(Codec.FinishBytes(Value));' + #10 +
+    'end function;' + #10 + #10
   );
 end procedure;
 
@@ -558,20 +564,20 @@ begin
   const Aliases: dict of string to string := CollectUnitAliases(Plan);
   var Out: Builder.Buffer := Builder.Empty();
   if Plan.DocLink <> '' then
-    Builder.Append(var Out, '// [Documentation](' + Plan.DocLink + ')'#10#10);
+    Builder.Append(var Out, '// [Documentation](' + Plan.DocLink + ')' + #10 + #10);
   end if;
 
   Builder.Append(
     var Out,
-    KeyPrefix + Plan.CacheKey + #10#10 +
-    'unit ' + Plan.UnitName + ';'#10#10 +
-    'uses Std.Collections.ArrayList as List;'#10 +
-    'uses Std.Text.Json as Json;'#10 +
-    'uses Std.Text.Json.Codec as Codec;'#10 +
-    'uses Std.Text.Json.Writer as Writer;'#10#10
+    KeyPrefix + Plan.CacheKey + #10 + #10 +
+    'unit ' + Plan.UnitName + ';' + #10 + #10 +
+    'uses Std.Collections.ArrayList as List;' + #10 +
+    'uses Std.Text.Json as Json;' + #10 +
+    'uses Std.Text.Json.Codec as Codec;' + #10 +
+    'uses Std.Text.Json.Writer as Writer;' + #10 + #10
   );
   for UnitName: string in Aliases do
-    Builder.Append(var Out, 'uses ' + UnitName + ' as ' + Aliases[UnitName] + ';'#10);
+    Builder.Append(var Out, 'uses ' + UnitName + ' as ' + Aliases[UnitName] + ';' + #10);
   end for;
 
   Builder.Append(var Out, #10);
@@ -598,7 +604,7 @@ begin
     EmitRootApi(var Out, Plan, Aliases, Root);
   end for;
 
-  Builder.Append(var Out, 'end unit;'#10#10);
+  Builder.Append(var Out, 'end unit;' + #10 + #10);
   return Builder.Finish(Out);
 end function;
 

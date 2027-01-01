@@ -48,7 +48,7 @@ public type Reader = record
   // Maximum bytes of joined data.
   public MaxData: int64 := 1048576;
   // Last valid retry delay in milliseconds.
-  public RetryMs: option of uint64 := None;
+  public RetryMs: option of [uint64] := None;
   // Last identifier, including resets.
   public LastId: string := '';
   // Byte position in the input.
@@ -70,7 +70,7 @@ public type Reader = record
   Done: boolean := false;
 end record;
 
-function Line(S: Reader; Tail: array of uint8): result of (string, StreamError);
+function Line(S: Reader; Tail: array of uint8): result of [string, StreamError];
 begin
   const Data: array of uint8 := Chunks.Finish(S.Pending, Tail);
 
@@ -110,7 +110,10 @@ begin
   end case;
 end procedure;
 
-function ProcessLine(var S: Reader; Tail: array of uint8): result of (option of Event, StreamError);
+function ProcessLine(
+  var S: Reader;
+  Tail: array of uint8
+): result of [option of [Event], StreamError];
 begin
   const Text: string := try Line(S, Tail);
   S.Pending := [];
@@ -193,7 +196,7 @@ public function Feed(
   var S: Reader;
   Input: array of uint8;
   var Cursor: int64
-): result of (option of Event, StreamError);
+): result of [option of [Event], StreamError];
 requires (Cursor >= 0) and (Cursor <= Input.Length()) and (S.MaxLine >= 0) and (S.MaxLine <=
   Bytes.MaxLength) and (S.MaxData >= 0) and (S.MaxData <= Bytes.MaxLength);
 ensures Cursor <= Input.Length();
@@ -238,7 +241,7 @@ begin
     S.Cr := Input[At] = CarriageReturn;
     Cursor := At + 1;
     S.Offset := S.Offset + 1;
-    const Ready: option of Event := try ProcessLine(var S, Tail);
+    const Ready: option of [Event] := try ProcessLine(var S, Tail);
     S.Start := S.Offset;
     if Ready is Some(_) then
       return Ok(Ready);
@@ -249,7 +252,7 @@ begin
 end function;
 
 // Validate the last bytes of S. Discard any event without a terminating blank line.
-public function Finish(var S: Reader): result of (boolean, StreamError);
+public function Finish(var S: Reader): result of [boolean, StreamError];
 ensures S.Done;
 begin
   if S.Done then

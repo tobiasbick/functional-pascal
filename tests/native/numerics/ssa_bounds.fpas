@@ -90,7 +90,5 @@ begin
   end if;
 
   Console.WriteLn('7 14 6 3');
-end;
-
 end program;
 

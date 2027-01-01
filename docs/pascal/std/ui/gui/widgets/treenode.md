@@ -10,7 +10,8 @@ Expand a tree branch.
 
 ```pascal fragment=gui-view
   const Sample: View := View.TreeNode(
-    'src', 'src', true, function(Value: boolean): string begin
+    'src', 'src', true, function(Value: boolean): string;
+    begin
       return 'toggle';
     end function, [View.TreeLeaf('main', 'main.c', '', false, None)]
   );

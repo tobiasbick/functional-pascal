@@ -146,7 +146,7 @@ function LaunchWithFiles(
   Args: array of string;
   StdoutPath: string;
   StderrPath: string
-): result of (Child.ExitStatus, Fs.IoError);
+): result of [Child.ExitStatus, Fs.IoError];
 begin
   using const OutFile: File.Writer := try File.OpenWrite(
     StdoutPath,
@@ -202,7 +202,7 @@ function RunBuild(
   OutputPath: string;
   Progress: string;
   Label: string
-): result of (RunOutcome, string);
+): result of [RunOutcome, string];
 begin
   Ws.DeleteIfPresent(OutputPath);
   const Args: array of string := [
@@ -305,7 +305,7 @@ function MeasureTarget(
   WorkRoot: string;
   Runs: int64;
   Spec: TargetSpec
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   const BaseDir: string := NativeJoin(WorkRoot, Spec.Name);
   const SrcDir: string := NativeJoin(BaseDir, 'src');
@@ -438,7 +438,8 @@ begin
   for I: int64 := 1 to Runs do
     const Nonce: string := NextNonce();
     const ExportFn: string := 'public function BenchExport' + Nonce +
-      '(): int64;'#10'begin'#10'  return ' + Nonce + ';'#10'end function;'#10#10'end unit;';
+      '(): int64;' + #10 + 'begin' + #10 + '  return ' + Nonce + ';' + #10 + 'end function;' + #10 +
+      #10 + 'end unit;';
     discard try Ws.WritePatchedLast(W3Path, W3Orig, 'end unit;', ExportFn);
     const Res: RunOutcome := try RunBuild(
       Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off',
@@ -449,7 +450,8 @@ begin
 
   const JsonlNonce: string := NextNonce();
   const JsonlExport: string := 'public function BenchExport' + JsonlNonce +
-    '(): int64;'#10'begin'#10'  return ' + JsonlNonce + ';'#10'end function;'#10#10'end unit;';
+    '(): int64;' + #10 + 'begin' + #10 + '  return ' + JsonlNonce + ';' + #10 + 'end function;' +
+    #10 + #10 + 'end unit;';
   discard try Ws.WritePatchedLast(W3Path, W3Orig, 'end unit;', JsonlExport);
   const W3Jsonl: RunOutcome := try RunBuild(
     Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'jsonl', Spec.Name + ' W3 jsonl'
@@ -498,7 +500,7 @@ function RunTargets(
   TargetName: string;
   Runs: int64;
   Specs: array of TargetSpec
-): result of (option of string, Fs.IoError);
+): result of [option of [string], Fs.IoError];
 begin
   discard try Dir.CreateAll(Parent);
   using const Scratch: Temp.Entry := try Temp.CreateDirectory(Parent, '.edit-');
@@ -519,7 +521,7 @@ begin
   return Ok(None);
 end function;
 
-function Execute(Call: Cli.Invocation): result of (boolean, string);
+function Execute(Call: Cli.Invocation): result of [boolean, string];
 begin
   const DefaultCompiler: string := NativeJoin('bin', 'fpas' + ExeSuffix());
   const CompilerArg: string := TextOption(Call, '--compiler', DefaultCompiler);
@@ -550,9 +552,10 @@ begin
       W1NewPrefix := 'One primary action per view [w1-',
       W1NewSuffix := '].',
       W2FileRel := NativeJoin('src', NativeJoin('shared', 'sections.fpas')),
-      W2Old := 'var Items: array of Gui.View of M := [Gui.View.Heading(Title, 4)];',
-      W2NewPrefix := 'var Items: array of Gui.View of M := [Gui.View.Heading(Title, 4)];'#10'  const BenchW2: int64 := ',
-      W2NewSuffix := ';'#10'  discard BenchW2;',
+      W2Old := 'var Items: array of Gui.View of [M] := [Gui.View.Heading(Title, 4)];',
+      W2NewPrefix := 'var Items: array of Gui.View of [M] := [Gui.View.Heading(Title, 4)];' + #10 +
+        '  const BenchW2: int64 := ',
+      W2NewSuffix := ';' + #10 + '  discard BenchW2;',
       W3FileRel := NativeJoin('src', NativeJoin('pages', NativeJoin('buttons', 'view.fpas')))
     ),
     TargetSpec(
@@ -569,8 +572,8 @@ begin
       W1NewSuffix := '].',
       W2FileRel := NativeJoin('compiler', NativeJoin('source', 'diagnostics.fpas')),
       W2Old := 'Recovered := [];',
-      W2NewPrefix := 'Recovered := [];'#10'  const BenchW2: int64 := ',
-      W2NewSuffix := ';'#10'  discard BenchW2;',
+      W2NewPrefix := 'Recovered := [];' + #10 + '  const BenchW2: int64 := ',
+      W2NewSuffix := ';' + #10 + '  discard BenchW2;',
       W3FileRel := NativeJoin(
         'compiler',
         NativeJoin('cli', NativeJoin('commands', 'initproject.fpas'))
@@ -614,7 +617,5 @@ begin
           Process.SetExitCode(1);
       end case;
   end case;
-end;
-
 end program;
 

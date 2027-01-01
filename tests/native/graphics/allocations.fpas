@@ -134,7 +134,7 @@ begin
   Trace := Trace + [Handle];
 end procedure;
 
-function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+function Resolve(Object: uint64; Name: string): option of [cpointer of C.Untyped];
 begin
   case Name of
     when 'vkCreateBuffer':
@@ -162,7 +162,7 @@ end function;
 
 procedure Geometry(Session: Driver.Context);
 begin
-  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  using const Block: C.Block of [Canvas.State] := C.Allocate(1);
   const State: Canvas.View := Block.Address();
   const Context: Canvas.Context := Canvas.Context(
     Session := Session, Data := State, Settings := G.Options(MaxCommands := $ffffffff),
@@ -208,7 +208,7 @@ end procedure;
 
 procedure Sprites(Session: Driver.Context);
 begin
-  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  using const Block: C.Block of [Canvas.State] := C.Allocate(1);
   const State: Canvas.View := Block.Address();
   const Context: Canvas.Context := Canvas.Context(
     Session := Session, Data := State, Settings := G.Options(MaxCommands := $ffffffff),
@@ -232,9 +232,9 @@ begin
 end procedure;
 
 begin
-  using const Block: C.Block of Driver.State := C.Allocate(1);
-  using const Owner: C.Block of Storage.State := C.Allocate(1);
-  using const Target: C.Block of Memory.Allocation := C.Allocate(1);
+  using const Block: C.Block of [Driver.State] := C.Allocate(1);
+  using const Owner: C.Block of [Storage.State] := C.Allocate(1);
+  using const Target: C.Block of [Memory.Allocation] := C.Allocate(1);
   const Lookup: Driver.Resolver := C.Callback(Resolve);
   const Session: Driver.Context := Driver.Context(
     Root := Lookup,
@@ -290,7 +290,5 @@ begin
   Sprites(Session);
   Geometry(Session);
   Console.WriteLn('texture allocation checks passed');
-end;
-
 end program;
 

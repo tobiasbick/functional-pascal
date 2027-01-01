@@ -31,7 +31,8 @@ function Footstep(Frequency: float64): A.Clip;
 begin
   // A short impact and a quieter scrape on the stone path.
   const Samples: array of float32 := array.Generate(
-    2880, function(I: int64): float32 begin
+    2880, function(I: int64): float32;
+    begin
       const T: float64 := (cast I as float64) / 2880.0;
       const Decay: float64 := (1.0 - T) * (1.0 - T);
       const Impact: float64 := Math.Sin(Math.Tau * T * 0.06 * (Frequency - T * 45.0));
@@ -43,11 +44,12 @@ begin
 end function;
 
 // Return a sound adapter for alternating footsteps at the contact position.
-public function Sounds(): function(Item: Game.Effect of Contact): option of Desktop.Cue;
+public function Sounds(): function(Item: Game.Effect of [Contact]): option of [Desktop.Cue];
 begin
   const Left: A.Clip := Footstep(156.0);
   const Right: A.Clip := Footstep(132.0);
-  return function(Item: Game.Effect of Contact): option of Desktop.Cue begin
+  return function(Item: Game.Effect of [Contact]): option of [Desktop.Cue];
+  begin
     const Clip: A.Clip := if Item.Value.Foot = Boot.Left then
       Left
     else

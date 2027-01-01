@@ -55,7 +55,7 @@ function ShGetKnownFolderPath(
   FolderId: cpointer of Guid;
   Flags: uint32;
   Token: uint64;
-  var PathOut: option of cpointer of C.WChar
+  var PathOut: option of [cpointer of C.WChar]
 ): int32 external Shell32 name 'SHGetKnownFolderPath';
 
 procedure CoTaskMemFree(Ptr: cpointer of C.Untyped) external Ole32 name 'CoTaskMemFree';
@@ -76,7 +76,7 @@ type TaskMemGuard = record
   end procedure;
 end record;
 
-function DecodeUtf16Units(Units: array of int64): option of string;
+function DecodeUtf16Units(Units: array of int64): option of [string];
 begin
   const Count: int64 := Units.Length();
   if Count = 0 then
@@ -132,7 +132,7 @@ end function;
 
 function ReadWidePointer(Ptr: cpointer of C.WChar; Limit: int64): Select.HostValue;
 begin
-  var Units: Lists.Buffer of int64 := Lists.Empty();
+  var Units: Lists.Buffer of [int64] := Lists.Empty();
   var Index: int64 := 0;
   while Index < Limit do
     const CodeUnit: int64 := C.FromWChar(C.Load(C.Offset(Ptr, Index)));
@@ -156,10 +156,10 @@ end function;
 
 function ReadKnownFolder(Id: Guid): Select.HostValue;
 begin
-  using const IdBlock: C.Block of Guid := C.Allocate(1);
+  using const IdBlock: C.Block of [Guid] := C.Allocate(1);
   IdBlock.Store(0, Id);
 
-  var PathOut: option of cpointer of C.WChar := None;
+  var PathOut: option of [cpointer of C.WChar] := None;
   const Status: int32 := ShGetKnownFolderPath(IdBlock.Address(), KfFlagDontVerify, 0, var PathOut);
   case PathOut of
     when Some(const RawPtr: cpointer of C.WChar):
@@ -223,7 +223,7 @@ function ReadNativeTemp(): Select.HostValue;
 begin
   var Capacity: int64 := InitialTempUnits;
   while Capacity <= MaxWideUnits do
-    using const Buffer: C.Block of C.WChar := C.Allocate(Capacity);
+    using const Buffer: C.Block of [C.WChar] := C.Allocate(Capacity);
     const Needed: uint32 := GetTempPathW(cast Capacity as uint32, Buffer.Address());
     if Needed = 0 then
       const Code: int32 := C.LastError();
@@ -250,7 +250,7 @@ begin
 end function;
 
 // Read host inputs for `Kind` and select a validated Windows directory path.
-public function Resolve(Kind: Select.Purpose): result of (string, Select.DirectoryError);
+public function Resolve(Kind: Select.Purpose): result of [string, Select.DirectoryError];
 begin
   const Inputs: Select.WindowsInputs := case Kind of
     when Select.Purpose.Home: Select.WindowsInputs(
@@ -295,28 +295,28 @@ const MaxPosixPathBytes: int64 := 65536;
 #if target.os = 'freebsd'
 @C.Layout
 type Passwd = record
-  Name: option of cpointer of C.Char;
-  Password: option of cpointer of C.Char;
+  Name: option of [cpointer of C.Char];
+  Password: option of [cpointer of C.Char];
   Uid: uint32;
   Gid: uint32;
   Change: int64;
-  Class: option of cpointer of C.Char;
-  Gecos: option of cpointer of C.Char;
-  Dir: option of cpointer of C.Char;
-  Shell: option of cpointer of C.Char;
+  Class: option of [cpointer of C.Char];
+  Gecos: option of [cpointer of C.Char];
+  Dir: option of [cpointer of C.Char];
+  Shell: option of [cpointer of C.Char];
   Expire: int64;
   Fields: int32;
 end record;
 #else
 @C.Layout
 type Passwd = record
-  Name: option of cpointer of C.Char;
-  Password: option of cpointer of C.Char;
+  Name: option of [cpointer of C.Char];
+  Password: option of [cpointer of C.Char];
   Uid: uint32;
   Gid: uint32;
-  Gecos: option of cpointer of C.Char;
-  Dir: option of cpointer of C.Char;
-  Shell: option of cpointer of C.Char;
+  Gecos: option of [cpointer of C.Char];
+  Dir: option of [cpointer of C.Char];
+  Shell: option of [cpointer of C.Char];
 end record;
 #endif
 function GetUid(): uint32 external LibC name 'getuid';
@@ -326,12 +326,12 @@ function GetPwUidR(
   var Pwd: Passwd;
   Buf: cpointer of C.Char;
   BufLen: C.Size;
-  var ResultPtr: option of cpointer of Passwd
+  var ResultPtr: option of [cpointer of Passwd]
 ): int32 external LibC name 'getpwuid_r';
 
 function ReadCString(Ptr: cpointer of C.Char; Limit: int64): Select.HostValue;
 begin
-  var Bytes: Lists.Buffer of uint8 := Lists.Empty();
+  var Bytes: Lists.Buffer of [uint8] := Lists.Empty();
   var Index: int64 := 0;
   while Index < Limit do
     const Raw: int64 := C.FromChar(C.Load(C.Offset(Ptr, Index)));
@@ -364,8 +364,8 @@ begin
   var Size: int64 := InitialPasswdBytes;
   while Size <= MaxPasswdBytes do
     var Pwd: Passwd := Passwd();
-    var ResultPtr: option of cpointer of Passwd := None;
-    using const Buffer: C.Block of C.Char := C.Allocate(Size);
+    var ResultPtr: option of [cpointer of Passwd] := None;
+    using const Buffer: C.Block of [C.Char] := C.Allocate(Size);
     const Status: int32 := GetPwUidR(Uid, var Pwd, Buffer.Address(), C.ToSize(Size), var ResultPtr);
     if Status = ErrNoRange then
       if Size >= MaxPasswdBytes then
@@ -416,7 +416,7 @@ begin
 end function;
 
 // Read host inputs for `Kind` and select a validated Linux directory path.
-public function Resolve(Kind: Select.Purpose): result of (string, Select.DirectoryError);
+public function Resolve(Kind: Select.Purpose): result of [string, Select.DirectoryError];
 begin
   if Kind = Select.Purpose.Temp then
     return Select.SelectLinux(Kind, Select.LinuxInputs(EnvTmpDir := ReadEnv('TMPDIR')));
@@ -447,7 +447,7 @@ begin
 end function;
 #else
 // Report that the target operating system has no directory mapping.
-public function Resolve(Kind: Select.Purpose): result of (string, Select.DirectoryError);
+public function Resolve(Kind: Select.Purpose): result of [string, Select.DirectoryError];
 begin
   discard Kind;
   return Error(Select.DirectoryError.Unsupported);

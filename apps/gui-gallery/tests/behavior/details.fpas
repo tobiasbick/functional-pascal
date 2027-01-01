@@ -259,7 +259,8 @@ begin
   for Key: int32 in [cast 2 as int32, cast 6 as int32] do
     Assert.IsTrue(
       Gui.Run(
-        1240.0, 900.0, function(var D: Gui.Driver): boolean begin
+        1240.0, 900.0, function(var D: Gui.Driver): boolean;
+        begin
           return Trail(var D, Key);
         end function
       )

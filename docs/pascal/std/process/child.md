@@ -112,7 +112,7 @@ or enforce a byte budget when accumulating them. `RunLimits` applies to
 uses Std.Io.Fs as Fs;
 uses Std.Process.Child as Child;
 
-function CountOutput(Channel: Child.ChildChannel; Errors: boolean): result of (int64, Fs.IoError);
+function CountOutput(Channel: Child.ChildChannel; Errors: boolean): result of [int64, Fs.IoError];
 begin
   var Total: int64 := 0;
   while true do
@@ -140,7 +140,7 @@ If the check reserves the stream first, the reader retries on `IoError.Busy`.
 ## Detached launch
 
 Use `Child.StartDetached(ProgramPath, Arguments, Options)` when the program
-must be able to outlive its caller. The result is `result of (int64, IoError)`.
+must be able to outlive its caller. The result is `result of [int64, IoError]`.
 Success reports the operating system PID at launch. It says nothing about
 application readiness or eventual exit. There is no handle for `WaitNext` or
 `Stop`. The program can keep files, ports and locks after the caller exits.
@@ -206,8 +206,6 @@ begin
   if Completed.Status <> Child.ExitStatus.Exited(0) then
     Process.SetExitCode(1);
   end if;
-end;
-
 end program;
 
 ```

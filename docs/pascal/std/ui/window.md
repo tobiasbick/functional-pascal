@@ -31,8 +31,6 @@ begin
       break;
     end if;
   end while;
-end;
-
 end program;
 
 ```
@@ -110,7 +108,7 @@ A clipboard call never pumps native events inside a widget callback.
 | `PresentPixels(Surface, Pixels, Width, Height, Stride, Revision, Damage)` | Present premultiplied BGRA8888 `Pixels` at confirmed geometry `Revision`. Returns `PresentStatus.Presented`, `Deferred` or `Rebuild`. |
 | `SoftwareRevision(Surface)` | Return the confirmed geometry revision of `Surface`, or zero if unavailable. |
 
-`Damage` accepts `option of DamageRect` (`X`, `Y`, `Width`, `Height` in pixels) for partial blits.
+`Damage` accepts `option of [DamageRect]` (`X`, `Y`, `Width`, `Height` in pixels) for partial blits.
 `PresentPixels` returns `Rebuild` when `Revision` or dimensions differ from the current window geometry.
 It returns `Deferred` while the window is hidden, transitioning or awaiting a Wayland buffer release.
 
@@ -118,8 +116,8 @@ It returns `Deferred` while the window is hidden, transitioning or awaiting a Wa
 
 | Operation | Contract |
 | --- | --- |
-| `SetCaptionHitTest(Owner, Callback)` | Install or clear `option of CaptionHitTest` (`function(X: float32; Y: float32): CaptionHit`). |
-| `SetLiveRedraw(Owner, Callback)` | Install or clear `option of LiveRedraw` (`procedure(Width: int32; Height: int32; Dpi: int32)`). |
+| `SetCaptionHitTest(Owner, Callback)` | Install or clear `option of [CaptionHitTest]` (`function(X: float32; Y: float32): CaptionHit`). |
+| `SetLiveRedraw(Owner, Callback)` | Install or clear `option of [LiveRedraw]` (`procedure(Width: int32; Height: int32; Dpi: int32)`). |
 
 `CaptionHit` classifies logical client coordinates as `Client`, `Caption` or `Maximize`.
 `LiveRedraw` receives drawable pixels and monitor DPI during interactive resize loops.

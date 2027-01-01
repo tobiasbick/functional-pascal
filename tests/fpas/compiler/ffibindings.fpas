@@ -2,7 +2,9 @@
 
 unit FfiBindings;
 
-library Fixture 'fpas_ffi_fixture';
+library Fixture
+  base 'fpas_ffi_fixture';
+end library;
 
 // Returns the signed byte supplied by the native fixture.
 public function GetValue(): int8 external Fixture name 'get_value';

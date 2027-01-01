@@ -22,18 +22,18 @@ end procedure;
 procedure InvokesReturnedAndFieldCallables();
 begin
   Bootstrap.RunSource(
-    'program Fixture; type Box = record public Length: function(): int64; end record;'#10 +
-    'function Number(): int64; begin return 7; end function;'#10 +
-    'function Factory(): function(): int64; begin return Number; end function;'#10 +
-    'begin const Item: Box := Box(Length := Number);'#10 +
-    'if Item.Length() + Factory()() <> 14 then panic(''Wrong call''); end if;'#10 +
-    'end; end program;'
+    'program Fixture; type Box = record public Length: function(): int64; end record;' + #10 +
+    'function Number(): int64; begin return 7; end function;' + #10 +
+    'function Factory(): function(): int64; begin return Number; end function;' + #10 +
+    'begin const Item: Box := Box(Length := Number);' + #10 +
+    'if Item.Length() + Factory()() <> 14 then panic(''Wrong call''); end if;' + #10 +
+    'end program;'
   );
 end procedure;
 
 @Test.Theory
 @Test.InlineData('procedure Store(Value: escaping int64); begin null; end procedure;')
-@Test.InlineData('procedure Store of T(Value: escaping T); begin null; end procedure;')
+@Test.InlineData('procedure Store of [T](Value: escaping T); begin null; end procedure;')
 @Test.InlineData(
   'procedure Store(Value: escaping Label); begin null; end procedure; type Label = int64;'
 )
@@ -42,7 +42,7 @@ end procedure;
   'type A = procedure(Value: int64); type B = procedure(Value: escaping int64);'
 )
 @Test.InlineData(
-  'library Host ''host''; procedure Save(Value: escaping int64) external Host name ''host'';'
+  'library Host base ''host''; end library; procedure Save(Value: escaping int64) external Host name ''host'';'
 )
 procedure RejectsEscapingNonCallbacks(Declarations: string);
 begin
@@ -91,9 +91,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture; type Item = record'#10
-    '  static release procedure Drop(Self: Item); begin null; end procedure;'#10
-    'end record; begin null; end; end program;'
+    'program Fixture; type Item = record' + #10 +
+    '  static release procedure Drop(Self: Item); begin null; end procedure;' + #10 +
+    'end record; begin null; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'FP1300: Expected :');
   Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300']);
@@ -103,16 +103,16 @@ end procedure;
 procedure RunsEscapingCallbackAliases();
 begin
   Bootstrap.RunBoth(
-    'program Fixture;'#10
-    'type Store = function(Action: escaping Handler): Handler;'#10
-    'function Keep(Action: escaping Handler): Handler; begin return Action; end function;'#10
-    'type Handler = Callback; type Callback = function(): int64;'#10
-    'function Read(): int64; begin return 42; end function;'#10
-    'begin'#10
-    '  const Save: Store := Keep;'#10
-    '  const Later: Handler := Save(Read);'#10
-    '  if Later() <> 42 then panic(''Unexpected result''); end if;'#10
-    'end; end program;'
+    'program Fixture;' + #10 +
+    'type Store = function(Action: escaping Handler): Handler;' + #10 +
+    'function Keep(Action: escaping Handler): Handler; begin return Action; end function;' + #10 +
+    'type Handler = Callback; type Callback = function(): int64;' + #10 +
+    'function Read(): int64; begin return 42; end function;' + #10 +
+    'begin' + #10 +
+    '  const Save: Store := Keep;' + #10 +
+    '  const Later: Handler := Save(Read);' + #10 +
+    '  if Later() <> 42 then panic(''Unexpected result''); end if;' + #10 +
+    'end program;'
   );
 end procedure;
 
@@ -120,15 +120,15 @@ end procedure;
 procedure AllowsSeparateFieldsAndEvaluatedIndices();
 begin
   Bootstrap.RunBoth(
-    'program Fixture;'#10
-    'type Pair = record A: int64 := 0; B: int64 := 0; end record;'#10
-    'procedure Update(var Left: int64; var Right: int64);'#10
-    'begin Left := 3; Right := 5; end procedure;'#10
-    'procedure Forward(var P: Pair); begin Update(var P.A, var P.B); end procedure;'#10
-    'begin var Data: Pair := Pair(); var Items: array of int64 := [0, 0];'#10
-    '  Forward(var Data); Update(var Items[0], var Items[1]);'#10
-    '  if (Data.A <> 3) or (Data.B <> 5) or (Items <> [3, 5]) then panic(''var''); end if;'#10
-    'end; end program;'
+    'program Fixture;' + #10 +
+    'type Pair = record A: int64 := 0; B: int64 := 0; end record;' + #10 +
+    'procedure Update(var Left: int64; var Right: int64);' + #10 +
+    'begin Left := 3; Right := 5; end procedure;' + #10 +
+    'procedure Forward(var P: Pair); begin Update(var P.A, var P.B); end procedure;' + #10 +
+    'begin var Data: Pair := Pair(); var Items: array of int64 := [0, 0];' + #10 +
+    '  Forward(var Data); Update(var Items[0], var Items[1]);' + #10 +
+    '  if (Data.A <> 3) or (Data.B <> 5) or (Items <> [3, 5]) then panic(''var''); end if;' + #10 +
+    'end program;'
   );
 end procedure;
 
@@ -144,10 +144,10 @@ end procedure;
 procedure RejectsConflictingArguments(Body: string);
 begin
   Bootstrap.RejectBoth(
-    'type Pair = record A: int64 := 0; B: int64 := 0; end record;'#10
-    'procedure Update(var Left: int64; var Right: int64); begin null; end procedure;'#10
-    'procedure Both(var Whole: Pair; var Part: int64); begin null; end procedure;'#10
-    'procedure Use(var Left: int64; Right: int64); begin null; end procedure;'#10
+    'type Pair = record A: int64 := 0; B: int64 := 0; end record;' + #10 +
+    'procedure Update(var Left: int64; var Right: int64); begin null; end procedure;' + #10 +
+    'procedure Both(var Whole: Pair; var Part: int64); begin null; end procedure;' + #10 +
+    'procedure Use(var Left: int64; Right: int64); begin null; end procedure;' + #10 +
     'function Next(var Item: int64): int64; begin return Item; end function;',
     Body, 'FP3062'
   );
@@ -157,7 +157,7 @@ end procedure;
 procedure RejectsConflictingForwardedArguments();
 begin
   Bootstrap.RejectBoth(
-    'procedure Update(var Left: int64; var Right: int64); begin null; end procedure;'#10
+    'procedure Update(var Left: int64; var Right: int64); begin null; end procedure;' + #10 +
     'procedure Forward(var Item: int64); begin Update(var Item, var Item); end procedure;',
     'var N: int64 := 0; Forward(var N);', 'FP3062'
   );

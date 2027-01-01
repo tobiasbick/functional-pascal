@@ -20,7 +20,7 @@ type Inputs = record
   public Items: array of Handle;
 end record;
 
-function ReadItem(Item: Handle; Fail: boolean): option of int64;
+function ReadItem(Item: Handle; Fail: boolean): option of [int64];
 begin
   if Fail then
     return None;
@@ -29,12 +29,12 @@ begin
   return Some(Item.Id);
 end function;
 
-function ReadAt(Items: array of Handle; Index: int64): option of int64;
+function ReadAt(Items: array of Handle; Index: int64): option of [int64];
 begin
   return ReadItem(Items[Index], false);
 end function;
 
-function FailedRead(Box: Inputs; Index: int64): option of int64;
+function FailedRead(Box: Inputs; Index: int64): option of [int64];
 begin
   return ReadItem(Box.Items[Index], true);
 end function;
@@ -45,7 +45,7 @@ begin
   return Handle(Id := Index);
 end function;
 
-function BuildItems of T(Quantity: int64; Callback: function(Index: int64): T): array of T;
+function BuildItems of [T](Quantity: int64; Callback: function(Index: int64): T): array of T;
 begin
   return array.Generate(Quantity, Callback);
 end function;
@@ -102,7 +102,5 @@ begin
   if Released <> [2, 1, 0, 1, 0] then
     panic('owned array callable or specialization cleanup order');
   end if;
-end;
-
 end program;
 

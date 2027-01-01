@@ -21,7 +21,7 @@ begin
       Prefix,
       0,
       Width
-    ) + #13#10#10#13'é'#13#10).ToUtf8Bytes();
+    ) + #13 + #10 + #10 + #13 + 'é' + #13 + #10).ToUtf8Bytes();
     for Offset: int64 := 0 to Source.Length() do
       Assert.Equal(
         Diagnostics.Locate('edge.fpas', Source, Offset),
@@ -34,7 +34,7 @@ end procedure;
 @Test.Fact
 procedure ExcerptsRecognizeCrLfEmptyLinesAndUnterminatedText();
 begin
-  const Data: array of uint8 := ('a'#13#10#10#13'é'#13#10).ToUtf8Bytes();
+  const Data: array of uint8 := ('a' + #13 + #10 + #10 + #13 + 'é' + #13 + #10).ToUtf8Bytes();
   Assert.Equal(1, SourceText.LinePast(Data, 0));
   Assert.Equal(3, SourceText.AfterLine(Data, 1));
   Assert.Equal('a', SourceText.LineByNumber(Data, 1).Unwrap());
@@ -49,9 +49,9 @@ begin
 end procedure;
 
 // An empty token lets the shrinker drop text on either side of the failing position.
-function LineToken(var Src: Property.Source): result of (string, Property.ChoiceError);
+function LineToken(var Src: Property.Source): result of [string, Property.ChoiceError];
 begin
-  const Tokens: array of string := ['', #10, #13, #13#10, 'a', 'é', '😀', '0123456789abcdef'];
+  const Tokens: array of string := ['', #10, #13, #13 + #10, 'a', 'é', '😀', '0123456789abcdef'];
   return Ok(Tokens[try Property.NextChoiceIndex(var Src, Tokens.Length())]);
 end function;
 

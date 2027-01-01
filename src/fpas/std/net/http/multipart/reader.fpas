@@ -67,8 +67,8 @@ public type State = record
 end record;
 
 // Start a receiver for Token with Budget. Reject invalid limits before consuming input.
-public function Start(Token: string; Budget: Limits): result of (State, FormError);
-ensures (R: result of (State, FormError)): (R is Error(_)) or (R.Unwrap().Offset = 0);
+public function Start(Token: string; Budget: Limits): result of [State, FormError];
+ensures (R: result of [State, FormError]): (R is Error(_)) or (R.Unwrap().Offset = 0);
 begin
   if not Fields.Valid(Token) then
     return Error(FormError.InvalidBoundary(0));
@@ -82,13 +82,13 @@ begin
 
   return Ok(
     State(
-      Budget := Budget, First := ('--' + Token + #13#10).ToUtf8Bytes(),
-      Marker := (#13#10'--' + Token).ToUtf8Bytes()
+      Budget := Budget, First := ('--' + Token + #13 + #10).ToUtf8Bytes(),
+      Marker := (#13 + #10 + '--' + Token).ToUtf8Bytes()
     )
   );
 end function;
 
-function Header(var S: State; B: uint8): result of (option of Piece, FormError);
+function Header(var S: State; B: uint8): result of [option of [Piece], FormError];
 begin
   if S.Count >= S.Budget.Parts then
     return Error(FormError.Limit(S.Offset - 1));
@@ -162,7 +162,7 @@ begin
 end function;
 
 // Keep a possible delimiter across chunks. A mismatch releases its prefix as data.
-function Delimiter(var S: State; B: uint8): result of (option of Piece, FormError);
+function Delimiter(var S: State; B: uint8): result of [option of [Piece], FormError];
 begin
   const N: int64 := S.Marker.Length();
   if S.Matched = N then
@@ -212,7 +212,7 @@ public function Feed(
   var S: State;
   Input: array of uint8;
   var Cursor: int64
-): result of (option of Piece, FormError);
+): result of [option of [Piece], FormError];
 requires (Cursor >= 0) and (Cursor <= Input.Length());
 ensures Cursor <= Input.Length();
 begin
@@ -255,12 +255,12 @@ begin
           S.Mode := Phase.Headers;
         end if;
       when Phase.Headers:
-        const Ready: option of Piece := try Header(var S, B);
+        const Ready: option of [Piece] := try Header(var S, B);
         if Ready is Some(_) then
           return Ok(Ready);
         end if;
       when Phase.Body:
-        const Ready: option of Piece := try Delimiter(var S, B);
+        const Ready: option of [Piece] := try Delimiter(var S, B);
         if Ready is Some(_) then
           return Ok(Ready);
         end if;
@@ -273,7 +273,7 @@ begin
 end function;
 
 // Accept a final boundary with or without CRLF and close S.
-public function Finish(var S: State): result of (boolean, FormError);
+public function Finish(var S: State): result of [boolean, FormError];
 ensures S.Mode = Phase.Closed;
 begin
   if S.Mode = Phase.Closed then

@@ -34,8 +34,6 @@ begin
   Console.WriteLn($'sum={Sum.Numerator()}/{Sum.Denominator()} float={Sum.ToFloat64():F4}');
   Console.WriteLn($'roundtrip={Product.Numerator()}/{Product.Denominator()}');
   Console.WriteLn($'zero_div={ZeroDiv} min_int64_overflow={NegOverflow}');
-end;
-
 end program;
 
 ```
@@ -63,7 +61,7 @@ zero_div=true min_int64_overflow=true
 | --- | --- |
 | `Fraction.Zero()`, `Fraction.One()` | Return `0 / 1` or `1 / 1` |
 | `Fraction.FromInt(Value)` | Return exact integer fraction `Value / 1` |
-| `Fraction.Create(Numerator, Denominator)` | Normalize and reduce `Numerator / Denominator`, returning `result of (Fraction, RationalError)` |
+| `Fraction.Create(Numerator, Denominator)` | Normalize and reduce `Numerator / Denominator`, returning `result of [Fraction, RationalError]` |
 | `F.Numerator()`, `F.Denominator()` | Return the signed reduced numerator or positive denominator |
 | `F.IsZero()`, `F.IsInteger()`, `F.Sign()` | Test zero, test `Denominator() = 1`, or return `-1`, `0`, or `1` |
 | `F.Negate()`, `F.Abs()`, `F.Reciprocal()` | Return `-F`, `|F|`, or `1 / F` with checked range and zero validation |
@@ -117,8 +115,6 @@ begin
   Console.WriteLn($'reduced={BigRatio.ToCanonicalString().Unwrap()}');
   Console.WriteLn($'narrowed={Narrowed.Numerator()}/{Narrowed.Denominator()}');
   Console.WriteLn($'neg_min={NegMin.ToCanonicalString().Unwrap()} out_of_range={TooLarge}');
-end;
-
 end program;
 
 ```

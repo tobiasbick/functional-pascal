@@ -79,7 +79,7 @@ public type Event = record
   // Human-readable event message.
   public Message: string;
   // Optional trace and span identifiers formatted at the output boundary.
-  public Trace: option of TraceRef := None;
+  public Trace: option of [TraceRef] := None;
   // Ordered user fields, emitted separately from event metadata.
   public Fields: array of Field := [];
 end record;
@@ -141,7 +141,7 @@ begin
 end function;
 
 // Validate that MaxEventBytes lies within 1..65536.
-public function ValidateMaxEventBytes(MaxEventBytes: int64): result of (int64, LogError);
+public function ValidateMaxEventBytes(MaxEventBytes: int64): result of [int64, LogError];
 begin
   if (MaxEventBytes < 1) or (MaxEventBytes > MaxAllowedEventBytes) then
     return Error(LogError.InvalidConfig('MaxEventBytes must be between 1 and 65536'));
@@ -150,7 +150,7 @@ begin
   return Ok(MaxEventBytes);
 end function;
 
-function CheckUniqueFields(Fields: array of Field): result of (boolean, LogError);
+function CheckUniqueFields(Fields: array of Field): result of [boolean, LogError];
 begin
   for Index: int64 := 0 to Fields.Length() - 1 do
     const Name: string := Fields[Index].Name;
@@ -169,7 +169,7 @@ begin
   return (Value = Value) and (Value - Value = 0.0);
 end function;
 
-function FormatTimestamp(Moment: Time.Instant): result of (string, LogError);
+function FormatTimestamp(Moment: Time.Instant): result of [string, LogError];
 begin
   if (Moment.Fraction < 0) or (Moment.Fraction >= 1000000000) then
     return Error(LogError.EncodingFailed('Timestamp fraction out of range'));
@@ -187,7 +187,7 @@ begin
   end case;
 end function;
 
-function HexFromBytes(Raw: array of uint8): result of (string, LogError);
+function HexFromBytes(Raw: array of uint8): result of [string, LogError];
 begin
   case Hex.Encode(Raw) of
     when Error(_):
@@ -202,7 +202,7 @@ begin
   end case;
 end function;
 
-function FormatTraceId(Ref: TraceRef): result of (string, LogError);
+function FormatTraceId(Ref: TraceRef): result of [string, LogError];
 begin
   var Writer: Binary.Writer := Binary.NewWriter();
   if Binary.WriteU64(var Writer, Ref.TraceHigh, Binary.ByteOrder.BigEndian) is Error(_) then
@@ -216,7 +216,7 @@ begin
   return HexFromBytes(Binary.Finish(Writer));
 end function;
 
-function FormatSpanId(Ref: TraceRef): result of (string, LogError);
+function FormatSpanId(Ref: TraceRef): result of [string, LogError];
 begin
   var Writer: Binary.Writer := Binary.NewWriter();
   if Binary.WriteU64(var Writer, Ref.SpanId, Binary.ByteOrder.BigEndian) is Error(_) then
@@ -277,7 +277,7 @@ begin
   return Builder.Finish(Output);
 end function;
 
-function EncodeTextFieldValue(Item: Field): result of (string, LogError);
+function EncodeTextFieldValue(Item: Field): result of [string, LogError];
 begin
   if Item.Sensitive then
     return Ok(RedactedText);
@@ -307,7 +307,7 @@ begin
   end case;
 end function;
 
-function EncodeTextLine(Item: Event; TimestampText: string): result of (array of uint8, LogError);
+function EncodeTextLine(Item: Event; TimestampText: string): result of [array of uint8, LogError];
 begin
   var Output: Builder.Buffer := Builder.Empty();
   Builder.Append(var Output, TimestampText);
@@ -345,7 +345,7 @@ begin
   return Ok(Builder.Finish(Output).ToUtf8Bytes());
 end function;
 
-function EncodeJsonFieldValue(Item: Field): result of (JsonWriter.Value, LogError);
+function EncodeJsonFieldValue(Item: Field): result of [JsonWriter.Value, LogError];
 begin
   if Item.Sensitive then
     return Ok(JsonWriter.String(RedactedText));
@@ -376,7 +376,7 @@ end function;
 
 function BuildJsonObject(
   Entries: array of JsonWriter.Field
-): result of (JsonWriter.Value, LogError);
+): result of [JsonWriter.Value, LogError];
 begin
   case JsonWriter.Object(Entries) of
     when Ok(const Value: JsonWriter.Value):
@@ -388,7 +388,7 @@ begin
   end case;
 end function;
 
-function EncodeJsonLine(Item: Event; TimestampText: string): result of (array of uint8, LogError);
+function EncodeJsonLine(Item: Event; TimestampText: string): result of [array of uint8, LogError];
 begin
   var UserFields: array of JsonWriter.Field := [];
   for Entry: Field in Item.Fields do
@@ -425,7 +425,7 @@ public function EncodeEvent(
   Item: Event;
   Style: FormatKind;
   MaxEventBytes: int64
-): result of (array of uint8, LogError);
+): result of [array of uint8, LogError];
 begin
   const Limit: int64 := try ValidateMaxEventBytes(MaxEventBytes);
   discard try CheckUniqueFields(Item.Fields);

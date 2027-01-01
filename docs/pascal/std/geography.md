@@ -50,8 +50,6 @@ begin
   Console.WriteLn($'crossing={Crossing.Distance.ToMeters():F3} m init={CrossingBearing:F1} deg');
   Console.WriteLn($'antipodal={Anti.Distance.ToMeters():F3} m bearing_undefined={AntiUndefined}');
   Console.WriteLn($'ecef_x={Ecef.X().ToMeters():F1} m grs80_rejected={Rejected}');
-end;
-
 end program;
 
 ```
@@ -128,7 +126,7 @@ Use `SphericalInverse` and `SphericalDirect` only when the caller explicitly mod
 
 ## Errors
 
-All public `Std.Geography` routines return `result of (T, GeographyError)` for recoverable failures.
+All public `Std.Geography` routines return `result of [T, GeographyError]` for recoverable failures.
 
 | `GeographyError` variant | Meaning |
 | --- | --- |

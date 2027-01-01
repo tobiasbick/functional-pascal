@@ -40,7 +40,7 @@ See [source selection](../language/basics/target-directives.md#source-selection)
 
 ## Operators and control flow
 
-Precedence from highest to lowest is postfix (`.`, `[]`, `()`, `with ... end with`),
+Precedence from highest to lowest is postfix (`.`, `[]`, `()`, `with (...)`),
 prefix (`-`, `try`, `cast ... as ...`), `* / div mod shl shr`, `+ -`,
 comparisons (`= <> < > <= >= in is`),
 `not`, then `and` / `or` / `xor`. Do not mix those three operators without
@@ -63,7 +63,7 @@ Both bounds are inclusive. An ascending loop skips the body if `Low > High`.
 `for Item: T in Collection do` iterates array elements in index order,
 dictionary keys in insertion order, or string scalars as `char`.
 `while ... do ... end while;` tests before,
-`repeat ... until ...;`
+`repeat ... end repeat until ...;`
 tests after. `break;` and `continue;` target the innermost loop.
 
 ## Arrays, dictionaries and strings
@@ -89,7 +89,7 @@ tests after. `break;` and `continue;` target the innermost loop.
   `LinkedHashSet` for insertion order, and `TreeMap` and `TreeSet` for key order.
   [ArrayView](../std/collections/arrayview.md) reads a slice without copying its elements.
   Its `Slice` method takes a start and a count. Array syntax uses an inclusive end index.
-- Use `for in` over standard collections, records that declare `is Iterators.Iterable of T`,
+- Use `for in` over standard collections, records that declare `is Iterators.Iterable of [T]`,
   or compose [sequence cursors](../std/collections/sequences.md). Use `Iterators.Map` for one output per input.
   Use `Sequences.FilterMap` to skip absent results and `Sequences.FlatMap` to concatenate inner cursors.
   Use `Sequences.Scan` for running states and `Sequences.Fold` for the final state.
@@ -125,8 +125,6 @@ begin
 
   Assert.Equal(2, Count);
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```

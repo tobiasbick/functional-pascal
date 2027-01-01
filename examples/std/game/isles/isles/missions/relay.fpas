@@ -19,7 +19,7 @@ public const Pace: int64 := 5;
 // A delivery from the workshop yard to the eastern depot.
 public type State = record
   // Northwest corner of the workshop, or None before placement.
-  public Workshop: option of T.Cell := None;
+  public Workshop: option of [T.Cell] := None;
   // Route from the yard to the depot, derived from the workshop on load.
   public Path: array of T.Cell := [];
   // Lamps waiting for pickup.
@@ -49,8 +49,8 @@ end record;
 
 // Return the square Board with the workshop at Anchor or None for a blocked site.
 // Reserve a free exit on its south side in the western region.
-public function Place(Board: T.Board; Anchor: T.Cell): option of T.Board;
-ensures (Land: option of T.Board): (Land is None) or (Anchor.X <= -2);
+public function Place(Board: T.Board; Anchor: T.Cell): option of [T.Board];
+ensures (Land: option of [T.Board]): (Land is None) or (Anchor.X <= -2);
 begin
   if (Anchor.X > -2) or not Board.Config().Grid.Contains(Anchor) then
     return None;
@@ -69,7 +69,7 @@ end function;
 public function Route(Board: T.Board; Anchor: T.Cell): array of T.Cell;
 ensures (Cells: array of T.Cell): (Cells.Length() = 0) or (Cells[Cells.Length() - 1] = O.East());
 begin
-  const Land: option of T.Board := Place(Board, Anchor);
+  const Land: option of [T.Board] := Place(Board, Anchor);
   if Land is None then
     return [];
   end if;
@@ -78,7 +78,7 @@ begin
   if not Board.Config().Grid.Contains(Yard) then
     return [];
   end if;
-  const Path: result of (N.Route, N.NavigationError) := N.FindPath(
+  const Path: result of [N.Route, N.NavigationError] := N.FindPath(
     Land.Unwrap(),
     Yard,
     O.East(),
@@ -97,7 +97,8 @@ begin
   end if;
 
   return array.Generate(
-    Steps.Length(), function(I: int64): T.Cell begin
+    Steps.Length(), function(I: int64): T.Cell;
+    begin
       return Steps[I].Position;
     end function
   );

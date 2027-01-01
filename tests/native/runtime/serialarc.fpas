@@ -19,7 +19,7 @@ end function;
 // Run the ordinary SDK product with an independent count check at each transfer.
 @Test.Theory
 @Test.InlineData('serial', 23, '')
-@Test.InlineData('cycles', 0, 'cycles-ok'#10)
+@Test.InlineData('cycles', 0, 'cycles-ok' + #10)
 procedure BalancesReferences(Name: string; Status: int64; Expected: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -59,7 +59,7 @@ begin
   end if;
 
   const Run: Harness.Execution := Harness.RunWithEnv(
-    Work.Directory, 'reuse.exe', [], Environment, ['FPAS_NATIVE_ARC_STRESS'], 0, Name + '-ok'#10
+    Work.Directory, 'reuse.exe', [], Environment, ['FPAS_NATIVE_ARC_STRESS'], 0, Name + '-ok' + #10
   );
   Assert.ContainsText(' live=0 ', Run.Diagnostic);
   const Total: string := Harness.TextBetween(Run.Diagnostic, ' reused=', ' settles=');
@@ -100,7 +100,7 @@ begin
     'FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_STRESS': '1'
   ];
   const Full: Harness.Execution := Harness.RunWithEnv(
-    Work.Directory, 'init.exe', [], Environment, [], 0, 'initialized'#10
+    Work.Directory, 'init.exe', [], Environment, [], 0, 'initialized' + #10
   );
   Assert.ContainsText(' live=0 ', Full.Diagnostic);
 
@@ -119,7 +119,7 @@ begin
   Harness.Compile(Work.Directory, Repo('tests/native/arc/chain.fpas'), 'chain.exe');
   const Run: Harness.Execution := Harness.RunWithEnv(
     Work.Directory, 'chain.exe', [], ['FPAS_NATIVE_ARC_AUDIT': '1', 'FPAS_NATIVE_ARC_STATS': '1'],
-    ['FPAS_NATIVE_ARC_STRESS'], 0, 'chain-ok'#10
+    ['FPAS_NATIVE_ARC_STRESS'], 0, 'chain-ok' + #10
   );
   Assert.ContainsText(' live=0 ', Run.Diagnostic);
 end procedure;
@@ -141,7 +141,7 @@ begin
     ['FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'],
     ['FPAS_NATIVE_ARC_STRESS'],
     0,
-    'chunks-ok'#10
+    'chunks-ok' + #10
   );
   Assert.ContainsText(' live=0 ', Run.Diagnostic);
   Assert.ContainsText(' settles=0 ', Run.Diagnostic);
@@ -159,7 +159,7 @@ begin
   );
   const Run: Harness.Execution := Harness.RunWithEnv(
     Work.Directory, 'settle_storm.exe', [], ['FPAS_NATIVE_ARC_STATS': '1'],
-    ['FPAS_NATIVE_ARC_STRESS'], 0, 'settle-storm-ok'#10
+    ['FPAS_NATIVE_ARC_STRESS'], 0, 'settle-storm-ok' + #10
   );
   Assert.ContainsText(' live=0 ', Run.Diagnostic);
   const Settles: string := Harness.TextBetween(Run.Diagnostic, ' settles=', ' heap=');
@@ -182,14 +182,14 @@ begin
     0
   );
   Harness.Run(
-    Work.Directory, 'atomic_release.exe', [], 0, 'atomic-release-ok'#10, []
+    Work.Directory, 'atomic_release.exe', [], 0, 'atomic-release-ok' + #10, []
   );
   const Run: Harness.Execution := Harness.RunWithEnv(
     Work.Directory, 'atomic_release.exe', [], [
       'FPAS_NATIVE_ARC_AUDIT': '1',
       'FPAS_NATIVE_ARC_STATS': '1',
       'FPAS_NATIVE_ARC_STRESS': '1'
-    ], [], 0, 'atomic-release-ok'#10
+    ], [], 0, 'atomic-release-ok' + #10
   );
   Assert.ContainsText(' live=0 ', Run.Diagnostic);
 end procedure;

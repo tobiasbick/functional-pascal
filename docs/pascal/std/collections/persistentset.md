@@ -1,7 +1,7 @@
 # Std.Collections.PersistentSet
 
 Import with `uses Std.Collections.PersistentSet as Sets;`.
-Use `Sets.Set of T` to keep versions of a set of distinct, non-owning `Comparable` values.
+Use `Sets.Set of [T]` to keep versions of a set of distinct, non-owning `Comparable` values.
 
 - `Empty()` returns an empty set. `Length(Items)` counts distinct values.
 - `Contains(Items, Item)` tests membership.
@@ -22,15 +22,13 @@ uses Std.Collections.PersistentSet as Sets;
 uses Std.Console as Console;
 
 begin
-  const Initial: Sets.Set of string := Sets.Empty();
-  const Saved: Sets.Set of string := Sets.Add(Initial, 'tea');
-  const Edited: Sets.Set of string := Sets.Add(Saved, 'coffee');
+  const Initial: Sets.Set of [string] := Sets.Empty();
+  const Saved: Sets.Set of [string] := Sets.Add(Initial, 'tea');
+  const Edited: Sets.Set of [string] := Sets.Add(Saved, 'coffee');
   Console.WriteLn(Sets.Length(Saved));
   for Item: string in Edited do
     Console.WriteLn(Item);
   end for;
-end;
-
 end program;
 
 ```

@@ -13,7 +13,7 @@ uses Std.Units as Units;
 const Int64UpperLimit: float64 := 9223372036854775808.0;
 
 // Return the sample rate in hertz when finite and strictly positive, or InvalidSampleRate.
-function ValidSampleRateHertz(SampleRate: Units.Frequency): result of (float64, Model.SignalError);
+function ValidSampleRateHertz(SampleRate: Units.Frequency): result of [float64, Model.SignalError];
 begin
   const RateHz: float64 := SampleRate.ToHertz();
   if (not Model.IsFiniteFloat64(RateHz)) or (RateHz <= 0.0) then
@@ -31,7 +31,7 @@ function ValidateChannelExtraction(
   Channels: int64;
   ChannelIndex: int64;
   FrameCount: int64
-): result of (int64, Model.SignalError);
+): result of [int64, Model.SignalError];
 begin
   if Channels < 1 then
     return Error(Model.SignalError.InvalidChannelCount);
@@ -74,7 +74,7 @@ public function WindowSample(
   Kind: Model.WindowKind;
   Index: int64;
   Length: int64
-): result of (float64, Model.SignalError);
+): result of [float64, Model.SignalError];
 begin
   if Length < 1 then
     return Error(Model.SignalError.InvalidWindowLength);
@@ -103,7 +103,7 @@ end function;
 public function FillWindow(
   Kind: Model.WindowKind;
   var Weights: array of float64
-): result of (boolean, Model.SignalError);
+): result of [boolean, Model.SignalError];
 begin
   const Length: int64 := Weights.Length();
   if Length < 1 then
@@ -134,7 +134,7 @@ end function;
 public function WindowCoherentGain(
   Kind: Model.WindowKind;
   Length: int64
-): result of (float64, Model.SignalError);
+): result of [float64, Model.SignalError];
 begin
   if Length <= 0 then
     return Error(Model.SignalError.InvalidWindowLength);
@@ -160,7 +160,7 @@ end function;
 public function WindowNoisePowerGain(
   Kind: Model.WindowKind;
   Length: int64
-): result of (float64, Model.SignalError);
+): result of [float64, Model.SignalError];
 begin
   if Length <= 0 then
     return Error(Model.SignalError.InvalidWindowLength);
@@ -186,7 +186,7 @@ public function ApplyWindow(
   Input: array of float64;
   Weights: array of float64;
   var Output: array of float64
-): result of (boolean, Model.SignalError);
+): result of [boolean, Model.SignalError];
 begin
   const Count: int64 := Input.Length();
   if Count <= 0 then
@@ -216,7 +216,7 @@ public function BinSignedFrequencyHertz(
   Bin: int64;
   Length: int64;
   SampleRate: Units.Frequency
-): result of (float64, Model.SignalError);
+): result of [float64, Model.SignalError];
 begin
   const RateHz: float64 := try ValidSampleRateHertz(SampleRate);
   if Length < 1 then
@@ -249,7 +249,7 @@ public function BinFrequency(
   Bin: int64;
   Length: int64;
   SampleRate: Units.Frequency
-): result of (Units.Frequency, Model.SignalError);
+): result of [Units.Frequency, Model.SignalError];
 begin
   const SignedHz: float64 := try BinSignedFrequencyHertz(Bin, Length, SampleRate);
   return Ok(Units.Frequency.FromHertz(Math.Abs(SignedHz)));
@@ -263,7 +263,7 @@ public function NearestBin(
   Target: Units.Frequency;
   Length: int64;
   SampleRate: Units.Frequency
-): result of (int64, Model.SignalError);
+): result of [int64, Model.SignalError];
 begin
   if Length < 1 then
     return Error(Model.SignalError.InvalidWindowLength);
@@ -302,7 +302,7 @@ end function;
 public function BlockDuration(
   FrameCount: int64;
   SampleRate: Units.Frequency
-): result of (Units.Duration, Model.SignalError);
+): result of [Units.Duration, Model.SignalError];
 begin
   if FrameCount < 0 then
     return Error(Model.SignalError.InvalidFrameCount);
@@ -337,7 +337,7 @@ end function;
 public function FrameTime(
   FrameIndex: int64;
   Layout: Model.SampleLayout
-): result of (Units.Duration, Model.SignalError);
+): result of [Units.Duration, Model.SignalError];
 begin
   const RateHz: float64 := Layout.SampleRate.ToHertz();
   if (not Model.IsFiniteFloat64(RateHz)) or (RateHz <= 0.0) then
@@ -366,7 +366,7 @@ end function;
 public function AmplitudeToDecibels(
   Amplitude: float64;
   Reference: float64
-): result of (Model.DecibelValue, Model.SignalError);
+): result of [Model.DecibelValue, Model.SignalError];
 begin
   if (not Model.IsFiniteFloat64(Amplitude))
     or (Amplitude < 0.0)
@@ -398,7 +398,7 @@ end function;
 public function PowerToDecibels(
   Power: float64;
   Reference: float64
-): result of (Model.DecibelValue, Model.SignalError);
+): result of [Model.DecibelValue, Model.SignalError];
 begin
   if (not Model.IsFiniteFloat64(Power))
     or (Power < 0.0)
@@ -430,7 +430,7 @@ end function;
 // Returns EmptyInput when Samples is empty, or OutOfRange if any sample or mean power is non-finite.
 public function MeasureAmplitude(
   Samples: array of float64
-): result of (Model.AmplitudeMetrics, Model.SignalError);
+): result of [Model.AmplitudeMetrics, Model.SignalError];
 begin
   const Count: int64 := Samples.Length();
   if Count <= 0 then
@@ -497,7 +497,7 @@ public function MeasureBin(
   Bin: int64;
   SampleRate: Units.Frequency;
   Window: Model.WindowKind
-): result of (Model.SpectralMetrics, Model.SignalError);
+): result of [Model.SpectralMetrics, Model.SignalError];
 begin
   if not Spectrum.IsValid() then
     return Error(Model.SignalError.InvalidWindowLength);
@@ -566,7 +566,7 @@ public function ExtractChannel(
   ChannelIndex: int64;
   FrameCount: int64;
   var Output: array of float64
-): result of (int64, Model.SignalError);
+): result of [int64, Model.SignalError];
 begin
   const InterleavedLen: int64 := Interleaved.Length();
   const OutputLen: int64 := Output.Length();
@@ -594,7 +594,7 @@ public function ExtractAudioChannel32(
   ChannelIndex: int64;
   FrameCount: int64;
   var Output: array of float64
-): result of (int64, Model.SignalError);
+): result of [int64, Model.SignalError];
 begin
   const InterleavedLen: int64 := Interleaved.Length();
   const OutputLen: int64 := Output.Length();

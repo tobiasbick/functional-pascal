@@ -74,15 +74,15 @@ end record;
 // Callback interface shared by live root-scoped and simulated file adapters.
 public type FileOps = record
   // Create a directory inside the configured root.
-  public CreateDir: function(Path: string): result of (boolean, SimFileError);
+  public CreateDir: function(Path: string): result of [boolean, SimFileError];
   // Write Data to Path, replacing any existing file.
-  public WriteFile: function(Path: string; Data: array of uint8): result of (int64, SimFileError);
+  public WriteFile: function(Path: string; Data: array of uint8): result of [int64, SimFileError];
   // Read the contents of Path.
-  public ReadFile: function(Path: string): result of (array of uint8, SimFileError);
+  public ReadFile: function(Path: string): result of [array of uint8, SimFileError];
   // Rename OldPath to NewPath within the configured root.
-  public Rename: function(OldPath: string; NewPath: string): result of (boolean, SimFileError);
+  public Rename: function(OldPath: string; NewPath: string): result of [boolean, SimFileError];
   // Delete the file or empty directory at Path.
-  public Delete: function(Path: string): result of (boolean, SimFileError);
+  public Delete: function(Path: string): result of [boolean, SimFileError];
   // Return true when Path exists.
   public Exists: function(Path: string): boolean;
 end record;
@@ -136,7 +136,7 @@ begin
   return Out;
 end function;
 
-function NormalizePath(Raw: string): result of (string, SimFileError);
+function NormalizePath(Raw: string): result of [string, SimFileError];
 begin
   const Bytes: array of uint8 := Raw.ToUtf8Bytes();
   if Bytes.Length() = 0 then
@@ -352,7 +352,7 @@ end procedure;
 function CheckAncestorsNotFiles(
   Files: array of StoredFile;
   Path: string
-): result of (boolean, SimFileError);
+): result of [boolean, SimFileError];
 begin
   const Parent: string := ParentDir(Path);
   if Parent = '' then
@@ -425,7 +425,7 @@ begin
 end procedure;
 
 // Create a directory in the visible state, creating missing parent directories as needed.
-public function CreateDir(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+public function CreateDir(var Files: SimFiles; Path: string): result of [boolean, SimFileError];
 begin
   const Norm: string := try NormalizePath(Path);
   if FindFileIndex(Files.VisibleFiles, Norm) >= 0 then
@@ -449,7 +449,7 @@ public function OpenWrite(
   var Files: SimFiles;
   Path: string;
   Truncate: boolean
-): result of (int64, SimFileError);
+): result of [int64, SimFileError];
 begin
   const Norm: string := try NormalizePath(Path);
   if ContainsString(Files.VisibleDirs, Norm) then
@@ -484,7 +484,7 @@ begin
 end function;
 
 // Open an existing regular file for reading in the visible state.
-public function OpenRead(var Files: SimFiles; Path: string): result of (int64, SimFileError);
+public function OpenRead(var Files: SimFiles; Path: string): result of [int64, SimFileError];
 begin
   const Norm: string := try NormalizePath(Path);
   if ContainsString(Files.VisibleDirs, Norm) then
@@ -516,7 +516,7 @@ public function Write(
   var Files: SimFiles;
   Handle: int64;
   Data: array of uint8
-): result of (int64, SimFileError);
+): result of [int64, SimFileError];
 begin
   const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
   if (HIdx < 0) or Files.OpenHandles[HIdx].Closed or (not Files.OpenHandles[HIdx].Writable) then
@@ -550,7 +550,7 @@ public function Read(
   var Files: SimFiles;
   Handle: int64;
   MaxBytes: int64
-): result of (array of uint8, SimFileError);
+): result of [array of uint8, SimFileError];
 begin
   const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
   if (HIdx < 0) or Files.OpenHandles[HIdx].Closed then
@@ -590,7 +590,7 @@ end function;
 
 // Persist the visible contents of the file opened by Handle and its parent directories to durable state.
 // Honors and clears the one-shot FailNextSync fault.
-public function Sync(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+public function Sync(var Files: SimFiles; Handle: int64): result of [boolean, SimFileError];
 begin
   const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
   if (HIdx < 0) or Files.OpenHandles[HIdx].Closed then
@@ -618,7 +618,7 @@ end function;
 
 // Persist all visible directories and files into the durable state.
 // Honors and clears the one-shot FailNextSync fault.
-public function SyncAll(var Files: SimFiles): result of (boolean, SimFileError);
+public function SyncAll(var Files: SimFiles): result of [boolean, SimFileError];
 begin
   if Files.Faults.FailNextSync then
     Files.Faults.FailNextSync := false;
@@ -632,7 +632,7 @@ begin
 end function;
 
 // Close an open file handle.
-public function Close(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+public function Close(var Files: SimFiles; Handle: int64): result of [boolean, SimFileError];
 begin
   const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
   if (HIdx < 0) or Files.OpenHandles[HIdx].Closed then
@@ -649,7 +649,7 @@ public function Rename(
   var Files: SimFiles;
   OldPath: string;
   NewPath: string
-): result of (boolean, SimFileError);
+): result of [boolean, SimFileError];
 begin
   const OldNorm: string := try NormalizePath(OldPath);
   const NewNorm: string := try NormalizePath(NewPath);
@@ -686,7 +686,7 @@ begin
 end function;
 
 // Delete a file or empty directory from the visible state only.
-public function Delete(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+public function Delete(var Files: SimFiles; Path: string): result of [boolean, SimFileError];
 begin
   const Norm: string := try NormalizePath(Path);
   const FIdx: int64 := FindFileIndex(Files.VisibleFiles, Norm);
@@ -725,7 +725,7 @@ end function;
 public function ReadVisible(
   Files: SimFiles;
   Path: string
-): result of (array of uint8, SimFileError);
+): result of [array of uint8, SimFileError];
 begin
   const Norm: string := try NormalizePath(Path);
   if ContainsString(Files.VisibleDirs, Norm) then
@@ -744,7 +744,7 @@ end function;
 public function ReadDurable(
   Files: SimFiles;
   Path: string
-): result of (array of uint8, SimFileError);
+): result of [array of uint8, SimFileError];
 begin
   const Norm: string := try NormalizePath(Path);
   if ContainsString(Files.DurableDirs, Norm) then
@@ -775,13 +775,13 @@ begin
 end function;
 
 // Return an explicit UnsupportedHostCall error for operations outside the simulation model.
-public function RejectHostCall(Operation: string): result of (boolean, SimFileError);
-ensures (Outcome: result of (boolean, SimFileError)): not Outcome.IsOk();
+public function RejectHostCall(Operation: string): result of [boolean, SimFileError];
+ensures (Outcome: result of [boolean, SimFileError]): not Outcome.IsOk();
 begin
   return Error(SimFileError.UnsupportedHostCall(Operation));
 end function;
 
-function ResolveScoped(RootDir: string; Raw: string): result of (string, SimFileError);
+function ResolveScoped(RootDir: string; Raw: string): result of [string, SimFileError];
 begin
   const Norm: string := try NormalizePath(Raw);
   return Ok(FsPath.Join(RootDir, Norm, FsPath.NativeStyle()));
@@ -804,7 +804,8 @@ end function;
 public function LiveFileOps(RootDir: string): FileOps;
 begin
   return FileOps(
-    CreateDir := function(Path: string): result of (boolean, SimFileError) begin
+    CreateDir := function(Path: string): result of [boolean, SimFileError];
+    begin
       const Full: string := try ResolveScoped(RootDir, Path);
       case Directory.CreateAll(Full) of
         when Ok(const Created: boolean):
@@ -813,7 +814,8 @@ begin
           return Error(MapIoError(Path, Cause));
       end case;
     end function,
-    WriteFile := function(Path: string; Data: array of uint8): result of (int64, SimFileError) begin
+    WriteFile := function(Path: string; Data: array of uint8): result of [int64, SimFileError];
+    begin
       const Full: string := try ResolveScoped(RootDir, Path);
       case File.WriteBytes(Full, Data) of
         when Ok(const Written: uint64):
@@ -822,7 +824,8 @@ begin
           return Error(MapIoError(Path, Cause));
       end case;
     end function,
-    ReadFile := function(Path: string): result of (array of uint8, SimFileError) begin
+    ReadFile := function(Path: string): result of [array of uint8, SimFileError];
+    begin
       const Full: string := try ResolveScoped(RootDir, Path);
       case File.ReadBytes(Full) of
         when Ok(const Data: array of uint8):
@@ -831,7 +834,8 @@ begin
           return Error(MapIoError(Path, Cause));
       end case;
     end function,
-    Rename := function(OldPath: string; NewPath: string): result of (boolean, SimFileError) begin
+    Rename := function(OldPath: string; NewPath: string): result of [boolean, SimFileError];
+    begin
       const FullOld: string := try ResolveScoped(RootDir, OldPath);
       const FullNew: string := try ResolveScoped(RootDir, NewPath);
       case File.MoveReplacing(FullOld, FullNew) of
@@ -841,7 +845,8 @@ begin
           return Error(MapIoError(OldPath, Cause));
       end case;
     end function,
-    Delete := function(Path: string): result of (boolean, SimFileError) begin
+    Delete := function(Path: string): result of [boolean, SimFileError];
+    begin
       const Full: string := try ResolveScoped(RootDir, Path);
       case File.Delete(Full) of
         when Ok(const Deleted: boolean):
@@ -850,7 +855,8 @@ begin
           return Error(MapIoError(Path, Cause));
       end case;
     end function,
-    Exists := function(Path: string): boolean begin
+    Exists := function(Path: string): boolean;
+    begin
       case ResolveScoped(RootDir, Path) of
         when Error(_):
           return false;

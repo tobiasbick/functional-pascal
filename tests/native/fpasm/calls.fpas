@@ -6,16 +6,19 @@ uses Std.Test as Test;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Write: string := 'procedure Fill(var A: array of uint8);'#10'begin'#10'block entry:'#10
-  'span.store<uint8> A, 0, 7'#10'return'#10'end procedure;'#10;
-const Pair: string := 'public function Pair(B: array of uint8; var A: array of uint8): boolean;'#10
-  'begin'#10'block entry:'#10'call Fill(var A)'#10'return true'#10'end function;'#10;
-const Prefix: string := 'program Example; uses Tiny as K;'#10;
-const EndProgram: string := #10'end;'#10'end program;'#10;
+const Write: string := 'procedure Fill(var A: array of uint8);' + #10 + 'begin' + #10 +
+  'block entry:' + #10 +
+  'span.store<uint8> A, 0, 7' + #10 + 'return' + #10 + 'end procedure;' + #10;
+const Pair: string := 'public function Pair(B: array of uint8; var A: array of uint8): boolean;' +
+  #10 +
+  'begin' + #10 + 'block entry:' + #10 + 'call Fill(var A)' + #10 + 'return true' + #10 +
+  'end function;' + #10;
+const Prefix: string := 'program Example; uses Tiny as K;' + #10;
+const EndProgram: string := #10 + 'end program;' + #10;
 
 procedure Sources(Directory: string; Routines: string; Caller: string);
 begin
-  Harness.Write(Directory, 'tiny.fpasm', 'unit Tiny;'#10 + Routines + 'end unit;'#10);
+  Harness.Write(Directory, 'tiny.fpasm', 'unit Tiny;' + #10 + Routines + 'end unit;' + #10);
   Harness.Write(Directory, 'example.fpas', Prefix + Caller + EndProgram);
 end procedure;
 
@@ -25,14 +28,15 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Sources(
     Work.Directory,
-    'public function Blend(N: uint8): uint8;'#10'begin'#10'block entry:'#10
-    '%stop: boolean := u8.ult N, 3'#10'branch %stop, done, more'#10
-    'block done:'#10'return 239'#10'block more:'#10
-    '%a: uint8 := u8.sub N, 1'#10'%left: uint8 := call Blend(%a)'#10
-    '%weighted: uint8 := u8.mul %left, 3'#10
-    '%b: uint8 := u8.sub N, 3'#10'%right: uint8 := call Blend(%b)'#10
-    '%result: uint8 := u8.add %weighted, %right'#10'return %result'#10'end function;'#10,
-    'begin if (K.Blend(3) <> 188) or (K.Blend(17) <> 176) then '#10
+    'public function Blend(N: uint8): uint8;' + #10 + 'begin' + #10 + 'block entry:' + #10 +
+    '%stop: boolean := u8.ult N, 3' + #10 + 'branch %stop, done, more' + #10 +
+    'block done:' + #10 + 'return 239' + #10 + 'block more:' + #10 +
+    '%a: uint8 := u8.sub N, 1' + #10 + '%left: uint8 := call Blend(%a)' + #10 +
+    '%weighted: uint8 := u8.mul %left, 3' + #10 +
+    '%b: uint8 := u8.sub N, 3' + #10 + '%right: uint8 := call Blend(%b)' + #10 +
+    '%result: uint8 := u8.add %weighted, %right' + #10 + 'return %result' + #10 + 'end function;' +
+    #10,
+    'begin if (K.Blend(3) <> 188) or (K.Blend(17) <> 176) then ' + #10 +
     'panic(''Incorrect narrow result''); end if;'
   );
   for Release: boolean in [false, true] do
@@ -52,12 +56,14 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Sources(
     Work.Directory,
-    'public function Grow(N: uint64): uint64;'#10'begin'#10'block entry:'#10
-    '%stop: boolean := u64.ule N, 1'#10'branch %stop, done, more'#10
-    'block done:'#10'return 9223372036854775807'#10
-    'block more:'#10'%next: uint64 := u64.sub N, 1'#10'%prev: uint64 := call Grow(%next)'#10
-    '%result: uint64 := u64.mul %prev, 3'#10'return %result'#10'end function;'#10,
-    'begin if (K.Grow(2) <> 9223372036854775805) or (K.Grow(10) <> 9223372036854756125) then '#10
+    'public function Grow(N: uint64): uint64;' + #10 + 'begin' + #10 + 'block entry:' + #10 +
+    '%stop: boolean := u64.ule N, 1' + #10 + 'branch %stop, done, more' + #10 +
+    'block done:' + #10 + 'return 9223372036854775807' + #10 +
+    'block more:' + #10 + '%next: uint64 := u64.sub N, 1' + #10 +
+    '%prev: uint64 := call Grow(%next)' + #10 +
+    '%result: uint64 := u64.mul %prev, 3' + #10 + 'return %result' + #10 + 'end function;' + #10,
+    'begin if (K.Grow(2) <> 9223372036854775805) or (K.Grow(10) <> 9223372036854756125) then ' +
+    #10 +
     'panic(''Incorrect wrapping multiplication''); end if;'
   );
   discard Harness.Compiler(Work.Directory, ['build', '--release', 'example.fpas', 'wrap.exe'], 0);
@@ -84,8 +90,9 @@ end procedure;
 procedure HelperCannotGetTwoOverlappingSpans();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Bad: string := 'procedure Bad(var A: array of uint8);'#10'begin'#10'block entry:'#10
-    '%flag: boolean := call Pair(A, var A)'#10'return'#10'end procedure;'#10;
+  const Bad: string := 'procedure Bad(var A: array of uint8);' + #10 + 'begin' + #10 +
+    'block entry:' + #10 +
+    '%flag: boolean := call Pair(A, var A)' + #10 + 'return' + #10 + 'end procedure;' + #10;
   Sources(Work.Directory, Write + Pair + Bad, 'begin null;');
   Harness.Reject(Work.Directory, 'example.fpas', ['tiny.fpasm:', 'FP3062']);
 end procedure;
@@ -94,8 +101,9 @@ end procedure;
 procedure HelperCannotUpgradeAccess();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Bad: string := 'procedure Bad(A: array of uint8);'#10'begin'#10'block entry:'#10
-    'call Fill(var A)'#10'return'#10'end procedure;'#10;
+  const Bad: string := 'procedure Bad(A: array of uint8);' + #10 + 'begin' + #10 + 'block entry:' +
+    #10 +
+    'call Fill(var A)' + #10 + 'return' + #10 + 'end procedure;' + #10;
   Sources(Work.Directory, Write + Bad, 'begin null;');
   Harness.Reject(Work.Directory, 'example.fpas', ['tiny.fpasm:', 'FP3204']);
 end procedure;
@@ -104,15 +112,20 @@ end procedure;
 procedure CallerTracksChangedWritePermission();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const ReadOnly: string := 'public function Pair(B: array of uint8; A: array of uint8): boolean;'#10
-    'begin'#10'block entry:'#10'return true'#10'end function;'#10;
+  const ReadOnly: string := 'public function Pair(B: array of uint8; A: array of uint8): boolean;' +
+    #10 +
+    'begin' + #10 + 'block entry:' + #10 + 'return true' + #10 + 'end function;' + #10;
   Sources(
     Work.Directory, ReadOnly,
     'begin var Data: array of uint8 := [1]; discard K.Pair([2], Data);'
   );
   discard Harness.Compiler(Work.Directory, ['check', 'example.fpas'], 0);
   Harness.Compile(Work.Directory, 'example.fpas', 'reader.exe');
-  Harness.Write(Work.Directory, 'tiny.fpasm', 'unit Tiny;'#10 + Write + Pair + 'end unit;'#10);
+  Harness.Write(
+    Work.Directory,
+    'tiny.fpasm',
+    'unit Tiny;' + #10 + Write + Pair + 'end unit;' + #10
+  );
   Harness.Reject(Work.Directory, 'example.fpas', ['FP3107']);
 
   Harness.Write(
@@ -128,16 +141,18 @@ end procedure;
 procedure ContractDetectsTransitiveWritesWhenTheBodyChanges();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Pure: string := 'procedure Fill(var A: array of uint8);'#10'begin'#10'block entry:'#10'return'#10'end procedure;'#10;
-  const Caller: string := 'function Effect(): boolean; begin var A: array of uint8 := [0]; return K.Pair([1], var A); end function;'#10
-    'procedure Run(); requires Effect(); begin null; end procedure;'#10'begin Run();';
+  const Pure: string := 'procedure Fill(var A: array of uint8);' + #10 + 'begin' + #10 +
+    'block entry:' + #10 + 'return' + #10 + 'end procedure;' + #10;
+  const Caller: string := 'function Effect(): boolean; begin var A: array of uint8 := [0]; return K.Pair([1], var A); end function;' +
+    #10 +
+    'procedure Run(); requires Effect(); begin null; end procedure;' + #10 + 'begin Run();';
   Sources(Work.Directory, Pure + Pair, Caller);
   discard Harness.Compiler(Work.Directory, ['check', 'example.fpas'], 0);
   Harness.Compile(Work.Directory, 'example.fpas', 'pure.exe');
   Harness.Run(Work.Directory, 'pure.exe', [], 0, '', []);
 
   // A specialization changes the checked effect even when the host never selects it.
-  Sources(Work.Directory, Pure + Pair + '@Target.Features(''avx2,fma'')'#10 + Write, Caller);
+  Sources(Work.Directory, Pure + Pair + '@Target.Features(''avx2,fma'')' + #10 + Write, Caller);
   Harness.Reject(Work.Directory, 'example.fpas', ['FP3073']);
   Sources(Work.Directory, Write + Pair, Caller);
   Harness.Reject(Work.Directory, 'example.fpas', ['FP3073']);
@@ -151,9 +166,10 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Sources(
     Work.Directory, Write + Pair,
-    'function Effect(): boolean; begin var A: array of uint8 := [0]; return K.Pair([1], var A); end function;'#10
-    'function Apply(F: function(): boolean): boolean; begin return F(); end function;'#10
-    'procedure Run(); requires Apply(Effect); begin null; end procedure;'#10'begin Run();'
+    'function Effect(): boolean; begin var A: array of uint8 := [0]; return K.Pair([1], var A); end function;' +
+    #10 +
+    'function Apply(F: function(): boolean): boolean; begin return F(); end function;' + #10 +
+    'procedure Run(); requires Apply(Effect); begin null; end procedure;' + #10 + 'begin Run();'
   );
   Harness.Reject(Work.Directory, 'example.fpas', ['FP3073']);
 end procedure;

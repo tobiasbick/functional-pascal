@@ -19,7 +19,9 @@ const BlankSlotLeaf: array of int64 := array.CreateFilled(SlotLeafSize, Vacant);
 const BlankSlotMid: array of array of int64 := array.CreateFilled(SlotMidSize, BlankSlotLeaf);
 
 // One Equatable key of type K and its associated value of type V.
-public type Entry of (K, V) where K: Equatable = record
+public type Entry of [K, V] = record
+  where K: Equatable;
+
   // Key that identifies this entry.
   public Key: K;
   // Value stored for the key.
@@ -27,31 +29,33 @@ public type Entry of (K, V) where K: Equatable = record
 end record;
 
 // An insertion-ordered map from Equatable K to non-owning V.
-public type Table of (K, V) where K: Equatable = record is Iterators.Iterable of Entry of (K, V)
+public type Table of [K, V] = record is Iterators.Iterable of [Entry of [K, V]]
+  where K: Equatable;
+
   // Stable hash function for keys of type K.
   public HashKey: function(Key: K): uint64;
   // Custom key equivalence, or None for built-in equality.
-  public EqualKey: option of function(Left: K; Right: K): boolean := None;
+  public EqualKey: option of [function(Left: K; Right: K): boolean] := None;
   // Paged slots containing insertion indices or markers for vacant and deleted entries.
   public SlotPages: array of array of array of int64 := [];
   // Number of addressable slots, zero or a power of two.
   public Capacity: int64 := 0;
   // Entries in insertion order. A removed entry leaves a hole until the next rebuild.
-  public OrderEntries: ArrayList.Buffer of option of Entry of (K, V) := ArrayList.Empty();
+  public OrderEntries: ArrayList.Buffer of [option of [Entry of [K, V]]] := ArrayList.Empty();
   // Number of live entries.
   public Count: int64 := 0;
   // Number of slots that hold a live entry or a deletion marker.
   public Used: int64 := 0;
 
   // Read the live entries of this snapshot in insertion order.
-  public function Iterate(Self: Table of (K, V)): Iterators.Cursor of Entry of (K, V);
+  public function Iterate(Self: Table of [K, V]): Iterators.Cursor of [Entry of [K, V]];
   begin
     return Order.Iterate(Self.OrderEntries);
   end function;
 end record;
 
 // Return an empty K-to-V table. Hash must give equal K keys the same stable hash.
-public function Empty of (K, V)(Hash: escaping function(Key: K): uint64): Table of (K, V);
+public function Empty of [K, V](Hash: escaping function(Key: K): uint64): Table of [K, V];
 where K: Equatable;
 begin
   return Table(HashKey := Hash);
@@ -59,17 +63,17 @@ end function;
 
 // Return an empty K-to-V table with a custom key equivalence relation.
 // Equal and Hash must be stable. Equal keys must have the same hash.
-public function EmptyWithEquality of (K, V)(
+public function EmptyWithEquality of [K, V](
   Hash: escaping function(Key: K): uint64;
   Equal: escaping function(Left: K; Right: K): boolean
-): Table of (K, V);
+): Table of [K, V];
 where K: Equatable;
 begin
   return Table(HashKey := Hash, EqualKey := Some(Equal));
 end function;
 
 // Return the number of key-value pairs in Items. K is the key type and V is the value type.
-public function Length of (K, V)(Items: Table of (K, V)): int64;
+public function Length of [K, V](Items: Table of [K, V]): int64;
 where K: Equatable;
 begin
   return Items.Count;
@@ -109,13 +113,13 @@ begin
 end function;
 
 // Successive steps of 1, 2, 3, ... visit every slot in a power-of-two table.
-procedure Rebuild of (K, V)(var Items: Table of (K, V); Capacity: int64);
+procedure Rebuild of [K, V](var Items: Table of [K, V]; Capacity: int64);
 where K: Equatable;
 begin
   const Mask: int64 := Capacity - 1;
   const OldCount: int64 := ArrayList.Length(Items.OrderEntries);
   const Compact: boolean := OldCount > Items.Count;
-  var OrderEntries: ArrayList.Buffer of option of Entry of (K, V) := if Compact then
+  var OrderEntries: ArrayList.Buffer of [option of [Entry of [K, V]]] := if Compact then
     ArrayList.Empty()
   else
     Items.OrderEntries
@@ -127,9 +131,9 @@ begin
     array.CreateFilled((Capacity + SlotRootSpan - 1) shr RootShift, BlankSlotMid)
   end if;
   for Index: int64 := 0 to OldCount - 1 do
-    const Existing: option of Entry of (K, V) := ArrayList.Get(Items.OrderEntries, Index);
+    const Existing: option of [Entry of [K, V]] := ArrayList.Get(Items.OrderEntries, Index);
     case Existing of
-      when Some(const Row: Entry of (K, V)):
+      when Some(const Row: Entry of [K, V]):
         var SlotIndex: int64 := Index;
         if Compact then
           SlotIndex := ArrayList.Length(OrderEntries);
@@ -148,17 +152,17 @@ begin
     end case;
   end for;
 
-  Items := Items with
-    SlotPages := SlotPages;
-    Capacity := Capacity;
-    OrderEntries := OrderEntries;
-    Used := Items.Count;
-  end with;
+  Items := Items with (
+    SlotPages := SlotPages,
+    Capacity := Capacity,
+    OrderEntries := OrderEntries,
+    Used := Items.Count
+  );
 end procedure;
 
 // Return the slot of Key, or the bitwise complement of the first reusable slot on a miss.
 // Probe past deleted slots to find an existing equal key before reusing a hole.
-function Locate of (K, V)(Items: Table of (K, V); Key: K): int64;
+function Locate of [K, V](Items: Table of [K, V]; Key: K): int64;
 where K: Equatable;
 begin
   if Items.Capacity = 0 then
@@ -198,7 +202,7 @@ begin
 end function;
 
 // Return the value of type V for Key of type K, or None when Key is absent.
-public function TryGet of (K, V)(Items: Table of (K, V); Key: K): option of V;
+public function TryGet of [K, V](Items: Table of [K, V]; Key: K): option of [V];
 where K: Equatable;
 begin
   if Items.Count = 0 then
@@ -215,7 +219,7 @@ begin
     if Index = Vacant then
       return None;
     elsif Index >= 0 then
-      const Row: Entry of (K, V) := ArrayList.Get(Items.OrderEntries, Index).Unwrap();
+      const Row: Entry of [K, V] := ArrayList.Get(Items.OrderEntries, Index).Unwrap();
       const Same: boolean := case Items.EqualKey of
         when None: Row.Key = Key;
         when Some(const Equal: function(Left: K; Right: K): boolean): Equal(Row.Key, Key);
@@ -231,14 +235,14 @@ begin
 end function;
 
 // Return whether the Equatable Key occurs in Items with value type V.
-public function Contains of (K, V)(Items: Table of (K, V); Key: K): boolean;
+public function Contains of [K, V](Items: Table of [K, V]; Key: K): boolean;
 where K: Equatable;
 begin
   return Locate(Items, Key) >= 0;
 end function;
 
 // Available is the first reusable slot from Locate. A rebuild invalidates it.
-procedure Insert of (K, V)(var Items: Table of (K, V); Key: K; Value: V; Available: int64);
+procedure Insert of [K, V](var Items: Table of [K, V]; Key: K; Value: V; Available: int64);
 where K: Equatable;
 begin
   var At: int64 := Available;
@@ -273,7 +277,7 @@ begin
 end procedure;
 
 // Associate Key of type K with Value of type V. An existing key keeps its position.
-public procedure Set of (K, V)(var Items: Table of (K, V); Key: K; Value: V);
+public procedure Set of [K, V](var Items: Table of [K, V]; Key: K; Value: V);
 where K: Equatable;
 begin
   const Slot: int64 := Locate(Items, Key);
@@ -289,7 +293,7 @@ end procedure;
 
 // Insert Key and Value in the K-to-V table when the key is absent.
 // Return the existing value, or None when inserted.
-public function PutIfAbsent of (K, V)(var Items: Table of (K, V); Key: K; Value: V): option of V;
+public function PutIfAbsent of [K, V](var Items: Table of [K, V]; Key: K; Value: V): option of [V];
 where K: Equatable;
 begin
   const Slot: int64 := Locate(Items, Key);
@@ -303,8 +307,8 @@ begin
 end function;
 
 // Return the value for Key. Call Compute and insert its result when the key is absent.
-public function ComputeIfAbsent of (K, V)(
-  var Items: Table of (K, V);
+public function ComputeIfAbsent of [K, V](
+  var Items: Table of [K, V];
   Key: K;
   Compute: function(Key: K): V
 ): V;
@@ -322,7 +326,7 @@ begin
 end function;
 
 // Remove Key of type K and its value of type V from Items. Return true when removed.
-public function Remove of (K, V)(var Items: Table of (K, V); Key: K): boolean;
+public function Remove of [K, V](var Items: Table of [K, V]; Key: K): boolean;
 where K: Equatable;
 begin
   const Slot: int64 := Locate(Items, Key);
@@ -338,7 +342,7 @@ begin
 end function;
 
 // Return the K-to-V pairs in Items in insertion order.
-public function Entries of (K, V)(Items: Table of (K, V)): array of Entry of (K, V);
+public function Entries of [K, V](Items: Table of [K, V]): array of Entry of [K, V];
 where K: Equatable;
 begin
   return Order.Entries(Items.OrderEntries, Items.Count);
@@ -346,10 +350,10 @@ end function;
 
 // Fold the live K-to-V entries in insertion order. Combine updates A, starting at Initial.
 // Return Initial when Items is empty.
-public function Fold of (K, V, A)(
-  Items: Table of (K, V);
+public function Fold of [K, V, A](
+  Items: Table of [K, V];
   Initial: A;
-  Combine: function(State: A; Item: Entry of (K, V)): A
+  Combine: function(State: A; Item: Entry of [K, V]): A
 ): A;
 where K: Equatable;
 begin

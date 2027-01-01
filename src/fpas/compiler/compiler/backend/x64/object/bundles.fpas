@@ -47,9 +47,7 @@ begin
 
   return Part(
     RoutineStamps := Stamps,
-    Bundle := Item.Bundle with
-      Routines := Routines;
-    end with
+    Bundle := Item.Bundle with (Routines := Routines)
   );
 end function;
 

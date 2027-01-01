@@ -8,7 +8,9 @@ uses Pages.Ai.State as MM;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Mouse(
   Ui: Raw.Context;
@@ -69,7 +71,7 @@ begin
     if Tick in [8, 14] then
       Mouse(Ui, 0, Tick = 8);
     elsif (Action in ['send', 'newline']) and (Tick = 16) then
-      using const Input: C.Block of C.Char := C.TextBlock('Why?');
+      using const Input: C.Block of [C.Char] := C.TextBlock('Why?');
       InputText(Ui, Input.Address());
     elsif (Action in ['send', 'newline']) and (Tick in [19, 20]) then
       Key(
@@ -102,7 +104,7 @@ begin
     when 'regenerate': S.Busy;
     when 'pick': S.Selected = 1;
     when 'send': S.Busy and (S.Draft = '');
-    when 'newline': (not S.Busy) and (S.Draft = 'Why?'#10);
+    when 'newline': (not S.Busy) and (S.Draft = 'Why?' + #10);
     when 'timeout', 'stop': not S.Busy;
     else true;
   end case;

@@ -14,7 +14,7 @@ uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Window.Web as Web;
 
-procedure Finish of (TModel, TMsg, THost)(var State: Mvu.Session of (TModel, TMsg, boolean, THost));
+procedure Finish of [TModel, TMsg, THost](var State: Mvu.Session of [TModel, TMsg, boolean, THost]);
 begin
   Workers.Sync(var State);
   if not State.Open then
@@ -23,8 +23,8 @@ begin
 end procedure;
 
 // Return true only for the UI thread's drawing entry.
-function Enter of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+function Enter of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost];
   var Pending: array of TMsg
 ): boolean;
 begin
@@ -70,13 +70,13 @@ begin
   return false;
 end function;
 
-function Draw of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
-  Describe: function(Model: TModel): Views.View of TMsg;
-  OnDrop: option of function(Paths: array of string): TMsg
+function Draw of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost];
+  Describe: function(Model: TModel): Views.View of [TMsg];
+  OnDrop: option of [function(Paths: array of string): TMsg]
 ): array of TMsg;
 begin
-  const Focus: option of string := Mvu.TakeFocus(var State);
+  const Focus: option of [string] := Mvu.TakeFocus(var State);
   const Scroll: array of Mvu.ScrollRequest := Mvu.TakeScroll(var State);
   const Items: array of TMsg := Browser.Frame(Describe(Mvu.Model(State)), Focus, Scroll, OnDrop);
   if Web.Call(4, 0, '') <> 0 then
@@ -89,9 +89,9 @@ end function;
 
 // Execute one browser entry for State. Describe maps TModel to a view of TMsg.
 // THost identifies synchronous host requests. Pending waits for successful canvas presentation.
-public procedure Step of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
-  Describe: function(Model: TModel): Views.View of TMsg;
+public procedure Step of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost];
+  Describe: function(Model: TModel): Views.View of [TMsg];
   var Pending: array of TMsg
 );
 begin
@@ -104,14 +104,14 @@ end procedure;
 // Render the entire browser viewport for State. Describe builds the view and Subscribe selects
 // events from the committed model. Active retains timer deadlines. Pending holds TMsg values for presentation.
 // TModel and THost identify the model and custom host operation.
-public procedure StepWithSubscriptions of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
-  Describe: function(Model: TModel): Views.View of TMsg;
+public procedure StepWithSubscriptions of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost];
+  Describe: function(Model: TModel): Views.View of [TMsg];
   var Pending: array of TMsg;
-  var Active: EventState.State of TMsg;
-  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg
+  var Active: EventState.State of [TMsg];
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of [TMsg]
 );
-  function Sources(Model: TModel): array of Mvu.Subscription of TMsg;
+  function Sources(Model: TModel): array of Mvu.Subscription of [TMsg];
   begin
     return Subscribe(Model).Work;
   end function;
@@ -122,7 +122,7 @@ begin
   end if;
 
   if Enter(var State, var Pending) then
-    const Selected: Events.Subscriptions of TMsg := Subscribe(Mvu.Model(State));
+    const Selected: Events.Subscriptions of [TMsg] := Subscribe(Mvu.Model(State));
     const Ui: Core.Context := Browser.Start(true);
     const EventsNow: array of TMsg := EventState.BrowserMessages(Ui, var Active, Selected);
     Pending := EventsNow + Draw(var State, Describe, Selected.FilesDropped);
@@ -156,9 +156,9 @@ const DefaultRefreshHz: int32 := 60;
 // Result returned by a presenter after attempting to present a completed CUI frame.
 public type PresentOutcome = enum
   // Presentation succeeded; NextPaceMs optionally provides a frame-paced wakeup interval.
-  Presented(NextPaceMs: option of uint64);
+  Presented(NextPaceMs: option of [uint64]);
   // Presentation was deferred; RetryAtMs optionally gives the monotonic retry time.
-  Deferred(RetryAtMs: option of uint64);
+  Deferred(RetryAtMs: option of [uint64]);
   // The underlying surface changed and requires a fresh frame at the new geometry.
   SurfaceChanged;
   // Presentation failed with a diagnostic Reason.
@@ -177,7 +177,7 @@ public type Presenter = record
   public BlockingPresent: boolean := false;
   // Present DrawData for FrameNumber at geometry Revision, DPI Scale, and framebuffer pixels.
   public Present: function(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -187,11 +187,11 @@ public type Presenter = record
   // Retry presenting a previously deferred FrameNumber without repeating CUI or MVU work.
   public Retry: function(FrameNumber: int64; Revision: uint64): PresentOutcome;
   // Optional hook to update software rasterizer worker thread count.
-  public SetSoftwareThreads: option of procedure(Count: int32) := None;
+  public SetSoftwareThreads: option of [procedure(Count: int32)] := None;
   // Optional custom renderer texture interface bound via Platform.BindWithRenderer.
-  public RendererIface: option of Core.RendererIface := None;
+  public RendererIface: option of [Core.RendererIface] := None;
   // Optional callback returning the confirmed window geometry revision during live resize hooks.
-  public SurfaceRevision: option of function(): uint64 := None;
+  public SurfaceRevision: option of [function(): uint64] := None;
 end record;
 
 // Configuration for an FPAS-owned GUI host session.
@@ -219,17 +219,17 @@ public type Config = record
   // Preferred desktop protocol when opening a native window.
   public Desktop: Window.Backend := Window.Backend.Automatic;
   // Optional software rasterizer thread count applied at startup.
-  public SoftwareThreads: option of int32 := None;
+  public SoftwareThreads: option of [int32] := None;
   // Capacity of each MVU mailbox.
   public Capacity: int64 := 64;
   // Maximum number of concurrent worker tasks.
   public Workers: int64 := 4;
   // Optional root content padding in logical points.
-  public ContentPadding: option of float32 := Some(16.0);
+  public ContentPadding: option of [float32] := Some(16.0);
   // Scale button and inspector spacing. Zero selects the default.
   public Spacing: float32 := 1.0;
   // Optional callback receiving the borrowed native display handle on the owner thread.
-  public OnNativeDisplay: option of procedure(Display: Window.NativeDisplay) := None;
+  public OnNativeDisplay: option of [procedure(Display: Window.NativeDisplay)] := None;
 end record;
 
 // Errors terminating an FPAS-owned GUI host session.
@@ -299,11 +299,11 @@ public type FrameStep = record
   // Number of unclaimed dropped file paths routed to FilesDropped.
   public UnclaimedDropCount: int64 := 0;
   // Next monotonic wakeup deadline in milliseconds, or None when idle indefinitely.
-  public NextDeadline: option of uint64 := None;
+  public NextDeadline: option of [uint64] := None;
 end record;
 
 // FPAS-owned GUI host engine usable both step-by-step in-process and against a live Window.Handle.
-public type Engine of (TModel, TMsg, THost) = record
+public type Engine of [TModel, TMsg, THost] = record
   // Persistent CUI core rendering context.
   public Ui: Core.Context;
   // Platform and renderer callback bridge kept alive across CUI teardown.
@@ -313,23 +313,23 @@ public type Engine of (TModel, TMsg, THost) = record
   // Shared input router queue, batching, deferred paste, and displayed snapshot state.
   public Router: Router.State;
   // Timer, focus, and viewport subscription state.
-  public Events: EventState.State of TMsg;
+  public Events: EventState.State of [TMsg];
   // Serialized MVU session owning the committed model and deferred jobs.
-  public Mvu: Mvu.Session of (TModel, TMsg, boolean, THost);
+  public Mvu: Mvu.Session of [TModel, TMsg, boolean, THost];
   // Derive an immutable view tree from a committed model.
-  public Describe: function(Model: TModel): Views.View of TMsg;
+  public Describe: function(Model: TModel): Views.View of [TMsg];
   // Derive native event subscriptions from a committed model.
-  public Subscribe: function(Model: TModel): Events.Subscriptions of TMsg;
+  public Subscribe: function(Model: TModel): Events.Subscriptions of [TMsg];
   // Active frame presenter.
   public Present: Presenter;
   // Confirmed surface geometry, visibility, and focus state.
   public Surface: SurfaceState;
   // Latest view tree derived from the committed model.
-  public Tree: Views.View of TMsg;
+  public Tree: Views.View of [TMsg];
   // Latest subscriptions derived from the committed model.
-  public Selected: Events.Subscriptions of TMsg;
+  public Selected: Events.Subscriptions of [TMsg];
   // Optional root content inset in logical points.
-  public Padding: option of float32 := None;
+  public Padding: option of [float32] := None;
   // Whether custom title-bar window chrome is enabled.
   public CustomTitleBar: boolean := false;
   // Total completed regular frames.
@@ -351,15 +351,15 @@ public type Engine of (TModel, TMsg, THost) = record
   // True while a completed frame awaits Presenter.Retry after PresentOutcome.Deferred.
   public PendingPresent: boolean := false;
   // Candidate displayed snapshot held until Presenter.Retry returns Presented.
-  public PendingDisplayed: option of Router.DisplayedFrame := None;
+  public PendingDisplayed: option of [Router.DisplayedFrame] := None;
   // Optional monotonic retry deadline returned by PresentOutcome.Deferred.
-  public RetryDeadline: option of uint64 := None;
+  public RetryDeadline: option of [uint64] := None;
   // Optional monotonic pacing deadline returned by PresentOutcome.Presented.
-  public PaceDeadline: option of uint64 := None;
+  public PaceDeadline: option of [uint64] := None;
   // Optional monotonic deadline for an active asynchronous clipboard transfer.
-  public ClipboardDeadline: option of uint64 := None;
+  public ClipboardDeadline: option of [uint64] := None;
   // Most recent regular frame layout observation.
-  public LastCompleted: option of Events.Completed := None;
+  public LastCompleted: option of [Events.Completed] := None;
   // Controls submitted during the most recent regular frame.
   public LastControls: array of Widgets.Submission := [];
   // Number of live-resize redraws successfully presented.
@@ -374,12 +374,12 @@ type CaptionCell = record
   public Displayed: Router.DisplayedFrame := Router.DisplayedFrame();
 end record;
 
-type LiveCell of TMsg = record
+type LiveCell of [TMsg] = record
   public Ui: Core.Context;
   public Bridge: Platform.State;
   public Buffers: Editors.Table;
-  public Tree: Views.View of TMsg;
-  public Padding: option of float32 := None;
+  public Tree: Views.View of [TMsg];
+  public Padding: option of [float32] := None;
   public Present: Presenter;
   public Surface: SurfaceState;
   public FrameNumber: int64 := 0;
@@ -391,7 +391,7 @@ type LiveCell of TMsg = record
 end record;
 
 function DefaultPresent(
-  DrawData: option of cpointer of Core.DrawData;
+  DrawData: option of [cpointer of Core.DrawData];
   FrameNumber: int64;
   Revision: uint64;
   Scale: float32;
@@ -485,7 +485,7 @@ begin
   end if;
 end function;
 
-function MinDeadline(Current: option of uint64; Candidate: uint64): option of uint64;
+function MinDeadline(Current: option of [uint64]; Candidate: uint64): option of [uint64];
 begin
   return case Current of
     when None: Some(Candidate);
@@ -538,14 +538,14 @@ begin
   );
 end function;
 
-function BuildCompleted of (TModel, TMsg, THost)(
-  Eng: Engine of (TModel, TMsg, THost);
+function BuildCompleted of [TModel, TMsg, THost](
+  Eng: Engine of [TModel, TMsg, THost];
   Items: array of Widgets.Submission
 ): Events.Completed;
 begin
   const Size: Core.Vec2 := Core.ViewportSize(Eng.Ui);
   const Owner: uint32 := Core.FocusedId(Eng.Ui);
-  var ControlsBuf: ArrayList.Buffer of Events.LaidOut := ArrayList.Empty();
+  var ControlsBuf: ArrayList.Buffer of [Events.LaidOut] := ArrayList.Empty();
   ArrayList.Reserve(var ControlsBuf, Items.Length());
   for Item: Widgets.Submission in Items do
     const Area: Core.Rect := Core.GetRect(Eng.Ui, Item.NativeId);
@@ -577,7 +577,7 @@ begin
   );
 end function;
 
-function AdvanceMvu of (TModel, TMsg, THost)(var Eng: Engine of (TModel, TMsg, THost)): boolean;
+function AdvanceMvu of [TModel, TMsg, THost](var Eng: Engine of [TModel, TMsg, THost]): boolean;
 begin
   var Changed: boolean := false;
   while Eng.Mvu.Open do
@@ -594,7 +594,7 @@ begin
   return Changed;
 end function;
 
-procedure RefreshModel of (TModel, TMsg, THost)(var Eng: Engine of (TModel, TMsg, THost));
+procedure RefreshModel of [TModel, TMsg, THost](var Eng: Engine of [TModel, TMsg, THost]);
 begin
   const Committed: TModel := Mvu.Model(Eng.Mvu);
   Eng.Tree := Eng.Describe(Committed);
@@ -602,12 +602,12 @@ begin
   Eng.ModelDirty := false;
 end procedure;
 
-function ArmTimers of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+function ArmTimers of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   NowMs: uint64
-): result of (boolean, SessionError);
+): result of [boolean, SessionError];
 begin
-  const Timers: array of Events.Timer of TMsg := Eng.Selected.Timers;
+  const Timers: array of Events.Timer of [TMsg] := Eng.Selected.Timers;
   case EventState.Arm(var Eng.Events, Timers, NowMs) of
     when Ok(_):
       return Ok(true);
@@ -621,18 +621,18 @@ end function;
 // Create a new FPAS-owned GUI host engine with a persistent CUI core context and platform bridge.
 // Call Close to release editors, destroy the CUI context while renderer callbacks remain valid,
 // and dispose the platform bridge.
-public function Open of (TModel, TMsg, THost)(
+public function Open of [TModel, TMsg, THost](
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
-  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of [TMsg];
   Settings: Config;
   Present: Presenter
-): result of (Engine of (TModel, TMsg, THost), SessionError);
+): result of [Engine of [TModel, TMsg, THost], SessionError];
 requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
   and (Settings.Capacity > 0);
-  function Sources(Committed: TModel): array of Mvu.Subscription of TMsg;
+  function Sources(Committed: TModel): array of Mvu.Subscription of [TMsg];
   begin
     return Subscribe(Committed).Work;
   end function;
@@ -642,15 +642,15 @@ begin
     return Error(SessionError.InvalidTitle);
   end if;
 
-  const BridgeOpt: option of Platform.State := Platform.Open();
+  const BridgeOpt: option of [Platform.State] := Platform.Open();
   if BridgeOpt is None then
     return Error(SessionError.ContextUnavailable);
   end if;
 
   const Bridge: Platform.State := BridgeOpt.Unwrap();
-  using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+  using const Desc: C.Block of [Core.ContextDesc] := C.Allocate(1);
   Desc.Store(0, Core.ContextDesc(LoadSystemCjk := Settings.LoadSystemCjk));
-  const UiOpt: option of Core.Context := Core.Create(Some(Desc.Address()));
+  const UiOpt: option of [Core.Context] := Core.Create(Some(Desc.Address()));
   if UiOpt is None then
     Platform.Dispose(Bridge);
     return Error(SessionError.ContextUnavailable);
@@ -692,12 +692,12 @@ begin
       null;
   end case;
 
-  var MvuState: Mvu.Session of (TModel, TMsg, boolean, THost) := Mvu.Start(
+  var MvuState: Mvu.Session of [TModel, TMsg, boolean, THost] := Mvu.Start(
     Initial, Update, Notify, Settings.Capacity
   );
   Mvu.SetSubscriptions(var MvuState, Sources);
-  const InitialTree: Views.View of TMsg := Describe(Initial);
-  const InitialSelected: Events.Subscriptions of TMsg := Subscribe(Initial);
+  const InitialTree: Views.View of [TMsg] := Describe(Initial);
+  const InitialSelected: Events.Subscriptions of [TMsg] := Subscribe(Initial);
   const InitialSurface: SurfaceState := SurfaceState(
     LogicalWidth := LogicalW,
     LogicalHeight := LogicalH,
@@ -746,7 +746,7 @@ end function;
 
 // Release editor buffers, destroy the CUI context while renderer callbacks remain valid,
 // and dispose the platform bridge. Idempotent across repeated calls.
-public procedure Close of (TModel, TMsg, THost)(var Eng: Engine of (TModel, TMsg, THost));
+public procedure Close of [TModel, TMsg, THost](var Eng: Engine of [TModel, TMsg, THost]);
 ensures Eng.Closed and Eng.Disposed;
 begin
   Eng.Closed := true;
@@ -765,8 +765,8 @@ end procedure;
 
 // Apply confirmed Surface geometry, visibility, and window state to Eng.
 // Requests a fresh frame when restoring from hidden or minimized state or on geometry changes.
-public procedure UpdateSurface of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+public procedure UpdateSurface of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   Surface: SurfaceState
 );
 begin
@@ -794,8 +794,8 @@ begin
 end procedure;
 
 // Ingest one Std.Ui.Window.Event into Eng lifecycle state or Router.Queue.
-public procedure IngestWindowEvent of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+public procedure IngestWindowEvent of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   Event: Window.Event
 );
 begin
@@ -841,8 +841,8 @@ end procedure;
 
 // Publish updated clipboard readiness and text to Bridge and Router, replaying or cancelling
 // any pending deferred paste. Return true when a deferred paste was replayed into Router.Queue.
-public function NotifyClipboard of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+public function NotifyClipboard of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   Generation: uint64;
   Ready: boolean;
   Text: string
@@ -866,10 +866,10 @@ end function;
 // Compute the earliest absolute monotonic wakeup deadline in milliseconds, or None when idle.
 // Suppresses drawing deadlines while hidden or minimized and paces non-blocking animations at
 // the display refresh rate (60 Hz fallback) rather than spinning at 0 ms.
-public function ComputeDeadline of (TModel, TMsg, THost)(
-  Eng: Engine of (TModel, TMsg, THost);
+public function ComputeDeadline of [TModel, TMsg, THost](
+  Eng: Engine of [TModel, TMsg, THost];
   NowMs: uint64
-): option of uint64;
+): option of [uint64];
 begin
   if Eng.Closed or not Eng.Mvu.Open or Eng.ClosingRequested
     or (Eng.Selected.WindowCommand is Some(_))
@@ -877,7 +877,7 @@ begin
     return Some(NowMs);
   end if;
 
-  var Best: option of uint64 := None;
+  var Best: option of [uint64] := None;
   case EventState.WaitMs(Eng.Events, NowMs) of
     when Some(const Wait: uint64):
       Best := MinDeadline(Best, NowMs + Wait);
@@ -937,10 +937,10 @@ end function;
 
 // Retry presenting a deferred frame without repeating input, widget messages, or platform commands.
 // Publishes Router.Displayed only when Presenter.Retry returns PresentOutcome.Presented.
-public function RetryPresent of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+public function RetryPresent of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   NowMs: uint64
-): result of (PresentOutcome, SessionError);
+): result of [PresentOutcome, SessionError];
 requires Eng.PendingPresent and (Eng.PendingDisplayed is Some(_));
 begin
   const Candidate: Router.DisplayedFrame := Eng.PendingDisplayed.Unwrap();
@@ -950,7 +950,7 @@ begin
   ): PresentOutcome := Eng.Present.Retry;
   const Outcome: PresentOutcome := RetryFn(Candidate.FrameNumber, Candidate.Revision);
   case Outcome of
-    when PresentOutcome.Presented(const PaceMs: option of uint64):
+    when PresentOutcome.Presented(const PaceMs: option of [uint64]):
       Eng.Router.Displayed := Candidate;
       Eng.PendingPresent := false;
       Eng.PendingDisplayed := None;
@@ -959,7 +959,7 @@ begin
         when Some(const Delay: uint64): Some(NowMs + Delay);
         when None: None;
       end case;
-    when PresentOutcome.Deferred(const RetryAt: option of uint64):
+    when PresentOutcome.Deferred(const RetryAt: option of [uint64]):
       Eng.RetryDeadline := RetryAt;
     when PresentOutcome.SurfaceChanged:
       Eng.PendingPresent := false;
@@ -973,11 +973,11 @@ begin
   return Ok(Outcome);
 end function;
 
-function StepInternal of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+function StepInternal of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   NowMs: uint64;
-  ExecuteCommand: option of function(Op: Desktop.Request): Desktop.Reply
-): result of (FrameStep, SessionError);
+  ExecuteCommand: option of [function(Op: Desktop.Request): Desktop.Reply]
+): result of [FrameStep, SessionError];
 begin
   if Eng.Closed or not Eng.Mvu.Open then
     Eng.Closed := true;
@@ -1023,7 +1023,7 @@ begin
     end case;
   end if;
 
-  const CurrentViewport: option of Events.Viewport := if (Eng.Selected.ViewportChanged is Some(_))
+  const CurrentViewport: option of [Events.Viewport] := if (Eng.Selected.ViewportChanged is Some(_))
     and (Eng.Surface.LogicalWidth > 0.0) and (Eng.Surface.LogicalHeight > 0.0)
   then
     Some(Events.Viewport(Width := Eng.Surface.LogicalWidth, Height := Eng.Surface.LogicalHeight))
@@ -1036,7 +1036,7 @@ begin
     Paths := [],
     Closing := false
   );
-  const SelectedSub: Events.Subscriptions of TMsg := Eng.Selected;
+  const SelectedSub: Events.Subscriptions of [TMsg] := Eng.Selected;
   const SubMessages: array of TMsg := EventState.Collect(
     var Eng.Events, SelectedSub, Signals, NowMs
   );
@@ -1061,7 +1061,7 @@ begin
   end if;
 
   if (Eng.Selected.WindowCommand is Some(_)) and (ExecuteCommand is Some(_)) then
-    const Pending: Desktop.Command of TMsg := Eng.Selected.WindowCommand.Unwrap();
+    const Pending: Desktop.Command of [TMsg] := Eng.Selected.WindowCommand.Unwrap();
     const RunCmd: function(Op: Desktop.Request): Desktop.Reply := ExecuteCommand.Unwrap();
     const Reply: Desktop.Reply := RunCmd(Pending.Operation);
     Mvu.Dispatch(var Eng.Mvu, Pending.Complete(Reply));
@@ -1150,9 +1150,9 @@ begin
 
   Core.BeginFrame(Eng.Ui, DeltaSeconds);
   const Ui: Core.Context := Eng.Ui;
-  const Shortcuts: array of Events.PrimaryShortcut of TMsg := Eng.Selected.Shortcuts;
+  const Shortcuts: array of Events.PrimaryShortcut of [TMsg] := Eng.Selected.Shortcuts;
   const Bridge: Platform.State := Eng.Bridge;
-  const Dispatched: Router.DispatchResult of TMsg := Router.DispatchEvents(
+  const Dispatched: Router.DispatchResult of [TMsg] := Router.DispatchEvents(
     Ui,
     var Eng.Router,
     CurrentBatch.Dispatch,
@@ -1167,13 +1167,13 @@ begin
   end if;
 
   // Step 5: submit view from committed model, apply focus/scroll once, copy unclaimed drops.
-  const FocusTarget: option of string := Mvu.TakeFocus(var Eng.Mvu);
+  const FocusTarget: option of [string] := Mvu.TakeFocus(var Eng.Mvu);
   const ScrollRequests: array of Mvu.ScrollRequest := Mvu.TakeScroll(var Eng.Mvu);
   const ObserveLayout: boolean := Eng.Selected.OnLayout is Some(_);
-  const TreeView: Views.View of TMsg := Eng.Tree;
-  const Padding: option of float32 := Eng.Padding;
+  const TreeView: Views.View of [TMsg] := Eng.Tree;
+  const Padding: option of [float32] := Eng.Padding;
   const CurrentNumber: int64 := Eng.FrameNumber;
-  var Pass: Widgets.FrameState of TMsg := Widgets.FrameState(
+  var Pass: Widgets.FrameState of [TMsg] := Widgets.FrameState(
     Ui := Ui,
     Number := CurrentNumber,
     Focus := FocusTarget,
@@ -1219,9 +1219,9 @@ begin
     Eng.Surface.LogicalWidth,
     Eng.Surface.LogicalHeight
   );
-  const DrawData: option of cpointer of Core.DrawData := Core.GetDrawData(Eng.Ui);
+  const DrawData: option of [cpointer of Core.DrawData] := Core.GetDrawData(Eng.Ui);
   const PresentFn: function(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -1240,7 +1240,7 @@ begin
   var WasPresented: boolean := false;
   var WasDeferred: boolean := false;
   case Outcome of
-    when PresentOutcome.Presented(const PaceMs: option of uint64):
+    when PresentOutcome.Presented(const PaceMs: option of [uint64]):
       Eng.Router.Displayed := Candidate;
       Eng.PendingPresent := false;
       Eng.PendingDisplayed := None;
@@ -1250,7 +1250,7 @@ begin
         when None: None;
       end case;
       WasPresented := true;
-    when PresentOutcome.Deferred(const RetryAt: option of uint64):
+    when PresentOutcome.Deferred(const RetryAt: option of [uint64]):
       Eng.PendingPresent := true;
       Eng.PendingDisplayed := Some(Candidate);
       Eng.RetryDeadline := RetryAt;
@@ -1346,22 +1346,22 @@ begin
 end function;
 
 // Execute one deterministic 7-step frame on Eng at monotonic timestamp NowMs.
-public function Step of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+public function Step of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   NowMs: uint64;
-  ExecuteCommand: option of function(Op: Desktop.Request): Desktop.Reply
-): result of (FrameStep, SessionError);
+  ExecuteCommand: option of [function(Op: Desktop.Request): Desktop.Reply]
+): result of [FrameStep, SessionError];
 begin
   return StepInternal(var Eng, NowMs, ExecuteCommand);
 end function;
 
 // Pump background MVU worker reports and execute one 7-step frame on Eng at timestamp NowMs.
-public function StepWithRunner of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
-  var Work: Runner.Runner of TMsg;
+public function StepWithRunner of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
+  var Work: Runner.Runner of [TMsg];
   NowMs: uint64;
-  ExecuteCommand: option of function(Op: Desktop.Request): Desktop.Reply
-): result of (FrameStep, SessionError);
+  ExecuteCommand: option of [function(Op: Desktop.Request): Desktop.Reply]
+): result of [FrameStep, SessionError];
 begin
   Runner.Pump(var Work, var Eng.Mvu);
   const Outcome: FrameStep := try StepInternal(var Eng, NowMs, ExecuteCommand);
@@ -1373,20 +1373,20 @@ begin
   end if;
 
   return Ok(
-    Outcome with
+    Outcome with (
       NextDeadline := if Eng.Closed or not Eng.Mvu.Open then
         None
       else
         ComputeDeadline(Eng, NowMs)
-      end if;
-    end with
+      end if
+    )
   );
 end function;
 
 // Redraw only the committed view during a native live-resize callback.
 // Guards against nested frame submission, skips message dispatch and jobs, and defers while empty.
-public function RedrawLive of (TModel, TMsg, THost)(
-  var Eng: Engine of (TModel, TMsg, THost);
+public function RedrawLive of [TModel, TMsg, THost](
+  var Eng: Engine of [TModel, TMsg, THost];
   WidthPx: int32;
   HeightPx: int32;
   Dpi: int32
@@ -1416,7 +1416,7 @@ begin
   Core.SetViewport(Eng.Ui, LogicalW, LogicalH, Scale);
   Core.BeginFrame(Eng.Ui, 0.0);
   var Scratch: Editors.Table := Eng.Buffers;
-  const Painted: result of (array of TMsg, Render.PaintError) := Render.Paint(
+  const Painted: result of [array of TMsg, Render.PaintError] := Render.Paint(
     Eng.Ui, Eng.Tree, var Scratch, 0, None, true, Eng.Padding, []
   );
   Core.EndFrame(Eng.Ui);
@@ -1427,7 +1427,7 @@ begin
   end if;
 
   const PresentFn: function(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -1455,8 +1455,8 @@ begin
 end function;
 
 // Classify logical coordinates (X, Y) against the displayed custom title bar of Eng.
-public function HitTestCaption of (TModel, TMsg, THost)(
-  Eng: Engine of (TModel, TMsg, THost);
+public function HitTestCaption of [TModel, TMsg, THost](
+  Eng: Engine of [TModel, TMsg, THost];
   X: float32;
   Y: float32
 ): Window.CaptionHit;
@@ -1464,7 +1464,7 @@ begin
   return Router.HitTestCaption(Eng.Router, Eng.Ui, X, Y);
 end function;
 
-function ReadClockMs(): result of (uint64, SessionError);
+function ReadClockMs(): result of [uint64, SessionError];
 begin
   return case Time.MonotonicMilliseconds() of
     when Ok(const Now: uint64): Ok(Now);
@@ -1515,9 +1515,9 @@ begin
   end case;
 end procedure;
 
-procedure SyncClipboardFromWindow of (TModel, TMsg, THost)(
+procedure SyncClipboardFromWindow of [TModel, TMsg, THost](
   Win: Window.Handle;
-  var Eng: Engine of (TModel, TMsg, THost)
+  var Eng: Engine of [TModel, TMsg, THost]
 );
 begin
   case Window.Clipboard(Win) of
@@ -1541,22 +1541,22 @@ begin
   end case;
 end procedure;
 
-procedure PublishCaptionCell(Box: Mailboxes.Mailbox of CaptionCell; Cell: CaptionCell);
+procedure PublishCaptionCell(Box: Mailboxes.Mailbox of [CaptionCell]; Cell: CaptionCell);
 begin
   discard Mailboxes.Receive(Box, 0);
   discard Mailboxes.Offer(Box, Cell);
 end procedure;
 
-procedure PublishLiveCell of TMsg(
-  Box: Mailboxes.Mailbox of LiveCell of TMsg;
-  Cell: LiveCell of TMsg
+procedure PublishLiveCell of [TMsg](
+  Box: Mailboxes.Mailbox of [LiveCell of [TMsg]];
+  Cell: LiveCell of [TMsg]
 );
 begin
   discard Mailboxes.Receive(Box, 0);
   discard Mailboxes.Offer(Box, Cell);
 end procedure;
 
-function InspectWindow(Win: Window.Handle): result of (Window.Snapshot, SessionError);
+function InspectWindow(Win: Window.Handle): result of [Window.Snapshot, SessionError];
 begin
   return case Window.Inspect(Win) of
     when Ok(const Snap: Window.Snapshot): Ok(Snap);
@@ -1564,9 +1564,10 @@ begin
   end case;
 end function;
 
-function MakeCaptionHook(CaptionBox: Mailboxes.Mailbox of CaptionCell): Window.CaptionHitTest;
+function MakeCaptionHook(CaptionBox: Mailboxes.Mailbox of [CaptionCell]): Window.CaptionHitTest;
 begin
-  return function(X: float32; Y: float32): Window.CaptionHit begin
+  return function(X: float32; Y: float32): Window.CaptionHit;
+  begin
     case Mailboxes.Receive(CaptionBox, 0) of
       when Mailboxes.Delivery.Received(const Cell: CaptionCell):
         discard Mailboxes.Offer(CaptionBox, Cell);
@@ -1580,15 +1581,16 @@ begin
   end function;
 end function;
 
-function MakeLiveHook of TMsg(
-  LiveBox: Mailboxes.Mailbox of LiveCell of TMsg;
-  CaptionBox: Mailboxes.Mailbox of CaptionCell
+function MakeLiveHook of [TMsg](
+  LiveBox: Mailboxes.Mailbox of [LiveCell of [TMsg]];
+  CaptionBox: Mailboxes.Mailbox of [CaptionCell]
 ): Window.LiveRedraw;
 begin
-  return procedure(WidthPx: int32; HeightPx: int32; Dpi: int32) begin
+  return procedure(WidthPx: int32; HeightPx: int32; Dpi: int32);
+  begin
     case Mailboxes.Receive(LiveBox, 0) of
-      when Mailboxes.Delivery.Received(const Current: LiveCell of TMsg):
-        var Cell: LiveCell of TMsg := Current;
+      when Mailboxes.Delivery.Received(const Current: LiveCell of [TMsg]):
+        var Cell: LiveCell of [TMsg] := Current;
         if (not Cell.InFrame) and (not Cell.Closed) and (WidthPx > 0) and (HeightPx > 0) then
           const EffectiveDpi: int32 := if Dpi > 0 then
             Dpi
@@ -1619,7 +1621,7 @@ begin
           Core.SetViewport(Cell.Ui, LogicalW, LogicalH, Scale);
           Core.BeginFrame(Cell.Ui, 0.0);
           var Scratch: Editors.Table := Cell.Buffers;
-          const Painted: result of (array of TMsg, Render.PaintError) := Render.Paint(
+          const Painted: result of [array of TMsg, Render.PaintError] := Render.Paint(
             Cell.Ui, Cell.Tree, var Scratch, 0, None, true, Cell.Padding, []
           );
           Core.EndFrame(Cell.Ui);
@@ -1627,7 +1629,7 @@ begin
           Cell.InFrame := false;
           if Painted is Ok(_) then
             const PresentFn: function(
-              DrawData: option of cpointer of Core.DrawData;
+              DrawData: option of [cpointer of Core.DrawData];
               FrameNumber: int64;
               Revision: uint64;
               Scale: float32;
@@ -1672,21 +1674,21 @@ end function;
 // Drive an FPAS-owned GUI session on an already-open native Window inside Within.
 // Performs orderly reverse-order teardown: stop and join workers, detach window hooks, sweep
 // editors, destroy CUI while renderer callbacks remain valid, then dispose the platform bridge.
-public function DriveOpenWindow of (TModel, TMsg, THost)(
+public function DriveOpenWindow of [TModel, TMsg, THost](
   Within: Threads.Scope;
   TargetWin: Window.Handle;
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
-  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of [TMsg];
   Settings: Config;
   Present: Presenter
-): result of (boolean, SessionError);
+): result of [boolean, SessionError];
 requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
   and (Settings.Capacity > 0) and (Settings.Workers > 0);
-ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false));
-  function Drive(Win: Window.Handle; WakeTok: Window.Token): result of (boolean, SessionError);
+ensures (Outcome: result of [boolean, SessionError]): not (Outcome is Ok(false));
+  function Drive(Win: Window.Handle; WakeTok: Window.Token): result of [boolean, SessionError];
     procedure WakeOwner();
     begin
       discard Window.Wake(WakeTok);
@@ -1695,10 +1697,8 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
   begin
     const InitialSnap: Window.Snapshot := try InspectWindow(Win);
     const InitialSurface: SurfaceState := SurfaceFromSnapshot(InitialSnap);
-    const EffectiveSettings: Config := Settings with
-      Scale := InitialSurface.Scale;
-    end with;
-    var Eng: Engine of (TModel, TMsg, THost) := try Open(
+    const EffectiveSettings: Config := Settings with (Scale := InitialSurface.Scale);
+    var Eng: Engine of [TModel, TMsg, THost] := try Open(
       Initial, Update, Describe, Notify, Subscribe, EffectiveSettings, Present
     );
     UpdateSurface(var Eng, InitialSurface);
@@ -1706,11 +1706,11 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
     SyncClipboardFromWindow(Win, var Eng);
 
     const WakeFn: procedure() := WakeOwner;
-    var Work: Runner.Runner of TMsg := Runner.Open(
+    var Work: Runner.Runner of [TMsg] := Runner.Open(
       Threads.TaskScope(Within), Settings.Capacity, Some(WakeFn)
     );
 
-    const CaptionBox: Mailboxes.Mailbox of CaptionCell := Mailboxes.Open(1);
+    const CaptionBox: Mailboxes.Mailbox of [CaptionCell] := Mailboxes.Open(1);
     PublishCaptionCell(
       CaptionBox,
       CaptionCell(
@@ -1719,11 +1719,11 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
         Displayed := Eng.Router.Displayed
       )
     );
-    const LiveBox: Mailboxes.Mailbox of LiveCell of TMsg := Mailboxes.Open(1);
+    const LiveBox: Mailboxes.Mailbox of [LiveCell of [TMsg]] := Mailboxes.Open(1);
     discard Window.SetCaptionHitTest(Win, Some(MakeCaptionHook(CaptionBox)));
     discard Window.SetLiveRedraw(Win, Some(MakeLiveHook(LiveBox, CaptionBox)));
 
-    var Failure: option of SessionError := None;
+    var Failure: option of [SessionError] := None;
 
     while (not Eng.Closed) and Eng.Mvu.Open do
       var Drained: int64 := 0;
@@ -1810,7 +1810,7 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
       end if;
 
       if Eng.Selected.WindowCommand is Some(_) then
-        const Pending: Desktop.Command of TMsg := Eng.Selected.WindowCommand.Unwrap();
+        const Pending: Desktop.Command of [TMsg] := Eng.Selected.WindowCommand.Unwrap();
         const Reply: Desktop.Reply := WindowHost.Execute(
           Win, Eng.Present.SetSoftwareThreads, Pending.Operation
         );
@@ -1950,7 +1950,7 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
           break;
       end case;
 
-      const Deadline: option of uint64 := ComputeDeadline(Eng, NowMs);
+      const Deadline: option of [uint64] := ComputeDeadline(Eng, NowMs);
       if (Deadline is Some(_)) and (Deadline.Unwrap() <= NowMs) then
         continue;
       end if;
@@ -1971,9 +1971,9 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
           Displayed := Eng.Router.Displayed
         )
       );
-      const WaitOutcome: result of (boolean, Window.WindowError) := Window.Wait(Win, Deadline);
+      const WaitOutcome: result of [boolean, Window.WindowError] := Window.Wait(Win, Deadline);
       case Mailboxes.Receive(LiveBox, 0) of
-        when Mailboxes.Delivery.Received(const AfterLive: LiveCell of TMsg):
+        when Mailboxes.Delivery.Received(const AfterLive: LiveCell of [TMsg]):
           if AfterLive.Updated then
             Eng.Surface := AfterLive.Surface;
             Eng.Router.LayoutRevision := AfterLive.Surface.Revision;
@@ -2028,20 +2028,20 @@ end function;
 // Run an FPAS-owned GUI session against a native Std.Ui.Window.Handle with Present and Subscribe.
 // Performs orderly reverse-order teardown: stop and join workers, detach window hooks, sweep
 // editors, destroy CUI while renderer callbacks remain valid, dispose bridge, then release window.
-public function RunWithWindow of (TModel, TMsg, THost)(
+public function RunWithWindow of [TModel, TMsg, THost](
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
-  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of [TMsg];
   Settings: Config;
   Present: Presenter
-): result of (boolean, SessionError);
+): result of [boolean, SessionError];
 requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
   and (Settings.Capacity > 0) and (Settings.Workers > 0);
-ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false));
-  function InScope(Within: Threads.Scope): result of (boolean, SessionError);
-    function OpenAndDrive(): result of (result of (boolean, SessionError), Window.WindowError);
+ensures (Outcome: result of [boolean, SessionError]): not (Outcome is Ok(false));
+  function InScope(Within: Threads.Scope): result of [boolean, SessionError];
+    function OpenAndDrive(): result of [result of [boolean, SessionError], Window.WindowError];
     begin
       const WinOpts: Window.Options := Window.Options(
         Title := Settings.Title,
@@ -2078,7 +2078,7 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
 
   begin
     return case OpenAndDrive() of
-      when Ok(const Outcome: result of (boolean, SessionError)): Outcome;
+      when Ok(const Outcome: result of [boolean, SessionError]): Outcome;
       when Error(const Cause: Window.WindowError): Error(SessionError.WindowFailed(Cause));
     end case;
   end function;
@@ -2092,18 +2092,18 @@ begin
 end function;
 
 // Run an FPAS-owned GUI session against a native Std.Ui.Window.Handle with default subscriptions.
-public function RunWindow of (TModel, TMsg, THost)(
+public function RunWindow of [TModel, TMsg, THost](
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
   Settings: Config;
   Present: Presenter
-): result of (boolean, SessionError);
+): result of [boolean, SessionError];
 requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
   and (Settings.Capacity > 0) and (Settings.Workers > 0);
-ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false));
-  function EmptySources(Committed: TModel): Events.Subscriptions of TMsg;
+ensures (Outcome: result of [boolean, SessionError]): not (Outcome is Ok(false));
+  function EmptySources(Committed: TModel): Events.Subscriptions of [TMsg];
   begin
     discard Committed;
     return Events.Subscriptions();

@@ -18,7 +18,7 @@ begin
   return Place.Tile.Terrain = 0;
 end function;
 
-function MoveCost(Origin: Navigation.Location; Destination: Navigation.Location): option of int32;
+function MoveCost(Origin: Navigation.Location; Destination: Navigation.Location): option of [int32];
 begin
   discard Origin;
   if Destination.Tile.Terrain <> 0 then
@@ -110,7 +110,7 @@ begin
   return 0;
 end function;
 
-function ClassifyTile(Position: Tilemap.Cell; Tile: Tilemap.Tile): option of Physics.Surface;
+function ClassifyTile(Position: Tilemap.Cell; Tile: Tilemap.Tile): option of [Physics.Surface];
 begin
   discard Position;
   if Tile.Terrain = 1 then
@@ -382,7 +382,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Checksum}');
-end;
-
 end program;
 

@@ -42,8 +42,6 @@ begin
   Console.WriteLn(Word.Length());
   Console.WriteLn(Word.ToUtf8Bytes().Length());
   Console.WriteLn(cast Word[3] as string);
-end;
-
 end program;
 
 ```

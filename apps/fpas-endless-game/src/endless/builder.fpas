@@ -71,13 +71,13 @@ end enum;
 // One builder and an ordered set of pending sites.
 public type State = record
   // Placement tool, if the player is choosing a site.
-  public Tool: option of Kind := None;
+  public Tool: option of [Kind] := None;
   // Show the builder's work summary.
   public Panel: boolean := false;
   // Last placement error.
   public Message: Notice := Notice.Quiet;
   // Workshop position from the moment of placement.
-  public Home: option of Tm.Cell := None;
+  public Home: option of [Tm.Cell] := None;
   // Jobs keyed by tile ID, in placement order.
   public Sites: dict of int64 to Site := [:];
   // Last occupied tile.
@@ -85,7 +85,7 @@ public type State = record
   // Destination of the current stride.
   public Next: Tm.Cell := Tm.Cell(X := 0, Y := 0);
   // Site currently receiving materials or work.
-  public Target: option of Tm.Cell := None;
+  public Target: option of [Tm.Cell] := None;
   // Log already removed from a store but not yet delivered.
   public Carrying: boolean := false;
   // Current animation and action.
@@ -145,9 +145,7 @@ begin
   const Building: Kind := Work.Tool.Unwrap();
   const Logs: int64 := Price(Work, Timber, Building);
   Work.Sites[Id] := Site(Pos := Pos, Building := Building, Needed := Logs);
-  Island.Tiles[Id] := Island.Tiles[Id] with
-    Occupied := true;
-  end with;
+  Island.Tiles[Id] := Island.Tiles[Id] with (Occupied := true);
   Island.Selected := Some(Pos);
   Work.Tool := None;
   Work.Message := Notice.Quiet;
@@ -207,7 +205,12 @@ begin
 end function;
 
 // Finish the workshop first, then the starter store. Reserve its eight logs for the two homes.
-function Job(Work: State; Reach: Paths.Routes; Keeper: F.State; Timber: L.State): option of Tm.Cell;
+function Job(
+  Work: State;
+  Reach: Paths.Routes;
+  Keeper: F.State;
+  Timber: L.State
+): option of [Tm.Cell];
 begin
   const Home: Tm.Cell := Work.Home.Unwrap();
   if Home.Id() in Work.Sites then
@@ -250,9 +253,7 @@ begin
       if Pos <> Work.Pos then
         Travel(var Work, Reach, Pos);
       elsif Work.Carrying and (Item.Delivered < Item.Needed) then
-        Work.Sites[Pos.Id()] := Item with
-          Delivered := Item.Delivered + 1;
-        end with;
+        Work.Sites[Pos.Id()] := Item with (Delivered := Item.Delivered + 1);
         Work.Carrying := false;
       else
         BeginPhase(var Work, Phase.Hammering);
@@ -316,14 +317,14 @@ begin
   end case;
 
   discard Dict.Remove(var Work.Sites, Id);
-  Island.Tiles[Id] := Island.Tiles[Id] with
+  Island.Tiles[Id] := Island.Tiles[Id] with (
     Entrance := case Item.Building of
       when Kind.Cottage: World.Door.Cottage;
       when Kind.Cabin: World.Door.Cabin;
       when Kind.Store: World.Door.Store;
       when Kind.Workshop: World.Door.Workshop;
-    end case;
-  end with;
+    end case
+  );
   Paths.Rebuild(var Island);
   Work.Target := None;
   BeginPhase(var Work, Phase.Waving);
@@ -379,9 +380,7 @@ begin
         const Id: int64 := Work.Pos.Id();
         const Store: L.Depot := Timber.Stores[Id];
         if Store.Logs > 0 then
-          Timber.Stores[Id] := Store with
-            Logs := Store.Logs - 1;
-          end with;
+          Timber.Stores[Id] := Store with (Logs := Store.Logs - 1);
           Work.Carrying := true;
         end if;
 

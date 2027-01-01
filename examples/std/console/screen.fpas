@@ -10,7 +10,7 @@ begin
   const Lines: array of string := [
     'Terminal screen',
     'Draw each row at an explicit position.',
-    '界 e'#769
+    '界 e' + #769
   ];
   const Accent: Tui.Style := Tui.Style(
     Foreground := Some(Tui.Rgb(Red := 0, Green := 200, Blue := 220))
@@ -22,7 +22,5 @@ begin
   end for;
 
   discard Console.ReadEvent(Session, 3000).Unwrap();
-end;
-
 end program;
 

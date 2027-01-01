@@ -18,7 +18,7 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure RejectsInvalidUnaryOperandsInCheckAndBuild(Expression: string; Message: string);
 begin
   Harness.RejectSource(
-    'program Fixture; begin discard ' + Expression + '; end; end program;',
+    'program Fixture; begin discard ' + Expression + '; end program;',
     [Message]
   );
 end procedure;
@@ -59,7 +59,7 @@ end procedure;
 )
 @Test.InlineData(
   '',
-  'const Choose: function(Value: Reply): Reply := function(Reply: Reply): Reply begin return Reply; end function;',
+  'const Choose: function(Value: Reply): Reply := function(Reply: Reply): Reply; begin return Reply; end function;',
   'parameter Reply',
   'a visible type'
 )
@@ -74,7 +74,7 @@ end procedure;
 @Test.InlineData('', 'var int64: int64 := 1;', 'binding int64', 'a built-in type')
 @Test.InlineData('', 'const Console: int64 := 1;', 'binding Console', 'a unit alias')
 @Test.InlineData(
-  'function Choose of T(T: T): T; begin return T; end function;',
+  'function Choose of [T](T: T): T; begin return T; end function;',
   'null;', 'parameter T', 'a visible type parameter'
 )
 procedure CheckAndBuildRejectUnqualifiedNameConflicts(
@@ -85,8 +85,9 @@ procedure CheckAndBuildRejectUnqualifiedNameConflicts(
 );
 begin
   Harness.RejectSource(
-    'program Fixture;'#10'uses Std.Console as Console;'#10'type Reply = enum Quit; end enum;'#10 +
-    Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;',
+    'program Fixture;' + #10 + 'uses Std.Console as Console;' + #10 +
+    'type Reply = enum Quit; end enum;' + #10 +
+    Declarations + #10 + 'begin' + #10 + Body + #10 + 'end program;',
     ['FP3001', Name + ' conflicts with ' + Conflict, 'Choose a different ']
   );
 end procedure;
@@ -95,8 +96,8 @@ end procedure;
 procedure RejectsUnitAliasThatMatchesATopLevelType();
 begin
   Harness.RejectSource(
-    'program Fixture; uses Std.Console as Reply; type Reply = enum Quit; end enum;'#10 +
-    'begin null; end; end program;',
+    'program Fixture; uses Std.Console as Reply; type Reply = enum Quit; end enum;' + #10 +
+    'begin null; end program;',
     [
       'FP3001',
       'unit alias Reply conflicts with a top-level declaration',
@@ -109,10 +110,10 @@ end procedure;
 procedure AllowsQualifiedMemberNamesToMatchTypes();
 begin
   Harness.RunSource(
-    'program Fixture;'#10'type Reply = enum Quit; end enum;'#10 +
-    'type State = record public Reply: Reply; end record;'#10 +
-    'begin const Value: State := State(Reply := Reply.Quit);'#10 +
-    'if Value.Reply <> Reply.Quit then panic(''Unexpected reply''); end if; end; end program;',
+    'program Fixture;' + #10 + 'type Reply = enum Quit; end enum;' + #10 +
+    'type State = record public Reply: Reply; end record;' + #10 +
+    'begin const Value: State := State(Reply := Reply.Quit);' + #10 +
+    'if Value.Reply <> Reply.Quit then panic(''Unexpected reply''); end if; end program;',
     0, '', []
   );
 end procedure;
@@ -154,7 +155,7 @@ begin
   end for;
 
   if not Found then
-    Assert.Fail('Expected semantic diagnostic "' + Expected + '" in:'#10 + All);
+    Assert.Fail('Expected semantic diagnostic "' + Expected + '" in:' + #10 + All);
   end if;
 end procedure;
 
@@ -175,7 +176,7 @@ begin
       All := All + Issue.Code + ': ' + Issue.Message + #10;
     end for;
 
-    Assert.Fail('Expected no semantic diagnostics, found:'#10 + All);
+    Assert.Fail('Expected no semantic diagnostics, found:' + #10 + All);
   end if;
 end procedure;
 
@@ -183,16 +184,16 @@ end procedure;
 procedure RejectsInvalidOpaqueAndPointerTypesInCheck();
 begin
   ExpectCheckError(
-    'program BadOpaque;'#10 +
-    'type Handle = opaque;'#10 +
-    'procedure Take(Value: Handle); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadOpaque;' + #10 +
+    'type Handle = opaque;' + #10 +
+    'procedure Take(Value: Handle); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'opaque C type'
   );
   ExpectCheckError(
-    'program BadPtr;'#10 +
-    'procedure Take(Value: cpointer of string); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadPtr;' + #10 +
+    'procedure Take(Value: cpointer of string); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'cpointer needs a C-compatible or opaque target type'
   );
 end procedure;
@@ -201,20 +202,20 @@ end procedure;
 procedure RejectsOwnedVarAndCollectionConstraintsInCheck();
 begin
   ExpectCode(
-    'program BadVarResource;'#10 +
-    'type Box = record'#10 +
-    '  Id: int64;'#10 +
-    '  release procedure Free(Self: Box); begin null; end procedure;'#10 +
-    'end record;'#10 +
-    'procedure Touch(var Item: Box); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadVarResource;' + #10 +
+    'type Box = record' + #10 +
+    '  Id: int64;' + #10 +
+    '  release procedure Free(Self: Box); begin null; end procedure;' + #10 +
+    'end record;' + #10 +
+    'procedure Touch(var Item: Box); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'resource cannot be passed as a var parameter', 'FP3060'
   );
   ExpectCode(
-    'program BadDictKey;'#10 +
-    'type Fn = function(X: int64): int64;'#10 +
-    'procedure Use(Map: dict of Fn to int64); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadDictKey;' + #10 +
+    'type Fn = function(X: int64): int64;' + #10 +
+    'procedure Use(Map: dict of Fn to int64); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'Equatable', 'FP3028'
   );
 end procedure;
@@ -223,16 +224,17 @@ end procedure;
 procedure RejectsResultAndGenericConstraintsInCheck();
 begin
   ExpectCheckError(
-    'program BadResult;'#10 +
-    'procedure Use of E(Value: result of (int64, E)); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadResult;' + #10 +
+    'procedure Use of [E](Value: result of [int64, E]); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'Error constraint'
   );
   ExpectCode(
-    'program BadGenericArg;'#10 +
-    'type Box of T where T: Numeric = record Value: T; end record;'#10 +
-    'procedure Use(Item: Box of string); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadGenericArg;' + #10 +
+    'type Box of [T] = record' + #10 + '  where T: Numeric;' + #10 + '  Value: T; end record;' +
+    #10 +
+    'procedure Use(Item: Box of [string]); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'does not satisfy', 'FP3021'
   );
 end procedure;
@@ -241,29 +243,29 @@ end procedure;
 procedure RejectsSubrangeExternalAndKeywordErrorsInCheck();
 begin
   ExpectCode(
-    'program BadSubrange;'#10 +
-    'type Small = int64 range 10..2;'#10 +
-    'begin null; end; end program;',
+    'program BadSubrange;' + #10 +
+    'type Small = int64 range 10..2;' + #10 +
+    'begin null; end program;',
     'Subrange lower bound exceeds its upper bound', 'FP3026'
   );
   ExpectCode(
-    'program BadNestedExternal;'#10 +
-    'library Lib ''demo'';'#10 +
-    'procedure Outer();'#10 +
-    '  procedure Inner() external Lib name ''x'';'#10 +
-    'begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadNestedExternal;' + #10 +
+    'library Lib base ''demo''; end library;' + #10 +
+    'procedure Outer();' + #10 +
+    '  procedure Inner() external Lib name ''x'';' + #10 +
+    'begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'Only top-level routines can be external', 'FP3091'
   );
   ExpectCheckError(
-    'program BadKeyword;'#10 +
-    'begin const result: int64 := 1; end; end program;',
+    'program BadKeyword;' + #10 +
+    'begin const result: int64 := 1; end program;',
     'Reserved keyword'
   );
   const KeywordParamIssues: array of Diagnostics.Diagnostic := CollectCheckProblems(
-    'program BadParamKeyword;'#10 +
-    'procedure Take(result: int64); begin null; end procedure;'#10 +
-    'begin null; end; end program;'
+    'program BadParamKeyword;' + #10 +
+    'procedure Take(result: int64); begin null; end procedure;' + #10 +
+    'begin null; end program;'
   );
   Assert.Equal(1, KeywordParamIssues.Length());
   Assert.IsTrue('Reserved keyword' in KeywordParamIssues[0].Message);
@@ -273,80 +275,80 @@ end procedure;
 procedure EnforcesNestedOwnershipCompoundConstraintsAndForwardTypesInCheck();
 begin
   ExpectCode(
-    'program NestedOwned;'#10 +
-    'type Inner of U = record Item: U; end record;'#10 +
-    'type Outer of T = record Box: Inner of array of T; end record;'#10 +
-    'type Res = record'#10 +
-    '  Id: int64;'#10 +
-    '  release procedure Drop(Self: Res); begin null; end procedure;'#10 +
-    'end record;'#10 +
-    'procedure Touch(var X: Outer of Res); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program NestedOwned;' + #10 +
+    'type Inner of [U] = record Item: U; end record;' + #10 +
+    'type Outer of [T] = record Box: Inner of [array of T]; end record;' + #10 +
+    'type Res = record' + #10 +
+    '  Id: int64;' + #10 +
+    '  release procedure Drop(Self: Res); begin null; end procedure;' + #10 +
+    'end record;' + #10 +
+    'procedure Touch(var X: Outer of [Res]); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'resource cannot be passed as a var parameter', 'FP3060'
   );
   ExpectCode(
-    'program CompoundDictKey;'#10 +
-    'procedure Bad of T(M: dict of array of T to int64); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program CompoundDictKey;' + #10 +
+    'procedure Bad of [T](M: dict of array of T to int64); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'Equatable', 'FP3028'
   );
   ExpectCheckError(
-    'program BadNonGenericError;'#10 +
-    'type BadErr = error Oops(Cause: int64; Fn: function(): int64); end error;'#10 +
-    'begin null; end; end program;',
+    'program BadNonGenericError;' + #10 +
+    'type BadErr = error Oops(Cause: int64; Fn: function(): int64); end error;' + #10 +
+    'begin null; end program;',
     'The Cause field must have an Error type'
   );
   ExpectCheckError(
-    'program BadNonGenericErrorPayload;'#10 +
-    'type BadErr = error Oops(Fn: function(): int64); end error;'#10 +
-    'begin null; end; end program;',
+    'program BadNonGenericErrorPayload;' + #10 +
+    'type BadErr = error Oops(Fn: function(): int64); end error;' + #10 +
+    'begin null; end program;',
     'Printable'
   );
   ExpectCode(
-    'program ForwardAliasOwned;'#10 +
-    'type Holder = record Item: ResAlias; end record;'#10 +
-    'type ResAlias = Res;'#10 +
-    'type Res = record'#10 +
-    '  Id: int64;'#10 +
-    '  release procedure Drop(Self: Res); begin null; end procedure;'#10 +
-    'end record;'#10 +
-    'procedure Touch(var H: Holder); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program ForwardAliasOwned;' + #10 +
+    'type Holder = record Item: ResAlias; end record;' + #10 +
+    'type ResAlias = Res;' + #10 +
+    'type Res = record' + #10 +
+    '  Id: int64;' + #10 +
+    '  release procedure Drop(Self: Res); begin null; end procedure;' + #10 +
+    'end record;' + #10 +
+    'procedure Touch(var H: Holder); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'resource cannot be passed as a var parameter', 'FP3060'
   );
   ExpectCheckClean(
-    'program ForwardDistinctAndSubrange;'#10 +
-    'function Less(A: Meter; B: Meter): boolean; begin return A < B; end function;'#10 +
-    'function Bump(X: Small): int64; begin return X + 1; end function;'#10 +
-    'type Meter = distinct int64;'#10 +
-    'type Small = int64 range 1..10;'#10 +
-    'begin'#10 +
-    '  const A: Meter := cast 1 as Meter;'#10 +
-    '  const B: Meter := cast 2 as Meter;'#10 +
-    '  discard Less(A, B);'#10 +
-    '  discard Bump(3);'#10 +
-    'end; end program;'
+    'program ForwardDistinctAndSubrange;' + #10 +
+    'function Less(A: Meter; B: Meter): boolean; begin return A < B; end function;' + #10 +
+    'function Bump(X: Small): int64; begin return X + 1; end function;' + #10 +
+    'type Meter = distinct int64;' + #10 +
+    'type Small = int64 range 1..10;' + #10 +
+    'begin' + #10 +
+    '  const A: Meter := cast 1 as Meter;' + #10 +
+    '  const B: Meter := cast 2 as Meter;' + #10 +
+    '  discard Less(A, B);' + #10 +
+    '  discard Bump(3);' + #10 +
+    'end program;'
   );
   ExpectCode(
-    'program BadBuiltinArgs;'#10 +
-    'procedure Bad(X: int64 of int64); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadBuiltinArgs;' + #10 +
+    'procedure Bad(X: int64 of [int64]); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'Incorrect number of type arguments', 'FP3020'
   );
   ExpectCode(
-    'program BadVoidValue;'#10 +
-    'procedure Bad(X: void); begin null; end procedure;'#10 +
-    'begin null; end; end program;',
+    'program BadVoidValue;' + #10 +
+    'procedure Bad(X: void); begin null; end procedure;' + #10 +
+    'begin null; end program;',
     'Unknown type void', 'FP3004'
   );
   ExpectCode(
-    'program BadDistinctStringAdd;'#10 +
-    'type Name = distinct string;'#10 +
-    'begin'#10 +
-    '  const A: Name := cast ''a'' as Name;'#10 +
-    '  const B: Name := A + A;'#10 +
-    '  discard B;'#10 +
-    'end; end program;',
+    'program BadDistinctStringAdd;' + #10 +
+    'type Name = distinct string;' + #10 +
+    'begin' + #10 +
+    '  const A: Name := cast ''a'' as Name;' + #10 +
+    '  const B: Name := A + A;' + #10 +
+    '  discard B;' + #10 +
+    'end program;',
     'Arithmetic requires numeric operands', 'FP3100'
   );
 end procedure;
@@ -355,12 +357,12 @@ end procedure;
 procedure RejectsMissingReturnValueAndImmutableAssignmentDuringCheck();
 begin
   ExpectCode(
-    'program BareReturn; function Count(): int64; begin return; end function;'#10 +
-    'begin discard Count(); end; end program;',
+    'program BareReturn; function Count(): int64; begin return; end function;' + #10 +
+    'begin discard Count(); end program;',
     'Return requires a value', 'FP3031'
   );
   ExpectCode(
-    'program ImmutableAssignment; begin const Value: int64 := 1; Value := 2; end; end program;',
+    'program ImmutableAssignment; begin const Value: int64 := 1; Value := 2; end program;',
     'Only var bindings can be assigned', 'FP3039'
   );
 end procedure;
@@ -369,27 +371,27 @@ end procedure;
 procedure ChecksCollectionEntriesWithoutConstrainingGenericTypes();
 begin
   ExpectCode(
-    'program BadArray; begin discard [1, true]; end; end program;',
+    'program BadArray; begin discard [1, true]; end program;',
     'Literal entries need one type', 'FP3100'
   );
   ExpectCode(
-    'program BadKeys; begin discard [1: ''x'', true: ''y'']; end; end program;',
+    'program BadKeys; begin discard [1: ''x'', true: ''y'']; end program;',
     'Literal entries need one type', 'FP3100'
   );
   ExpectCode(
-    'program BadValues; begin discard [1: ''x'', 2: false]; end; end program;',
+    'program BadValues; begin discard [1: ''x'', 2: false]; end program;',
     'Literal entries need one type', 'FP3100'
   );
   ExpectCheckClean(
-    'program ValidCollections;'#10
-    'function Pair of (A, B)(Left: A; Right: B): array of A;'#10
-    'begin return [Left, Right]; end function;'#10
-    'begin'#10
-    '  const UInts: array of uint64 := [cast 1 as uint64, 2, 1 + 2];'#10
-    '  const Floats: array of float64 := [1.0, 2, 1 + 2];'#10
-    '  const Opts: array of option of int64 := [Some(1), None];'#10
-    '  discard Pair(1, 2); discard UInts; discard Floats; discard Opts;'#10
-    'end; end program;'
+    'program ValidCollections;' + #10 +
+    'function Pair of [A, B](Left: A; Right: B): array of A;' + #10 +
+    'begin return [Left, Right]; end function;' + #10 +
+    'begin' + #10 +
+    '  const UInts: array of uint64 := [cast 1 as uint64, 2, 1 + 2];' + #10 +
+    '  const Floats: array of float64 := [1.0, 2, 1 + 2];' + #10 +
+    '  const Opts: array of option of [int64] := [Some(1), None];' + #10 +
+    '  discard Pair(1, 2); discard UInts; discard Floats; discard Opts;' + #10 +
+    'end program;'
   );
 end procedure;
 
@@ -401,62 +403,62 @@ begin
     ['Unary minus requires a signed numeric type']
   );
   Harness.RejectDeclarations(
-    'type Point = record public X: int64; end record;'#10
-    'procedure Bad();'#10
-    'begin'#10
-    '  var R: Point := Point(X := 1);'#10
-    '  R with X := 2; end with := Point(X := 3);'#10
+    'type Point = record public X: int64; end record;' + #10 +
+    'procedure Bad();' + #10 +
+    'begin' + #10 +
+    '  var R: Point := Point(X := 1);' + #10 +
+    '  R with ( X := 2 )  := Point(X := 3);' + #10 +
     'end procedure;',
     ['Only var bindings can be assigned']
   );
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'lowering_fixes.fpas',
-    'program LoweringFixes;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Reflection as Refl;'#10
-    'type Small = int64 range 1..10;'#10
-    'type Box of T = record'#10
-    '  public Value: T;'#10
-    '  public static function Count(A: T): Box of int64;'#10
-    '  begin'#10
-    '    discard A;'#10
-    '    return Box(Value := 7);'#10
-    '  end function;'#10
-    'end record;'#10
-    '@Refl.Retention(Refl.RetentionPolicy.Runtime)'#10
-    '@Refl.Target([Refl.ElementType.Routine])'#10
-    '@Refl.BindArguments'#10
-    'type Cases = annotation end annotation;'#10
-    '@Cases(A := 5)'#10
-    'procedure BoundCase(A: int64);'#10
-    'begin'#10
-    '  if A = 5 then Console.WriteLn(''bound''); end if;'#10
-    'end procedure;'#10
-    'function AbsVal(X: int64): int64;'#10
-    '  ensures (Result: int64): Result >= 0;'#10
-    'begin'#10
-    '  const Result: int64 := if X < 0 then -X else X end if;'#10
-    '  return Result;'#10
-    'end function;'#10
-    'begin'#10
-    '  const SliceNeg: int64 := -1[0..3];'#10
-    '  const StaticRes: Box of int64 := Box.Count(''hello'');'#10
-    '  const Boxed: Box of int64 := Box(Value := 42);'#10
-    '  const Raw: int64 := 6;'#10
-    '  const Arr: array of Small := [Raw];'#10
-    '  const Opt: option of Small := Some(Raw);'#10
-    '  const OptVal: int64 := case Opt of when Some(const V: Small): V; when None: 1; end case;'#10
-    '  if (SliceNeg = -1) and (AbsVal(-9) = 9) and (Boxed.Value = 42)'#10
-    '    and (StaticRes.Value = 7) and (Arr[0] = 6) and (OptVal = 6)'#10
-    '  then'#10
-    '    Console.WriteLn(''ok'');'#10
-    '  end if;'#10
-    'end;'#10
+    'program LoweringFixes;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Reflection as Refl;' + #10 +
+    'type Small = int64 range 1..10;' + #10 +
+    'type Box of [T] = record' + #10 +
+    '  public Value: T;' + #10 +
+    '  public static function Count(A: T): Box of [int64];' + #10 +
+    '  begin' + #10 +
+    '    discard A;' + #10 +
+    '    return Box(Value := 7);' + #10 +
+    '  end function;' + #10 +
+    'end record;' + #10 +
+    '@Refl.Retention(Refl.RetentionPolicy.Runtime)' + #10 +
+    '@Refl.Target([Refl.ElementType.Routine])' + #10 +
+    '@Refl.BindArguments' + #10 +
+    'type Cases = annotation end annotation;' + #10 +
+    '@Cases(A := 5)' + #10 +
+    'procedure BoundCase(A: int64);' + #10 +
+    'begin' + #10 +
+    '  if A = 5 then Console.WriteLn(''bound''); end if;' + #10 +
+    'end procedure;' + #10 +
+    'function AbsVal(X: int64): int64;' + #10 +
+    '  ensures (Result: int64): Result >= 0;' + #10 +
+    'begin' + #10 +
+    '  const Result: int64 := if X < 0 then -X else X end if;' + #10 +
+    '  return Result;' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  const SliceNeg: int64 := -1[0..3];' + #10 +
+    '  const StaticRes: Box of [int64] := Box.Count(''hello'');' + #10 +
+    '  const Boxed: Box of [int64] := Box(Value := 42);' + #10 +
+    '  const Raw: int64 := 6;' + #10 +
+    '  const Arr: array of Small := [Raw];' + #10 +
+    '  const Opt: option of [Small] := Some(Raw);' + #10 +
+    '  const OptVal: int64 := case Opt of when Some(const V: Small): V; when None: 1; end case;' +
+    #10 +
+    '  if (SliceNeg = -1) and (AbsVal(-9) = 9) and (Boxed.Value = 42)' + #10 +
+    '    and (StaticRes.Value = 7) and (Arr[0] = 6) and (OptVal = 6)' + #10 +
+    '  then' + #10 +
+    '    Console.WriteLn(''ok'');' + #10 +
+    '  end if;' + #10 +
     'end program;'
   );
   Harness.Compile(Work.Directory, 'lowering_fixes.fpas', 'lowering_fixes.exe');
-  Harness.Run(Work.Directory, 'lowering_fixes.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'lowering_fixes.exe', [], 0, 'ok' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -464,7 +466,10 @@ procedure ReportsDiagnosticBindingOrigin();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  const Code: string := 'program Demo;'#10'uses Std.Test.Assert as Assert;'#10'uses Std.Text.Strings as Strings;'#10'begin'#10'  const Actual: boolean := Strings.UpperAscii(''a'');'#10'  Assert.Equal(''A'', Actual);'#10'end; end program;';
+  const Code: string := 'program Demo;' + #10 + 'uses Std.Test.Assert as Assert;' + #10 +
+    'uses Std.Text.Strings as Strings;' + #10 + 'begin' + #10 +
+    '  const Actual: boolean := Strings.UpperAscii(''a'');' + #10 +
+    '  Assert.Equal(''A'', Actual);' + #10 + 'end program;';
   Harness.Write(Root, 'main.fpas', Code);
   const Checked: Harness.Execution := Harness.Compiler(Root, ['check', 'main.fpas', '--json'], 1);
   Harness.ExpectText(
@@ -479,7 +484,9 @@ end procedure;
 procedure ReportsDiagnosticWithoutUnrelatedOrigin();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Code: string := 'program Demo;'#10'uses Std.Test.Assert as Assert;'#10'begin'#10'  const Other: boolean := ''a'';'#10'  const Actual: boolean := true;'#10'  Assert.Equal(''A'', Actual);'#10'end; end program;';
+  const Code: string := 'program Demo;' + #10 + 'uses Std.Test.Assert as Assert;' + #10 + 'begin' +
+    #10 + '  const Other: boolean := ''a'';' + #10 + '  const Actual: boolean := true;' + #10 +
+    '  Assert.Equal(''A'', Actual);' + #10 + 'end program;';
   Harness.Write(Work.Directory, 'main.fpas', Code);
   const Report: Harness.Execution := Harness.Compiler(
     Work.Directory,

@@ -109,7 +109,7 @@ begin
     const ArmNode: Nodes.Node := Syntax.Read(Tree, Child);
     const Mark: int64 := ScopeBindings.ScopeMark();
     const Arm: Match.CaseArm := Match.MatchArm(Tree, ArmNode, Header);
-    var Guard: option of int64 := None;
+    var Guard: option of [int64] := None;
     if Arm.GuardId >= 0 then
       Val.Expected := ImageWire.BooleanType;
       Expr.Emit(Tree, Arm.GuardId);

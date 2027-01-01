@@ -13,7 +13,7 @@ uses Std.Ui.Window.X11.Modes as X11;
 // Read the outputs of the selected connection in Data.
 public function Displays(
   Data: Storage.View
-): result of (array of Display.Output, Model.WindowError);
+): result of [array of Display.Output, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return Wayland.Displays(Data);
@@ -26,7 +26,7 @@ end function;
 public function RequestMode(
   Data: Storage.View;
   Request: Display.Request
-): result of (uint64, Model.WindowError);
+): result of [uint64, Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return Wayland.RequestMode(Data, Request);
@@ -46,7 +46,7 @@ begin
 end function;
 
 // Reconcile changes, timeouts and cancellations for Data outside native dispatch.
-public function Reconcile(Data: Storage.View): option of Model.WindowError;
+public function Reconcile(Data: Storage.View): option of [Model.WindowError];
 begin
   if C.Load(Data.Protocol) = 3 then
     return Wayland.Reconcile(Data);

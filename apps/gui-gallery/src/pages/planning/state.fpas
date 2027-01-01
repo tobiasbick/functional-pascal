@@ -23,7 +23,8 @@ public type State = record
   public Selected: I.Date := I.Date();
   // Cumulative day offset per original appointment.
   public Offsets: array of int32 := array.Generate(
-    D.Titles.Length(), function(J: int64): int32 begin
+    D.Titles.Length(), function(J: int64): int32;
+    begin
       return 0;
     end function
   );

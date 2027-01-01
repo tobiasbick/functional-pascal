@@ -116,9 +116,7 @@ begin
   Assert.CloseTo(
     0.05,
     Model.PixelStep(
-      Scene with
-        Zoom := 2.0;
-      end with, 12
+      Scene with (Zoom := 2.0), 12
     ),
     1.0e-12
   );

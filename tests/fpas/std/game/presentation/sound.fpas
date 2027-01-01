@@ -57,14 +57,10 @@ begin
   Assert.Equal(0.0, Policy.Mix(Some(Ear()), Cue(1, 200, 0)).Gain);
   Assert.Equal(Settings, Policy.Mix(None, Effect));
   Assert.Equal(Settings, Policy.Mix(Some(Ear()), S.Sound(Id := 1, Settings := Settings)));
-  const Music: A.Playback := Settings with
-    Group := A.Bus.Music;
-  end with;
+  const Music: A.Playback := Settings with (Group := A.Bus.Music);
   Assert.Equal(
     Music, Policy.Mix(
-      Some(Ear()), Effect with
-        Settings := Music;
-      end with
+      Some(Ear()), Effect with (Settings := Music)
     )
   );
 end procedure;
@@ -106,11 +102,7 @@ begin
   );
   const Items: array of S.Sound := [
     Cue(1, 3, 0), Cue(2, 9, 1), Cue(3, 19, 0), Cue(4, 20, 0),
-    Cue(5, 8, 0) with
-      Family := 'wind';
-    end with, Cue(6, 9, 0) with
-      Critical := true;
-    end with
+    Cue(5, 8, 0) with (Family := 'wind'), Cue(6, 9, 0) with (Critical := true)
   ];
   Assert.Equal([1, 4, 5, 3], Policy.Select(Some(Ear()), 8, [], Items));
   Assert.Equal([4, 5, 2], Policy.Select(Some(Ear()), 8, [Cue(7, 0, 5)], Items));
@@ -129,9 +121,7 @@ begin
   Assert.IsTrue(Left.Samples[0] > Left.Samples[1]);
   const Next: A.Playback := Policy.Mix(
     Some(
-      Ear() with
-        X := -100.0;
-      end with
+      Ear() with (X := -100.0)
     ), Item
   );
   discard A.Control(var Mixer, Id, A.Change.Pan(Next.Pan)).Unwrap();

@@ -25,7 +25,7 @@ public type NumberScan = record
   // Byte offset of the first character after the literal.
   public Past: int64;
   // Diagnostic attached to a malformed literal.
-  public Failure: option of Diagnostics.Diagnostic := None;
+  public Failure: option of [Diagnostics.Diagnostic] := None;
 end record;
 
 // UTF-8 bytes of one text literal and the byte offset after its last piece.
@@ -37,7 +37,7 @@ public type TextScan = record
   // Byte offset of the first character after the last adjacent piece.
   public Past: int64;
   // Diagnostic attached to a malformed literal.
-  public Failure: option of Diagnostics.Diagnostic := None;
+  public Failure: option of [Diagnostics.Diagnostic] := None;
 end record;
 
 function Issue(
@@ -47,13 +47,13 @@ function Issue(
   Past: int64;
   Message: string;
   Code: string
-): option of Diagnostics.Diagnostic;
+): option of [Diagnostics.Diagnostic];
 begin
   return Some(Diagnostics.AtRange(Path, Source, At, Past, Message, Code, 'lex'));
 end function;
 
 // Report a literal failure to the compiler when present.
-public procedure ReportFailure(Failure: option of Diagnostics.Diagnostic);
+public procedure ReportFailure(Failure: option of [Diagnostics.Diagnostic]);
 begin
   case Failure of
     when Some(const Problem: Diagnostics.Diagnostic):
@@ -109,7 +109,7 @@ end function;
 public function Validate(
   Source: array of uint8;
   Path: string
-): result of (boolean, Diagnostics.Diagnostic);
+): result of [boolean, Diagnostics.Diagnostic];
 begin
   const Size: int64 := Source.Length();
   const First: int64 := Scan.UntilNonAscii(Source, cast Utf8.BomLength(Source) as uint64);
@@ -304,7 +304,13 @@ begin
   );
 end function;
 
-function JoinTextChunks(Chunks: array of array of uint8; First: int64; Past: int64): array of uint8;
+// Join UTF-8 fragments in Chunks from First up to Past with a balanced concatenation.
+public function JoinTextChunks(
+  Chunks: array of array of uint8;
+  First: int64;
+  Past: int64
+): array of uint8;
+requires (First >= 0) and (First <= Past) and (Past <= Chunks.Length());
 begin
   const Span: int64 := Past - First;
   if Span <= 0 then
@@ -321,7 +327,7 @@ end function;
 
 procedure PushTextChunk(
   var First: array of uint8;
-  var Chunks: ArrayList.Buffer of array of uint8;
+  var Chunks: ArrayList.Buffer of [array of uint8];
   var Multi: boolean;
   Piece: array of uint8
 );
@@ -344,7 +350,7 @@ begin
   ArrayList.Append(var Chunks, Piece);
 end procedure;
 
-// Read one token from adjacent quoted strings and decimal character codes in Source at Start.
+// Read one quoted string or decimal character code in Source at Start.
 // Path names the source in diagnostics. Decode controls whether to construct the UTF-8 bytes.
 public function ScanText(
   Source: array of uint8;
@@ -356,134 +362,119 @@ begin
   const Size: int64 := Source.Length();
   var At: int64 := Start;
   var First: array of uint8 := [];
-  var Chunks: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  var Chunks: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
   var Multi: boolean := false;
-  var Elements: int64 := 0;
+  At := At + 1;
+  if Source[Start] = 39 then
+    var Open: boolean := true;
+    while Open do
+      const RunStart: int64 := At;
+      At := Scan.UntilEither(Source, cast At as uint64, 39, 39);
 
-  while true do
-    Elements := Elements + 1;
-    const ElementStart: int64 := At;
-    At := At + 1;
-    if Source[ElementStart] = 39 then
-      var Open: boolean := true;
-      while Open do
-        const RunStart: int64 := At;
-        At := Scan.UntilEither(Source, cast At as uint64, 39, 39);
-
-        if At >= Size then
-          return TextScan(
-            Past := At,
-            Failure := Issue(
-              Source,
-              Path,
-              ElementStart,
-              At,
-              'Unterminated string literal',
-              Codes.UnclosedString
-            )
-          );
-        end if;
-
-        if Decode and (At > RunStart) then
-          PushTextChunk(
-            var First,
-            var Chunks,
-            var Multi,
-            Arrays.Slice(Source, RunStart, At - RunStart)
-          );
-        end if;
-
-        if (At + 1 < Size) and (Source[At + 1] = 39) then
-          if Decode then
-            PushTextChunk(var First, var Chunks, var Multi, [cast 39 as uint8]);
-          end if;
-
-          At := At + 2;
-        else
-          At := At + 1;
-          Open := false;
-        end if;
-      end while;
-    else
-      if (At >= Size) or not Identifiers.IsDigit(cast Source[At] as int64) then
+      if At >= Size then
         return TextScan(
           Past := At,
           Failure := Issue(
             Source,
             Path,
-            ElementStart,
+            Start,
             At,
-            'Expected decimal digits after #',
-            Codes.InvalidLiteral
-          )
-        );
-      end if;
-      var Scalar: int64 := 0;
-      while (At < Size) and Identifiers.IsDigit(cast Source[At] as int64) do
-        Scalar := Scalar * 10 + (cast Source[At] as int64 - 48);
-        if Scalar > 1114111 then
-          return TextScan(
-            Past := At + 1,
-            Failure := Issue(
-              Source,
-              Path,
-              ElementStart,
-              At + 1,
-              'Character code out of range',
-              Codes.InvalidLiteral
-            )
-          );
-        end if;
-
-        At := At + 1;
-        if (At + 1 < Size) and (Source[At] = 95) and Identifiers.IsDigit(
-          cast Source[At + 1] as int64
-        )
-        then
-          At := At + 1;
-        end if;
-      end while;
-
-      if (Scalar >= 55296) and (Scalar <= 57343) then
-        return TextScan(
-          Past := At,
-          Failure := Issue(
-            Source,
-            Path,
-            ElementStart,
-            At,
-            'Character code is not a Unicode scalar',
-            Codes.InvalidLiteral
+            'Unterminated string literal',
+            Codes.UnclosedString
           )
         );
       end if;
 
-      if Decode then
+      if Decode and (At > RunStart) then
         PushTextChunk(
           var First,
           var Chunks,
           var Multi,
-          string.FromCodePoint(Scalar).ToUtf8Bytes()
+          Arrays.Slice(Source, RunStart, At - RunStart)
         );
       end if;
-    end if;
 
-    const Following: int64 := SkipBlanks(Source, At);
-    if (Following >= Size) or ((Source[Following] <> 39) and (Source[Following] <> 35)) then
-      var Bytes: array of uint8 := First;
-      if Multi then
-        const All: array of array of uint8 := ArrayList.Finish(Chunks);
-        Bytes := JoinTextChunks(All, 0, All.Length());
+      if (At + 1 < Size) and (Source[At + 1] = 39) then
+        if Decode then
+          PushTextChunk(var First, var Chunks, var Multi, [cast 39 as uint8]);
+        end if;
+
+        At := At + 2;
+      else
+        At := At + 1;
+        Open := false;
+      end if;
+    end while;
+  else
+    if (At >= Size) or not Identifiers.IsDigit(cast Source[At] as int64) then
+      return TextScan(
+        Past := At,
+        Failure := Issue(
+          Source,
+          Path,
+          Start,
+          At,
+          'Expected decimal digits after #',
+          Codes.InvalidLiteral
+        )
+      );
+    end if;
+    var Scalar: int64 := 0;
+    while (At < Size) and Identifiers.IsDigit(cast Source[At] as int64) do
+      Scalar := Scalar * 10 + (cast Source[At] as int64 - 48);
+      if Scalar > 1114111 then
+        return TextScan(
+          Past := At + 1,
+          Failure := Issue(
+            Source,
+            Path,
+            Start,
+            At + 1,
+            'Character code out of range',
+            Codes.InvalidLiteral
+          )
+        );
       end if;
 
+      At := At + 1;
+      if (At + 1 < Size) and (Source[At] = 95) and Identifiers.IsDigit(
+        cast Source[At + 1] as int64
+      )
+      then
+        At := At + 1;
+      end if;
+    end while;
+
+    if (Scalar >= 55296) and (Scalar <= 57343) then
       return TextScan(
-        Bytes := Bytes, SingleQuoted := (Elements = 1) and (Source[Start] = 39),
-        Past := At
+        Past := At,
+        Failure := Issue(
+          Source,
+          Path,
+          Start,
+          At,
+          'Character code is not a Unicode scalar',
+          Codes.InvalidLiteral
+        )
       );
     end if;
 
-    At := Following;
-  end while;
+    if Decode then
+      PushTextChunk(
+        var First,
+        var Chunks,
+        var Multi,
+        string.FromCodePoint(Scalar).ToUtf8Bytes()
+      );
+    end if;
+  end if;
+
+  if Multi then
+    const All: array of array of uint8 := ArrayList.Finish(Chunks);
+    First := JoinTextChunks(All, 0, All.Length());
+  end if;
+
+  return TextScan(Bytes := First, SingleQuoted := Source[Start] = 39, Past := At);
 end function;
 
 // Find the closing apostrophe, line break or EOF of an interpolation in Bytes at Start.

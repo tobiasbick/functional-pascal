@@ -14,9 +14,9 @@ type Message = enum
   Reset;
 end enum;
 
-type View = Views.View of Message;
+type View = Views.View of [Message];
 
-type UpdateResult = Mvu.Transition of (boolean, Message, boolean);
+type UpdateResult = Mvu.Transition of [boolean, Message, boolean];
 
 function Update(Active: boolean; Action: Message): UpdateResult;
 begin
@@ -29,7 +29,7 @@ begin
     Background := Some(Tui.Rgb(Red := 23, Green := 42, Blue := 56))
   );
   const Sidebar: View := View.Box(
-    View.Text('Workspace'#10'Layout'#10'界 e'#769, Tui.Style()),
+    View.Text('Workspace' + #10 + 'Layout' + #10 + '界 e' + #769, Tui.Style()),
     Views.BoxOptions(Columns := Some(14), Padding := Views.Insets(Left := 1), Fill := Some(Panel))
   );
   const Main: View := View.Box(
@@ -67,9 +67,7 @@ begin
 end function;
 
 begin
-  const Settings: Headless.Options of (boolean, boolean) := Headless.Options(CloseOnQ := true);
+  const Settings: Headless.Options of [boolean, boolean] := Headless.Options(CloseOnQ := true);
   discard Host.Run(false, Update, Screen, Settings).Unwrap();
-end;
-
 end program;
 

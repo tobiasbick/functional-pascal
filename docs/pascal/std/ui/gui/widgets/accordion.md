@@ -10,7 +10,8 @@ Expand an answer.
 
 ```pascal fragment=gui-view
   const Sample: View := View.Accordion(
-    'renderer', 'Custom renderer?', false, function(Value: boolean): string begin
+    'renderer', 'Custom renderer?', false, function(Value: boolean): string;
+    begin
       return 'toggle';
     end function, View.Text('Use the draw commands.')
   );

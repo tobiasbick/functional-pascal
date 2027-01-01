@@ -33,21 +33,52 @@ Creating a routine reference does not execute its body.
 
 ## Nested routines and anonymous closures
 
-Routines (and anonymous closures) may declare nested `function` and `procedure`
-helpers before `begin`. Anonymous closures appear directly in expressions:
+End the header of an anonymous function or procedure with `;`. Start its body with `begin`.
+Only named routines can declare local helper routines before `begin`.
+A closure can return another closure.
 
 ```pascal fragment=body
   const Scale: function(
     Factor: int64
-  ): function(X: int64): int64 := function(Factor: int64): function(X: int64): int64 begin
-    return function(X: int64): int64 begin
+  ): function(X: int64): int64 := function(Factor: int64): function(X: int64): int64;
+  begin
+    return function(X: int64): int64;
+    begin
       return X * Factor;
     end function;
   end function;
 ```
 
-Closure expressions omit the trailing `;` on `end function` and `end procedure`.
-The enclosing statement, declaration, or argument list supplies the terminator.
+The closure expression ends at `end function` or `end procedure`.
+The enclosing construct supplies the next delimiter.
+Use one `;` to end a binding or a return statement.
+In an argument list or array, use `,` between elements and close the list with `)` or `]`.
+
+Pass a closure directly to another routine. To call the closure yourself, bind it to a name first.
+Parentheses around the closure do not permit an immediate call.
+You can still call a function returned by another routine, as in `Scale(3)(4)`.
+
+```pascal run
+program DoubleNumbers;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+
+begin
+  const Doubled: array of int64 := Arrays.Map(
+    [1, 2, 3], function(N: int64): int64;
+    begin
+      return N * 2;
+    end function
+  );
+  Console.WriteLn(Doubled);
+end program;
+
+```
+
+```text stdout
+[2, 4, 6]
+```
 
 ## Capture rules
 
@@ -110,8 +141,6 @@ begin
   const Label: function(Name: string): string := PrefixWith('Room ');
   Console.WriteLn(Label('A'));
   Console.WriteLn(Label('B'));
-end;
-
 end program;
 
 ```

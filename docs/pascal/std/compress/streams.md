@@ -94,8 +94,6 @@ begin
   if Streams.Copy(var State, Input, Output, Limit, Memory.Pull, Memory.Push).Unwrap() then
     Console.WriteLn(Utf8.Decode(Memory.Snapshot(Output).Unwrap()).Unwrap());
   end if;
-end;
-
 end program;
 
 ```

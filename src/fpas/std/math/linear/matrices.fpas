@@ -152,7 +152,7 @@ begin
 end function;
 
 // Return the inverse of `M`, or `None` when the matrix is singular or ill-conditioned.
-public function Mat3Inverse(M: Matrix3): option of Matrix3;
+public function Mat3Inverse(M: Matrix3): option of [Matrix3];
 begin
   const Scale: float64 := Mat3MaxAbs(M);
   if Scale = 0.0 then
@@ -238,7 +238,7 @@ begin
 end function;
 
 // Transform 2D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
-public function Mat3TransformPoint2(M: Matrix3; P: V.Vector2): option of V.Vector2;
+public function Mat3TransformPoint2(M: Matrix3; P: V.Vector2): option of [V.Vector2];
 begin
   const X: float64 := M.M00 * P.X + M.M01 * P.Y + M.M02;
   const Y: float64 := M.M10 * P.X + M.M11 * P.Y + M.M12;
@@ -405,7 +405,7 @@ begin
 end function;
 
 // Return the inverse of `M`, or `None` when the matrix is singular or ill-conditioned.
-public function Mat4Inverse(M: Matrix4): option of Matrix4;
+public function Mat4Inverse(M: Matrix4): option of [Matrix4];
 begin
   const Scale: float64 := Mat4MaxAbs(M);
   if Scale = 0.0 then
@@ -551,7 +551,7 @@ begin
 end function;
 
 // Transform 3D homogeneous point `P` (`W = 1`), returning `None` when the resulting `W` is zero.
-public function Mat4TransformPoint3(M: Matrix4; P: V.Vector3): option of V.Vector3;
+public function Mat4TransformPoint3(M: Matrix4; P: V.Vector3): option of [V.Vector3];
 begin
   const X: float64 := M.M00 * P.X + M.M01 * P.Y + M.M02 * P.Z + M.M03;
   const Y: float64 := M.M10 * P.X + M.M11 * P.Y + M.M12 * P.Z + M.M13;

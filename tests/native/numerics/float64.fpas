@@ -79,7 +79,5 @@ begin
   Check(Zero >= 0.0, 'Signed zeros compare greater than or equal');
   Check(Zero <> Negative, 'Compare unequal values');
   Check(Zero = 0.0, 'Signed zeros compare equal');
-end;
-
 end program;
 

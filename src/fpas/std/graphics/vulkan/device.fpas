@@ -14,7 +14,7 @@ type QueueInfo = record
   Flags: uint32;
   Family: uint32;
   Count: uint32;
-  Priority: option of cpointer of float32;
+  Priority: option of [cpointer of float32];
 end record;
 
 @C.Layout
@@ -27,21 +27,21 @@ end record;
 @C.Layout
 type Features = record
   Tag: uint32;
-  Next: option of cpointer of Feature;
+  Next: option of [cpointer of Feature];
   Values: array of uint32 length 55;
 end record;
 
 @C.Layout
 type DeviceInfo = record
   Tag: uint32;
-  Next: option of cpointer of Feature;
+  Next: option of [cpointer of Feature];
   Flags: uint32;
   QueueCount: uint32;
-  Queues: option of cpointer of QueueInfo;
+  Queues: option of [cpointer of QueueInfo];
   LayerCount: uint32;
   Layers: uint64;
   ExtensionCount: uint32;
-  Extensions: option of cpointer of cpointer of C.Char;
+  Extensions: option of [cpointer of cpointer of C.Char];
   Enabled: uint64;
 end record;
 
@@ -93,14 +93,14 @@ end function;
 public function Open(
   Session: Driver.Context;
   VSync: boolean
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   const Choice: Adapters.Choice := try Adapters.Select(Session, VSync);
   const Shared: boolean := Choice.Queues.Graphics = Choice.Queues.Present;
-  using const Priority: C.Block of float32 := C.Allocate(1);
+  using const Priority: C.Block of [float32] := C.Allocate(1);
   Priority.Store(0, 1.0);
-  using const Queues: C.Block of QueueInfo := C.Allocate(2);
+  using const Queues: C.Block of [QueueInfo] := C.Allocate(2);
   Queues.Store(
     0, QueueInfo(
       Tag := 2, Family := Choice.Queues.Graphics, Count := 1,
@@ -114,17 +114,17 @@ begin
     )
   );
 
-  using const Flag: C.Block of Feature := C.Allocate(1);
+  using const Flag: C.Block of [Feature] := C.Allocate(1);
   const Extra: uint32 := Maintenance(Session, Choice, Flag.Address());
-  using const Swapchain: C.Block of C.Char := C.TextBlock('VK_KHR_swapchain');
-  using const Extension: C.Block of C.Char := C.TextBlock(
+  using const Swapchain: C.Block of [C.Char] := C.TextBlock('VK_KHR_swapchain');
+  using const Extension: C.Block of [C.Char] := C.TextBlock(
     if Extra = 2 then
       'VK_KHR_swapchain_maintenance1'
     else
       'VK_EXT_swapchain_maintenance1'
     end if
   );
-  using const Names: C.Block of cpointer of C.Char := C.Allocate(2);
+  using const Names: C.Block of [cpointer of C.Char] := C.Allocate(2);
   Names.Store(0, Swapchain.Address());
   Names.Store(1, Extension.Address());
   var Info: DeviceInfo := DeviceInfo(

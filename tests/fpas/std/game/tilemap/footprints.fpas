@@ -225,7 +225,8 @@ begin
     discard T.Load(var World, Key, Terrain).Unwrap();
   end for;
   const Offsets: array of T.Cell := array.Generate(
-    4096, function(I: int64): T.Cell begin
+    4096, function(I: int64): T.Cell;
+    begin
       return Cell(cast (I mod 64) as int32, cast (I div 64) as int32);
     end function
   );

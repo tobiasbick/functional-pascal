@@ -6,7 +6,8 @@ uses Std.Text.Utf8 as Utf8;
 
 // Map the generator's ASCII alphabet to six-bit digits.
 const Digits: array of int64 := array.Generate(
-  128, function(Code: int64): int64 begin
+  128, function(Code: int64): int64;
+  begin
     return if Code <= 57 then
       Code - 48
     elsif Code <= 90 then
@@ -24,7 +25,8 @@ ensures (Words: array of uint32): Words.Length() = Packed.Length() div 4;
 begin
   const Bytes: array of uint8 := Packed.ToUtf8Bytes();
   return array.Generate(
-    Bytes.Length() div 4, function(I: int64): uint32 begin
+    Bytes.Length() div 4, function(I: int64): uint32;
+    begin
       const At: int64 := I * 4;
       return cast ((Digits[cast Bytes[At] as int64] shl 18)
         or (Digits[cast Bytes[At + 1] as int64] shl 12)
@@ -75,7 +77,8 @@ begin
       const First: int64 := (cast Index[At + 1] as int64);
       return array.Generate(
         (cast Index[At + 2] as int64),
-        function(Item: int64): int64 begin
+        function(Item: int64): int64;
+        begin
           return (cast Values[First + Item] as int64);
         end function
       );
@@ -168,7 +171,8 @@ end function;
 public function Points(Input: string): array of int64;
 begin
   return array.Generate(
-    Input.Length(), function(I: int64): int64 begin
+    Input.Length(), function(I: int64): int64;
+    begin
       return cast Input[I] as int64;
     end function
   );

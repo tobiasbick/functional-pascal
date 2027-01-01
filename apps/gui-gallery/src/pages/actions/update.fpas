@@ -49,7 +49,7 @@ begin
 end function;
 
 // Schedule Saved or Reset in the parent message type M for the current save phase.
-public function Timers of M(Model: Local.State; Saved: M; Reset: M): array of Events.Timer of M;
+public function Timers of [M](Model: Local.State; Saved: M; Reset: M): array of Events.Timer of [M];
 begin
   if Model.SavePhase = F.Status.Busy then
     return [Events.Timer(Id := 'save', IntervalMs := 1400, Tick := Saved)];

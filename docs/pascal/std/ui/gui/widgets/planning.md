@@ -12,7 +12,8 @@ Plan work and events.
   const Sample: View := View.Planning(
     Plan.Item.MonthCalendar(
       Plan.Month(Id := 'month', Events := []),
-      function(Value: Plan.MonthChange): string begin
+      function(Value: Plan.MonthChange): string;
+      begin
         return if Value.Activated then
           'open'
         else

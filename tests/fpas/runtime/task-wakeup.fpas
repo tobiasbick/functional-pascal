@@ -13,14 +13,14 @@ type Fault = error
   Lost;
 end error;
 
-type Queue = Boxes.Mailbox of int64;
+type Queue = Boxes.Mailbox of [int64];
 
-type Job = Threads.Handle of (int64, Fault);
+type Job = Threads.Handle of [int64, Fault];
 
 const Workers: int64 := 4;
 const Rounds: int64 := 32;
 
-function Serve(Inbox: Queue; Outbox: Queue; Path: string): result of (int64, Fault);
+function Serve(Inbox: Queue; Outbox: Queue; Path: string): result of [int64, Fault];
 begin
   var Total: int64 := 0;
   for I: int64 := 1 to Rounds do
@@ -45,14 +45,15 @@ function Start(Within: Threads.Scope; Inbox: Queue; Outbox: Queue; Path: string)
 begin
   return Threads.Start(
     Within,
-    function(): result of (int64, Fault) begin
+    function(): result of [int64, Fault];
+    begin
       return Serve(Inbox, Outbox, Path);
     end function,
     Threads.Options()
   );
 end function;
 
-function Cycle(Within: Threads.Scope): result of (int64, Fault);
+function Cycle(Within: Threads.Scope): result of [int64, Fault];
 begin
   using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'wakeup-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -99,7 +100,5 @@ begin
   if Threads.Run(Cycle, Workers).Unwrap() <> Workers * Rounds * (Rounds + 1) div 2 then
     panic('Incomplete worker handoff');
   end if;
-end;
-
 end program;
 

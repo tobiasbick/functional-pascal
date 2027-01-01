@@ -21,7 +21,7 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData('''''')
-@Test.InlineData('''e''#769')
+@Test.InlineData('''e' + #769 + '''')
 @Test.InlineData('''ab''')
 procedure RejectsLiteralsWithoutExactlyOneScalar(Literal: string);
 begin
@@ -29,7 +29,7 @@ begin
   Harness.Write(
     Work.Directory,
     'fixture.fpas',
-    'program Fixture; begin const Value: char := ' + Literal + '; end; end program;'
+    'program Fixture; begin const Value: char := ' + Literal + '; end program;'
   );
 
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'exactly one Unicode scalar');
@@ -49,7 +49,7 @@ begin
     'fixture.fpas',
     'program Fixture; begin const CodePoint: int64 := ' + Code +
     '; discard cast CodePoint as char;' +
-    ' end; end program;'
+    ' end program;'
   );
 
   Bootstrap.CompileTo(Work.Directory, 'fixture.fpas', 'bootstrap.exe', 0, '');
@@ -67,7 +67,7 @@ begin
   Harness.Write(
     Work.Directory, 'bounds.fpas',
     'program Bounds; begin const Text: string := ''ä😀''; ' + Access +
-    ' discard Text[2]; end; end program;'
+    ' discard Text[2]; end program;'
   );
   Bootstrap.CompileTo(Work.Directory, 'bounds.fpas', 'bootstrap.exe', 0, '');
   Harness.Compile(Work.Directory, 'bounds.fpas', 'native.exe');

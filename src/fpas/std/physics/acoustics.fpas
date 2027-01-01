@@ -16,7 +16,7 @@ public type PhysicsError = Model.PhysicsError;
 public function Wavelength(
   Speed: Units.Speed;
   Frequency: Units.Frequency
-): result of (Units.Length, PhysicsError);
+): result of [Units.Length, PhysicsError];
 begin
   const SpeedValue: float64 := Speed.ToMetersPerSecond();
   const FrequencyValue: float64 := Frequency.ToHertz();
@@ -42,7 +42,7 @@ end function;
 public function WaveFrequency(
   Speed: Units.Speed;
   Length: Units.Length
-): result of (Units.Frequency, PhysicsError);
+): result of [Units.Frequency, PhysicsError];
 begin
   const SpeedValue: float64 := Speed.ToMetersPerSecond();
   const LengthValue: float64 := Length.ToMeters();
@@ -68,7 +68,7 @@ end function;
 public function WaveSpeed(
   Frequency: Units.Frequency;
   Length: Units.Length
-): result of (Units.Speed, PhysicsError);
+): result of [Units.Speed, PhysicsError];
 begin
   const FrequencyValue: float64 := Frequency.ToHertz();
   const LengthValue: float64 := Length.ToMeters();
@@ -91,7 +91,7 @@ public function IdealGasSoundSpeed(
   AdiabaticIndex: float64;
   MolarMass: Units.MolarMass;
   AbsoluteTemperature: Units.Temperature
-): result of (Units.Speed, PhysicsError);
+): result of [Units.Speed, PhysicsError];
 begin
   const KilogramsPerMole: float64 := MolarMass.ToKilogramsPerMole();
   const Kelvin: float64 := AbsoluteTemperature.ToKelvin();
@@ -117,7 +117,7 @@ public function DopplerObservedFrequency(
   SoundSpeed: Units.Speed;
   ObserverTowardSource: Units.Speed;
   SourceTowardObserver: Units.Speed
-): result of (Units.Frequency, PhysicsError);
+): result of [Units.Frequency, PhysicsError];
 begin
   const Emitted: float64 := EmittedFrequency.ToHertz();
   const MediumSpeed: float64 := SoundSpeed.ToMetersPerSecond();

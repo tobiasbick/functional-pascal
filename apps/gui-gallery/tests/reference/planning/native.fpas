@@ -9,7 +9,9 @@ uses Std.Ui.Gui.Planning as P;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Lane settings and values.
 @C.Layout
@@ -30,7 +32,7 @@ public type Event = record
   // Title field.
   public Title: cpointer of C.Char;
   // Detail field.
-  public Detail: option of cpointer of C.Char;
+  public Detail: option of [cpointer of C.Char];
   // Day field.
   public Day: int32;
   // Starts field.
@@ -66,7 +68,7 @@ public type Task = record
   // Name field.
   public Name: cpointer of C.Char;
   // Owner field.
-  public Owner: option of cpointer of C.Char;
+  public Owner: option of [cpointer of C.Char];
   // Starts field.
   public Starts: int32;
   // Ends field.
@@ -131,9 +133,9 @@ public type Month = record
   // CellHeight field.
   public CellHeight: float32 := 0.0;
   // Months field.
-  public Months: option of cpointer of C.Untyped := None;
+  public Months: option of [cpointer of C.Untyped] := None;
   // Days field.
-  public Days: option of cpointer of C.Untyped := None;
+  public Days: option of [cpointer of C.Untyped] := None;
   // Hour12 field.
   public Hour12: boolean := false;
   // Today field.

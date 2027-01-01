@@ -17,8 +17,8 @@ public function PointMassForceMagnitude(
   FirstMass: Units.Mass;
   SecondMass: Units.Mass;
   Separation: Units.Length
-): result of (Units.Force, PhysicsError);
-ensures (Result: result of (Units.Force, PhysicsError)): not Result.IsOk()
+): result of [Units.Force, PhysicsError];
+ensures (Result: result of [Units.Force, PhysicsError]): not Result.IsOk()
   or (Result.Unwrap().ToNewtons() >= 0.0);
 begin
   const Radius: float64 := Separation.ToMeters();
@@ -46,7 +46,7 @@ public function PointMassForce3D(
   SourceMass: Units.Mass;
   TargetPosition: Vec.Position3;
   TargetMass: Units.Mass
-): result of (Vec.Force3, PhysicsError);
+): result of [Vec.Force3, PhysicsError];
 begin
   const Delta: Vec.Displacement3 := SourcePosition.Subtract(TargetPosition);
   const DX: float64 := Delta.X().ToMeters();
@@ -73,7 +73,7 @@ public function GravitationalAcceleration3D(
   SourcePosition: Vec.Position3;
   SourceMass: Units.Mass;
   TargetPosition: Vec.Position3
-): result of (Vec.Acceleration3, PhysicsError);
+): result of [Vec.Acceleration3, PhysicsError];
 begin
   const Delta: Vec.Displacement3 := SourcePosition.Subtract(TargetPosition);
   const DX: float64 := Delta.X().ToMeters();
@@ -98,8 +98,8 @@ public function GravitationalPotentialEnergy(
   FirstMass: Units.Mass;
   SecondMass: Units.Mass;
   Separation: Units.Length
-): result of (Units.Energy, PhysicsError);
-ensures (Result: result of (Units.Energy, PhysicsError)): not Result.IsOk()
+): result of [Units.Energy, PhysicsError];
+ensures (Result: result of [Units.Energy, PhysicsError]): not Result.IsOk()
   or (Result.Unwrap().ToJoules() <= 0.0);
 begin
   const Radius: float64 := Separation.ToMeters();
@@ -132,8 +132,8 @@ end function;
 public function CircularOrbitSpeed(
   CentralMass: Units.Mass;
   OrbitalRadius: Units.Length
-): result of (Units.Speed, PhysicsError);
-ensures (Result: result of (Units.Speed, PhysicsError)): not Result.IsOk()
+): result of [Units.Speed, PhysicsError];
+ensures (Result: result of [Units.Speed, PhysicsError]): not Result.IsOk()
   or (Result.Unwrap().ToMetersPerSecond() >= 0.0);
 begin
   const MassKg: float64 := CentralMass.ToKilograms();
@@ -162,8 +162,8 @@ end function;
 public function EscapeSpeed(
   CentralMass: Units.Mass;
   Radius: Units.Length
-): result of (Units.Speed, PhysicsError);
-ensures (Result: result of (Units.Speed, PhysicsError)): not Result.IsOk()
+): result of [Units.Speed, PhysicsError];
+ensures (Result: result of [Units.Speed, PhysicsError]): not Result.IsOk()
   or (Result.Unwrap().ToMetersPerSecond() >= 0.0);
 begin
   const MassKg: float64 := CentralMass.ToKilograms();
@@ -194,7 +194,7 @@ public function SpecificOrbitalEnergy(
   CentralMass: Units.Mass;
   Position: Vec.Position3;
   Velocity: Vec.Velocity3
-): result of (float64, PhysicsError);
+): result of [float64, PhysicsError];
 begin
   const MassKg: float64 := CentralMass.ToKilograms();
   if MassKg <= 0.0 then

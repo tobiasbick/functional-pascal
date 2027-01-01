@@ -17,16 +17,19 @@ Sort and select virtual rows.
       Height := Layout.Extent.Fixed(160.0),
       Value := G.State(Selected := [false])
     ),
-    function(Index: int64): array of View begin
+    function(Index: int64): array of View;
+    begin
       return [
         View.GridEdit(
-          G.Editor(Id := 'task', Value := 'Review'), function(Value: string): string begin
+          G.Editor(Id := 'task', Value := 'Review'), function(Value: string): string;
+          begin
             return Value;
           end function
         )
       ];
     end function,
-    function(Value: G.State): string begin
+    function(Value: G.State): string;
+    begin
       return if Value.Selected[0] then
         'selected'
       else

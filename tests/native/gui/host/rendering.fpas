@@ -146,23 +146,23 @@ begin
     'uses Std.Graphics as Graphics;' + #10 +
     'uses Std.Console as Console;' + #10 +
     'uses Std.Ui.Window as Window;' + #10 +
-    'function Update(M: int64; T: Game.Tick of int64): Game.Transition of (int64, int64);' + #10 +
+    'function Update(M: int64; T: Game.Tick of [int64]): Game.Transition of [int64, int64];' + #10 +
     'begin discard T; return Game.Transition(Model := M + 1, Effects := []); end function;' + #10 +
     'function Desc(P: int64; C: int64; F: float64): int64; begin discard P; discard F; return C; end function;' +
     #10 +
-    'function Route(E: Window.Event; C: Desktop.Context of int64): array of Host.Command of int64;' +
+    'function Route(E: Window.Event; C: Desktop.Context of [int64]): array of Host.Command of [int64];' +
     #10 +
     'begin discard E; discard C; return []; end function;' + #10 +
     'function Draw(F: int64; V: Graphics.Viewport): Scene.Scene;' + #10 +
     'begin discard F; discard V; return Scene.Scene(); end function;' + #10 +
-    'function Eff(I: Game.Effect of int64): option of Desktop.Cue;' + #10 +
+    'function Eff(I: Game.Effect of [int64]): option of [Desktop.Cue];' + #10 +
     'begin discard I; return None; end function;' + #10 +
     'function Done(M: int64; S: Desktop.Statistics): boolean;' + #10 +
     'begin discard M; return S.Frames >= 1; end function;' + #10 +
     'begin' + #10 +
-    '  const S: Game.Session of (int64, int64, int64, int64) := Game.Start(0, Update, Desc, Game.Options()).Unwrap();' +
+    '  const S: Game.Session of [int64, int64, int64, int64] := Game.Start(0, Update, Desc, Game.Options()).Unwrap();' +
     #10 +
-    '  const App: Desktop.Application of (int64, int64, int64, int64) := Desktop.Application(' +
+    '  const App: Desktop.Application of [int64, int64, int64, int64] := Desktop.Application(' +
     #10 +
     '    Initial := S, Route := Route, Draw := Draw, Effect := Eff, Finished := Some(Done)' + #10 +
     '  );' + #10 +
@@ -178,7 +178,6 @@ begin
     #10 +
     '    when Error(_): Console.WriteLn(''NOCUI_GAME=unexpected'');' + #10 +
     '  end case;' + #10 +
-    'end;' + #10 +
     'end program;' + #10;
   discard File.WriteText(Harness.Join(NoCuiDir, 'nocui.fpas'), GameSrc).Unwrap();
 

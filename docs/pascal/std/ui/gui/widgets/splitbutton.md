@@ -15,7 +15,8 @@ Choose a primary or related command.
     Icons.Save,
     Nav.ButtonVariant.Default,
     [A.Item(Label := 'Save as draft', Icon := Icons.FileText)],
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return 'selected';
     end function
   );

@@ -15,7 +15,7 @@ uses Compiler.Source.Files.Fingerprints as Prints;
 public const Commands: string := 'src/fpas/compiler/compiler/cli/commands/';
 
 // Return the verified input list from the last successful run. A missing or damaged receipt requires a full run.
-public function Baseline(): result of (dict of string to string, string);
+public function Baseline(): result of [dict of string to string, string];
 begin
   const Data: string := try Storage.Read(Layout.Tests + 'tested.files');
   if (Data = '') or (Storage.Digest(Data) <> (try Storage.Read(
@@ -32,7 +32,7 @@ end function;
 public function Capture(
   Build: Inputs.Snapshot;
   Prior: dict of string to string
-): result of (dict of string to string, string);
+): result of [dict of string to string, string];
 begin
   const Extra: array of string := [
     'fpas.workspace',
@@ -47,7 +47,7 @@ begin
   var Names: dict of string to string := try Inventory.Capture(Extra);
   Prints.LoadStatCache(Layout.State);
   const Description: Regex.Pattern := Regex.Compile(
-    '([,('#10'][ \t]*Description[ \t]*:=[ \t]*)''[^''\r\n]*'''
+    '([,(' + #10 + '][ \t]*Description[ \t]*:=[ \t]*)''[^''\r\n]*'''
   ).Unwrap();
   for Name: string in Build.Sources do
     Names[Name] := Build.Sources[Name];
@@ -71,7 +71,7 @@ begin
 end function;
 
 // Save the successful Snapshot only after the caller has rechecked all test inputs.
-public function RecordSuccess(Snapshot: dict of string to string): result of (boolean, string);
+public function RecordSuccess(Snapshot: dict of string to string): result of [boolean, string];
 begin
   const Data: string := Inventory.Encode(Snapshot);
   discard try Storage.Save(Layout.Tests + 'tested.files', Data);

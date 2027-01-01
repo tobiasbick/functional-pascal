@@ -61,7 +61,10 @@ begin
   end if;
 
   return Bytes + BigEndian(3600, 4) + [cast 0 as uint8, cast 0 as uint8] +
-    BigEndian(7200, 4) + [cast 1 as uint8, cast 4 as uint8] + 'CET'#0'CEST'#0.ToUtf8Bytes();
+    BigEndian(7200, 4) + [
+    cast 1 as uint8,
+    cast 4 as uint8
+  ] + ('CET' + #0 + 'CEST' + #0).ToUtf8Bytes();
 end function;
 
 function WithTail(Footer: string; Times: array of int64): array of uint8;
@@ -369,7 +372,9 @@ begin
   Assert.IsTrue(Zone.OpenFrom(Directory, '../Berlin') is Error(Zone.ZoneError.InvalidName));
   Assert.IsTrue(Zone.OpenFrom(Directory, 'Europe/../Berlin') is Error(Zone.ZoneError.InvalidName));
   Assert.IsTrue(Zone.OpenFrom(Directory, 'Europe//Berlin') is Error(Zone.ZoneError.InvalidName));
-  Assert.IsTrue(Zone.OpenFrom(Directory, 'Europe'#92'Berlin') is Error(Zone.ZoneError.InvalidName));
+  Assert.IsTrue(
+    Zone.OpenFrom(Directory, 'Europe' + #92 + 'Berlin') is Error(Zone.ZoneError.InvalidName)
+  );
 end procedure;
 
 @Test.Fact

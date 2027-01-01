@@ -41,11 +41,11 @@ end record;
 
 type Group = record
   // Bounded queue for the packets under test.
-  public Queue: Mailboxes.Mailbox of Packet;
+  public Queue: Mailboxes.Mailbox of [Packet];
   // One arrival per producer at the start barrier.
-  public Ready: Mailboxes.Mailbox of int64;
+  public Ready: Mailboxes.Mailbox of [int64];
   // One permission to send per producer.
-  public Start: Mailboxes.Mailbox of int64;
+  public Start: Mailboxes.Mailbox of [int64];
   // Common payload. An empty array selects fresh payloads.
   public Shared: array of int64;
   // Number of producer threads.
@@ -56,7 +56,7 @@ type Group = record
   public Details: boolean;
 end record;
 
-function Send(Team: Group; Index: int64): result of (Sender, Fault);
+function Send(Team: Group; Index: int64): result of [Sender, Fault];
 begin
   const Identity: uint64 := cast ThreadId() as uint64;
   if (Mailboxes.Send(Team.Ready, Index) <> Mailboxes.Admission.Accepted)
@@ -93,18 +93,19 @@ begin
   return Ok(Sender(Identity := Identity, Full := Full));
 end function;
 
-function Producer(Team: Group; Index: int64): function(): result of (Sender, Fault);
+function Producer(Team: Group; Index: int64): function(): result of [Sender, Fault];
 begin
-  return function(): result of (Sender, Fault) begin
+  return function(): result of [Sender, Fault];
+  begin
     return Send(Team, Index);
   end function;
 end function;
 
-function Exchange(Within: Threads.Scope; Team: Group): result of (int64, Fault);
+function Exchange(Within: Threads.Scope; Team: Group): result of [int64, Fault];
 begin
   var Samples: array of uint64 := array.CreateFilled(Team.Count, cast 0 as uint64);
   var Next: array of int64 := array.CreateFilled(Team.Workers, cast 0 as int64);
-  var Jobs: array of Threads.Handle of (Sender, Fault) := [];
+  var Jobs: array of Threads.Handle of [Sender, Fault] := [];
   for I: int64 := 1 to Team.Workers do
     Jobs := Jobs + [Threads.Start(Within, Producer(Team, I), Threads.Options())];
     Next[I - 1] := I;
@@ -148,7 +149,7 @@ begin
 
   var Ids: array of uint64 := [];
   var Full: int64 := 0;
-  for Job: Threads.Handle of (Sender, Fault) in Jobs do
+  for Job: Threads.Handle of [Sender, Fault] in Jobs do
     const Done: Sender := try Threads.Join(Job).Unwrap();
     if Done.Identity in Ids then
       panic('Expected distinct producer threads');
@@ -183,7 +184,8 @@ begin
     Workers := Workers, Count := Count, Details := Details
   );
   return Threads.Run(
-    function(Within: Threads.Scope): result of (int64, Fault) begin
+    function(Within: Threads.Scope): result of [int64, Fault];
+    begin
       return Exchange(Within, Team);
     end function, Workers
   ).Unwrap();

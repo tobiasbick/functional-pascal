@@ -36,8 +36,6 @@ begin
         null;
     end case;
   end while;
-end;
-
 end program;
 
 ```

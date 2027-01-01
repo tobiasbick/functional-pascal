@@ -137,7 +137,7 @@ begin
 end function;
 
 procedure InspectFile(
-  var Findings: ArrayList.Buffer of Lint.Finding;
+  var Findings: ArrayList.Buffer of [Lint.Finding];
   Key: string;
   Source: Lint.Source;
   Parsed: Pool.SyntaxFile
@@ -260,7 +260,7 @@ public function Find(
   Sources: dict of string to Lint.Source
 ): array of Lint.Finding;
 begin
-  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  var Findings: ArrayList.Buffer of [Lint.Finding] := ArrayList.Empty();
   for Path: string in Sources do
     Inputs.OnPulse();
     case Workspace.Parse(var State, Path) of

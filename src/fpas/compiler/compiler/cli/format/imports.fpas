@@ -176,9 +176,9 @@ end function;
 
 procedure FinishGroup(
   Data: array of uint8;
-  Group: ArrayList.Buffer of Import;
+  Group: ArrayList.Buffer of [Import];
   Ending: string;
-  var Edits: ArrayList.Buffer of Edit
+  var Edits: ArrayList.Buffer of [Edit]
 );
 begin
   if ArrayList.Length(Group) = 0 then
@@ -236,8 +236,8 @@ begin
   end if;
 
   var PreviousPast: int64 := Tokens.Read(Document, Heading.Range.EndByte).Past;
-  var Group: ArrayList.Buffer of Import := ArrayList.Empty();
-  var Edits: ArrayList.Buffer of Edit := ArrayList.Empty();
+  var Group: ArrayList.Buffer of [Import] := ArrayList.Empty();
+  var Edits: ArrayList.Buffer of [Edit] := ArrayList.Empty();
   for Item: Nodes.UsesItem in Heading.UsesItems do
     if Item.Implicit then
       continue;

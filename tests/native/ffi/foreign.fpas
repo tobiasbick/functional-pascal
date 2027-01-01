@@ -99,7 +99,7 @@ begin
 
   Assert.DoesNotContainText('Sanitizer', ErrorText);
   Assert.DoesNotContainText('runtime error:', ErrorText);
-  Assert.ContainsText(' heap=fpas'#10, ErrorText);
+  Assert.ContainsText(' heap=fpas' + #10, ErrorText);
 
   const PeakText: string := Harness.TextBetween(ErrorText, ' live=0 peak=', ' root-visits=');
   const Peak: int64 := ParseCount(PeakText, 'ARC peak');
@@ -113,7 +113,7 @@ end function;
 function Lines(Items: array of string): string;
 begin
   const Separator: string := if Process.Platform() = 'windows' then
-    #13#10
+    #13 + #10
   else
     #10
   end if;
@@ -205,8 +205,9 @@ begin
   const Environment: dict of string to string := PrepareIndependent(Work.Directory);
   Harness.Write(
     Work.Directory, 'commands.txt',
-    'break independent_tasks.fpas:38'#10'continue'#10'stack'#10'locals'#10 +
-    'next'#10'locals'#10'clear'#10'break independent_tasks.fpas:59'#10'continue'#10'locals'#10'detach'#10
+    'break independent_tasks.fpas:38' + #10 + 'continue' + #10 + 'stack' + #10 + 'locals' + #10 +
+    'next' + #10 + 'locals' + #10 + 'clear' + #10 + 'break independent_tasks.fpas:60' + #10 +
+    'continue' + #10 + 'locals' + #10 + 'detach' + #10
   );
   const Session: Harness.Execution := Harness.CompilerWithEnv(
     Work.Directory,
@@ -228,7 +229,7 @@ begin
       '"reason":"breakpoint"', '"line":38,"routine":"Respond"', '"event":"stack"',
       '"name":"ReplyPath","kind":"string","value":"reply-42"',
       '"reason":"step"', '"line":39,"routine":"Respond"',
-      '"line":59,"routine":"Exchange"', '"name":"Suffix","kind":"string","value":"42"',
+      '"line":60,"routine":"Exchange"', '"name":"Suffix","kind":"string","value":"42"',
       '"event":"exited","exitCode":0'
     ]
   );

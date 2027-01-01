@@ -32,9 +32,7 @@ begin
   while Index >= 0 do
     const Item: Binding := Current[Index];
     if (Item.Slot = Slot) and (Item.Past < 0) then
-      Current[Index] := Item with
-        Past := Past;
-      end with;
+      Current[Index] := Item with (Past := Past);
       return;
     end if;
 

@@ -41,7 +41,8 @@ begin
   const Items: array of int64 := [67, 66, 65];
   const Letters: array of string := Arrays.FilterMap(
     Items,
-    function(Item: int64): option of string begin
+    function(Item: int64): option of [string];
+    begin
       if Item = 66 then
         return None;
       end if;
@@ -57,7 +58,8 @@ begin
   );
   const Expanded: array of int64 := Arrays.FlatMap(
     Items,
-    function(Item: int64): array of int64 begin
+    function(Item: int64): array of int64;
+    begin
       if Item = 66 then
         return [];
       end if;
@@ -80,13 +82,15 @@ end function;
 procedure GroupByPreservesKeyAndMemberOrderAcrossGrowingGroups();
 begin
   const Data: array of int64 := array.Generate(
-    2051, function(I: int64): int64 begin
+    2051, function(I: int64): int64;
+    begin
       return 2051 - I;
     end function
   );
-  const Source: Iterators.Cursor of int64 := Iterators.FromArray(Data);
+  const Source: Iterators.Cursor of [int64] := Iterators.FromArray(Data);
   const Groups: dict of int64 to array of int64 := Sequences.GroupBy(
-    Source, function(N: int64): int64 begin
+    Source, function(N: int64): int64;
+    begin
       return N mod 3;
     end function
   );
@@ -106,7 +110,7 @@ end procedure;
 @Test.Fact
 procedure VectorFoldVisitsEveryIndexAcrossRootPagesAndTail();
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   Assert.Equal(17, ArrayList.Fold(Items, 17, NextVectorIndex));
 
   for Index: int64 := 0 to 2050 do
@@ -116,7 +120,7 @@ begin
   Assert.Equal(2051, ArrayList.Fold(Items, 0, NextVectorIndex));
 end procedure;
 
-function NextHashKey(State: int64; Item: LinkedHashMap.Entry of (int64, string)): int64;
+function NextHashKey(State: int64; Item: LinkedHashMap.Entry of [int64, string]): int64;
 begin
   Assert.Equal(State, Item.Key);
   case Item.Key of
@@ -139,7 +143,7 @@ end function;
 @Test.Fact
 procedure HashMapFoldVisitsLiveEntriesInInsertionOrder();
 begin
-  var Items: LinkedHashMap.Table of (int64, string) := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
+  var Items: LinkedHashMap.Table of [int64, string] := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
   Assert.Equal(8, LinkedHashMap.Fold(Items, 8, NextHashKey));
   for Key: int64 := 0 to 69 do
     LinkedHashMap.Set(var Items, Key, 'original');
@@ -153,7 +157,7 @@ begin
   Assert.Equal(70, LinkedHashMap.Fold(Items, 1, NextHashKey));
 end procedure;
 
-function AddSortedValue(State: string; Item: TreeMap.Entry of (int64, string)): string;
+function AddSortedValue(State: string; Item: TreeMap.Entry of [int64, string]): string;
 begin
   return State + Item.Value;
 end function;
@@ -161,7 +165,7 @@ end function;
 @Test.Fact
 procedure PreOrderVisitsEachLinkAndKeepsDeferredChildrenInOrder();
 begin
-  var Items: Tree.Arena of int64 := Tree.Empty();
+  var Items: Tree.Arena of [int64] := Tree.Empty();
   const Leaf: Tree.NodeId := Tree.Leaf(var Items, -1);
   var Root: Tree.NodeId := Tree.Append(var Items, 0, None, Some(Leaf));
   for Index: int64 := 1 to 256 do
@@ -182,7 +186,7 @@ end procedure;
 @Test.Fact
 procedure SortedMapFoldVisitsLiveEntriesInAscendingKeyOrder();
 begin
-  var Items: TreeMap.Table of (int64, string) := TreeMap.Empty();
+  var Items: TreeMap.Table of [int64, string] := TreeMap.Empty();
   Assert.Equal('>', TreeMap.Fold(Items, '>', AddSortedValue));
   TreeMap.Set(var Items, 4, 'D');
   TreeMap.Set(var Items, 2, 'B');

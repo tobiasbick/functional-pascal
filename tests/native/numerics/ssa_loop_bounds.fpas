@@ -122,7 +122,5 @@ begin
   end if;
 
   Console.WriteLn('0 7 8 5 10');
-end;
-
 end program;
 

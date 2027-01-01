@@ -13,7 +13,7 @@ uses Pages.Disclosure.State as D;
 uses Shared.Landscape as Landscape;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of D.Message;
+type View = Gui.View of [D.Message];
 
 function Billing(V: boolean): D.Message;
 begin

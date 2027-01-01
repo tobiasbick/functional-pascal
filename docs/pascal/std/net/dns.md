@@ -1,7 +1,7 @@
 # Std.Net.Dns
 
 Use `Dns.Resolve(Name)` to get numeric IPv4 and IPv6 addresses with the
-operating system resolver. The return type is `result of (array of string, DnsError)`.
+operating system resolver. The return type is `result of [array of string, DnsError]`.
 The array follows the resolver's order and
 contains each address once. Local hosts files and network resolution
 follow the operating system's configuration.
@@ -35,8 +35,6 @@ uses Std.Net.Dns as Dns;
 begin
   const Addresses: array of string := Dns.Resolve('127.0.0.1').Unwrap();
   Console.WriteLn(Addresses[0]);
-end;
-
 end program;
 
 ```

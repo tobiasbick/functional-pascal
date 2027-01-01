@@ -18,7 +18,7 @@ begin
 end function;
 
 procedure Place(
-  var Items: List.Buffer of S.Sprite;
+  var Items: List.Buffer of [S.Sprite];
   var Id: int64;
   X: float64;
   Y: float64;
@@ -159,7 +159,7 @@ begin
 end function;
 
 procedure Water(
-  var Items: List.Buffer of S.Sprite;
+  var Items: List.Buffer of [S.Sprite];
   var Id: int64;
   Island: World.State;
   Tile: World.HexTile;
@@ -246,7 +246,7 @@ begin
 end procedure;
 
 procedure Meadow(
-  var TuftList: List.Buffer of S.Sprite;
+  var TuftList: List.Buffer of [S.Sprite];
   var NextId: int64;
   Q: int32;
   R: int32;
@@ -293,7 +293,7 @@ end procedure;
 // Anchor details on Tile of Island at projected center X, Y. Tick animates the water.
 // Advance Id for each sprite appended to Items.
 public procedure Scatter(
-  var Items: List.Buffer of S.Sprite;
+  var Items: List.Buffer of [S.Sprite];
   var Id: int64;
   Island: World.State;
   Tile: World.HexTile;

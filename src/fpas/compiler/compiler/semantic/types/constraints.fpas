@@ -202,7 +202,7 @@ begin
   return Model.Expression();
 end function;
 
-// Return the source spelling of constraint application Id, such as `Iterable of T`.
+// Return the source spelling of constraint application Id, such as `Iterable of [T]`.
 public function Spelling(State: Model.WorkspaceSemantics; Id: int64): string;
 begin
   const Declaration: int64 := DeclarationOf(State, Id);
@@ -222,11 +222,7 @@ begin
     end if;
   end for;
 
-  return if Entry.TypeParameters.Length() = 1 then
-    Entry.Name + ' of ' + Names
-  else
-    Entry.Name + ' of (' + Names + ')'
-  end if;
+  return Entry.Name + ' of [' + Names + ']';
 end function;
 
 // Report Message at Where with the semantic diagnostic code.

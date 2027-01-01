@@ -15,9 +15,9 @@ type SimpsonEstimate = record
 end record;
 
 function CallScalar(
-  Func: function(X: float64): result of (float64, string);
+  Func: function(X: float64): result of [float64, string];
   Point: float64
-): result of (float64, Model.NumericsError);
+): result of [float64, Model.NumericsError];
 begin
   case Func(Point) of
     when Ok(const Value: float64):
@@ -58,8 +58,8 @@ function SimpsonStep(
   LastError: float64;
   var Evals: int64;
   MaxEvals: int64;
-  Func: function(X: float64): result of (float64, string)
-): result of (SimpsonEstimate, Model.NumericsError);
+  Func: function(X: float64): result of [float64, string]
+): result of [SimpsonEstimate, Model.NumericsError];
 begin
   const Mid: float64 := SafeMidpoint(Left, Right);
   const LeftMid: float64 := SafeMidpoint(Left, Mid);
@@ -135,9 +135,9 @@ public function BisectRoot(
   Upper: float64;
   Tol: Model.Tolerances;
   MaxEvaluations: int64;
-  Func: function(X: float64): result of (float64, string)
-): result of (Model.ScalarResult, Model.NumericsError);
-ensures (Output: result of (Model.ScalarResult, Model.NumericsError)): not Output.IsOk()
+  Func: function(X: float64): result of [float64, string]
+): result of [Model.ScalarResult, Model.NumericsError];
+ensures (Output: result of [Model.ScalarResult, Model.NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().ErrorEstimate >= 0.0)
   and (Output.Unwrap().Evaluations >= 1)
   and (Output.Unwrap().Evaluations <= MaxEvaluations));
@@ -244,9 +244,9 @@ end function;
 public function CenteredDerivative(
   Point: float64;
   Step: float64;
-  Func: function(X: float64): result of (float64, string)
-): result of (Model.ScalarResult, Model.NumericsError);
-ensures (Output: result of (Model.ScalarResult, Model.NumericsError)): not Output.IsOk()
+  Func: function(X: float64): result of [float64, string]
+): result of [Model.ScalarResult, Model.NumericsError];
+ensures (Output: result of [Model.ScalarResult, Model.NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().ErrorEstimate >= 0.0) and (Output.Unwrap().Evaluations = 4));
 begin
   if Step <= 0.0 then
@@ -288,9 +288,9 @@ public function IntegrateAdaptiveSimpson(
   Upper: float64;
   Tol: Model.Tolerances;
   MaxEvaluations: int64;
-  Func: function(X: float64): result of (float64, string)
-): result of (Model.ScalarResult, Model.NumericsError);
-ensures (Output: result of (Model.ScalarResult, Model.NumericsError)): not Output.IsOk()
+  Func: function(X: float64): result of [float64, string]
+): result of [Model.ScalarResult, Model.NumericsError];
+ensures (Output: result of [Model.ScalarResult, Model.NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().ErrorEstimate >= 0.0)
   and (Output.Unwrap().Evaluations >= 0)
   and (Output.Unwrap().Evaluations <= MaxEvaluations));

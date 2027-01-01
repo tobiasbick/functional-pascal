@@ -382,7 +382,7 @@ begin
     Table := Types.Table(Selector);
   end if;
   const Context: Mem.Address := NewContext(Heap, Table);
-  const Preview: Mem.Address := NewPreview(Mem.Text(#10'    '));
+  const Preview: Mem.Address := NewPreview(Mem.Text(#10 + '    '));
   if (Context = Mem.NullAddress) or (Preview = Mem.NullAddress) or Text.Failed(Buffer(Preview)) then
     Mem.Free(Context);
     DisposePreview(Preview);

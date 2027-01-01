@@ -37,8 +37,6 @@ begin
   const Bell: S.Sound := S.Sound(Id := 7, Position := Some(G.Point(X := -50, Y := 0)));
   const Voice: A.Playback := Rules.Mix(Some(Ear), Bell);
   Console.WriteLn($'Gain {Voice.Gain} pan {Voice.Pan}');
-end;
-
 end program;
 
 ```

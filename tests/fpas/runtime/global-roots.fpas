@@ -64,7 +64,5 @@ begin
   if (First <> 4) or (Second <> 14) or (Shared[0] <> 10) or (NextValues[0] <> 9) then
     panic('A global value changed through an alias');
   end if;
-end;
-
 end program;
 

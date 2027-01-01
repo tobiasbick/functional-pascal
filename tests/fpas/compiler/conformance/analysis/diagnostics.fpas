@@ -17,7 +17,7 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure LocatesUtf8ByteColumnsAcrossMixedLineEndings();
 begin
   Lines.Reset();
-  const Source: array of uint8 := ('a'#13#10'é'#10'b'#13'c').ToUtf8Bytes();
+  const Source: array of uint8 := ('a' + #13 + #10 + 'é' + #10 + 'b' + #13 + 'c').ToUtf8Bytes();
   const ExpectedLines: array of int64 := [1, 1, 2, 2, 2, 2, 3, 3, 4, 4];
   const ExpectedColumns: array of int64 := [1, 2, 1, 1, 2, 3, 1, 2, 1, 2];
   for Offset: int64 := Source.Length() downto 0 do
@@ -35,7 +35,7 @@ end procedure;
 @Test.Fact
 procedure ReusesOnlyEarlierPositionsInTheSameSource();
 begin
-  const Text: array of uint8 := ('a'#13#10'é'#10'b'#13'c').ToUtf8Bytes();
+  const Text: array of uint8 := ('a' + #13 + #10 + 'é' + #10 + 'b' + #13 + 'c').ToUtf8Bytes();
   var Previous: array of Diagnostics.Diagnostic := [];
   // The first span ends inside CRLF. A later one overlaps the previous span.
   for Start: int64 in [0, 2, 4, 6, 5, 0, 7, 9] do
@@ -211,21 +211,22 @@ begin
   Harness.Write(
     Work.Directory,
     'program-source',
-    'program Sample;'#10'begin'#10'  null;'#10'end.'#10
+    'program Sample;' + #10 + 'begin' + #10 + '  null;' + #10 + 'end.' + #10
   );
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program Sample;'#10'uses Example.Broken as Broken;'#10'begin null; end; end program;'#10
+    'program Sample;' + #10 + 'uses Example.Broken as Broken;' + #10 + 'begin null; end program;' +
+    #10
   );
   Harness.Write(
     Work.Directory, 'example/broken.fpas',
-    'unit Example.Broken;'#10'const Count: int64 = 1;'#10'end unit;'#10
+    'unit Example.Broken;' + #10 + 'const Count: int64 = 1;' + #10 + 'end unit;' + #10
   );
   Harness.Write(
     Work.Directory, 'sample.fpasproj',
     '{"version":1,"kind":"program","name":"sample","entry":"main.fpas","namespaces":["Example"]}'
   );
-  Harness.Write(Work.Directory, 'good.fpas', 'program Good; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'good.fpas', 'program Good; begin null; end program;');
   Harness.Write(
     Work.Directory,
     'good.fpasproj',
@@ -256,9 +257,9 @@ end procedure;
 procedure ReportedEditsApplyToUtf8CrlfSources(Body: string; Before: string; After: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Header: string := 'program Sample;'#13#10'begin'#13#10;
+  const Header: string := 'program Sample;' + #13 + #10 + 'begin' + #13 + #10;
   const Original: array of uint8 := (Header + '  const Prefix: string := ''ä''; ' + Body +
-    #13#10'end;'#13#10'end program;'#13#10).ToUtf8Bytes();
+    #13 + #10 + 'end program;' + #13 + #10).ToUtf8Bytes();
   Harness.WriteBytes(Work.Directory, 'broken.fpas', Original);
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -295,8 +296,8 @@ procedure PreviewsAndAppliesSourceFixes();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Path: string := Harness.Join(Work.Directory, 'broken.fpas');
-  const Header: string := #65279'program Sample;'#13#10'begin'#13#10;
-  const Tail: string := #13#10'end;'#13#10'end program;'#13#10;
+  const Header: string := #65279 + 'program Sample;' + #13 + #10 + 'begin' + #13 + #10;
+  const Tail: string := #13 + #10 + 'end program;' + #13 + #10;
   const Original: string := Header + '  const Text: string = ''Grüße 😀''; null' + Tail;
   const Expected: string := Header + '  const Text: string := ''Grüße 😀''; null;' + Tail;
   Harness.WriteBytes(Work.Directory, 'broken.fpas', Original.ToUtf8Bytes());
@@ -345,8 +346,9 @@ procedure SuggestsAndFixesMisspelledBuiltinRoutines();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Path: string := Harness.Join(Work.Directory, 'typo.fpas');
-  const Body: string := 'program Typo;'#10'uses Std.Process as Process;'#10'begin'#10'  Process.';
-  Harness.Write(Work.Directory, 'typo.fpas', Body + 'SetExitCod(0);'#10'end;'#10'end program;'#10);
+  const Body: string := 'program Typo;' + #10 + 'uses Std.Process as Process;' + #10 + 'begin' +
+    #10 + '  Process.';
+  Harness.Write(Work.Directory, 'typo.fpas', Body + 'SetExitCod(0);' + #10 + 'end program;' + #10);
 
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -361,7 +363,7 @@ begin
     0
   );
   Assert.Equal('', Applied.Diagnostic);
-  Assert.Equal(Body + 'SetExitCode(0);'#10'end;'#10'end program;'#10, File.ReadText(Path).Unwrap());
+  Assert.Equal(Body + 'SetExitCode(0);' + #10 + 'end program;' + #10, File.ReadText(Path).Unwrap());
 end procedure;
 
 @Test.Fact
@@ -377,7 +379,7 @@ begin
   );
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program Main; uses Value as Value; begin null end; end program;'
+    'program Main; uses Value as Value; begin null end program;'
   );
   Harness.Write(
     Work.Directory, 'app.fpasproj',
@@ -398,7 +400,7 @@ begin
   );
   Assert.Equal(LibraryText, File.ReadText(Harness.Join(Work.Directory, 'value.fpas')).Unwrap());
   Assert.Equal(
-    'program Main; uses Value as Value; begin null; end; end program;',
+    'program Main; uses Value as Value; begin null; end program;',
     File.ReadText(Harness.Join(Work.Directory, 'main.fpas')).Unwrap()
   );
 
@@ -419,12 +421,14 @@ end procedure;
 procedure RecoversMissingStatementTerminatorsAndClassicProgramCloser();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Original: string := 'program Sample;'#13#10'begin'#13#10
-    '  const Item: int64 := 1 // note'#13#10'  if true then'#13#10
-    '    null // then'#13#10'  else'#13#10'    null'#13#10'  end if'#13#10'end. // done'#13#10;
-  const ExpectedSource: string := 'program Sample;'#13#10'begin'#13#10
-    '  const Item: int64 := 1; // note'#13#10'  if true then'#13#10
-    '    null; // then'#13#10'  else'#13#10'    null;'#13#10'  end if;'#13#10'end; end program; // done'#13#10;
+  const Original: string := 'program Sample;' + #13 + #10 + 'begin' + #13 + #10 +
+    '  const Item: int64 := 1 // note' + #13 + #10 + '  if true then' + #13 + #10 +
+    '    null // then' + #13 + #10 + '  else' + #13 + #10 + '    null' + #13 + #10 + '  end if' +
+    #13 + #10 + 'end. // done' + #13 + #10;
+  const ExpectedSource: string := 'program Sample;' + #13 + #10 + 'begin' + #13 + #10 +
+    '  const Item: int64 := 1; // note' + #13 + #10 + '  if true then' + #13 + #10 +
+    '    null; // then' + #13 + #10 + '  else' + #13 + #10 + '    null;' + #13 + #10 + '  end if;' +
+    #13 + #10 + 'end program; // done' + #13 + #10;
   Harness.Write(Work.Directory, 'sample.fpas', Original);
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -465,7 +469,7 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData('null; end. const Trailing: int64 := 1;')
-@Test.InlineData('null value end; end program;')
+@Test.InlineData('null value end program;')
 procedure DoesNotSuggestEditsAtUncertainBoundaries(Tail: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -486,9 +490,9 @@ procedure DescribesTheFailingCallArgument();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'argument.fpas', 'program Sample;'#10
-    'procedure Send(Count: int8; LabelText: string); begin null; end procedure;'#10
-    'begin Send(''wrong'', ''label''); end; end program;'#10
+    Work.Directory, 'argument.fpas', 'program Sample;' + #10 +
+      'procedure Send(Count: int8; LabelText: string); begin null; end procedure;' + #10 +
+      'begin Send(''wrong'', ''label''); end program;' + #10
   );
   const ResultRow: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -516,7 +520,7 @@ end procedure;
   'Parameter names: ''Count'', ''LabelText''.'
 )
 @Test.InlineData(
-  'function Echo of T(Item: T): T; begin return Item; end function;',
+  'function Echo of [T](Item: T): T; begin return Item; end function;',
   'discard Echo(', ')', 'Item', 'Parameter names: ''Item''.'
 )
 @Test.InlineData(
@@ -548,11 +552,11 @@ procedure ListsDeclaredNamesForAnUnknownParameter(
 );
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Prefix: string := 'program Sample;'#10 + Declarations + #10'begin ' + BeforeLabel;
+  const Prefix: string := 'program Sample;' + #10 + Declarations + #10 + 'begin ' + BeforeLabel;
   Harness.Write(
     Work.Directory,
     'sample.fpas',
-    Prefix + 'Missing := 1' + AfterValue + '; end; end program;'
+    Prefix + 'Missing := 1' + AfterValue + '; end program;'
   );
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -614,7 +618,7 @@ end procedure;
 procedure OutputFailureIsReportedAfterAnalysis();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'ok.fpas', 'program Sample; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'ok.fpas', 'program Sample; begin null; end program;');
   Harness.Write(Work.Directory, 'protected.elf', 'keep me');
 
   const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'ok.fpas'], 0);
@@ -639,9 +643,10 @@ end procedure;
 procedure RecoversAcrossDeclarationsAndBodyWithoutDuplicateDiagnostics();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Original: string := 'program Sample;'#10'const Bound: int64 = 3;'#10'type Interval = int64 range 0..Bound;'#10
-    'procedure Example();'#10'begin if true&&false then null; end if; end procedure;'#10
-    'begin'#10'  const Number: Interval = cast 2 as Interval;'#10'end; end program;'#10;
+  const Original: string := 'program Sample;' + #10 + 'const Bound: int64 = 3;' + #10 +
+    'type Interval = int64 range 0..Bound;' + #10 +
+    'procedure Example();' + #10 + 'begin if true&&false then null; end if; end procedure;' + #10 +
+    'begin' + #10 + '  const Number: Interval = cast 2 as Interval;' + #10 + 'end program;' + #10;
   Harness.Write(Work.Directory, 'sample.fpas', Original);
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -676,7 +681,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'sample.fpas',
-    'program Sample; begin const A: int64 = 1; const B: int64 = 2; const C: int64 = 3; end; end program;'
+    'program Sample; begin const A: int64 = 1; const B: int64 = 2; const C: int64 = 3; end program;'
   );
 
   const Checked: Harness.Execution := Harness.Compiler(
@@ -717,7 +722,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'sample.fpas',
-    'program Sample; begin const A: int64 = 1; ! const B: int64 = 2; end; end program;'
+    'program Sample; begin const A: int64 = 1; ! const B: int64 = 2; end program;'
   );
   const Built: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -736,11 +741,11 @@ end procedure;
 procedure WorkspaceWithRecoverableErrorsPublishesNothing();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'early.fpas', 'program Early; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'early.fpas', 'program Early; begin null; end program;');
   Harness.Write(
     Work.Directory,
     'later.fpas',
-    'program Later; begin const A: int64 = 1; end; end program;'
+    'program Later; begin const A: int64 = 1; end program;'
   );
   Harness.Write(
     Work.Directory,

@@ -14,16 +14,16 @@ type Capture = record
 end record;
 
 type Environment = record
-  public Seen: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
-  public Bindings: ArrayList.Buffer of Model.CapturedBinding := ArrayList.Empty();
+  public Seen: Maps.Table of [int64, boolean] := Maps.Empty(Maps.HashInt64);
+  public Bindings: ArrayList.Buffer of [Model.CapturedBinding] := ArrayList.Empty();
 end record;
 
 type Plans = record
-  public Environments: Maps.Table of (int64, Environment) := Maps.Empty(Maps.HashInt64);
-  public Callers: Maps.Table of (int64, Maps.Table of (int64, boolean)) := Maps.Empty(
+  public Environments: Maps.Table of [int64, Environment] := Maps.Empty(Maps.HashInt64);
+  public Callers: Maps.Table of [int64, Maps.Table of [int64, boolean]] := Maps.Empty(
     Maps.HashInt64
   );
-  public Pending: ArrayList.Buffer of Capture := ArrayList.Empty();
+  public Pending: ArrayList.Buffer of [Capture] := ArrayList.Empty();
 end record;
 
 function IsCallable(Entry: Model.Symbol): boolean;
@@ -51,8 +51,8 @@ begin
   if (Caller < 0) or (Caller = Callee) then
     return;
   end if;
-  var Callers: Maps.Table of (int64, boolean) := case Maps.TryGet(Work.Callers, Callee) of
-    when Some(const Existing: Maps.Table of (int64, boolean)): Existing;
+  var Callers: Maps.Table of [int64, boolean] := case Maps.TryGet(Work.Callers, Callee) of
+    when Some(const Existing: Maps.Table of [int64, boolean]): Existing;
     when None: Maps.Empty(Maps.HashInt64);
   end case;
   if Maps.Contains(Callers, Caller) then
@@ -168,9 +168,9 @@ begin
     const Item: Capture := ArrayList.Get(Work.Pending, Index);
     Index := Index + 1;
     case Maps.TryGet(Work.Callers, Item.Callable) of
-      when Some(const Callers: Maps.Table of (int64, boolean)):
+      when Some(const Callers: Maps.Table of [int64, boolean]):
         const Binding: Model.Symbol := Model.SymbolAt(State, Item.Requirement.Binding);
-        for Edge: Maps.Entry of (int64, boolean) in Maps.Entries(Callers) do
+        for Edge: Maps.Entry of [int64, boolean] in Maps.Entries(Callers) do
           if CaptureNeeded(State, Edge.Key, Binding) then
             AddCapture(var Work, Edge.Key, Item.Requirement);
           end if;
@@ -180,12 +180,10 @@ begin
     end case;
   end while;
 
-  for Item: Maps.Entry of (int64, Environment) in Maps.Entries(Work.Environments) do
+  for Item: Maps.Entry of [int64, Environment] in Maps.Entries(Work.Environments) do
     const Entry: Model.Symbol := Model.SymbolAt(State, Item.Key);
     Model.SaveSymbol(
-      var State, Entry with
-        Captures := ArrayList.Finish(Item.Value.Bindings);
-      end with
+      var State, Entry with (Captures := ArrayList.Finish(Item.Value.Bindings))
     );
   end for;
 end procedure;

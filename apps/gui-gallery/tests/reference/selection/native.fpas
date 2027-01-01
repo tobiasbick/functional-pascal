@@ -6,7 +6,9 @@ uses Std.Interop.C as C;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Native cui_check_opts shared by checkbox, switch and radio.
 @C.Layout
@@ -14,7 +16,7 @@ public type CheckOptions = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Optional frame text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Block changes.
   public Disabled: boolean := false;
   // Draw a mixed state.
@@ -31,7 +33,7 @@ public type SliderOptions = record
   // Display the current value.
   public ShowValue: boolean := true;
   // Library-owned format string.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Block changes.
   public Disabled: boolean := false;
   // Track width.
@@ -44,11 +46,11 @@ public type Choice = record
   // Required title.
   public Title: cpointer of C.Char;
   // Help text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Leading glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Highlighted label.
-  public Badge: option of cpointer of C.Char := None;
+  public Badge: option of [cpointer of C.Char] := None;
 end record;
 
 // Select Item and return whether the integer value changed.
@@ -67,7 +69,7 @@ public function Cards(
   Items: cpointer of Choice;
   Count: int32;
   var Value: int32;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_radio_cards_ex';
 
 // Update the two handles within the supplied bounds.
@@ -85,7 +87,7 @@ public function Chip(
   Ui: Raw.Context;
   Label: cpointer of C.Char;
   var Value: boolean;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_chip_ex';
 
 // Select or clear a star and report a change.

@@ -454,6 +454,19 @@ begin
   elsif Item.Tag = Nodes.Kind.IsExpr then
     Compare(Tree, Item);
   elsif Item.Tag = Nodes.Kind.Binary then
+    if (Item.Name = '+') and (SemanticTypes.Read(
+      LoweringContext.Workspace().TypeTable, LoweringContext.Expression(Id).TypeId
+    ).Tag = SemanticTypes.Kind.TextValue)
+    then
+      case Syntax.ConstantText(Tree, Id, Origin.Document()) of
+        when Some(const Bytes: array of uint8):
+          Val.TextLiteral(Bytes);
+          return;
+        when None:
+          null;
+      end case;
+    end if;
+
     const Logical: boolean := LogicalMode(Item.Name) <> 0;
     if Logical or (Operators.ArithmeticOpcode(Item.Name) <> 0) then
       ReadChain(Tree, Item, Logical);

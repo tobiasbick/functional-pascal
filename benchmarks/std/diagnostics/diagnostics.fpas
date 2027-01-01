@@ -22,21 +22,22 @@ begin
   return 'diagnostics-log-disabled';
 end function;
 
-function FixedClock(): result of (Time.Instant, Time.IoError);
+function FixedClock(): result of [Time.Instant, Time.IoError];
 begin
   return Ok(Time.Instant(Seconds := FixedEpochSeconds, Fraction := 0));
 end function;
 
-function FixedMonoClock(): result of (uint64, Time.IoError);
+function FixedMonoClock(): result of [uint64, Time.IoError];
 begin
   return Ok(1000);
 end function;
 
-function FixedRandom(Count: int64): result of (array of uint8, Random.RandomError);
+function FixedRandom(Count: int64): result of [array of uint8, Random.RandomError];
 begin
   return Ok(
     array.Generate(
-      Count, function(I: int64): uint8 begin
+      Count, function(I: int64): uint8;
+      begin
         return cast ((I * 17 + 5) mod 256) as uint8;
       end function
     )
@@ -195,7 +196,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

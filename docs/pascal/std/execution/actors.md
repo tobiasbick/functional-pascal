@@ -7,7 +7,7 @@ An idle actor holds no execution stack and consumes no task slot until a message
 | Routine | Behavior |
 | --- | --- |
 | `Spawn(Within, Initial, Handle, Options)` | Start a scoped actor in `Within` with state `Initial`, message handler `Handle`, and `SpawnOptions` (`Capacity`, `Placement`). |
-| `Address(Target)` | Return a send-only `Ref of (Q, R, E)` for `Target`. |
+| `Address(Target)` | Return a send-only `Ref of [Q, R, E]` for `Target`. |
 | `Tell(Target, Request)` | Send `Request` to `Target` without waiting for a reply. Return `Accepted`, `Full`, or `Closed`. |
 | `TellWhenReady(Target, Request)` | Wait for space. Return `true` when the actor accepts the request or `false` when its mailbox closes. |
 | `Ask(Target, Request, TimeoutMs)` | Send `Request` to `Target` and wait at most `TimeoutMs` for its reply. Return `Replied(Outcome)`, `Busy`, `TimedOut`, or `Closed`. |
@@ -15,8 +15,8 @@ An idle actor holds no execution stack and consumes no task slot until a message
 | `Stop(Target)` | Discard queued requests and cancel any active turn. `Join` returns `None`. |
 | `Join(Target)` | Wait until `Target` stops. Return `Some(State)` after a normal drain, or `None` after `Stop` or cancellation. |
 
-`Actor of (S, Q, R, E)` owns lifecycle control (`Address`, `Close`, `Stop`, `Join`).
-`Ref of (Q, R, E)` grants send-only access through `Tell`, `TellWhenReady` and `Ask`.
+`Actor of [S, Q, R, E]` owns lifecycle control (`Address`, `Close`, `Stop`, `Join`).
+`Ref of [Q, R, E]` grants send-only access through `Tell`, `TellWhenReady` and `Ask`.
 It hides state and lifecycle operations.
 `Placement` selects `Placement.Shared` (shared scope workers) or `Placement.Bound(Dispatcher)` for a [single-thread dispatcher](dispatchers.md).
 
@@ -50,10 +50,10 @@ type Fault = error
   Refused;
 end error;
 
-type Counts = TreeMap.Table of (string, int64);
+type Counts = TreeMap.Table of [string, int64];
 
 // Count one word and return its new count.
-function Add(var State: Counts; Word: string): result of (int64, Fault);
+function Add(var State: Counts; Word: string): result of [int64, Fault];
 begin
   const Count: int64 := case TreeMap.TryGet(State, Word) of
     when Some(const Value: int64): Value + 1;
@@ -63,12 +63,12 @@ begin
   return Ok(Count);
 end function;
 
-function Run(Within: Tasks.Scope): result of (int64, Fault);
+function Run(Within: Tasks.Scope): result of [int64, Fault];
 begin
-  const Words: Actors.Actor of (Counts, string, int64, Fault) := Actors.Spawn(
+  const Words: Actors.Actor of [Counts, string, int64, Fault] := Actors.Spawn(
     Within, TreeMap.Empty(), Add, Actors.SpawnOptions(Capacity := 8)
   );
-  const Ref: Actors.Ref of (string, int64, Fault) := Actors.Address(Words);
+  const Ref: Actors.Ref of [string, int64, Fault] := Actors.Address(Words);
   for Word: string in ['actor', 'turn', 'actor'] do
     discard Actors.Tell(Ref, Word);
   end for;
@@ -86,8 +86,6 @@ begin
   if Tasks.Run(Run, 2) = Ok(2) then
     Console.WriteLn('2 words');
   end if;
-end;
-
 end program;
 
 ```

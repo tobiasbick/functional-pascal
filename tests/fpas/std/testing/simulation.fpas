@@ -259,7 +259,8 @@ begin
   const A0: int64 := Sim.AddAction(
     var Sched,
     'waiter',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       if StepCount = 0 then
         return Sim.ActionResult.WaitEvent('go');
       end if;
@@ -270,7 +271,8 @@ begin
   const A1: int64 := Sim.AddAction(
     var Sched,
     'timer-cancel',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       if StepCount = 0 then
         return Sim.ActionResult.WaitTimer(1000);
       end if;
@@ -281,7 +283,8 @@ begin
   const A2: int64 := Sim.AddAction(
     var Sched,
     'pre-cancelled',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       return Sim.ActionResult.Done;
     end function
   );
@@ -297,7 +300,8 @@ begin
   Sim.AdvanceWallNs(var Sched, 12345);
   const Res: Sim.SimResult := Sim.Run(
     var Sched,
-    function(Candidates: array of int64; Step: int64): int64 begin
+    function(Candidates: array of int64; Step: int64): int64;
+    begin
       // Prefer the highest ready action ID to exercise explicit tie selection.
       return Candidates[Candidates.Length() - 1];
     end function
@@ -322,7 +326,8 @@ begin
   Assert.Equal(1, Sim.WakeEvent(var Sched, 'go'));
   const Res2: Sim.SimResult := Sim.Run(
     var Sched,
-    function(Candidates: array of int64; Step: int64): int64 begin
+    function(Candidates: array of int64; Step: int64): int64;
+    begin
       return Candidates[0];
     end function
   );
@@ -340,13 +345,15 @@ begin
   discard Sim.AddAction(
     var StepSched,
     'spinner',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       return Sim.ActionResult.Yield;
     end function
   );
   case Sim.Run(
     var StepSched,
-    function(Candidates: array of int64; Step: int64): int64 begin
+    function(Candidates: array of int64; Step: int64): int64;
+    begin
       return Candidates[0];
     end function
   ).Outcome of
@@ -363,13 +370,15 @@ begin
   discard Sim.AddAction(
     var TimeSched,
     'sleeper',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       return Sim.ActionResult.WaitTimer(200);
     end function
   );
   case Sim.Run(
     var TimeSched,
-    function(Candidates: array of int64; Step: int64): int64 begin
+    function(Candidates: array of int64; Step: int64): int64;
+    begin
       return Candidates[0];
     end function
   ).Outcome of
@@ -384,13 +393,15 @@ begin
   discard Sim.AddAction(
     var FailSched,
     'assert-fail',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       return Sim.ActionResult.Fail('boom', 'invariant violated');
     end function
   );
   case Sim.Run(
     var FailSched,
-    function(Candidates: array of int64; Step: int64): int64 begin
+    function(Candidates: array of int64; Step: int64): int64;
+    begin
       return Candidates[0];
     end function
   ).Outcome of
@@ -406,13 +417,15 @@ begin
   discard Sim.AddAction(
     var HostSched,
     'host-call',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       return Sim.ActionResult.Unsupported('socket.raw');
     end function
   );
   case Sim.Run(
     var HostSched,
-    function(Candidates: array of int64; Step: int64): int64 begin
+    function(Candidates: array of int64; Step: int64): int64;
+    begin
       return Candidates[0];
     end function
   ).Outcome of

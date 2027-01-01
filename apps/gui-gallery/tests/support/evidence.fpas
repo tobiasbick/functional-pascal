@@ -142,9 +142,9 @@ begin
 end function;
 
 // Store synthetic widget IDs and geometry, never labels, buffers or clipboard text.
-public procedure Frame of T(
+public procedure Frame of [T](
   Path: string;
-  Shot: Gui.Snapshot of T;
+  Shot: Gui.Snapshot of [T];
   State: Model.State;
   Messages: string
 );
@@ -165,7 +165,7 @@ begin
     ' overlay=' + Flag(
     State.Overlay <> Model.Overlay.Closed
   ) + ' hoverCards=' + Number(Shot.HoverCards.Length()) +
-    ' messages=[' + Messages + ']'#10;
+    ' messages=[' + Messages + ']' + #10;
   for C: Gui.Control in Shot.Controls do
     Line := Line + C.Name + ' bounds=' + RealText(C.Area.X) + ',' + RealText(C.Area.Y) + ',' +
       RealText(C.Area.Width) + ',' + RealText(C.Area.Height) + ' enabled=' + Flag(C.Enabled) +

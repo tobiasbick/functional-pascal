@@ -19,15 +19,15 @@ begin
   );
   Harness.Write(
     Directory, 'search.fpas',
-    'unit Std.Search;'#10 +
-    'public type Payload = record public Count: int64; end record;'#10 +
-    '// Original lookup.'#10 +
-    'public function ReadText(): int64; begin return 1; end function;'#10 +
-    'public function ReadTextFile(): int64; begin return 2; end function;'#10 +
-    'public function Decode(Value: Payload): int64; begin return Value.Count; end function;'#10 +
-    '// Seek a quartz example.'#10 +
-    'public function Open(): int64; begin return 3; end function;'#10 +
-    'function PrivatePayload(): int64; begin return 4; end function;'#10 +
+    'unit Std.Search;' + #10 +
+    'public type Payload = record public Count: int64; end record;' + #10 +
+    '// Original lookup.' + #10 +
+    'public function ReadText(): int64; begin return 1; end function;' + #10 +
+    'public function ReadTextFile(): int64; begin return 2; end function;' + #10 +
+    'public function Decode(Value: Payload): int64; begin return Value.Count; end function;' + #10 +
+    '// Seek a quartz example.' + #10 +
+    'public function Open(): int64; begin return 3; end function;' + #10 +
+    'function PrivatePayload(): int64; begin return 4; end function;' + #10 +
     'end unit;'
   );
   Harness.Write(
@@ -93,10 +93,10 @@ begin
 
   Harness.Write(
     Work.Directory, 'search.fpas',
-    'unit Std.Search;'#10 +
-    '// Updated lookup.'#10 +
-    'public function ReadText(): int64; begin return 1; end function;'#10 +
-    'public function ReadTextFile(): int64; begin return 2; end function;'#10 +
+    'unit Std.Search;' + #10 +
+    '// Updated lookup.' + #10 +
+    'public function ReadText(): int64; begin return 1; end function;' + #10 +
+    'public function ReadTextFile(): int64; begin return 2; end function;' + #10 +
     'end unit;'
   );
   const ChangedSource: string := Search(Work.Directory, 'readtext', ['--cursor', Cursor], 1);

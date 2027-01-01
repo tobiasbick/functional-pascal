@@ -54,9 +54,9 @@ public function Read(
   Data: array of uint8;
   var At: int64;
   Past: int64
-): result of (Part, B.FontError);
+): result of [Part, B.FontError];
 requires (At >= 0) and (At <= Past) and (Past <= Data.Length());
-ensures (Result: result of (Part, B.FontError)): not Result.IsOk() or (At <= Past);
+ensures (Result: result of [Part, B.FontError]): not Result.IsOk() or (At <= Past);
 begin
   if At + 4 > Past then
     return Error(B.FontError.InvalidGlyph);
@@ -100,20 +100,17 @@ end function;
 
 function Transform(Item: Part; P: Raw.Vertex): Raw.Vertex;
 begin
-  return P with
-    X := P.X * Item.XX + P.Y * Item.YX;
-    Y := P.X * Item.XY + P.Y * Item.YY;
-  end with;
+  return P with (X := P.X * Item.XX + P.Y * Item.YX, Y := P.X * Item.XY + P.Y * Item.YY);
 end function;
 
 // Append transformed Child points to Parent according to Item. Reject phantom point references.
 public function Append(
-  var Parent: List.Buffer of Raw.Vertex;
+  var Parent: List.Buffer of [Raw.Vertex];
   Child: array of Raw.Vertex;
   Item: Part
-): result of (boolean, B.FontError);
+): result of [boolean, B.FontError];
 requires (Item.Arg1 >= -32768) and (Item.Arg2 >= -32768);
-ensures (Result: result of (boolean, B.FontError)): not (Result is Ok(false));
+ensures (Result: result of [boolean, B.FontError]): not (Result is Ok(false));
 begin
   var Offset: Raw.Vertex := Raw.Vertex();
   if Item.Flags[1] then

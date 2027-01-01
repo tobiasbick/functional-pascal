@@ -9,7 +9,5 @@ end function;
 
 begin
   discard Double(1.0e308);
-end;
-
 end program;
 

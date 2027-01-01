@@ -163,7 +163,7 @@ begin
 end procedure;
 
 // Return the intrinsic unit tag bound to Alias, or None if absent.
-public function LookupIntrinsic(Alias: string): option of int64;
+public function LookupIntrinsic(Alias: string): option of [int64];
 begin
   if Alias in Units then
     return Some(Units[Alias]);

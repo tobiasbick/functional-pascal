@@ -364,7 +364,7 @@ begin
       'sample'
     else
       'exact'
-    end if) + ')'#10
+    end if) + ')' + #10
   );
   case Data.Compare of
     when Some(const Comp: Model.Comparison):
@@ -375,7 +375,7 @@ begin
         );
       end if;
 
-      Builder.Append(var Out, #10'Summary changes:'#10);
+      Builder.Append(var Out, #10 + 'Summary changes:' + #10);
       for E: Model.DeltaEntry in Comp.SummaryDeltas do
         if (E.Delta <> 0) or (E.Name = 'wallNs') then
           Builder.Append(
@@ -387,7 +387,7 @@ begin
       end for;
 
       if Comp.PhaseDeltas.Length() > 0 then
-        Builder.Append(var Out, #10'Compiler phase changes (ns):'#10);
+        Builder.Append(var Out, #10 + 'Compiler phase changes (ns):' + #10);
         for E: Model.DeltaEntry in Comp.PhaseDeltas do
           Builder.Append(
             var Out,
@@ -401,8 +401,8 @@ begin
         const RShown: int64 := MinCount(Comp.RoutineDeltas.Length(), TopLimit);
         Builder.Append(
           var Out,
-          #10'Routine changes (' + Diagnostics.FormatDecimal(RShown) + ' of ' +
-          Diagnostics.FormatDecimal(Comp.RoutineDeltas.Length()) + '):'#10
+          #10 + 'Routine changes (' + Diagnostics.FormatDecimal(RShown) + ' of ' +
+          Diagnostics.FormatDecimal(Comp.RoutineDeltas.Length()) + '):' + #10
         );
         for I: int64 := 0 to RShown - 1 do
           const R: Model.RoutineDelta := Comp.RoutineDeltas[I];
@@ -420,8 +420,8 @@ begin
         const LShown: int64 := MinCount(Comp.LineDeltas.Length(), TopLimit);
         Builder.Append(
           var Out,
-          #10'Line changes (' + Diagnostics.FormatDecimal(LShown) + ' of ' +
-          Diagnostics.FormatDecimal(Comp.LineDeltas.Length()) + '):'#10
+          #10 + 'Line changes (' + Diagnostics.FormatDecimal(LShown) + ' of ' +
+          Diagnostics.FormatDecimal(Comp.LineDeltas.Length()) + '):' + #10
         );
         for I: int64 := 0 to LShown - 1 do
           const L: Model.LineDelta := Comp.LineDeltas[I];
@@ -656,7 +656,7 @@ begin
   var Out: Builder.Buffer := Builder.Empty();
   Builder.Append(
     var Out,
-    '  Target            ' + Progress.Display(Data.TargetName) + ' (' + Data.TargetKind + ')'#10
+    '  Target            ' + Progress.Display(Data.TargetName) + ' (' + Data.TargetKind + ')' + #10
   );
   if Data.TargetDigest <> '' then
     Builder.Append(var Out, '  Digest            ' + Data.TargetDigest + #10);
@@ -697,7 +697,7 @@ begin
     var Out,
     '  Time              ' + Model.FormatMs(Data.WallNs) + ' ms wall  |  ' +
     Model.FormatMs(Data.ActiveNs) + ' ms active  |  ' + Model.FormatMs(Data.ArcNs) +
-    ' ms ARC  |  ' + Model.FormatMs(Data.HostNs) + ' ms host'#10
+    ' ms ARC  |  ' + Model.FormatMs(Data.HostNs) + ' ms host' + #10
   );
   Builder.Append(
     var Out,
@@ -705,7 +705,7 @@ begin
     Diagnostics.FormatDecimal(Data.Allocations) + ' allocs)  |  live ' +
     Diagnostics.FormatDecimal(Data.LiveHeapBytes) + ' B  |  peak ' +
     Diagnostics.FormatDecimal(Data.PeakHeapBytes) + ' B  |  before cleanup ' +
-    Diagnostics.FormatDecimal(Data.HeapBeforeCleanupBytes) + ' B'#10
+    Diagnostics.FormatDecimal(Data.HeapBeforeCleanupBytes) + ' B' + #10
   );
   Builder.Append(
     var Out,
@@ -714,7 +714,7 @@ begin
     Diagnostics.FormatDecimal(Data.NativeAllocations) + ' allocs, ' +
     Diagnostics.FormatDecimal(Data.NativeFrees) + ' frees, live ' +
     Diagnostics.FormatDecimal(Data.LiveNativeBytes) + ' B, peak ' +
-    Diagnostics.FormatDecimal(Data.PeakNativeBytes) + ' B)'#10
+    Diagnostics.FormatDecimal(Data.PeakNativeBytes) + ' B)' + #10
   );
   Builder.Append(
     var Out,
@@ -724,7 +724,7 @@ begin
     Diagnostics.FormatDecimal(Data.ArcPublished) + ' pub / ' +
     Diagnostics.FormatDecimal(Data.ArcReleased) + ' rel  |  ' +
     Diagnostics.FormatDecimal(Data.ArcRecovered) + ' recovered  |  ' +
-    Diagnostics.FormatDecimal(Data.ArcReused) + ' reused'#10
+    Diagnostics.FormatDecimal(Data.ArcReused) + ' reused' + #10
   );
   if Data.Sampling <> 0 then
     Builder.Append(var Out, '  Stack samples     ' + Diagnostics.FormatDecimal(Data.Samples) + #10);
@@ -749,7 +749,7 @@ begin
       '  Runtime           ' + Diagnostics.FormatDecimal(Data.Calls) + ' calls  |  ' +
       Diagnostics.FormatDecimal(Data.HostCalls) + ' host calls  |  ' +
       Diagnostics.FormatDecimal(Data.TaskSpawns) + ' tasks (' +
-      Diagnostics.FormatDecimal(Data.TaskYields) + ' yields)'#10
+      Diagnostics.FormatDecimal(Data.TaskYields) + ' yields)' + #10
     );
   end if;
 
@@ -770,7 +770,7 @@ begin
   end if;
 
   if Data.Findings.Length() > 0 then
-    Builder.Append(var Out, #10'Findings:'#10);
+    Builder.Append(var Out, #10 + 'Findings:' + #10);
     const FindingShown: int64 := MinCount(Data.Findings.Length(), 12);
     for I: int64 := 0 to FindingShown - 1 do
       const Item: Model.Finding := Data.Findings[I];
@@ -806,8 +806,8 @@ begin
     const RoutineShown: int64 := MinCount(Data.Routines.Length(), TopLimit);
     Builder.Append(
       var Out,
-      #10'Top routines (' + Diagnostics.FormatDecimal(RoutineShown) + ' of ' +
-      Diagnostics.FormatDecimal(Data.Routines.Length()) + '):'#10
+      #10 + 'Top routines (' + Diagnostics.FormatDecimal(RoutineShown) + ' of ' +
+      Diagnostics.FormatDecimal(Data.Routines.Length()) + '):' + #10
     );
     Builder.Append(
       var Out,
@@ -816,7 +816,7 @@ begin
       Progress.Pad(
         'Calls',
         9
-      ) + Progress.Pad('Alloc B', 11) + Progress.Pad('Settle ms', 11) + 'Routine'#10
+      ) + Progress.Pad('Alloc B', 11) + Progress.Pad('Settle ms', 11) + 'Routine' + #10
     );
     for I: int64 := 0 to RoutineShown - 1 do
       const Row: Model.RoutineRow := Data.Routines[I];
@@ -843,13 +843,13 @@ begin
     const LineShown: int64 := MinCount(Data.Lines.Length(), TopLimit);
     Builder.Append(
       var Out,
-      #10'Top lines (' + Diagnostics.FormatDecimal(LineShown) + ' of ' +
-      Diagnostics.FormatDecimal(Data.Lines.Length()) + '):'#10
+      #10 + 'Top lines (' + Diagnostics.FormatDecimal(LineShown) + ' of ' +
+      Diagnostics.FormatDecimal(Data.Lines.Length()) + '):' + #10
     );
     Builder.Append(
       var Out,
       '  ' + Progress.Pad('Self ms', 10) + Progress.Pad('Self %', 8) +
-      Progress.Pad('Alloc B', 11) + Progress.Pad('Settle ms', 11) + 'Location'#10
+      Progress.Pad('Alloc B', 11) + Progress.Pad('Settle ms', 11) + 'Location' + #10
     );
     for I: int64 := 0 to LineShown - 1 do
       const Row: Model.LineRow := Data.Lines[I];

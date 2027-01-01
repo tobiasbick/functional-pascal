@@ -153,7 +153,7 @@ begin
       Ctx.RecordIssues := false;
       const Cond: State.EvalResult := EvalNode(var Ctx, IfIdx, InstanceIdx, InstancePath);
       Ctx.RecordIssues := SavedRec;
-      const BranchOpt: option of int64 := if Cond.Valid then
+      const BranchOpt: option of [int64] := if Cond.Valid then
         Node.ThenSchema
       else
         Node.ElseSchema
@@ -182,7 +182,7 @@ end function;
 
 function ApplyRefResult(
   var Ctx: State.Context;
-  Resolved: result of (Resolve.RefTarget, Model.SchemaError);
+  Resolved: result of [Resolve.RefTarget, Model.SchemaError];
   NodeLoc: string;
   Keyword: string;
   RefText: string;
@@ -271,7 +271,7 @@ begin
     when None:
       case Node.RefUri of
         when Some(const RefText: string):
-          const RefRes: result of (Resolve.RefTarget, Model.SchemaError) := Resolve.StaticRef(
+          const RefRes: result of [Resolve.RefTarget, Model.SchemaError] := Resolve.StaticRef(
             Ctx.Schema, SchemaNodeIdx, RefText
           );
           if not ApplyRefResult(
@@ -287,7 +287,7 @@ begin
 
   case Node.DynamicRefUri of
     when Some(const DynText: string):
-      const DynRes: result of (Resolve.RefTarget, Model.SchemaError) := Resolve.DynamicRef(
+      const DynRes: result of [Resolve.RefTarget, Model.SchemaError] := Resolve.DynamicRef(
         Ctx.Schema, SchemaNodeIdx, Ctx.DynamicScope, DynText, Node.DynamicRefFragment
       );
       if not ApplyRefResult(

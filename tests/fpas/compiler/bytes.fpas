@@ -59,7 +59,9 @@ begin
   if (Text <> 'one two') or not ('e t' in Text) or (Text.Length() <> 7) then
     panic('strings');
   end if;
-  const Encoded: array of uint8 := ('A' + string.FromCodePoint(228) + '€😀'#0'Z').ToUtf8Bytes();
+  const Encoded: array of uint8 := ('A' + string.FromCodePoint(
+    228
+  ) + '€😀' + #0 + 'Z').ToUtf8Bytes();
   const ExpectedBytes: array of uint8 := [65, 195, 164, 226, 130, 172, 240, 159, 152, 128, 0, 90];
   if Encoded <> ExpectedBytes then
     panic('UTF-8 bytes');
@@ -81,7 +83,5 @@ begin
   end if;
 
   Console.WriteLn('bytes ' + Names[2] + ' ok');
-end;
-
 end program;
 

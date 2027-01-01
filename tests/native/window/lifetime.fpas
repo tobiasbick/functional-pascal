@@ -5,8 +5,8 @@ program WindowLifetime;
 uses Std.Console as Console;
 uses Std.Ui.Window as Window;
 
-function Cycle(): result of (boolean, Window.WindowError);
-ensures (Outcome: result of (boolean, Window.WindowError)): not (Outcome is Ok(false));
+function Cycle(): result of [boolean, Window.WindowError];
+ensures (Outcome: result of [boolean, Window.WindowError]): not (Outcome is Ok(false));
 begin
   using const Owner: Window.Handle := try Window.Open(
     Window.Options(Title := 'FPAS · 窓', Width := 320, Height := 180)
@@ -34,7 +34,5 @@ begin
   end for;
 
   Console.WriteLn('closed');
-end;
-
 end program;
 

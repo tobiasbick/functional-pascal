@@ -7,9 +7,9 @@ uses Std.Math.Linear.Dense as Dense;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-procedure ExpectDenseError of T(
+procedure ExpectDenseError of [T](
   Expected: Dense.DenseError;
-  Actual: result of (T, Dense.DenseError)
+  Actual: result of [T, Dense.DenseError]
 );
 begin
   case Actual of

@@ -164,7 +164,7 @@ function Prepare(SourceFile: Syntax.SyntaxFile): array of int64;
 begin
   const Shared: boolean := Archive.SharedUnit(SourceFile.Heading.Name, SourceFile.Document.Path);
   const Tree: Syntax.Pool := SourceFile.Tree;
-  var Slots: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Slots: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var Child: int64 := Syntax.Read(Tree, SourceFile.Root).FirstChild;
   while (Child >= 0) and (Child <> SourceFile.ProgramBody) do
     const NodeId: int64 := Child;
@@ -321,18 +321,16 @@ begin
       []
     end if;
 
-    Entries[I] := Row with
-      Wrapper := Wrapper;
-      Text := Bytes;
-      Source := SourceOrigin.PositionAt(Row.Start);
-    end with;
+    Entries[I] := Row with (
+      Wrapper := Wrapper,
+      Text := Bytes,
+      Source := SourceOrigin.PositionAt(Row.Start)
+    );
   end for;
 
   const Entry: Sem.Symbol := Sem.SymbolAt(Context.Workspace(), Context.Declaration(NodeId));
   Annotations.RegisterRoutine(
-    Marks with
-      Values := Entries;
-    end with, Slot, Entry.Name, Entry.TypeId
+    Marks with (Values := Entries), Slot, Entry.Name, Entry.TypeId
   );
 end procedure;
 

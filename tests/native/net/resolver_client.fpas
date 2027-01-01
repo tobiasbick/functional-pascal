@@ -13,14 +13,14 @@ uses Std.Net.Sockets as Net;
 uses Std.Process as Process;
 uses Std.Time as Time;
 
-function Lookup(): result of (Http.Response, Http.HttpError);
+function Lookup(): result of [Http.Response, Http.HttpError];
 begin
   return Http.Send(Http.Request(Url := 'http://localhost:1/'), [], Http.Options());
 end function;
 
-function CancelLookup(Scope: Tasks.Scope): result of (boolean, Http.HttpError);
+function CancelLookup(Scope: Tasks.Scope): result of [boolean, Http.HttpError];
 begin
-  const Task: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(Scope, Lookup);
+  const Task: Tasks.Handle of [Http.Response, Http.HttpError] := Tasks.Start(Scope, Lookup);
   discard Timers.Sleep(Time.FromMilliseconds(100)).Unwrap();
   if not (Tasks.Poll(Task) is Tasks.Status.Running) then
     panic('Expected a pending resolver call');
@@ -30,23 +30,23 @@ begin
   return Ok(Tasks.Join(Task) is None);
 end function;
 
-function SlowLookup(): result of (array of string, Dns.DnsError);
+function SlowLookup(): result of [array of string, Dns.DnsError];
 begin
   return Dns.Resolve('localhost');
 end function;
 
-function SlowWrite(): result of (uint64, Fs.IoError);
+function SlowWrite(): result of [uint64, Fs.IoError];
 begin
   return File.WriteText('mixed.txt', 'ok');
 end function;
 
-function Mixed(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+function Mixed(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
 begin
-  var Pending: array of Tasks.Handle of (array of string, Dns.DnsError) := [];
+  var Pending: array of Tasks.Handle of [array of string, Dns.DnsError] := [];
   for Index: int64 := 1 to 32 do
     Pending := Pending + [Tasks.Start(Scope, SlowLookup)];
   end for;
-  const Writer: Tasks.Handle of (uint64, Fs.IoError) := Tasks.Start(Scope, SlowWrite);
+  const Writer: Tasks.Handle of [uint64, Fs.IoError] := Tasks.Start(Scope, SlowWrite);
   discard Timers.Sleep(Time.FromMilliseconds(50)).Unwrap();
   if not (Tasks.Poll(Writer) is Tasks.Status.Running) then
     panic('Expected a pending file write');
@@ -76,7 +76,7 @@ begin
     panic('File work failed during DNS saturation');
   end if;
 
-  for Job: Tasks.Handle of (array of string, Dns.DnsError) in Pending do
+  for Job: Tasks.Handle of [array of string, Dns.DnsError] in Pending do
     Tasks.Cancel(Job);
     if not (Tasks.Join(Job) is None) then
       panic('A delayed lookup completed before cancellation');
@@ -101,14 +101,14 @@ end function;
 procedure Check();
 begin
   const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
-  const Answer: result of (Http.Response, Http.HttpError) := Http.Send(
+  const Answer: result of [Http.Response, Http.HttpError] := Http.Send(
     Http.Request(Url := 'http://localhost:1/'), [], Http.Options(ConnectTimeoutMs := 100)
   );
   if Answer <> Error(Http.HttpError.Timeout(Http.Stage.Resolve, Http.Budget.Connect)) then
     panic('Expected the DNS deadline');
   end if;
 
-  const LiteralReply: result of (Http.Response, Http.HttpError) := Http.Send(
+  const LiteralReply: result of [Http.Response, Http.HttpError] := Http.Send(
     Http.Request(Url := 'http://127.0.0.1:1/'),
     [],
     Http.Options(ConnectTimeoutMs := 100, TotalTimeoutMs := Some(300))
@@ -138,7 +138,5 @@ begin
 
     Console.WriteLn('ok');
   end if;
-end;
-
 end program;
 

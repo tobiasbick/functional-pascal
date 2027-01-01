@@ -144,8 +144,8 @@ function Walk(
   Folder: string;
   Prefix: string;
   Parent: array of Rule;
-  var Found: List.Buffer of string
-): result of (boolean, Fs.IoError);
+  var Found: List.Buffer of [string]
+): result of [boolean, Fs.IoError];
 begin
   const Items: array of Rule := Parent + Rules(Folder, Prefix);
   using const Cursor: Dir.Cursor := try Dir.Open(Folder);
@@ -170,9 +170,9 @@ begin
 end function;
 
 // Return sorted file paths selected by Selection or a readable error.
-public function Collect(Selection: Filter): result of (array of string, string);
+public function Collect(Selection: Filter): result of [array of string, string];
 begin
-  var Found: List.Buffer of string := List.Empty();
+  var Found: List.Buffer of [string] := List.Empty();
   if Selection.Project <> '' then
     const Project: string := Selection.Project;
     if not (Paths.Extension(
@@ -183,7 +183,7 @@ begin
       return Error('Expected an existing .workspace or .fpasproj file.');
     end if;
 
-    const Resolved: result of (string, Fs.IoError) := Paths.Absolute(Project);
+    const Resolved: result of [string, Fs.IoError] := Paths.Absolute(Project);
     if Resolved is Error(_) then
       return Error('Cannot resolve ' + Project);
     end if;

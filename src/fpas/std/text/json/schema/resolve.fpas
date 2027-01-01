@@ -11,7 +11,7 @@ uses Std.Text.Strings as Strings;
 public function FindResource(
   Resources: array of Model.ResourceEntry;
   BaseUri: string
-): option of int64;
+): option of [int64];
 begin
   for I: int64 := 0 to Resources.Length() - 1 do
     if Resources[I].BaseUri = BaseUri then
@@ -23,7 +23,7 @@ begin
 end function;
 
 // Find an anchor target in a resource (plain $anchor or $dynamicAnchor).
-public function FindAnchor(Res: Model.ResourceEntry; Name: string): option of int64;
+public function FindAnchor(Res: Model.ResourceEntry; Name: string): option of [int64];
 begin
   for Entry: Model.AnchorEntry in Res.Anchors do
     if Entry.Name = Name then
@@ -41,7 +41,7 @@ begin
 end function;
 
 // Find a $dynamicAnchor target in a resource.
-public function FindDynamicAnchor(Res: Model.ResourceEntry; Name: string): option of int64;
+public function FindDynamicAnchor(Res: Model.ResourceEntry; Name: string): option of [int64];
 begin
   for Entry: Model.AnchorEntry in Res.DynamicAnchors do
     if Entry.Name = Name then
@@ -63,7 +63,7 @@ public function LookupNode(
   NodeMap: dict of int64 to int64;
   DocIndex: int64;
   JsonNode: int64
-): option of int64;
+): option of [int64];
 begin
   const Key: int64 := NodeKey(DocIndex, JsonNode);
   if Key in NodeMap then
@@ -78,7 +78,7 @@ public function FindCompiledNode(
   Nodes: array of Model.CompiledNode;
   DocIndex: int64;
   JsonNode: int64
-): option of int64;
+): option of [int64];
 begin
   for I: int64 := 0 to Nodes.Length() - 1 do
     if (Nodes[I].DocIndex = DocIndex) and (Nodes[I].JsonNode = JsonNode) then
@@ -94,7 +94,7 @@ public function ResolvePointer(
   Doc: Json.JsonDocument;
   StartNode: int64;
   PointerText: string
-): option of int64;
+): option of [int64];
 begin
   const Tokens: array of string := try Pointer.ParsePointer(PointerText);
   var Current: int64 := StartNode;
@@ -138,7 +138,7 @@ public function StaticRef(
   Schema: Model.CompiledSchema;
   FromNodeIndex: int64;
   RefText: string
-): result of (RefTarget, Model.SchemaError);
+): result of [RefTarget, Model.SchemaError];
 begin
   const FromNode: Model.CompiledNode := Schema.Nodes[FromNodeIndex];
   var ResolvedUri: string := '';
@@ -244,8 +244,8 @@ public function DynamicRef(
   FromNodeIndex: int64;
   DynamicScope: array of int64;
   RefText: string;
-  PlainAnchor: option of string
-): result of (RefTarget, Model.SchemaError);
+  PlainAnchor: option of [string]
+): result of [RefTarget, Model.SchemaError];
 begin
   const Initial: RefTarget := try StaticRef(Schema, FromNodeIndex, RefText);
   case PlainAnchor of

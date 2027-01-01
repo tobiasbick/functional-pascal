@@ -40,7 +40,7 @@ begin
   Harness.Write(
     Work.Directory,
     'fixture.fpas',
-    'program Fixture;'#10'begin'#10 + Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + 'begin' + #10 + Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
 end procedure;

@@ -19,7 +19,7 @@ type Message = OverviewState.Message;
 
 const Secondary: L.Color := L.Color.Theme(L.ColorRole.TextSecondary);
 
-function Intro of M(Browse: M; Palette: M): Gui.View of M;
+function Intro of [M](Browse: M; Palette: M): Gui.View of [M];
 begin
   return Gui.View.Container(
     L.BoxOptions(Gap := 14.0, PadBottom := 8.0), [
@@ -46,12 +46,12 @@ begin
   );
 end function;
 
-function Metric of M(Id: string; Data: Charts.Metric): Gui.View of M;
+function Metric of [M](Id: string; Data: Charts.Metric): Gui.View of [M];
 begin
   return Gui.View.Visualization(Charts.Figure(Id := Id, Plot := Charts.Plot.MetricCard(Data)));
 end function;
 
-function Metrics of M(): Gui.View of M;
+function Metrics of [M](): Gui.View of [M];
 begin
   return Gui.View.Container(
     L.BoxOptions(Flow := L.Flow.Grid, Columns := 3, MinColumnWidth := 200.0, Gap := 16.0), [
@@ -71,11 +71,11 @@ begin
   );
 end function;
 
-function Workspace of M(
+function Workspace of [M](
   Profile: Inputs.State;
   SummaryEnabled: boolean;
   Lift: escaping function(Value: Message): M
-): Gui.View of M;
+): Gui.View of [M];
 begin
   const Notice: Nav.Notice := Nav.Notice(
     Title := 'Workspace created',
@@ -97,7 +97,8 @@ begin
         'ov-name',
         Profile.Name,
         Fields.FieldStyle(Label := 'Name', Placeholder := 'Your name', Capacity := 64),
-        function(Value: string): M begin
+        function(Value: string): M;
+        begin
           return Lift(Message.Edit(Inputs.Message.Name(Value)));
         end function
       ),
@@ -106,13 +107,15 @@ begin
           Label := 'Email', Icon := Icons.Mail,
           Placeholder := 'you@company.com', Capacity := 96
         ),
-        function(Value: string): M begin
+        function(Value: string): M;
+        begin
           return Lift(Message.Edit(Inputs.Message.Email(Value)));
         end function
       ),
       Gui.View.CheckRow(
         Summary, Summary, SummaryEnabled, Controls.CheckStyle(),
-        function(Value: boolean): M begin
+        function(Value: boolean): M;
+        begin
           return Lift(Message.Choose(Selection.Message.Summary(Value)));
         end function
       ),
@@ -126,7 +129,7 @@ begin
   );
 end function;
 
-function Member of M(Name: string; Email: string; Role: string; Status: string): Gui.View of M;
+function Member of [M](Name: string; Email: string; Role: string; Status: string): Gui.View of [M];
 begin
   const Tone: F.Tone := if Role = 'Owner' then
     F.Tone.Accent
@@ -150,7 +153,7 @@ begin
   );
 end function;
 
-function Team of M(Preview: M): Gui.View of M;
+function Team of [M](Preview: M): Gui.View of [M];
 begin
   return Gui.View.CardSurface(
     L.CardOptions(Gap := 12.0), [
@@ -179,11 +182,11 @@ begin
 end function;
 
 // Build the landing page from Profile and SummaryEnabled. Lift converts each page event to message type M.
-public function Sections of M(
+public function Sections of [M](
   Profile: Inputs.State;
   SummaryEnabled: boolean;
   Lift: escaping function(Value: Message): M
-): array of Gui.View of M;
+): array of Gui.View of [M];
 begin
   return [
     Intro(Lift(Message.BrowseComponents), Lift(Message.TogglePalette)),

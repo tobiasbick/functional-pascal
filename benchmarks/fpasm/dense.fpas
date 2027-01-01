@@ -20,7 +20,5 @@ begin
   Console.WriteLn('  Console.WriteLn($''{X}'');');
   Console.WriteLn('end;');
   Console.WriteLn('end program;');
-end;
-
 end program;
 

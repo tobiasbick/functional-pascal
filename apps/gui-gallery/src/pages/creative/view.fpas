@@ -13,7 +13,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Creative.State as Demo;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Demo.Message;
+type View = Gui.View of [Demo.Message];
 
 function Control(Label: string; Item: D.Item): View;
   function Change(Value: D.Event): Demo.Message;

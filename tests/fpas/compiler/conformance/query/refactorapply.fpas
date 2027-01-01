@@ -13,10 +13,10 @@ uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const UnitText: string := 'unit Math;'#13#10'public function Read(): int64;'#13#10
-  'begin return 1; end function;'#13#10'end unit;'#13#10;
-const MainText: string := 'program Sample;'#10'uses Math as Math;'#10
-  'begin discard Math.Read(); end; end program;'#10;
+const UnitText: string := 'unit Math;' + #13 + #10 + 'public function Read(): int64;' + #13 + #10 +
+  'begin return 1; end function;' + #13 + #10 + 'end unit;' + #13 + #10;
+const MainText: string := 'program Sample;' + #10 + 'uses Math as Math;' + #10 +
+  'begin discard Math.Read(); end program;' + #10;
 const LibraryText: string := '{"version":1,"kind":"units","name":"lib","namespaces":["Math"],"exports":["Math"]}';
 
 procedure Setup(Directory: string);

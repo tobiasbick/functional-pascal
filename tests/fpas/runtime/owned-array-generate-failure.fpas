@@ -25,7 +25,5 @@ end function;
 
 begin
   using const Handles: array of Handle := array.Generate(4, OpenHandle);
-end;
-
 end program;
 

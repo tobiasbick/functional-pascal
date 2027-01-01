@@ -57,8 +57,6 @@ begin
   Console.WriteLn(
     $'velocity = ({SameVel.X().ToMetersPerSecond():F1}, {SameVel.Y().ToMetersPerSecond():F1}, {SameVel.Z().ToMetersPerSecond():F1}) m/s'
   );
-end;
-
 end program;
 
 ```
@@ -105,18 +103,18 @@ Every cross-quantity routine checks units statically through its parameter and r
 | --- | --- | --- | --- |
 | Position − Position → Displacement | `Position2.Subtract` / `DisplacementBetween2` | `Position3.Subtract` / `DisplacementBetween3` | `Displacement2` / `Displacement3` |
 | Position + Displacement → Position | `Position2.Translate` / `TranslatePosition2` | `Position3.Translate` / `TranslatePosition3` | `Position2` / `Position3` |
-| Displacement / Duration → Velocity | `VelocityFromDisplacement2` | `VelocityFromDisplacement3` | `result of (Velocity2 / 3, Units.UnitError)` |
-| Velocity × Duration → Displacement | `DisplacementFromVelocity2` | `DisplacementFromVelocity3` | `result of (Displacement2 / 3, Units.UnitError)` |
+| Displacement / Duration → Velocity | `VelocityFromDisplacement2` | `VelocityFromDisplacement3` | `result of [Velocity2 / 3, Units.UnitError]` |
+| Velocity × Duration → Displacement | `DisplacementFromVelocity2` | `DisplacementFromVelocity3` | `result of [Displacement2 / 3, Units.UnitError]` |
 | Velocity magnitude → Speed | `Velocity2.Speed` | `Velocity3.Speed` | `Units.Speed` |
-| DeltaVelocity / Duration → Acceleration | `AccelerationFromVelocityChange2` | `AccelerationFromVelocityChange3` | `result of (Acceleration2 / 3, Units.UnitError)` |
-| Acceleration × Duration → DeltaVelocity | `VelocityChangeFromAcceleration2` | `VelocityChangeFromAcceleration3` | `result of (Velocity2 / 3, Units.UnitError)` |
-| Mass × Acceleration → Force | `ForceFromMassAndAcceleration2` | `ForceFromMassAndAcceleration3` | `result of (Force2 / 3, Units.UnitError)` |
-| Force · Displacement → Energy | `Work2` | `Work3` | `result of (Units.Energy, Units.UnitError)` |
-| Lever × Force → Torque | `TorqueZ2` | `Torque3FromLeverAndForce` | `result of (Units.Torque / Torque3, Units.UnitError)` |
+| DeltaVelocity / Duration → Acceleration | `AccelerationFromVelocityChange2` | `AccelerationFromVelocityChange3` | `result of [Acceleration2 / 3, Units.UnitError]` |
+| Acceleration × Duration → DeltaVelocity | `VelocityChangeFromAcceleration2` | `VelocityChangeFromAcceleration3` | `result of [Velocity2 / 3, Units.UnitError]` |
+| Mass × Acceleration → Force | `ForceFromMassAndAcceleration2` | `ForceFromMassAndAcceleration3` | `result of [Force2 / 3, Units.UnitError]` |
+| Force · Displacement → Energy | `Work2` | `Work3` | `result of [Units.Energy, Units.UnitError]` |
+| Lever × Force → Torque | `TorqueZ2` | `Torque3FromLeverAndForce` | `result of [Units.Torque / Torque3, Units.UnitError]` |
 
 ### Checked errors and direct arithmetic
 
-- Checked relation routines return `result of (T, Units.UnitError)`.
+- Checked relation routines return `result of [T, Units.UnitError]`.
 - Rate divisions (`VelocityFromDisplacement*`, `AccelerationFromVelocityChange*`) return `Error(Units.UnitError.NonPositiveDuration)` for zero or negative durations.
 - Time-step products (`DisplacementFromVelocity*`, `VelocityChangeFromAcceleration*`) return `Error(Units.UnitError.NegativeValue)` for negative durations and zero vectors for zero durations.
 - `Work2`, `Work3`, `TorqueZ2`, and `Torque3FromLeverAndForce` accumulate in `float128`. Exact cancellation returns zero; overflow returns `Error(Units.UnitError.OutOfRange)`.

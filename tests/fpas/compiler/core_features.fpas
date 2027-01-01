@@ -42,16 +42,16 @@ begin
   return Digit;
 end function;
 
-function MakeDiv(A: int64; B: int64): result of (int64, string);
+function MakeDiv(A: int64; B: int64): result of [int64, string];
 begin
   if B = 0 then
     return Error('div0');
   end if;
 
-  return Ok(Value := A div B);
+  return Ok(A div B);
 end function;
 
-function TryResultChain(A: int64; B: int64; C: int64): result of (string, string);
+function TryResultChain(A: int64; B: int64; C: int64): result of [string, string];
 begin
   const First: int64 := try MakeDiv(A, B);
   const Second: int64 := try MakeDiv(First, C);
@@ -64,7 +64,7 @@ begin
   );
 end function;
 
-function LookupEven(N: int64): option of int64;
+function LookupEven(N: int64): option of [int64];
 begin
   if N mod 2 = 0 then
     return Some(N);
@@ -73,7 +73,7 @@ begin
   return None;
 end function;
 
-function TryOptionChain(A: int64; B: int64): option of string;
+function TryOptionChain(A: int64; B: int64): option of [string];
 begin
   const X: int64 := try LookupEven(A);
   const Y: int64 := try LookupEven(B);
@@ -158,7 +158,7 @@ begin
     panic('for in continue failed');
   end if;
 
-  // repeat ... until with continue and break.
+  // Use continue and break inside repeat ... end repeat until.
   var R: int64 := 0;
   var RSum: int64 := 0;
   repeat
@@ -168,7 +168,7 @@ begin
     end if;
 
     RSum := RSum + R;
-  until R = 4;
+  end repeat until R = 4;
 
   if RSum <> 8 then
     panic('repeat until continue failed');
@@ -178,7 +178,7 @@ begin
   repeat
     const Local: int64 := 1;
     Runs := Runs + Local;
-  until true;
+  end repeat until true;
 
   if Runs <> 1 then
     panic('repeat must run once');
@@ -190,7 +190,7 @@ begin
     if BreakCount = 3 then
       break;
     end if;
-  until false;
+  end repeat until false;
 
   if BreakCount <> 3 then
     panic('repeat break failed');
@@ -214,8 +214,8 @@ begin
     panic('if expression in field default failed');
   end if;
 
-  const SomeNum: option of int64 := Some(42);
-  const NoNum: option of int64 := None;
+  const SomeNum: option of [int64] := Some(42);
+  const NoNum: option of [int64] := None;
   if not (SomeNum is Some(42)) or not (SomeNum is Some(_)) or (SomeNum is None) then
     panic('is option Some failed');
   end if;
@@ -225,13 +225,13 @@ begin
   end if;
 
   const Pkt: Packet := Packet.Data(Count := 3, Tag := 'hi');
-  if not (Pkt is Packet.Data(3, 'hi')) or not (Pkt is Packet.Data(Tag := 'hi', Count := _))
+  if not (Pkt is Packet.Data(3, 'hi')) or not (Pkt is Packet.Data(Count := _, Tag := 'hi'))
     or (Pkt is Packet.Empty) or (Pkt is Packet.Data(4, _))
   then
     panic('is enum payload failed');
   end if;
 
-  const Nested: result of (option of int64, string) := Ok(Some(9));
+  const Nested: result of [option of [int64], string] := Ok(Some(9));
   if not (Nested is Ok(Some(9))) or (Nested is Ok(None)) or (Nested is Error(_)) then
     panic('is nested result failed');
   end if;
@@ -244,15 +244,15 @@ end procedure;
 procedure TestNamedArgsAndTry();
 begin
   OrderLog := 0;
-  const StaticVal: int64 := Config.Pair(Second := RecordStep(2), First := RecordStep(1));
-  if (StaticVal <> 12) or (OrderLog <> 21) then
+  const StaticVal: int64 := Config.Pair(First := RecordStep(1), Second := RecordStep(2));
+  if (StaticVal <> 12) or (OrderLog <> 12) then
     panic('named static call order or binding failed');
   end if;
 
   OrderLog := 0;
   const Cfg: Config := Config(Score := 4);
-  const MethodVal: int64 := Cfg.Combine(Right := RecordStep(5), Left := RecordStep(3));
-  if (MethodVal <> 435) or (OrderLog <> 53) then
+  const MethodVal: int64 := Cfg.Combine(Left := RecordStep(3), Right := RecordStep(5));
+  if (MethodVal <> 435) or (OrderLog <> 35) then
     panic('named method call order or binding failed');
   end if;
 
@@ -289,7 +289,5 @@ begin
   TestLoopsAndBlocks();
   TestIfAndIs();
   TestNamedArgsAndTry();
-end;
-
 end program;
 

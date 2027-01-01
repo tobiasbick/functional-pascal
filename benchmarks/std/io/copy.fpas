@@ -43,7 +43,8 @@ end function;
 function InMemory(Direct: boolean; Size: int64): uint64;
 begin
   const Data: array of uint8 := array.Generate(
-    Size, function(I: int64): uint8 begin
+    Size, function(I: int64): uint8;
+    begin
       return cast (I mod 251) as uint8;
     end function
   );
@@ -69,7 +70,7 @@ begin
       Count := Count + Memory.Push(Target, Buffer, 0, Width, 60000).Unwrap();
     end while;
   else
-    var Reader: Readers.Reader of (Memory.Source, Fs.IoError) := Readers.Create(
+    var Reader: Readers.Reader of [Memory.Source, Fs.IoError] := Readers.Create(
       Width,
       None,
       Memory.Pull
@@ -98,7 +99,8 @@ begin
   const InputPath: string := Temp.Path(A).Unwrap();
   const OutputPath: string := Temp.Path(B).Unwrap();
   const Block: array of uint8 := array.Generate(
-    Width, function(I: int64): uint8 begin
+    Width, function(I: int64): uint8;
+    begin
       return cast (I mod 251) as uint8;
     end function
   );
@@ -132,7 +134,7 @@ begin
       Count := Count + cast File.WriteAll(Output, Part).Unwrap() as int64;
     end while;
   else
-    var Reader: Readers.Reader of (File.Reader, Fs.IoError) := Readers.Create(
+    var Reader: Readers.Reader of [File.Reader, Fs.IoError] := Readers.Create(
       Width,
       None,
       File.Pull
@@ -197,7 +199,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

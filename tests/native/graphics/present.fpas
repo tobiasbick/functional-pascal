@@ -24,7 +24,7 @@ library Kernel
 end library;
 
 function FindWindow(
-  ClassName: option of cpointer of uint16;
+  ClassName: option of [cpointer of uint16];
   Title: C.WString
 ): uint64 external User name 'FindWindowW';
 
@@ -115,7 +115,7 @@ function Draw(
   Owner: Window.Handle;
   View: Vulkan.Presenter;
   Color: Vulkan.Color
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 3000;
   while true do
@@ -140,7 +140,7 @@ end function;
 function Resize(
   Owner: Window.Handle;
   View: Vulkan.Presenter
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   const Id: uint64 := OwnWindow();
   const Original: Window.Snapshot := Window.Inspect(Owner).Unwrap();
@@ -232,7 +232,7 @@ end procedure;
 function CheckFullscreen(
   Owner: Window.Handle;
   View: Vulkan.Presenter
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   const Original: Window.Snapshot := Window.Inspect(Owner).Unwrap();
   const Outputs: array of Window.Output := Window.Displays(Owner).Unwrap();
@@ -275,7 +275,7 @@ end function;
 function Unexpected(
   Owner: Window.Handle;
   View: Vulkan.Presenter
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   panic('Two presentation scopes own the same window');
 end function;
@@ -283,7 +283,7 @@ end function;
 function Exercise(
   Owner: Window.Handle;
   View: Vulkan.Presenter
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   const Info: Vulkan.Info := try Vulkan.Inspect(View);
   if not (Vulkan.WithPresentation(Owner, Vulkan.Options(), Unexpected) is
@@ -340,14 +340,12 @@ begin
   using const Owner: Window.Handle := Window.Open(
     Window.Options(Title := 'FPAS Vulkan probe')
   ).Unwrap();
-  const Answer: result of (boolean, Vulkan.VulkanError) := Vulkan.WithPresentation(
+  const Answer: result of [boolean, Vulkan.VulkanError] := Vulkan.WithPresentation(
     Owner,
     Vulkan.Options(),
     Exercise
   );
   discard Answer.Unwrap();
   Console.WriteLn('Vulkan presentation closed');
-end;
-
 end program;
 

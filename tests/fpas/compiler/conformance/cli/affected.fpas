@@ -11,7 +11,8 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 const Suite: string := 'my suite.fpasproj';
 const Changed: array of string := ['test', Suite, '--affected', '--changed'];
 const Preview: array of string := ['test', Suite, '--affected', '--plan', 'edits.json', '--list'];
-const Shared: string := 'unit Shared;'#13#10'// Grüße'#13#10'public const Value: int64 := 7;'#13#10'end unit;'#13#10;
+const Shared: string := 'unit Shared;' + #13 + #10 + '// Grüße' + #13 + #10 +
+  'public const Value: int64 := 7;' + #13 + #10 + 'end unit;' + #13 + #10;
 
 function Run(Root: string; Args: array of string): string;
 begin
@@ -30,22 +31,28 @@ begin
   Harness.Write(
     Root,
     'bridge.fpas',
-    'unit Bridge;'#10'uses Shared as S;'#10'public function Read(): int64; begin return S.Value; end function;'#10'end unit;'
+    'unit Bridge;' + #10 + 'uses Shared as S;' + #10 +
+    'public function Read(): int64; begin return S.Value; end function;' + #10 + 'end unit;'
   );
   Harness.Write(
     Root,
     'direct.fpas',
-    'unit Direct;'#10'uses Std.Test as Test;'#10'uses Shared as S;'#10'@Test.Fact'#10'procedure First(); begin discard S.Value; end procedure;'#10'end unit;'
+    'unit Direct;' + #10 + 'uses Std.Test as Test;' + #10 + 'uses Shared as S;' + #10 +
+    '@Test.Fact' + #10 + 'procedure First(); begin discard S.Value; end procedure;' + #10 +
+    'end unit;'
   );
   Harness.Write(
     Root,
     'indirect.fpas',
-    'unit Indirect;'#10'uses Std.Test as Test;'#10'uses Bridge as B;'#10'@Test.Fact'#10'procedure Second(); begin discard B.Read(); end procedure;'#10'end unit;'
+    'unit Indirect;' + #10 + 'uses Std.Test as Test;' + #10 + 'uses Bridge as B;' + #10 +
+    '@Test.Fact' + #10 + 'procedure Second(); begin discard B.Read(); end procedure;' + #10 +
+    'end unit;'
   );
   Harness.Write(
     Root,
     'other.fpas',
-    'unit Other;'#10'uses Std.Test as Test;'#10'@Test.Fact'#10'procedure Third(); begin null; end procedure;'#10'end unit;'
+    'unit Other;' + #10 + 'uses Std.Test as Test;' + #10 + '@Test.Fact' + #10 +
+    'procedure Third(); begin null; end procedure;' + #10 + 'end unit;'
   );
 end procedure;
 
@@ -97,7 +104,8 @@ begin
   Setup(Root);
   Harness.Write(
     Root, 'bridge.fpas',
-    'unit Bridge;'#10'uses Shared as S;'#10'uses Std.Collections.Tree as T;'#10'public function Read(): int64; begin return S.Value; end function;'#10'end unit;'
+    'unit Bridge;' + #10 + 'uses Shared as S;' + #10 + 'uses Std.Collections.Tree as T;' + #10 +
+    'public function Read(): int64; begin return S.Value; end function;' + #10 + 'end unit;'
   );
   const Path: string := Harness.Join(Harness.Repository(), 'bin/std/collections/tree.fpas');
   const Selected: string := Run(Root, Changed + [Path, '--list']);

@@ -42,8 +42,6 @@ begin
   if Target.Kind <> Fs.EntryKind.RegularFile then
     panic('Expected a regular report file');
   end if;
-end;
-
 end program;
 
 ```

@@ -1,7 +1,7 @@
 # Std.Collections.ArrayDeque
 
 Import with `uses Std.Collections.ArrayDeque as ArrayDeque;`.
-Use `var Items: ArrayDeque.Queue of int64 := ArrayDeque.Empty();` to create an empty queue.
+Use `var Items: ArrayDeque.Queue of [int64] := ArrayDeque.Empty();` to create an empty queue.
 
 Use `PushFront` or `PushBack` to add a value. `TryPeekFront` and `TryPeekBack`
 read the value at the chosen end. `PopFront` and `PopBack` also remove that value.

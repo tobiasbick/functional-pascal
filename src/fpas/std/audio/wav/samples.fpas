@@ -13,7 +13,7 @@ uses Std.Audio.Wav.X64 as IntegerPcm;
 #else
 uses Std.Audio.Wav.Portable as IntegerPcm;
 #endif
-function U32(Data: array of uint8; At: int64): result of (uint32, Pcm.AudioError);
+function U32(Data: array of uint8; At: int64): result of [uint32, Pcm.AudioError];
 begin
   case Binary.GetU32(Data, At, Binary.ByteOrder.LittleEndian) of
     when Ok(const Value: uint32):
@@ -29,10 +29,10 @@ public function Read(
   ReadAt: IO.Reader;
   First: int64;
   Count: int64
-): result of (array of float32, Pcm.AudioError);
+): result of [array of float32, Pcm.AudioError];
 requires (First >= 0) and (First <= Info.Frames) and (Count >= 0)
   and (Count <= Info.Frames - First) and (Count * Info.Layout.Channels <= Pcm.MaxBytes div 4);
-ensures (Value: result of (array of float32, Pcm.AudioError)): not Value.IsOk()
+ensures (Value: result of [array of float32, Pcm.AudioError]): not Value.IsOk()
   or (Value.Unwrap().Length() = Count * Info.Layout.Channels);
 begin
   const Step: int64 := Info.Stride();
@@ -57,7 +57,7 @@ begin
       var At: int64 := 0;
       while At < Data.Length() do
         const Bits: uint32 := try U32(Data, At);
-        const Sample: option of float32 := C.ToFloat32(cast Bits as C.Float32Bits);
+        const Sample: option of [float32] := C.ToFloat32(cast Bits as C.Float32Bits);
         if Sample is None then
           return Error(Pcm.AudioError.NonFinite);
         end if;

@@ -39,7 +39,7 @@ end record;
 function BuildDTableFromWeights(
   Weights: array of uint8;
   MaxTableBytes: uint64
-): result of (DTable, HuffError);
+): result of [DTable, HuffError];
 begin
   const N: int64 := Weights.Length();
   if (N = 0) or (N > 255) then
@@ -132,7 +132,7 @@ public function ReadTable(
   Start: int64;
   EndPos: int64;
   MaxTableBytes: uint64
-): result of (ParsedTable, HuffError);
+): result of [ParsedTable, HuffError];
 requires (Start >= 0) and (EndPos <= Data.Length());
 begin
   if EndPos <= Start then
@@ -213,7 +213,7 @@ public function DecodeOneStream(
   Start: int64;
   EndPos: int64;
   ExpectedLen: int64
-): result of (array of uint8, HuffError);
+): result of [array of uint8, HuffError];
 requires (Start >= 0) and (EndPos <= Data.Length()) and (ExpectedLen >= 0);
 begin
   if Table.MaxBits <= 0 then
@@ -263,7 +263,7 @@ public function DecodeFourStreams(
   Start: int64;
   EndPos: int64;
   ExpectedLen: int64
-): result of (array of uint8, HuffError);
+): result of [array of uint8, HuffError];
 requires (Start >= 0) and (EndPos <= Data.Length()) and (ExpectedLen >= 0);
 begin
   if (ExpectedLen < 6) or (EndPos - Start < 10) then
@@ -322,7 +322,7 @@ end function;
 
 // Build a canonical Zstd Huffman encoding table from byte frequencies.
 // Returns None when fewer than two distinct symbols appear or direct weights cannot represent them.
-public function BuildCTable(Data: array of uint8): option of CTable;
+public function BuildCTable(Data: array of uint8): option of [CTable];
 begin
   if Data.Length() < 32 then
     return None;
@@ -527,7 +527,7 @@ public function EncodeCompressedLiterals(
   Data: array of uint8;
   Table: CTable;
   UseFourStreams: boolean
-): option of array of uint8;
+): option of [array of uint8];
 begin
   const NumExplicit: int64 := Table.MaxSym;
   if (NumExplicit < 1) or (NumExplicit > 128) then

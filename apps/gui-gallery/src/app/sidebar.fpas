@@ -11,19 +11,21 @@ uses Std.Ui.Gui.Views as Gui;
 uses App.State as Model;
 uses Shared.Catalog as Pages;
 
-type View = Gui.View of Model.Message;
+type View = Gui.View of [Model.Message];
 
 // Brand shared by the docked header, compact header and drawer.
 public const Title: string := 'FPas GUI based on CUI';
 
 const PageIds: array of string := array.Generate(
-  Pages.Items.Length(), function(Index: int64): string begin
+  Pages.Items.Length(), function(Index: int64): string;
+  begin
     return 'page-' + Format.Int64(Index, Format.Radix.Decimal);
   end function
 );
 
 const AccentIds: array of string := array.Generate(
-  Pages.Accents.Length(), function(Index: int64): string begin
+  Pages.Accents.Length(), function(Index: int64): string;
+  begin
     return 'accent-' + Format.Int64(Index, Format.Radix.Decimal);
   end function
 );
@@ -69,7 +71,8 @@ function Menu(Selected: int64): View;
   function Links(First: int64; Past: int64): array of View;
   begin
     return array.Generate(
-      Past - First, function(Offset: int64): View begin
+      Past - First, function(Offset: int64): View;
+      begin
         const Index: int64 := First + Offset;
         const Page: Pages.Page := Pages.Items[Index];
         return View.NavItem(
@@ -110,7 +113,8 @@ begin
     Nav.Segment(Caption := 'Dark', Icon := Icons.Moon)
   ];
   const Swatches: array of View := array.Generate(
-    Pages.Accents.Length(), function(Index: int64): View begin
+    Pages.Accents.Length(), function(Index: int64): View;
+    begin
       const Accent: Nav.Accent := Pages.Accents[Index];
       return View.AccentSwatch(
         AccentIds[Index],

@@ -10,11 +10,11 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure RejectsAResourceRequiresAUsingConstBinding();
 begin
   Harness.RejectDeclarations(
-    'type Handle = record'#10
-    '  Id: int64 := 0;'#10
-    '  release procedure Close(Self: Handle); begin null; end procedure;'#10
-    'end record;'#10
-    ''#10
+    'type Handle = record' + #10 +
+    '  Id: int64 := 0;' + #10 +
+    '  release procedure Close(Self: Handle); begin null; end procedure;' + #10 +
+    'end record;' + #10 +
+    '' + #10 +
     'procedure Bad(); begin const H: Handle := Handle(); end procedure;',
     ['A resource requires a using const binding']
   );
@@ -24,9 +24,9 @@ end procedure;
 procedure RejectsOnlyScopeCleanupCanCallAReleaseProcedure();
 begin
   Harness.RejectDeclarations(
-    'type Handle = record'#10
-    '  release procedure Close(Self: Handle); begin null; end procedure;'#10
-    '  procedure Bad(Self: Handle); begin Self.Close(); end procedure;'#10
+    'type Handle = record' + #10 +
+    '  release procedure Close(Self: Handle); begin null; end procedure;' + #10 +
+    '  procedure Bad(Self: Handle); begin Self.Close(); end procedure;' + #10 +
     'end record;',
     ['FP3063: Only scope cleanup can call a release procedure']
   );
@@ -36,11 +36,11 @@ end procedure;
 procedure RejectsAResourceCannotBePassedAsAVarParameter();
 begin
   Harness.RejectDeclarations(
-    'type Handle = record'#10
-    '  Id: int64 := 0;'#10
-    '  release procedure Close(Self: Handle); begin null; end procedure;'#10
-    'end record;'#10
-    ''#10
+    'type Handle = record' + #10 +
+    '  Id: int64 := 0;' + #10 +
+    '  release procedure Close(Self: Handle); begin null; end procedure;' + #10 +
+    'end record;' + #10 +
+    '' + #10 +
     'procedure Bad(var H: Handle); begin null; end procedure;',
     ['A resource cannot be passed as a var parameter']
   );
@@ -50,11 +50,11 @@ end procedure;
 procedure RejectsGlobalsCannotHoldResourceValues();
 begin
   Harness.RejectDeclarations(
-    'type Handle = record'#10
-    '  Id: int64 := 0;'#10
-    '  release procedure Close(Self: Handle); begin null; end procedure;'#10
-    'end record;'#10
-    ''#10
+    'type Handle = record' + #10 +
+    '  Id: int64 := 0;' + #10 +
+    '  release procedure Close(Self: Handle); begin null; end procedure;' + #10 +
+    'end record;' + #10 +
+    '' + #10 +
     'var G: Handle := Handle();', ['Globals cannot hold resource values']
   );
 end procedure;
@@ -63,8 +63,8 @@ end procedure;
 procedure RejectsAReleaseProcedureTakesOnlySelf();
 begin
   Harness.RejectDeclarations(
-    'type Bad = record'#10
-    '  release procedure Close(Self: Bad; Extra: int64); begin null; end procedure;'#10
+    'type Bad = record' + #10 +
+    '  release procedure Close(Self: Bad; Extra: int64); begin null; end procedure;' + #10 +
     'end record;', ['A release procedure takes only Self']
   );
 end procedure;
@@ -73,9 +73,9 @@ end procedure;
 procedure RejectsARecordCanDeclareAtMostOneReleaseProcedure();
 begin
   Harness.RejectDeclarations(
-    'type Bad = record'#10
-    '  release procedure A(Self: Bad); begin null; end procedure;'#10
-    '  release procedure B(Self: Bad); begin null; end procedure;'#10
+    'type Bad = record' + #10 +
+    '  release procedure A(Self: Bad); begin null; end procedure;' + #10 +
+    '  release procedure B(Self: Bad); begin null; end procedure;' + #10 +
     'end record;', ['A record can declare at most one release procedure']
   );
 end procedure;
@@ -93,10 +93,10 @@ end procedure;
 procedure RejectsAssignmentToImmutableGlobal();
 begin
   Harness.RejectDeclarations(
-    'const X: int64 := 1;'#10
-    'procedure P();'#10
-    'begin'#10
-    '  X := 2;'#10
+    'const X: int64 := 1;' + #10 +
+    'procedure P();' + #10 +
+    'begin' + #10 +
+    '  X := 2;' + #10 +
     'end procedure;', ['Only var bindings can be assigned']
   );
 end procedure;
@@ -105,10 +105,10 @@ end procedure;
 procedure RejectsUnknownNameY();
 begin
   Harness.RejectDeclarations(
-    'procedure P();'#10
-    'begin'#10
-    '  Y := 1;'#10
-    'end procedure;'#10
+    'procedure P();' + #10 +
+    'begin' + #10 +
+    '  Y := 1;' + #10 +
+    'end procedure;' + #10 +
     'var Z: int64 := 0;', ['Unknown name Y']
   );
 end procedure;
@@ -117,11 +117,11 @@ end procedure;
 procedure RejectsAnInstanceMethodNeedsARecordValue();
 begin
   Harness.RejectDeclarations(
-    'type Counter = record'#10
-    '  Count: int64 := 0;'#10
-    '  public function Read(Self: Counter): int64; begin return Self.Count; end function;'#10
-    'end record;'#10
-    ''#10
+    'type Counter = record' + #10 +
+    '  Count: int64 := 0;' + #10 +
+    '  public function Read(Self: Counter): int64; begin return Self.Count; end function;' + #10 +
+    'end record;' + #10 +
+    '' + #10 +
     'const Value: int64 := Counter.Read();', ['FP3015: An instance method needs a record value']
   );
 end procedure;
@@ -130,11 +130,11 @@ end procedure;
 procedure RejectsCallAStaticMethodThroughItsRecordType();
 begin
   Harness.RejectDeclarations(
-    'type Counter = record'#10
-    '  Count: int64 := 0;'#10
-    '  public static procedure Reset(); begin null; end procedure;'#10
-    'end record;'#10
-    ''#10
+    'type Counter = record' + #10 +
+    '  Count: int64 := 0;' + #10 +
+    '  public static procedure Reset(); begin null; end procedure;' + #10 +
+    'end record;' + #10 +
+    '' + #10 +
     'procedure Run(); begin Counter().Reset(); end procedure;',
     ['Call a static method through its record type']
   );
@@ -144,8 +144,8 @@ end procedure;
 procedure RejectsSelfMustHaveTheEnclosingRecordType();
 begin
   Harness.RejectDeclarations(
-    'type Counter = record'#10
-    '                      procedure Update(Self: int64); begin null; end procedure;'#10
+    'type Counter = record' + #10 +
+    '                      procedure Update(Self: int64); begin null; end procedure;' + #10 +
     '                    end record;', ['Self must have the enclosing record type']
   );
 end procedure;
@@ -154,9 +154,10 @@ end procedure;
 procedure RejectsAssignmentToSelfField();
 begin
   Harness.RejectDeclarations(
-    'type Counter = record'#10
-    '                      Count: int64 := 0;'#10
-    '                      procedure Update(Self: Counter); begin Self.Count := 1; end procedure;'#10
+    'type Counter = record' + #10 +
+    '                      Count: int64 := 0;' + #10 +
+    '                      procedure Update(Self: Counter); begin Self.Count := 1; end procedure;' +
+    #10 +
     '                    end record;', ['Only var bindings can be assigned']
   );
 end procedure;
@@ -165,8 +166,8 @@ end procedure;
 procedure RejectsClosuresCanOnlyCaptureImmutableValueBindings();
 begin
   Harness.RejectStatements(
-    '  var X: int64 := 1;'#10
-    '  const Fn: function(): int64 := function(): int64 begin return X; end function;'#10
+    '  var X: int64 := 1;' + #10 +
+    '  const Fn: function(): int64 := function(): int64; begin return X; end function;' + #10 +
     '  discard Fn();', ['Closures can only capture immutable value bindings']
   );
 end procedure;
@@ -175,8 +176,8 @@ end procedure;
 procedure RejectsClosuresCannotCaptureVarParameters();
 begin
   Harness.RejectDeclarations(
-    'function Bad(var X: int64): int64;'#10
-    '  function Inner(): int64; begin return X; end function;'#10
+    'function Bad(var X: int64): int64;' + #10 +
+    '  function Inner(): int64; begin return X; end function;' + #10 +
     'begin return Inner(); end function;', ['FP3061: Closures cannot capture var parameters']
   );
 end procedure;
@@ -185,12 +186,13 @@ end procedure;
 procedure RejectsResourceCaptureInClosure();
 begin
   Harness.RejectDeclarations(
-    'type Res = record public Id: int64; release procedure Drop(Self: Res); begin null; end procedure; end record;'#10
-    'function Bad(): int64;'#10
-    'begin'#10
-    '  using const R: Res := Res(Id := 1);'#10
-    '  const Fn: function(): int64 := function(): int64 begin return R.Id; end function;'#10
-    '  return Fn();'#10
+    'type Res = record public Id: int64; release procedure Drop(Self: Res); begin null; end procedure; end record;' +
+    #10 +
+    'function Bad(): int64;' + #10 +
+    'begin' + #10 +
+    '  using const R: Res := Res(Id := 1);' + #10 +
+    '  const Fn: function(): int64 := function(): int64; begin return R.Id; end function;' + #10 +
+    '  return Fn();' + #10 +
     'end function;', ['Closures cannot capture resource bindings']
   );
 end procedure;
@@ -199,9 +201,10 @@ end procedure;
 procedure RejectsResourceCaptureInNestedRoutine();
 begin
   Harness.RejectDeclarations(
-    'type Res = record public Id: int64; release procedure Drop(Self: Res); begin null; end procedure; end record;'#10
-    'function Bad(R: Res): int64;'#10
-    '  function Inner(): int64; begin return R.Id; end function;'#10
+    'type Res = record public Id: int64; release procedure Drop(Self: Res); begin null; end procedure; end record;' +
+    #10 +
+    'function Bad(R: Res): int64;' + #10 +
+    '  function Inner(): int64; begin return R.Id; end function;' + #10 +
     'begin return Inner(); end function;', ['Closures cannot capture resource bindings']
   );
 end procedure;
@@ -210,7 +213,7 @@ end procedure;
 procedure RejectsOnlyCallableValuesCanBeCalled();
 begin
   Harness.RejectStatements(
-    '  const X: int64 := 1;'#10
+    '  const X: int64 := 1;' + #10 +
     '  discard X(2);', ['FP3034: Only callable values can be called']
   );
 end procedure;
@@ -228,7 +231,7 @@ end procedure;
 procedure RejectsRecordWithCallableDictionaryKey();
 begin
   Harness.RejectDeclarations(
-    'type Wrap = record Fn: function(X: int64): int64; end record;'#10
+    'type Wrap = record Fn: function(X: int64): int64; end record;' + #10 +
     'const Bad: dict of Wrap to int64 := [:];',
     ['Dictionary keys cannot contain resources or callable values']
   );
@@ -238,9 +241,9 @@ end procedure;
 procedure RejectsUnknownCallableParameterInCheckAndBuild();
 begin
   Harness.RejectSource(
-    'program Fixture; function F(Actual: int64): int64; begin return Actual; end function; '#10
-    'begin const Fn: function(Visible: int64): int64 := F; discard Fn(Actual := 1); '#10
-    'end; end program;', ['FP3108', 'Unknown parameter Actual']
+    'program Fixture; function F(Actual: int64): int64; begin return Actual; end function; ' + #10 +
+    'begin const Fn: function(Visible: int64): int64 := F; discard Fn(Actual := 1); ' + #10 +
+    'end program;', ['FP3108', 'Unknown parameter Actual']
   );
 end procedure;
 
@@ -248,7 +251,7 @@ end procedure;
 procedure RejectsAProcedureCallHasNoValue();
 begin
   Harness.RejectStatements(
-    '  const Proc: procedure(B: boolean) := P;'#10
+    '  const Proc: procedure(B: boolean) := P;' + #10 +
     '  const X: int64 := Proc(true);', ['FP3032: A procedure call has no value']
   );
 end procedure;
@@ -257,7 +260,7 @@ end procedure;
 procedure RejectsFunctionResultsMustBeUsed();
 begin
   Harness.RejectStatements(
-    '  const Fn: function(A: int64): int64 := F;'#10
+    '  const Fn: function(A: int64): int64 := F;' + #10 +
     '  Fn(1);', ['Function results must be used']
   );
 end procedure;
@@ -266,12 +269,12 @@ end procedure;
 procedure RejectsExpectedVarBeforeArgumentForVarParameter();
 begin
   Harness.RejectDeclarations(
-    'procedure Inc(var X: int64); begin X := X + 1; end procedure;'#10
-    'procedure Bad();'#10
-    'begin'#10
-    '  var A: int64 := 1;'#10
-    '  const Fn: procedure(var X: int64) := Inc;'#10
-    '  Fn(A);'#10
+    'procedure Inc(var X: int64); begin X := X + 1; end procedure;' + #10 +
+    'procedure Bad();' + #10 +
+    'begin' + #10 +
+    '  var A: int64 := 1;' + #10 +
+    '  const Fn: procedure(var X: int64) := Inc;' + #10 +
+    '  Fn(A);' + #10 +
     'end procedure;', ['FP3107: Expected var before argument for var parameter']
   );
 end procedure;

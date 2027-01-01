@@ -48,7 +48,7 @@ end record;
 var CachedProcessDigest: array of uint8 := [];
 var CachedProcessDigestLoaded: boolean := false;
 
-function CompilerExecutableDigest(): option of array of uint8;
+function CompilerExecutableDigest(): option of [array of uint8];
 begin
   if CachedProcessDigestLoaded then
     return if CachedProcessDigest.Length() > 0 then
@@ -112,7 +112,7 @@ begin
   return Artifacts.LocationFor(Cache.Directory, Path, Cache.Qualifier + FpUnit.Extension);
 end function;
 
-function RelativeInside(Root: string; Path: string): option of string;
+function RelativeInside(Root: string; Path: string): option of [string];
 begin
   if Root = '' then
     return None;
@@ -134,7 +134,7 @@ begin
 end function;
 
 // Use the index already opened and captured by the workspace loader.
-function StandardUnits(Snapshot: Workspace.Snapshot): option of FpLib.ArchiveIndex;
+function StandardUnits(Snapshot: Workspace.Snapshot): option of [FpLib.ArchiveIndex];
 begin
   if Policy.Current().MaxMb > 0 then
     case Snapshot.StandardArchive of
@@ -197,7 +197,7 @@ end function;
 function Load(
   Cache: Session;
   StandardRoot: string;
-  StdBundle: option of FpLib.ArchiveIndex;
+  StdBundle: option of [FpLib.ArchiveIndex];
   Path: string;
   SourceDigest: array of uint8
 ): Model.RecordData;
@@ -239,10 +239,10 @@ function Source(
   var Snapshot: Workspace.Snapshot;
   Cache: Session;
   StandardRoot: string;
-  StdBundle: option of FpLib.ArchiveIndex;
+  StdBundle: option of [FpLib.ArchiveIndex];
   Path: string;
   var Saved: Model.RecordData
-): option of Pool.SyntaxFile;
+): option of [Pool.SyntaxFile];
 begin
   case SourceFiles.HeaderWithUses(var Snapshot.Sources, Path, true) of
     when Some(const Found: SourceFiles.Entry):
@@ -471,7 +471,7 @@ begin
   else
     ''
   end if;
-  const StdBundle: option of FpLib.ArchiveIndex := StandardUnits(Snapshot);
+  const StdBundle: option of [FpLib.ArchiveIndex] := StandardUnits(Snapshot);
   if UnitCache.Retain then
     case StdBundle of
       when Some(const Library: FpLib.ArchiveIndex):
@@ -492,7 +492,8 @@ begin
     Path: string;
     Runtime: boolean;
     var Saved: Model.RecordData
-  ): option of Pool.SyntaxFile begin
+  ): option of [Pool.SyntaxFile];
+  begin
     const Cache: Session := if Runtime then
       RuntimeCache
     else
@@ -761,10 +762,10 @@ begin
 
   const Context: string := Cache.Tool + #0 + Target.Current().Name + #0 + Snapshot.RuntimeSource;
   const Digest: array of uint8 := Fingerprints.ContentDigest(Context.ToUtf8Bytes());
-  const RuntimeCache: Session := Cache with
-    Tool := Context;
-    Qualifier := '.' + Fingerprints.Text(Digest[8..15]);
-  end with;
+  const RuntimeCache: Session := Cache with (
+    Tool := Context,
+    Qualifier := '.' + Fingerprints.Text(Digest[8..15])
+  );
   return CheckUnits(var Snapshot, Session(), RuntimeCache, Demand.Build);
 end function;
 

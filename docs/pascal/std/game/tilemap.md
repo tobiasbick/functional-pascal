@@ -41,8 +41,6 @@ begin
   const ToCell: T.Cell := T.Cell(X := 2, Y := -2);
   Console.WriteLn($'Neighbors {Grid.Neighbors(FromCell).Length()}');
   Console.WriteLn($'Steps {Grid.Distance(FromCell,ToCell)}');
-end;
-
 end program;
 
 ```

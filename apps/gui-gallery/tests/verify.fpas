@@ -169,7 +169,5 @@ begin
   if Total.Failed > 0 then
     Process.SetExitCode(1);
   end if;
-end;
-
 end program;
 

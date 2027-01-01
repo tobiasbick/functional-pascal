@@ -171,7 +171,7 @@ begin
 
   // Embedded NUL and Invalid host marker produce InvalidText.
   const WithNul: Select.WindowsInputs := Select.WindowsInputs(
-    EnvAppData := Select.HostValue.Value('C:\bad'#0'path')
+    EnvAppData := Select.HostValue.Value('C:\bad' + #0 + 'path')
   );
   Require(
     Select.SelectWindows(
@@ -232,7 +232,7 @@ begin
   );
   const DriveWithNul: Select.WindowsInputs := Select.WindowsInputs(
     EnvHomeDrive := Select.HostValue.Value('C:'),
-    EnvHomePath := Select.HostValue.Value('\bad'#0'home')
+    EnvHomePath := Select.HostValue.Value('\bad' + #0 + 'home')
   );
   Require(
     Select.SelectWindows(
@@ -390,7 +390,7 @@ begin
   // Invalid text or embedded NUL returns InvalidText.
   const BadXdg: Select.LinuxInputs := Select.LinuxInputs(
     EnvHome := Select.HostValue.Value('/home/alice'),
-    EnvXdgConfigHome := Select.HostValue.Value('/bad'#0'cfg')
+    EnvXdgConfigHome := Select.HostValue.Value('/bad' + #0 + 'cfg')
   );
   Require(
     Select.SelectLinux(Select.Purpose.Config, BadXdg) is Error(Select.DirectoryError.InvalidText),
@@ -446,7 +446,5 @@ begin
   LinuxFallbackOrderAndXdgRules();
   LinuxSyntheticErrors();
   Console.WriteLn('directories select checks passed');
-end;
-
 end program;
 

@@ -13,15 +13,15 @@ uses Std.Text.Strings as Strings;
 #endif
 uses Std.Time as Time;
 
-function TryOpen(Within: Threads.Scope; Id: string): result of (boolean, A.AudioError);
+function TryOpen(Within: Threads.Scope; Id: string): result of [boolean, A.AudioError];
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := Id));
   return Ok(Audio.OutputInfo() is Some(_));
 end function;
 
-function Missing(Within: Threads.Scope): result of (int64, A.AudioError);
+function Missing(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
-  Assert.IsTrue(TryOpen(Within, 'bad'#0'id') is Error(A.AudioError.InvalidOptions));
+  Assert.IsTrue(TryOpen(Within, 'bad' + #0 + 'id') is Error(A.AudioError.InvalidOptions));
   for Round: int64 := 1 to 3 do
     Assert.IsTrue(TryOpen(Within, 'fpas-missing') is Error(A.AudioError.NoOutput));
   end for;
@@ -43,7 +43,7 @@ begin
 end procedure;
 
 #if target.os = 'linux' or target.os = 'freebsd'
-function NoServer(Within: Threads.Scope): result of (int64, A.AudioError);
+function NoServer(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   for Id: string in ['', 'pipewire:missing', 'pulse:missing'] do
     Assert.IsTrue(TryOpen(Within, Id) is Error(A.AudioError.NoOutput));
@@ -63,7 +63,7 @@ begin
   end if;
 end procedure;
 #endif
-function Burst(Within: Threads.Scope): result of (int64, A.AudioError);
+function Burst(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
 #if target.os = 'linux' or target.os = 'freebsd'
   // Neither explicit ID can fall back to another client or the default device.
@@ -106,7 +106,7 @@ begin
   end if;
 end procedure;
 
-function Playback(Within: Threads.Scope): result of (string, A.AudioError);
+function Playback(Within: Threads.Scope): result of [string, A.AudioError];
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options());
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
@@ -163,7 +163,7 @@ begin
   return Ok(Info.Endpoint.Id);
 end function;
 
-function Queued(Within: Threads.Scope): result of (boolean, A.AudioError);
+function Queued(Within: Threads.Scope): result of [boolean, A.AudioError];
 begin
   // The only child runs the output. The decoder cannot start before its deadline.
   using const Audio: A.Session := try A.Session.Open(Within, A.Options());

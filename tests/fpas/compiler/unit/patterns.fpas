@@ -27,33 +27,32 @@ begin
     ['Case label is already covered']
   );
   Harness.RejectDeclarations(
-    'type Small = int64 range 1..10;'#10
-    'procedure Check(Value: Small);'#10
+    'type Small = int64 range 1..10;' + #10 +
+    'procedure Check(Value: Small);' + #10 +
     'begin case Value of when 1..5: null; end case; end procedure;',
     ['Subrange case must cover every value']
   );
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10
-    'uses Std.Console as Console;'#10
-    'type Small = int64 range 1..10;'#10
-    'function Pick(Value: Small): int64;'#10
-    'begin return case Value of when 1..5: 1; when 6..10: 2; end case; end function;'#10
-    'begin'#10
-    '  if (Pick(2) = 1) and (Pick(6) = 2) then Console.WriteLn(''ok''); end if;'#10
-    'end;'#10
+    'program Fixture;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'type Small = int64 range 1..10;' + #10 +
+    'function Pick(Value: Small): int64;' + #10 +
+    'begin return case Value of when 1..5: 1; when 6..10: 2; end case; end function;' + #10 +
+    'begin' + #10 +
+    '  if (Pick(2) = 1) and (Pick(6) = 2) then Console.WriteLn(''ok''); end if;' + #10 +
     'end program;'
   );
   Harness.Compile(Work.Directory, 'fixture.fpas', 'fixture.exe');
-  Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'ok' + #10, []);
 end procedure;
 
 @Test.Fact
 procedure ValidatesVariantRangesAndConstantExpressions();
 begin
   Harness.RejectStatements(
-    '  const X: option of int64 := Some(1);'#10
+    '  const X: option of [int64] := Some(1);' + #10 +
     '  case X of when Some(1)..Some(2): null; when Some(_): null; when None: null; end case;',
     ['Case ranges require a scalar or fieldless enum']
   );
@@ -62,28 +61,27 @@ begin
     ['out of range']
   );
   Harness.RejectStatements(
-    '  const K: int64 := 3;'#10
+    '  const K: int64 := 3;' + #10 +
     '  case 3 of when K(1): null; else null; end case;',
     ['compile-time constant']
   );
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'negconst.fpas',
-    'program NegConst;'#10
-    'uses Std.Console as Console;'#10
-    'const K: int64 := 4;'#10
-    'begin'#10
-    '  const X: int64 := -4;'#10
-    '  case X of'#10
-    '    when (-K): Console.WriteLn(''neg-k'');'#10
-    '    when (-(1 + 2)): Console.WriteLn(''neg-sum'');'#10
-    '    else Console.WriteLn(''other'');'#10
-    '  end case;'#10
-    'end;'#10
+    'program NegConst;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'const K: int64 := 4;' + #10 +
+    'begin' + #10 +
+    '  const X: int64 := -4;' + #10 +
+    '  case X of' + #10 +
+    '    when (-K): Console.WriteLn(''neg-k'');' + #10 +
+    '    when (-(1 + 2)): Console.WriteLn(''neg-sum'');' + #10 +
+    '    else Console.WriteLn(''other'');' + #10 +
+    '  end case;' + #10 +
     'end program;'
   );
   Harness.Compile(Work.Directory, 'negconst.fpas', 'negconst.exe');
-  Harness.Run(Work.Directory, 'negconst.exe', [], 0, 'neg-k'#10, []);
+  Harness.Run(Work.Directory, 'negconst.exe', [], 0, 'neg-k' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -96,26 +94,25 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10
-    'uses Std.Console as Console;'#10
-    'begin'#10
-    '  case ''beta'' of'#10
-    '    when ''alpha'': Console.WriteLn(''a'');'#10
-    '    when ''beta'': Console.WriteLn(''b'');'#10
-    '    else Console.WriteLn(''other'');'#10
-    '  end case;'#10
-    'end;'#10
+    'program Fixture;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'begin' + #10 +
+    '  case ''beta'' of' + #10 +
+    '    when ''alpha'': Console.WriteLn(''a'');' + #10 +
+    '    when ''beta'': Console.WriteLn(''b'');' + #10 +
+    '    else Console.WriteLn(''other'');' + #10 +
+    '  end case;' + #10 +
     'end program;'
   );
   Harness.Compile(Work.Directory, 'fixture.fpas', 'fixture.exe');
-  Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'b'#10, []);
+  Harness.Run(Work.Directory, 'fixture.exe', [], 0, 'b' + #10, []);
 end procedure;
 
 @Test.Fact
 procedure RejectsInvalidFrontendShapesAndOwnership();
 begin
   Harness.RejectStatements(
-    '  var X: uint64 := 0;'#10
+    '  var X: uint64 := 0;' + #10 +
     '  X[100..0] := 0;',
     ['Bit range is empty']
   );
@@ -124,39 +121,37 @@ begin
     ['Expected const.']
   );
   Harness.RejectDeclarations(
-    'type Bad = record'#10
-    '  Items: array of Bad length 1;'#10
+    'type Bad = record' + #10 +
+    '  Items: array of Bad length 1;' + #10 +
     'end record;',
     ['Recursive type Bad has no finite value']
   );
   Harness.RejectSource(
-    'program BadGenericSlice;'#10
-    'uses Std.Io.Fs.File as File;'#10
-    'function BadSlice of T(Items: array of T): array of T;'#10
-    'begin return Items[0..0]; end function;'#10
-    'begin'#10
-    '  using const Items: array of File.Reader := [];'#10
-    '  using const Part: array of File.Reader := BadSlice(Items);'#10
-    'end;'#10
+    'program BadGenericSlice;' + #10 +
+    'uses Std.Io.Fs.File as File;' + #10 +
+    'function BadSlice of [T](Items: array of T): array of T;' + #10 +
+    'begin return Items[0..0]; end function;' + #10 +
+    'begin' + #10 +
+    '  using const Items: array of File.Reader := [];' + #10 +
+    '  using const Part: array of File.Reader := BadSlice(Items);' + #10 +
     'end program;',
     ['Cannot slice an array of owned elements']
   );
   Harness.RejectSource(
-    'program BadGenericPin;'#10
-    'uses Std.Interop.C as C;'#10
-    'uses Std.Io.Fs.File as File;'#10
-    'library System'#10
-    '  windows ''kernel32.dll'';'#10
-    '  linux ''libc.so.6'';'#10
-    'end library;'#10
-    'procedure BadPin of T(Item: T);'#10
-    'begin'#10
-    '  using const H: C.Pinned of T := C.Pin(Item);'#10
-    'end procedure;'#10
-    'begin'#10
-    '  using const R: File.Reader := File.OpenRead(''missing'').Unwrap();'#10
-    '  BadPin(R);'#10
-    'end;'#10
+    'program BadGenericPin;' + #10 +
+    'uses Std.Interop.C as C;' + #10 +
+    'uses Std.Io.Fs.File as File;' + #10 +
+    'library System' + #10 +
+    '  windows ''kernel32.dll'';' + #10 +
+    '  linux ''libc.so.6'';' + #10 +
+    'end library;' + #10 +
+    'procedure BadPin of [T](Item: T);' + #10 +
+    'begin' + #10 +
+    '  using const H: C.Pinned of [T] := C.Pin(Item);' + #10 +
+    'end procedure;' + #10 +
+    'begin' + #10 +
+    '  using const R: File.Reader := File.OpenRead(''missing'').Unwrap();' + #10 +
+    '  BadPin(R);' + #10 +
     'end program;',
     ['C.Pin needs a non-owning value']
   );
@@ -168,33 +163,32 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'alias.fpas',
-    'program Alias;'#10
-    'uses Std.Console as Console;'#10
-    'var G: array of int64 := [1, 2];'#10
-    'procedure Run();'#10
-    'begin'#10
-    '  var Updated: array of int64 := G;'#10
-    '  Updated[0] := 99;'#10
-    '  const Old: array of int64 := G;'#10
-    '  G := Updated;'#10
-    '  if (Old[0] = 1) and (G[0] = 99) then Console.WriteLn(''ok''); end if;'#10
-    'end procedure;'#10
-    'var Kept: array of int64 := [];'#10
-    'function Keep(First: array of int64; Second: array of int64): int64;'#10
-    'begin'#10
-    '  Kept := Second;'#10
-    '  return First[0] + Kept[0];'#10
-    'end function;'#10
-    'begin'#10
-    '  Run();'#10
-    '  const A: array of int64 := [10];'#10
-    '  const B: array of int64 := [20];'#10
-    '  if Keep(A, B) = 30 then Console.WriteLn(''keep''); end if;'#10
-    'end;'#10
+    'program Alias;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'var G: array of int64 := [1, 2];' + #10 +
+    'procedure Run();' + #10 +
+    'begin' + #10 +
+    '  var Updated: array of int64 := G;' + #10 +
+    '  Updated[0] := 99;' + #10 +
+    '  const Old: array of int64 := G;' + #10 +
+    '  G := Updated;' + #10 +
+    '  if (Old[0] = 1) and (G[0] = 99) then Console.WriteLn(''ok''); end if;' + #10 +
+    'end procedure;' + #10 +
+    'var Kept: array of int64 := [];' + #10 +
+    'function Keep(First: array of int64; Second: array of int64): int64;' + #10 +
+    'begin' + #10 +
+    '  Kept := Second;' + #10 +
+    '  return First[0] + Kept[0];' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  Run();' + #10 +
+    '  const A: array of int64 := [10];' + #10 +
+    '  const B: array of int64 := [20];' + #10 +
+    '  if Keep(A, B) = 30 then Console.WriteLn(''keep''); end if;' + #10 +
     'end program;'
   );
   Harness.Compile(Work.Directory, 'alias.fpas', 'alias.exe');
-  Harness.Run(Work.Directory, 'alias.exe', [], 0, 'ok'#10'keep'#10, []);
+  Harness.Run(Work.Directory, 'alias.exe', [], 0, 'ok' + #10 + 'keep' + #10, []);
 end procedure;
 
 end unit;

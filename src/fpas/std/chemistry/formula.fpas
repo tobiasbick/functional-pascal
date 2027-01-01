@@ -143,7 +143,7 @@ begin
     and (Limits.MaxTotalAtoms >= 1) and (Limits.MaxAtomCount >= 1);
 end function;
 
-function UnsupportedError(Bytes: array of uint8; Pos: int64): option of ChemistryError;
+function UnsupportedError(Bytes: array of uint8; Pos: int64): option of [ChemistryError];
 begin
   const Byte: uint8 := Bytes[Pos];
   if (Byte = 43) or (Byte = 45) or (Byte = 94) then
@@ -172,7 +172,7 @@ function ParseCount(
   Bytes: array of uint8;
   StartPos: int64;
   MaxAtomCount: int64
-): result of (CountParse, ChemistryError);
+): result of [CountParse, ChemistryError];
 begin
   if (StartPos >= Bytes.Length()) or not IsAsciiDigit(Bytes[StartPos]) then
     return Ok(CountParse(Value := 1, NextPos := StartPos));
@@ -219,8 +219,8 @@ end function;
 
 // Parse a neutral, non-hydrated chemical formula using FormulaLimits.DefaultLimits().
 // Supports element symbols, positive integer subscripts, and nested parentheses.
-public function Parse(Text: string): result of (ParsedFormula, ChemistryError);
-ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+public function Parse(Text: string): result of [ParsedFormula, ChemistryError];
+ensures (Outcome: result of [ParsedFormula, ChemistryError]): not Outcome.IsOk()
   or (Outcome.Unwrap().TotalAtoms >= 1);
 begin
   return ParseWithLimits(Text, FormulaLimits.DefaultLimits());
@@ -231,8 +231,8 @@ end function;
 public function ParseWithLimits(
   Text: string;
   Limits: FormulaLimits
-): result of (ParsedFormula, ChemistryError);
-ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+): result of [ParsedFormula, ChemistryError];
+ensures (Outcome: result of [ParsedFormula, ChemistryError]): not Outcome.IsOk()
   or (Outcome.Unwrap().TotalAtoms >= 1);
 begin
   if not LimitsAreValid(Limits) then
@@ -489,8 +489,8 @@ begin
 end function;
 
 // Parse a neutral formula or one explicit ion or hydrate suffix in Text using the default limits.
-public function ParseSpecies(Text: string): result of (ParsedFormula, ChemistryError);
-ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+public function ParseSpecies(Text: string): result of [ParsedFormula, ChemistryError];
+ensures (Outcome: result of [ParsedFormula, ChemistryError]): not Outcome.IsOk()
   or (Outcome.Unwrap().TotalAtoms >= 1);
 begin
   return ParseSpeciesWithLimits(Text, FormulaLimits.DefaultLimits());
@@ -502,8 +502,8 @@ end function;
 public function ParseSpeciesWithLimits(
   Text: string;
   Limits: FormulaLimits
-): result of (ParsedFormula, ChemistryError);
-ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+): result of [ParsedFormula, ChemistryError];
+ensures (Outcome: result of [ParsedFormula, ChemistryError]): not Outcome.IsOk()
   or ((Outcome.Unwrap().Source = Text) and (Outcome.Unwrap().TotalAtoms >= 1));
 begin
   const MaxChargeMagnitude: int64 := 9223372036854775807;
@@ -530,10 +530,7 @@ begin
         -Count.Value
       end if;
       return Ok(
-        Host with
-          Source := Text;
-          Charge := Charge;
-        end with
+        Host with (Source := Text, Charge := Charge)
       );
     when None:
       null;
@@ -563,9 +560,7 @@ begin
       const Digits: string := Strings.Slice(Text, Dot + 1, Count.NextPos - Start);
       const Expanded: ParsedFormula := try ParseWithLimits(Host + '(H2O)' + Digits, Limits);
       return Ok(
-        Expanded with
-          Source := Text;
-        end with
+        Expanded with (Source := Text)
       );
     when None:
       return ParseWithLimits(Text, Limits);

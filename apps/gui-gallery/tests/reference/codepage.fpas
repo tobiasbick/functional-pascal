@@ -11,16 +11,18 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type Listing = record
   // CUI initialization field.
   public Reserved: int32 := 0;
   // Highlighter name.
-  public Language: option of cpointer of C.Char;
+  public Language: option of [cpointer of C.Char];
   // File name.
-  public Title: option of cpointer of C.Char;
+  public Title: option of [cpointer of C.Char];
   // Gutter visibility.
   public Numbers: boolean;
   // Start of the highlighted range.
@@ -80,7 +82,7 @@ end function;
 
 procedure Section(Ui: Raw.Context; Title: string; Hint: string);
 begin
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Box.Store(0, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
   discard Raw.Box(Ui, Box.Address());
   Native.Heading(Ui, Text(Ui, Title), 4);
@@ -92,13 +94,13 @@ end procedure;
 public procedure Draw(Ui: Raw.Context);
 begin
   const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Box.Store(0, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
   discard Raw.Box(Ui, Box.Address());
   Native.Heading(Ui, Text(Ui, 'Code'), 2);
   Raw.EndBox(Ui);
 
-  using const Opt: C.Block of Listing := C.Allocate(1);
+  using const Opt: C.Block of [Listing] := C.Allocate(1);
   Section(
     Ui,
     'Code block',
@@ -158,7 +160,7 @@ begin
   Raw.EndBox(Ui);
   Raw.EndBox(Ui);
   Section(Ui, 'JSON viewer', 'Collapsible, with counts. Click a brace to fold it.');
-  using const Options: C.Block of Tree := C.Allocate(1);
+  using const Options: C.Block of [Tree] := C.Allocate(1);
   Options.Store(0, Tree(Depth := 2, Height := 0.0, Limit := 0, Plain := false));
   discard Json(Ui, Text(Ui, 'json'), Text(Ui, Samples.Json), Options.Address());
   Options.Store(0, Tree(Depth := 0, Height := 0.0, Limit := 0, Plain := false));
@@ -204,7 +206,7 @@ begin
   if not Documents[0].Valid or Documents[1].Valid then
     panic('Unexpected JSON validity');
   end if;
-  const Selected: option of Code.Node := Documents[0].Selected;
+  const Selected: option of [Code.Node] := Documents[0].Selected;
   const Matches: boolean := case Action of
     when 'name': Selected = Some(Code.Node(Path := 'name', Value := 'cui'));
     when 'linux': Selected = Some(Code.Node(Path := 'platforms[2]', Value := 'linux'));

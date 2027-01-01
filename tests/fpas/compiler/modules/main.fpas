@@ -22,7 +22,5 @@ begin
     when Second.Progress.Done:
       null;
   end case;
-end;
-
 end program;
 

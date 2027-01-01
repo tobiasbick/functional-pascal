@@ -9,8 +9,8 @@ uses Std.Text.Format as Format;
 uses Std.Units as Units;
 uses Std.Units.Text as UnitsText;
 
-function UnwrapParseError of T(
-  Actual: result of (T, UnitsText.UnitParseError)
+function UnwrapParseError of [T](
+  Actual: result of [T, UnitsText.UnitParseError]
 ): UnitsText.UnitParseError;
 begin
   case Actual of

@@ -92,7 +92,8 @@ begin
 
   if (Flags and cast 4 as uint8) <> cast 0 as uint8 then
     const Finish: Mem.Address := Mem.Text(
-      #27'[0m'#27'[?1006l'#27'[?1003l'#27'[?7h'#27'[?25h'#27'[?1049l'
+      #27 + '[0m' + #27 + '[?1006l' + #27 + '[?1003l' + #27 + '[?7h' + #27 + '[?25h' + #27 +
+      '[?1049l'
     );
     discard WriteFile(
       Mem.LoadAddress(Modes, cast 8 as uint64),
@@ -274,7 +275,7 @@ begin
   end if;
 
   const Finish: Mem.Address := Mem.Text(
-    #27'[0m'#27'[?1006l'#27'[?1003l'#27'[?7h'#27'[?25h'#27'[?1049l'
+    #27 + '[0m' + #27 + '[?1006l' + #27 + '[?1003l' + #27 + '[?7h' + #27 + '[?25h' + #27 + '[?1049l'
   );
   discard Write(cast 1 as int32, Finish, cast 39 as uint64);
   discard SetMode(cast 0 as int32, cast 0 as int32, Addressing.At(Cells, cast 8 as uint64));

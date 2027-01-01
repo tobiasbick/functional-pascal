@@ -135,7 +135,7 @@ end record;
 // Non-owning reference valid through the final native callback.
 public type View = cpointer of State;
 
-function Zeroed(Count: uint64; Size: uint64): option of View external Memory name 'calloc';
+function Zeroed(Count: uint64; Size: uint64): option of [View] external Memory name 'calloc';
 
 // Release a state allocation after native window destruction.
 public procedure Dispose(Data: View) external Memory name 'free';
@@ -148,9 +148,9 @@ begin
 end procedure;
 
 // Reserve stable zeroed storage for a window owner.
-public function Allocate(): option of View;
+public function Allocate(): option of [View];
 begin
-  using const Block: C.Block of State := C.Allocate(1);
+  using const Block: C.Block of [State] := C.Allocate(1);
   return Zeroed(1, cast Block.ElementSize() as uint64);
 end function;
 
@@ -268,7 +268,7 @@ begin
 end function;
 
 // Consume one event from Data. Keep close and wake independent of input capacity.
-public function Next(Data: View): option of Events.Event;
+public function Next(Data: View): option of [Events.Event];
 begin
   discard CheckClipboardDeadline(Data);
   const RawDpi: int32 := C.Load(Data.Dpi);
@@ -361,7 +361,7 @@ end function;
 
 // Store Value as UTF-8 for the native input method. Reject invalid selections.
 // With no focused field or a password, retain no surrounding text.
-public function SetDocument(Data: View; Value: option of Events.Document): boolean;
+public function SetDocument(Data: View; Value: option of [Events.Document]): boolean;
 begin
   const Active: boolean := Value is Some(_);
   const Doc: Events.Document := if Active then

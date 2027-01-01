@@ -17,11 +17,11 @@ public type PaintError = error
 end error;
 
 // Submit Tree into Frame with the requested scroll positions and root inset.
-public procedure Submit of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
-  Tree: Views.View of TMsg;
+public procedure Submit of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
+  Tree: Views.View of [TMsg];
   var Buffers: Editors.Table;
-  Padding: option of float32;
+  Padding: option of [float32];
   Requests: array of Mvu.ScrollRequest
 );
 requires not Frame.Live or (Requests.Length() = 0);
@@ -46,19 +46,19 @@ end procedure;
 // Render Tree in Ui, reuse Buffers, and label editor use with Number.
 // Apply Target and Requests before returning the frame's messages or an error.
 // Padding optionally creates a full-window inset. Live frames skip message handlers.
-public function Paint of TMsg(
+public function Paint of [TMsg](
   Ui: Raw.Context;
-  Tree: Views.View of TMsg;
+  Tree: Views.View of [TMsg];
   var Buffers: Editors.Table;
   Number: int64;
-  Target: option of string;
+  Target: option of [string];
   Live: boolean;
-  Padding: option of float32;
+  Padding: option of [float32];
   Requests: array of Mvu.ScrollRequest
-): result of (array of TMsg, PaintError);
+): result of [array of TMsg, PaintError];
 requires not Live or (Requests.Length() = 0);
 begin
-  var Frame: Widgets.FrameState of TMsg := Widgets.FrameState(
+  var Frame: Widgets.FrameState of [TMsg] := Widgets.FrameState(
     Ui := Ui, Number := Number, Focus := Target, Live := Live
   );
   Submit(var Frame, Tree, var Buffers, Padding, Requests);

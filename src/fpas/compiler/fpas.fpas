@@ -49,7 +49,7 @@ uses Compiler.Workspace.Store as Workspace;
 
 function QueryTarget(Call: Cli.Invocation; FileOverride: string): Targets.Target;
 begin
-  const FileChoice: option of string := if FileOverride <> '' then
+  const FileChoice: option of [string] := if FileOverride <> '' then
     Some(FileOverride)
   else
     Options.OptionalText(Call, '--file')
@@ -68,7 +68,7 @@ type StdinInput = record
   public Context: string := '';
   public LogicalFile: string := '';
   public Overlay: dict of string to array of uint8 := [:];
-  public StdinBytes: option of array of uint8 := None;
+  public StdinBytes: option of [array of uint8] := None;
 end record;
 
 function ReadOverlayInput(Call: Cli.Invocation; JsonMode: boolean; IsQuery: boolean): StdinInput;
@@ -285,7 +285,7 @@ begin
       Options.UsageError(Call.CommandPath, Message, JsonMode);
       return;
   end case;
-  const SourcePaths: result of (Toolchain.SdkSources, string) := Toolchain.Resolve(
+  const SourcePaths: result of [Toolchain.SdkSources, string] := Toolchain.Resolve(
     ExecutablePath,
     Call
   );
@@ -317,7 +317,7 @@ begin
   if WorkspaceCommand then
     Progress.FileEvent('workspace.started', 'Workspace', Paths[0]);
   end if;
-  var Member: option of Workspace.Snapshot := None;
+  var Member: option of [Workspace.Snapshot] := None;
   if Selected then
     const Mode: Workspace.Selection := if Call.CommandName <> 'test' then
       Workspace.Selection.AllProjects
@@ -714,7 +714,5 @@ end procedure;
 
 begin
   Dispatch();
-end;
-
 end program;
 

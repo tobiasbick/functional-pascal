@@ -74,8 +74,6 @@ begin
   if Time.MonotonicMilliseconds().Unwrap() < First then
     panic('clock reversed');
   end if;
-end;
-
 end program;
 
 ```

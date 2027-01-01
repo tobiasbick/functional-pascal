@@ -17,7 +17,7 @@ uses Std.Ui.Window.Wayland.Protocol as Protocol;
 // The compositor controls placement and the physical mode.
 public function Displays(
   Data: Storage.View
-): result of (array of Display.Output, Model.WindowError);
+): result of [array of Display.Output, Model.WindowError];
 begin
   var Items: array of Display.Output := [];
   for I: int64 := 0 to 31 do
@@ -81,7 +81,7 @@ end procedure;
 public function RequestMode(
   Data: Storage.View;
   Request: Display.Request
-): result of (uint64, Model.WindowError);
+): result of [uint64, Model.WindowError];
 begin
   if C.Load(Data.Screens.Pending) or C.Load(Data.Screens.Completed) then
     return Error(Model.WindowError.Busy);
@@ -140,7 +140,7 @@ end procedure;
 
 // Cancel the pending transition for Data on close, output removal or expiry.
 // Only an acknowledged surface configure can confirm a new mode.
-public function Reconcile(Data: Storage.View): option of Model.WindowError;
+public function Reconcile(Data: Storage.View): option of [Model.WindowError];
 begin
   if not C.Load(Data.Screens.Pending) then
     return None;

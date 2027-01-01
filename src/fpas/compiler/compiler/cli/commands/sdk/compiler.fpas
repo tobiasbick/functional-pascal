@@ -16,7 +16,7 @@ uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 public function RuntimeArguments(
   Sources: dict of string to string;
   Folder: string
-): result of (array of string, string);
+): result of [array of string, string];
 requires S.StartsWith(Folder, '.bootstrap/');
 begin
   discard try Storage.Clear(Folder + 'runtime');
@@ -30,7 +30,7 @@ begin
 end function;
 
 // Bind the unit Producer to the exact executable at Output. Return true when the record changes.
-public function Identify(Output: string; Producer: string): result of (boolean, string);
+public function Identify(Output: string; Producer: string): result of [boolean, string];
 requires (Output <> '') and (Producer.Length() = 64);
 begin
   const Binary: string := try Storage.Key(Output);
@@ -45,7 +45,7 @@ end function;
 public const RebuildStep: string := 'Build Release compiler from source';
 
 // Prepare the private output in Folder. Return arguments for a Release build from source.
-public function RebuildArguments(Folder: string): result of (array of string, string);
+public function RebuildArguments(Folder: string): result of [array of string, string];
 requires S.StartsWith(Folder, '.bootstrap/');
 begin
   const Output: string := Folder + 'rebuilt-' + Layout.Exe;
@@ -67,7 +67,7 @@ end function;
 
 // Select the installed archive only when its files match this checkout exactly.
 // An edited, missing or additional source selects the checkout for this build.
-function CurrentStandard(Build: Inputs.Snapshot): result of (boolean, string);
+function CurrentStandard(Build: Inputs.Snapshot): result of [boolean, string];
 begin
   var Seen: dict of string to boolean := [:];
   if not (Layout.Library in Build.Assets)
@@ -102,7 +102,7 @@ end function;
 public function Prepare(
   Build: Inputs.Snapshot;
   RequireRelease: boolean
-): result of (string, string);
+): result of [string, string];
 requires Build.HostKey <> '';
 begin
   if Build.ProgramKey = '' then

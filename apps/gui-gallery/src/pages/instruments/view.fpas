@@ -9,7 +9,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Instruments.State as Demo;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of I.Event;
+type View = Gui.View of [I.Event];
 
 function Change(Value: I.Event): I.Event;
 begin

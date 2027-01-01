@@ -11,8 +11,8 @@ uses Std.Test.Assert as Assert;
 function DecodeSplit(
   Wire: array of uint8;
   Step: int64;
-  MaxOut: option of uint64
-): result of (array of uint8, Gzip.GzipError);
+  MaxOut: option of [uint64]
+): result of [array of uint8, Gzip.GzipError];
 begin
   var Dec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := MaxOut));
   var Out: Bytes.Buffer := Bytes.Empty();
@@ -234,7 +234,8 @@ begin
   for I: int64 := 0 to 999 do
     Bytes.AppendBytes(
       var Source,
-      'event: message'#10'data: {"index":12345,"payload":"repeated-text-block"}'#10#10.ToUtf8Bytes()
+      ('event: message' + #10 + 'data: {"index":12345,"payload":"repeated-text-block"}' + #10 +
+        #10).ToUtf8Bytes()
     );
   end for;
   const Plain: array of uint8 := Bytes.Finish(Source);

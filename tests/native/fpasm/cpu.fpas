@@ -20,7 +20,7 @@ begin
   ];
   const Success: Harness.Execution := Harness.RunWithEnv(
     Directory, 'kernel.exe', Args,
-    Env, [], 0, Name + ' ok'#10
+    Env, [], 0, Name + ' ok' + #10
   );
   Assert.Equal('', Success.Diagnostic);
   if Name = 'groups' then
@@ -28,7 +28,7 @@ begin
       const Expected: string := if Input = 'stride' then
         ''
       else
-        'prefix intact'#10
+        'prefix intact' + #10
       end if;
       const Failure: Harness.Execution := Harness.RunWithEnv(
         Directory, 'kernel.exe', [Input], Env, [], 1, Expected
@@ -57,7 +57,7 @@ begin
     for Input: string in ['short', 'load', 'store', 'huge'] do
       const Failure: Harness.Execution := Harness.RunWithEnv(
         Directory, 'kernel.exe', [Input],
-        Env, [], 1, 'intact'#10
+        Env, [], 1, 'intact' + #10
       );
       Harness.ExpectText(Failure.Diagnostic, ['FP5101', 'Kernels.Wide.Checked', 'wide.fpasm:']);
       const At: string := if Input in ['short', 'load'] then

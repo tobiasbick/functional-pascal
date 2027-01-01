@@ -65,25 +65,25 @@ begin
 end function;
 
 // Return the host SQLite version string, or `None` if unavailable.
-public function LibraryVersion(): option of string;
+public function LibraryVersion(): option of [string];
 begin
   return Native.VersionText();
 end function;
 
 // Return the numeric host SQLite version, or `None` if unavailable.
-public function LibraryVersionNumber(): option of int32;
+public function LibraryVersionNumber(): option of [int32];
 begin
   return Native.VersionNumber();
 end function;
 
 // Open a SQLite connection using default `OpenOptions`.
-public function Open(Path: string; Mode: OpenMode): result of (Connection, SqliteError);
+public function Open(Path: string; Mode: OpenMode): result of [Connection, SqliteError];
 begin
   return Session.Open(Path, Mode);
 end function;
 
 // Open a private in-memory SQLite connection using default `OpenOptions`.
-public function OpenMemory(): result of (Connection, SqliteError);
+public function OpenMemory(): result of [Connection, SqliteError];
 begin
   return Session.OpenMemory();
 end function;
@@ -93,19 +93,19 @@ public function OpenWithOptions(
   Path: string;
   Mode: OpenMode;
   Options: OpenOptions
-): result of (Connection, SqliteError);
+): result of [Connection, SqliteError];
 begin
   return Session.OpenWithOptions(Path, Mode, Options);
 end function;
 
 // Prepare one reusable statement bound to `Conn`.
-public function Prepare(Conn: Connection; Sql: string): result of (Statement, SqliteError);
+public function Prepare(Conn: Connection; Sql: string): result of [Statement, SqliteError];
 begin
   return Session.Prepare(Conn, Sql);
 end function;
 
 // Begin an explicit transaction using the connection's `DefaultTransactionMode`.
-public function BeginTransaction(Conn: Connection): result of (Transaction, SqliteError);
+public function BeginTransaction(Conn: Connection): result of [Transaction, SqliteError];
 begin
   return Session.BeginTransaction(Conn);
 end function;
@@ -114,36 +114,36 @@ end function;
 public function BeginTransactionMode(
   Conn: Connection;
   Mode: TransactionMode
-): result of (Transaction, SqliteError);
+): result of [Transaction, SqliteError];
 begin
   return Session.BeginTransactionMode(Conn, Mode);
 end function;
 
 // Prepare one statement, pass it to `Body`, and finalize it automatically on exit.
-public function WithStatement of T(
+public function WithStatement of [T](
   Conn: Connection;
   Sql: string;
-  Body: function(Stmt: Statement): result of (T, SqliteError)
-): result of (T, SqliteError);
+  Body: function(Stmt: Statement): result of [T, SqliteError]
+): result of [T, SqliteError];
 begin
   return Session.WithStatement(Conn, Sql, Body);
 end function;
 
 // Run `Body` inside a transaction using the connection's `DefaultTransactionMode`.
-public function WithTransaction of T(
+public function WithTransaction of [T](
   Conn: Connection;
-  Body: function(Tx: Transaction): result of (T, SqliteError)
-): result of (T, SqliteError);
+  Body: function(Tx: Transaction): result of [T, SqliteError]
+): result of [T, SqliteError];
 begin
   return Session.WithTransaction(Conn, Body);
 end function;
 
 // Run `Body` inside a transaction with explicit `Mode`.
-public function WithTransactionMode of T(
+public function WithTransactionMode of [T](
   Conn: Connection;
   Mode: TransactionMode;
-  Body: function(Tx: Transaction): result of (T, SqliteError)
-): result of (T, SqliteError);
+  Body: function(Tx: Transaction): result of [T, SqliteError]
+): result of [T, SqliteError];
 begin
   return Session.WithTransactionMode(Conn, Mode, Body);
 end function;

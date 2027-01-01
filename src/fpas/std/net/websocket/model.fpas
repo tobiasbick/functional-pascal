@@ -11,7 +11,7 @@ public type Options = record
   // Ordered, unique protocol tokens.
   public Protocols: array of string := [];
   // Optional HTTP proxy with bypass rules.
-  public Proxy: option of Http.ProxyConfig := None;
+  public Proxy: option of [Http.ProxyConfig] := None;
   // Total time for resolution, connect, TLS and upgrade.
   public OpenTimeoutMs: uint64 := 30000;
   // Maximum time to write one frame.
@@ -37,7 +37,7 @@ public type Message = enum
   // A heartbeat response.
   Pong(Data: array of uint8);
   // A peer or local close with optional status and UTF-8 reason.
-  Close(Code: option of int64; Reason: string);
+  Close(Code: option of [int64]; Reason: string);
 end enum;
 
 // Failures omit all request and payload data.

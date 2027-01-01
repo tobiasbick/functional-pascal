@@ -67,7 +67,7 @@ public type BenchConfig = record
   // Maximum number of measured pairs to record.
   public Samples: int64 := 7;
   // Optional expected checksum that both baseline and candidate results must match.
-  public ExpectedChecksum: option of uint64 := None;
+  public ExpectedChecksum: option of [uint64] := None;
 end record;
 
 // Raw measurement recorded for one paired sample.
@@ -89,7 +89,7 @@ public type Observation = record
   // True when checksum verification passed for this pair.
   public Valid: boolean;
   // Reason this pair was invalidated, or `None` when valid.
-  public InvalidReason: option of string := None;
+  public InvalidReason: option of [string] := None;
 end record;
 
 // Per-operation timing distribution in nanoseconds per iteration.
@@ -113,13 +113,13 @@ public type RatioSummary = record
   // Number of valid pairs excluded because baseline elapsed nanoseconds was zero.
   public ExcludedZeroDenominators: int64 := 0;
   // Explicit exclusion reason when `ExcludedZeroDenominators > 0`, otherwise `None`.
-  public ExcludedReason: option of string := None;
+  public ExcludedReason: option of [string] := None;
   // Median of `CandidateNs / BaselineNs`, or `None` when no valid ratio exists.
-  public MedianRatio: option of float64 := None;
+  public MedianRatio: option of [float64] := None;
   // Minimum of `CandidateNs / BaselineNs`, or `None` when no valid ratio exists.
-  public MinRatio: option of float64 := None;
+  public MinRatio: option of [float64] := None;
   // Maximum of `CandidateNs / BaselineNs`, or `None` when no valid ratio exists.
-  public MaxRatio: option of float64 := None;
+  public MaxRatio: option of [float64] := None;
   // Number of valid pairs with nonzero baseline where `CandidateNs < BaselineNs`.
   public CandidateFasterPairs: int64 := 0;
 end record;
@@ -220,7 +220,7 @@ begin
   const CandidateStats: Stats.FloatStats := Stats.ComputeFloats(CandidateRates);
   const RatioStats: Stats.FloatStats := Stats.ComputeFloats(Ratios);
   const HasRatio: boolean := RatioStats.Count > 0;
-  const ExcludedReason: option of string := if ExcludedZeroDenominators > 0 then
+  const ExcludedReason: option of [string] := if ExcludedZeroDenominators > 0 then
     Some(ZeroBaselineReason)
   else
     None
@@ -269,12 +269,10 @@ end function;
 // Return a copy of `Report` with `Summary` recomputed from `Report.Observations`.
 public function Recompute(Report: PairReport): PairReport;
 begin
-  return Report with
-    Summary := SummarizeObservations(Report.Observations);
-  end with;
+  return Report with (Summary := SummarizeObservations(Report.Observations));
 end function;
 
-function ValidateConfig(Config: BenchConfig): option of BenchmarkError;
+function ValidateConfig(Config: BenchConfig): option of [BenchmarkError];
 begin
   if Config.MinSampleNs = 0 then
     return Some(BenchmarkError.InvalidConfig('MinSampleNs must be greater than zero'));
@@ -301,8 +299,8 @@ begin
 end function;
 
 function ReadClock(
-  Clock: function(): result of (uint64, Time.IoError)
-): result of (uint64, BenchmarkError);
+  Clock: function(): result of [uint64, Time.IoError]
+): result of [uint64, BenchmarkError];
 begin
   case Clock() of
     when Ok(const Stamp: uint64):
@@ -312,12 +310,12 @@ begin
   end case;
 end function;
 
-function MeasureMember of F(
+function MeasureMember of [F](
   Prepare: function(): F;
   Work: function(Input: F; Iterations: int64): uint64;
   Iterations: int64;
-  Clock: function(): result of (uint64, Time.IoError)
-): result of (MeasuredMember, BenchmarkError);
+  Clock: function(): result of [uint64, Time.IoError]
+): result of [MeasuredMember, BenchmarkError];
 begin
   const Input: F := Prepare();
   const StartNs: uint64 := try ReadClock(Clock);
@@ -336,12 +334,12 @@ end function;
 // Calibrate an iteration count for `Work` using the supplied monotonic `Clock`.
 // Double iterations starting at `1` until sample elapsed time reaches `Config.MinSampleNs`,
 // total calibration time reaches `Config.TimeBudgetNs`, or count reaches `Config.MaxIterations`.
-public function CalibrateWithClock of F(
+public function CalibrateWithClock of [F](
   Prepare: function(): F;
   Work: function(Input: F; Iterations: int64): uint64;
   Config: BenchConfig;
-  Clock: function(): result of (uint64, Time.IoError)
-): result of (int64, BenchmarkError);
+  Clock: function(): result of [uint64, Time.IoError]
+): result of [int64, BenchmarkError];
 begin
   case ValidateConfig(Config) of
     when Some(const Cause: BenchmarkError):
@@ -353,13 +351,13 @@ begin
   return CalibrateFrom(Prepare, Work, Config, Clock, try ReadClock(Clock));
 end function;
 
-function CalibrateFrom of F(
+function CalibrateFrom of [F](
   Prepare: function(): F;
   Work: function(Input: F; Iterations: int64): uint64;
   Config: BenchConfig;
-  Clock: function(): result of (uint64, Time.IoError);
+  Clock: function(): result of [uint64, Time.IoError];
   CalibrationStart: uint64
-): result of (int64, BenchmarkError);
+): result of [int64, BenchmarkError];
 begin
   var Iterations: int64 := 1;
   while true do
@@ -382,11 +380,11 @@ begin
 end function;
 
 // Calibrate an iteration count for `Work` using `Time.MonotonicNanoseconds`.
-public function Calibrate of F(
+public function Calibrate of [F](
   Prepare: function(): F;
   Work: function(Input: F; Iterations: int64): uint64;
   Config: BenchConfig
-): result of (int64, BenchmarkError);
+): result of [int64, BenchmarkError];
 begin
   return CalibrateWithClock(Prepare, Work, Config, Time.MonotonicNanoseconds);
 end function;
@@ -394,14 +392,14 @@ end function;
 // Run a paired benchmark using the supplied monotonic `Clock`.
 // Calibrate with `Baseline` and use fresh `Prepare()` inputs outside the timed intervals.
 // Finish each started pair. Return the actual warmup count and all measured pairs.
-public function CompareWithClock of F(
+public function CompareWithClock of [F](
   Name: string;
   Prepare: function(): F;
   Baseline: function(Input: F; Iterations: int64): uint64;
   Candidate: function(Input: F; Iterations: int64): uint64;
   Config: BenchConfig;
-  Clock: function(): result of (uint64, Time.IoError)
-): result of (PairReport, BenchmarkError);
+  Clock: function(): result of [uint64, Time.IoError]
+): result of [PairReport, BenchmarkError];
 begin
   if Name = '' then
     return Error(BenchmarkError.InvalidConfig('Benchmark name must not be empty'));
@@ -462,7 +460,7 @@ begin
     end case;
 
     var Valid: boolean := true;
-    var InvalidReason: option of string := None;
+    var InvalidReason: option of [string] := None;
     case Config.ExpectedChecksum of
       when Some(const Expected: uint64):
         if BaselineChecksum <> Expected then
@@ -511,20 +509,20 @@ begin
 end function;
 
 // Run a paired benchmark using `Time.MonotonicNanoseconds`.
-public function Compare of F(
+public function Compare of [F](
   Name: string;
   Prepare: function(): F;
   Baseline: function(Input: F; Iterations: int64): uint64;
   Candidate: function(Input: F; Iterations: int64): uint64;
   Config: BenchConfig
-): result of (PairReport, BenchmarkError);
+): result of [PairReport, BenchmarkError];
 begin
   return CompareWithClock(Name, Prepare, Baseline, Candidate, Config, Time.MonotonicNanoseconds);
 end function;
 
 function WrapWrite(
-  Outcome: result of (Writer.Value, Writer.WriteError)
-): result of (Writer.Value, BenchmarkError);
+  Outcome: result of [Writer.Value, Writer.WriteError]
+): result of [Writer.Value, BenchmarkError];
 begin
   case Outcome of
     when Ok(const Item: Writer.Value):
@@ -550,7 +548,7 @@ begin
   end case;
 end function;
 
-function DecodeOrder(Text: string): result of (PairOrder, BenchmarkError);
+function DecodeOrder(Text: string): result of [PairOrder, BenchmarkError];
 begin
   if Text = 'baseline_first' then
     return Ok(PairOrder.BaselineFirst);
@@ -561,7 +559,7 @@ begin
   return Error(BenchmarkError.InvalidReport('Unknown pair order: ' + Text));
 end function;
 
-function EncodeOptionString(Value: option of string): Writer.Value;
+function EncodeOptionString(Value: option of [string]): Writer.Value;
 begin
   return case Value of
     when Some(const Text: string): Writer.String(Text);
@@ -569,7 +567,7 @@ begin
   end case;
 end function;
 
-function EncodeFloat(Value: float64; FieldName: string): result of (Writer.Value, BenchmarkError);
+function EncodeFloat(Value: float64; FieldName: string): result of [Writer.Value, BenchmarkError];
 begin
   if not Stats.IsFinite(Value) then
     return Error(BenchmarkError.InvalidReport('Non-finite float value in field ' + FieldName));
@@ -579,9 +577,9 @@ begin
 end function;
 
 function EncodeOptionFloat(
-  Value: option of float64;
+  Value: option of [float64];
   FieldName: string
-): result of (Writer.Value, BenchmarkError);
+): result of [Writer.Value, BenchmarkError];
 begin
   case Value of
     when Some(const Number: float64):
@@ -591,7 +589,7 @@ begin
   end case;
 end function;
 
-function EncodeMemoryPeak(Counter: MemoryCounter): result of (Writer.Value, BenchmarkError);
+function EncodeMemoryPeak(Counter: MemoryCounter): result of [Writer.Value, BenchmarkError];
 begin
   case Counter of
     when MemoryCounter.Unavailable:
@@ -610,7 +608,7 @@ begin
   end case;
 end function;
 
-function EncodeObservation(Obs: Observation): result of (Writer.Value, BenchmarkError);
+function EncodeObservation(Obs: Observation): result of [Writer.Value, BenchmarkError];
 begin
   return WrapWrite(
     Writer.Object(
@@ -641,7 +639,7 @@ end function;
 function EncodeDistribution(
   Dist: Distribution;
   Prefix: string
-): result of (Writer.Value, BenchmarkError);
+): result of [Writer.Value, BenchmarkError];
 begin
   const MedianVal: Writer.Value := try EncodeFloat(Dist.MedianNsPerOp, Prefix + '.medianNsPerOp');
   const MadVal: Writer.Value := try EncodeFloat(Dist.MadNsPerOp, Prefix + '.madNsPerOp');
@@ -661,7 +659,7 @@ begin
   );
 end function;
 
-function EncodeRatioSummary(Ratio: RatioSummary): result of (Writer.Value, BenchmarkError);
+function EncodeRatioSummary(Ratio: RatioSummary): result of [Writer.Value, BenchmarkError];
 begin
   const MedianVal: Writer.Value := try EncodeOptionFloat(Ratio.MedianRatio, 'ratio.medianRatio');
   const MinVal: Writer.Value := try EncodeOptionFloat(Ratio.MinRatio, 'ratio.minRatio');
@@ -690,7 +688,7 @@ end function;
 
 // Encode `Report` as a versioned JSON object containing raw observations and summary statistics.
 // Return `InvalidReport` when a floating-point field is non-finite or JSON encoding fails.
-public function ToJson(Report: PairReport): result of (string, BenchmarkError);
+public function ToJson(Report: PairReport): result of [string, BenchmarkError];
 begin
   const MemoryVal: Writer.Value := try EncodeMemoryPeak(Report.MemoryPeak);
   var ObsValues: array of Writer.Value := [];
@@ -745,7 +743,7 @@ function RequireField(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (int64, BenchmarkError);
+): result of [int64, BenchmarkError];
 begin
   case Json.Field(Doc, ObjIndex, Name) of
     when Some(const Index: int64):
@@ -759,7 +757,7 @@ function RequireString(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (string, BenchmarkError);
+): result of [string, BenchmarkError];
 begin
   const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Doc.GetNode(FieldIndex).Value of
@@ -774,7 +772,7 @@ function RequireOptionString(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (option of string, BenchmarkError);
+): result of [option of [string], BenchmarkError];
 begin
   const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Doc.GetNode(FieldIndex).Value of
@@ -791,7 +789,7 @@ function RequireInt64(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (int64, BenchmarkError);
+): result of [int64, BenchmarkError];
 begin
   const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Json.TryToInt64(Doc.GetNode(FieldIndex).Value) of
@@ -806,7 +804,7 @@ function RequireUInt64(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (uint64, BenchmarkError);
+): result of [uint64, BenchmarkError];
 begin
   const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Json.TryToUInt64(Doc.GetNode(FieldIndex).Value) of
@@ -821,7 +819,7 @@ function RequireBool(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (boolean, BenchmarkError);
+): result of [boolean, BenchmarkError];
 begin
   const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Doc.GetNode(FieldIndex).Value of
@@ -835,7 +833,7 @@ end function;
 function DecodeMemoryPeak(
   Doc: Json.JsonDocument;
   ObjIndex: int64
-): result of (MemoryCounter, BenchmarkError);
+): result of [MemoryCounter, BenchmarkError];
 begin
   const Status: string := try RequireString(Doc, ObjIndex, 'status');
   if Status = 'unavailable' then
@@ -851,7 +849,7 @@ end function;
 function DecodeObservation(
   Doc: Json.JsonDocument;
   ItemIndex: int64
-): result of (Observation, BenchmarkError);
+): result of [Observation, BenchmarkError];
 begin
   case Doc.GetNode(ItemIndex).Value of
     when Json.JsonValue.ObjectValue(_, _):
@@ -869,7 +867,7 @@ begin
   const BaselineChecksum: uint64 := try RequireUInt64(Doc, ItemIndex, 'baselineChecksum');
   const CandidateChecksum: uint64 := try RequireUInt64(Doc, ItemIndex, 'candidateChecksum');
   const Valid: boolean := try RequireBool(Doc, ItemIndex, 'valid');
-  const InvalidReason: option of string := try RequireOptionString(
+  const InvalidReason: option of [string] := try RequireOptionString(
     Doc,
     ItemIndex,
     'invalidReason'
@@ -890,7 +888,7 @@ begin
   );
 end function;
 
-function ParseDocument(Data: array of uint8): result of (Json.JsonDocument, BenchmarkError);
+function ParseDocument(Data: array of uint8): result of [Json.JsonDocument, BenchmarkError];
 begin
   case Json.Parse(Data) of
     when Ok(const Parsed: Json.JsonDocument):
@@ -910,7 +908,7 @@ function RequireArray(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (array of int64, BenchmarkError);
+): result of [array of int64, BenchmarkError];
 begin
   const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Doc.GetNode(FieldIndex).Value of
@@ -923,7 +921,7 @@ end function;
 
 // Decode a versioned benchmark report from UTF-8 JSON bytes in `Data`.
 // Always recompute `Summary` from the saved raw observations.
-public function FromJson(Data: array of uint8): result of (PairReport, BenchmarkError);
+public function FromJson(Data: array of uint8): result of [PairReport, BenchmarkError];
 begin
   const Doc: Json.JsonDocument := try ParseDocument(Data);
 

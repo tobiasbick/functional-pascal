@@ -78,7 +78,11 @@ end function;
 
 // Emit a branch on the Condition register. On false, drop the optional owner in DropOnFail and
 // raise a contract failure with Message.
-public procedure EmitContractCheck(Condition: int64; Message: string; DropOnFail: option of int64);
+public procedure EmitContractCheck(
+  Condition: int64;
+  Message: string;
+  DropOnFail: option of [int64]
+);
 begin
   const Branch: int64 := ImageRoutines.Emit(ImageWire.OpBranch, Condition, 0, 0, 0);
   ImageRoutines.Patch(Branch, 2, ImageRoutines.CurrentCodeCount);

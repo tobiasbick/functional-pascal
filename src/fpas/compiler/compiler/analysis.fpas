@@ -69,7 +69,7 @@ public function OpenSelected(
   Context: string;
   Name: string;
   Mode: Workspace.Selection
-): result of (Workspace.Snapshot, string);
+): result of [Workspace.Snapshot, string];
 begin
   return Workspace.OpenSelected(
     Paths.Normalize(Context, Paths.NativeStyle()),
@@ -100,7 +100,7 @@ end function;
 // Check Path or its selected Project together with the source entry Runtime, when supplied.
 public function CheckTargetWithRuntime(
   Path: string;
-  Project: option of Workspace.Snapshot;
+  Project: option of [Workspace.Snapshot];
   Runtime: string
 ): Model.WorkspaceSemantics;
 begin
@@ -124,7 +124,7 @@ end function;
 // Check the selected application source Path or Project.
 public function CheckTarget(
   Path: string;
-  Project: option of Workspace.Snapshot
+  Project: option of [Workspace.Snapshot]
 ): Model.WorkspaceSemantics;
 begin
   return CheckTargetWithRuntime(Path, Project, '');
@@ -133,7 +133,7 @@ end function;
 // Check the application at Path or Project for a build using the selected target archive.
 public function CheckNativeTarget(
   Path: string;
-  Project: option of Workspace.Snapshot
+  Project: option of [Workspace.Snapshot]
 ): Model.WorkspaceSemantics;
 requires (Archive.Selected.Members.Length() > 0) or (Archive.PendingPath <> '');
 begin

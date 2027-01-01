@@ -22,8 +22,8 @@ begin
 end function;
 
 // Show an announcement in Frame under Scope. Send Dismiss on close and Activate with Feedback on action.
-public procedure Banner of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Banner of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Text: string;
   Open: boolean;
@@ -34,8 +34,8 @@ public procedure Banner of TMsg(
 );
 begin
 
-  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Text);
-  using const Options: C.Block of N.Banner := C.Allocate(1);
+  const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Text);
+  using const Options: C.Block of [N.Banner] := C.Allocate(1);
   Options.Store(
     0,
     N.Banner(
@@ -60,16 +60,16 @@ begin
 end procedure;
 
 // Activate a text link in Frame under Scope. Send Activate on click.
-public procedure Link of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Link of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Text: string;
   Activate: TMsg
 );
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Text);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Text);
 
   if Frame.Failure is Some(_) then
     return;
@@ -85,14 +85,14 @@ begin
 end procedure;
 
 // Inspect the previous control in Frame under Scope. Show Child after the hover delay.
-public function HoverCard of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public function HoverCard of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Style: X.Hover
 ): boolean;
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
 
   if not Valid(
     Style.Width
@@ -102,7 +102,7 @@ begin
     return false;
   end if;
 
-  using const Options: C.Block of N.Hover := C.Allocate(1);
+  using const Options: C.Block of [N.Hover] := C.Allocate(1);
   Options.Store(
     0,
     N.Hover(Placement := Style.Placement, Width := Style.Width, Delay := Style.Delay)
@@ -126,22 +126,22 @@ begin
 end procedure;
 
 // Confirm an anchored action in Frame under Scope. Send Confirm only on acceptance.
-public procedure ConfirmPopover of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure ConfirmPopover of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Style: X.Question;
   Confirm: TMsg
 );
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
 
   if (Style.Placement < 0) or (Style.Placement > 9) then
     Frame.Failure := Some('Invalid Question options.');
     return;
   end if;
 
-  using const Options: C.Block of N.Question := C.Allocate(1);
+  using const Options: C.Block of [N.Question] := C.Allocate(1);
   Options.Store(
     0,
     N.Question(
@@ -163,8 +163,8 @@ begin
 end procedure;
 
 // Expand a text excerpt in Frame under Scope. Send Toggle when CUI changes the line limit.
-public procedure ExpandableText of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure ExpandableText of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Text: string;
@@ -172,14 +172,14 @@ public procedure ExpandableText of TMsg(
   Toggle: TMsg
 );
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Text);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Text);
   if (Style.Lines < 0) or not Valid(Style.Size) then
     Frame.Failure := Some('Invalid Excerpt options.');
     return;
   end if;
 
-  using const Options: C.Block of N.Excerpt := C.Allocate(1);
+  using const Options: C.Block of [N.Excerpt] := C.Allocate(1);
   Options.Store(
     0,
     N.Excerpt(
@@ -201,8 +201,8 @@ begin
 end procedure;
 
 // Expand a card in Frame under Scope. Send the proposed Open value to Change.
-public function ExpandableCard of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public function ExpandableCard of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Title: string;
   Open: boolean;
@@ -211,8 +211,8 @@ public function ExpandableCard of TMsg(
 ): boolean;
 begin
 
-  const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Title);
-  using const Options: C.Block of N.Card := C.Allocate(1);
+  const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Title);
+  using const Options: C.Block of [N.Card] := C.Allocate(1);
   Options.Store(
     0,
     N.Card(
@@ -242,8 +242,8 @@ begin
 end procedure;
 
 // Count down from a duration in Frame under Scope. Start Seconds on the first frame.
-public procedure Countdown of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Countdown of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -251,9 +251,9 @@ public procedure Countdown of TMsg(
   Style: X.Clock
 );
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
 
-  using const Options: C.Block of N.Clock := C.Allocate(1);
+  using const Options: C.Block of [N.Clock] := C.Allocate(1);
   Options.Store(0, N.Clock(HideDays := Style.HideDays, Compact := Style.Compact));
   if Frame.Failure is Some(_) then
     return;
@@ -279,8 +279,8 @@ begin
 end procedure;
 
 // Complete onboarding steps in Frame under Scope. Send edits to Change. Celebrate shows a success toast for actions.
-public procedure Checklist of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Checklist of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Steps: array of X.Step;
@@ -289,9 +289,9 @@ public procedure Checklist of TMsg(
   Celebrate: boolean
 );
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
 
-  using const Options: C.Block of N.ListStyle := C.Allocate(1);
+  using const Options: C.Block of [N.ListStyle] := C.Allocate(1);
   Options.Store(
     0,
     N.ListStyle(
@@ -308,7 +308,7 @@ begin
     return;
   end if;
 
-  using const Items: C.Block of N.Step := C.Allocate(Steps.Length());
+  using const Items: C.Block of [N.Step] := C.Allocate(Steps.Length());
   for I: int64 := 0 to Steps.Length() - 1 do
     Items.Store(
       I,
@@ -356,8 +356,8 @@ begin
 end procedure;
 
 // Reveal covered content in Frame under Scope. Send the proposed Shown value to Change.
-public function Veil of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public function Veil of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Shown: boolean;
@@ -365,14 +365,14 @@ public function Veil of TMsg(
   Change: function(Value: boolean): TMsg
 ): boolean;
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
 
   if not Valid(Style.Radius) then
     Frame.Failure := Some('Invalid Veil options.');
     return false;
   end if;
 
-  using const Options: C.Block of N.Veil := C.Allocate(1);
+  using const Options: C.Block of [N.Veil] := C.Allocate(1);
   Options.Store(
     0,
     N.Veil(
@@ -397,7 +397,11 @@ begin
 end function;
 
 // End the veil in Frame. CUI publishes its focus ID after the child closes.
-public procedure EndVeil of TMsg(var Frame: Widgets.FrameState of TMsg; Scope: string; Id: string);
+public procedure EndVeil of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
+  Scope: string;
+  Id: string
+);
 begin
   N.VeilEnd(Frame.Ui);
   Widgets.Focus(var Frame, Scope, Id);

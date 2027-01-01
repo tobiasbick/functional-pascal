@@ -7,7 +7,9 @@ uses Std.Interop.C as C;
 uses Std.Text.Strings as Strings;
 uses Std.Ui.Window.Web as Window;
 
-library Browser 'cui';
+library Browser
+  base 'cui';
+end library;
 
 // Maximum byte count for one browser read or save.
 public const MaxBytes: int64 := 4194304;
@@ -69,7 +71,7 @@ type Row = record
 end record;
 
 function List(
-  User: option of cpointer of C.Untyped;
+  User: option of [cpointer of C.Untyped];
   Path: cpointer of C.Char;
   Rows: cpointer of Row;
   Capacity: int32;
@@ -80,15 +82,15 @@ function List(
 
 // Return the direct children of Path in the browser selection or None for an unknown folder.
 // Hidden includes dot names. Listing names does not grant access to file contents.
-public function Entries(Path: string; Hidden: boolean): option of array of Entry;
+public function Entries(Path: string; Hidden: boolean): option of [array of Entry];
 begin
   if (Path.ToUtf8Bytes().Length() >= 1024) or (Strings.IndexOf(Path, #0) is Some(_)) then
     return None;
   end if;
 
-  using const Folder: C.Block of C.Char := C.TextBlock(Path);
-  using const Names: C.Block of C.Char := C.Allocate(65535);
-  using const Rows: C.Block of Row := C.Allocate(1024);
+  using const Folder: C.Block of [C.Char] := C.TextBlock(Path);
+  using const Names: C.Block of [C.Char] := C.Allocate(65535);
+  using const Rows: C.Block of [Row] := C.Allocate(1024);
   const Count: int32 := List(
     None, Folder.Address(), Rows.Address(), cast Rows.Count() as int32, Names.Address(),
     C.ToSize(Names.Count()), Hidden
@@ -100,7 +102,8 @@ begin
   const Base: cpointer of Row := Rows.Address();
   return Some(
     array.Generate(
-      cast Count as int64, function(Index: int64): Entry begin
+      cast Count as int64, function(Index: int64): Entry;
+      begin
         const Item: Row := C.Load(C.Offset(Base, Index));
         return Entry(
           Name := C.CopyText(Item.Name),
@@ -117,19 +120,19 @@ function Start(
   Save: boolean;
   Name: cpointer of C.Char;
   Length: int32;
-  Data: option of cpointer of uint8;
+  Data: option of [cpointer of uint8];
   Count: int32
 ): boolean external Browser name 'cui_web_file_start';
 
 function Receive(
-  Data: option of cpointer of uint8;
+  Data: option of [cpointer of uint8];
   Capacity: int32
 ): int32 external Browser name 'cui_web_file_receive';
 
 function Send(Save: boolean; Path: string; Data: array of uint8): boolean;
 begin
   // Pass explicit lengths so a NUL cannot redirect an operation to a prefix.
-  using const Name: C.Block of C.Char := C.TextBlock(
+  using const Name: C.Block of [C.Char] := C.TextBlock(
     if Path.Length() <= 1023 then
       Path
     else
@@ -144,7 +147,7 @@ begin
     return Start(Save, Name.Address(), Length, None, 0);
   end if;
 
-  using const Buffer: C.Block of uint8 := C.Allocate(Count);
+  using const Buffer: C.Block of [uint8] := C.Allocate(Count);
   for I: int64 := 0 to Count - 1 do
     Buffer.Store(I, Data[I]);
   end for;
@@ -171,7 +174,7 @@ begin
   end if;
 
   const Size: int64 := cast Count as int64;
-  using const Buffer: C.Block of uint8 := C.Allocate(Size);
+  using const Buffer: C.Block of [uint8] := C.Allocate(Size);
   if Receive(Some(Buffer.Address()), Count) <> Count then
     return Reply.Failed(Failure.Io);
   end if;
@@ -179,7 +182,8 @@ begin
   const Base: cpointer of uint8 := Buffer.Address();
   const Data: array of uint8 := array.Generate(
     Size,
-    function(Index: int64): uint8 begin
+    function(Index: int64): uint8;
+    begin
       return C.Load(C.Offset(Base, Index));
     end function
   );
@@ -187,7 +191,7 @@ begin
 end function;
 
 // Return the next reply once, before Gui.Step draws the frame. Return None outside a frame or while waiting.
-public function Take(): option of Reply;
+public function Take(): option of [Reply];
 begin
   if Window.Phase() <> 2 then
     return None;

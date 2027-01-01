@@ -26,12 +26,6 @@ type LibraryFile = record
   public Bytes: array of uint8;
 end record;
 
-function ConventionCharacter(Byte: uint8): boolean;
-begin
-  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122))
-    or ((Byte >= 48) and (Byte <= 57)) or (Byte = 45) or (Byte = 95);
-end function;
-
 function OsTag(Word: string; At: int64): int64;
 begin
   case Word of
@@ -44,7 +38,7 @@ begin
     when 'freebsd':
       return TargetInfo.OsFreebsd;
     else
-      Origin.FailAt(At, 'Expected windows, linux, macos or freebsd');
+      Origin.FailAt(At, 'Unknown operating system in a checked library declaration');
   end case;
 end function;
 
@@ -52,14 +46,6 @@ end function;
 function ConventionFiles(Literal: Nodes.Node): array of LibraryFile;
 begin
   const Base: array of uint8 := ForeignCalls.ReadText(Literal, 'a C library name');
-  for Byte: uint8 in Base do
-    if not ConventionCharacter(Byte) then
-      Origin.FailAt(
-        Literal.StartByte,
-        'A C library base name accepts ASCII letters, digits, _ and -'
-      );
-    end if;
-  end for;
   const Prefix: array of uint8 := 'lib'.ToUtf8Bytes();
   return [
     LibraryFile(Os := TargetInfo.OsWindows, Bytes := Base + '.dll'.ToUtf8Bytes()),
@@ -69,10 +55,9 @@ begin
   ];
 end function;
 
-function ListedFiles(Tree: Syntax.Pool; Declaration: Nodes.Node): array of LibraryFile;
+function LibraryFiles(Tree: Syntax.Pool; Declaration: Nodes.Node): array of LibraryFile;
 begin
   var Files: array of LibraryFile := [];
-  var Seen: array of int64 := [];
   var Group: int64 := Declaration.FirstChild;
   while Group >= 0 do
     const Candidates: Nodes.Node := Syntax.Read(Tree, Group);
@@ -80,12 +65,12 @@ begin
     if Candidates.Tag <> Nodes.Kind.LibraryFiles then
       continue;
     end if;
-    const Os: int64 := OsTag(Candidates.Name, Candidates.NameStart);
-    if Os in Seen then
-      Origin.FailAt(Candidates.NameStart, 'The C library already lists this operating system');
+
+    if Candidates.Name = 'base' then
+      return ConventionFiles(Syntax.Read(Tree, Candidates.FirstChild));
     end if;
 
-    Seen := Seen + [Os];
+    const Os: int64 := OsTag(Candidates.Name, Candidates.NameStart);
     var Child: int64 := Candidates.FirstChild;
     while Child >= 0 do
       const Literal: Nodes.Node := Syntax.Read(Tree, Child);
@@ -96,7 +81,7 @@ begin
   end while;
 
   if Files.Length() = 0 then
-    Origin.FailAt(Declaration.StartByte, 'A C library lists at least one file');
+    Origin.FailAt(Declaration.StartByte, 'Checked library declaration has no files');
   end if;
 
   return Files;
@@ -112,12 +97,7 @@ begin
     );
   end if;
   const Spelling: string := Declaration.Name;
-  const LiteralId: int64 := Syntax.ChildOf(Tree, Declaration, Nodes.Kind.Literal);
-  const Files: array of LibraryFile := if LiteralId >= 0 then
-    ConventionFiles(Syntax.Read(Tree, LiteralId))
-  else
-    ListedFiles(Tree, Declaration)
-  end if;
+  const Files: array of LibraryFile := LibraryFiles(Tree, Declaration);
 
   const Key: string := UnitSymbols.ScopedName(Spelling);
   if ForeignCalls.HasLibrary(Key) then

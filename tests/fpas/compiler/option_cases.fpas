@@ -2,7 +2,7 @@
 
 program OptionCases;
 
-function Classify(Input: option of option of int64): int64;
+function Classify(Input: option of [option of [int64]]): int64;
 begin
   return case Input of
     when Some(Some(const Payload: int64)): Payload;
@@ -12,7 +12,7 @@ begin
 end function;
 
 begin
-  var Maybe: option of uint8 := Some(Value := 0);
+  var Maybe: option of [uint8] := Some(0);
   const Present: int64 := case Maybe of
     when Some(const Byte: uint8) if Byte > 0: -1;
     when Some(const Byte: uint8): cast Byte as int64;
@@ -40,7 +40,5 @@ begin
     when Some(false):
       null;
   end case;
-end;
-
 end program;
 

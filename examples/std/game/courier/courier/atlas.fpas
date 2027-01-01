@@ -48,7 +48,8 @@ public function Walk(): A.Sequence;
 ensures (Value: A.Sequence): Value.Duration() = 8;
 begin
   const Poses: array of A.Frame := array.Generate(
-    4, function(I: int64): A.Frame begin
+    4, function(I: int64): A.Frame;
+    begin
       return A.Frame(
         Source := G.Rect(X := cast (20 * I) as int32, Width := 20, Height := 24),
         Duration := 2

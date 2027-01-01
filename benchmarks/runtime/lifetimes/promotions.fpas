@@ -9,13 +9,13 @@ uses Std.Memory as Memory;
 
 uses Benchmarks.Runtime.Lifetimes.Pressure as Pressure;
 
-type Witness = Memory.Weak of array of int64;
+type Witness = Memory.Weak of [array of int64];
 
 type Exchange = record
   // Weak cells sent from the producer to the receiver.
-  public Tokens: Mailboxes.Mailbox of Witness;
+  public Tokens: Mailboxes.Mailbox of [Witness];
   // Token numbers that the receiver has promoted at least once.
-  public Seen: Mailboxes.Mailbox of int64;
+  public Seen: Mailboxes.Mailbox of [int64];
 end record;
 
 type Fault = error
@@ -39,7 +39,7 @@ begin
   end if;
 end procedure;
 
-function Receive(Boxes: Exchange; Id: int64): result of (Witness, Fault);
+function Receive(Boxes: Exchange; Id: int64): result of [Witness, Fault];
 begin
   case Mailboxes.Receive(Boxes.Tokens, 30000) of
     when Mailboxes.Delivery.Received(const Ref: Witness):
@@ -54,11 +54,12 @@ begin
   end case;
 end function;
 
-function Race(Within: Threads.Scope; Count: int64; Details: boolean): result of (int64, Fault);
+function Race(Within: Threads.Scope; Count: int64; Details: boolean): result of [int64, Fault];
 begin
   const Boxes: Exchange := Exchange(Tokens := Mailboxes.Open(1), Seen := Mailboxes.Open(1));
-  const Writer: Threads.Handle of (int64, Fault) := Threads.Start(
-    Within, function(): result of (int64, Fault) begin
+  const Writer: Threads.Handle of [int64, Fault] := Threads.Start(
+    Within, function(): result of [int64, Fault];
+    begin
       for Id: int64 := 1 to Count do
         Publish(Boxes, Id);
       end for;
@@ -86,7 +87,8 @@ begin
   const Batches: int64 := Pressure.Expire(Saved[Saved.Length() - 1], Count);
   // Refill the same size class before trying stale cells again.
   const Replacements: array of array of int64 := array.Generate(
-    Count, function(I: int64): array of int64 begin
+    Count, function(I: int64): array of int64;
+    begin
       return array.CreateFilled(32, -I - 1);
     end function
   );
@@ -123,7 +125,8 @@ requires (Count > 0) and (Count mod 64 = 0);
 ensures (Checked: int64): Checked = Count;
 begin
   return Threads.Run(
-    function(Within: Threads.Scope): result of (int64, Fault) begin
+    function(Within: Threads.Scope): result of [int64, Fault];
+    begin
       return Race(Within, Count, Details);
     end function, 1
   ).Unwrap();

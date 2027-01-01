@@ -292,9 +292,7 @@ begin
   Term.ExpectText(H, var S, 'button.c');
   Term.Send(
     H, var S, Console.Event.KeyPressed(
-      Key.Tab, Plain with
-        Shift := true;
-      end with
+      Key.Tab, Plain with (Shift := true)
     )
   );
   Press(H, var S, Key.Up);

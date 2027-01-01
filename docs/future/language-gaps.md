@@ -57,12 +57,12 @@ Five constraints affect the concurrency and system units.
 
 - **`escaping` callable placement**: FPAS rejects `escaping` inside `array of escaping function(...)` and on function return types.
   This constrains `Tasks.Race` ([tasks.fpas](../../src/fpas/std/execution/tasks.fpas)) and prevents a leader timeout overload for `SingleFlight.CallWithin` ([singleflight.fpas](../../src/fpas/std/execution/singleflight.fpas)).
-- **Generic type aliases**: FPAS rejects parameterized type aliases (`FP3000`), such as `type RaceOutcome of (A, E) ... = Combinators.RaceOutcome of (A, E);`.
+- **Generic type aliases**: FPAS rejects parameterized type aliases (`FP3000`), such as `type RaceOutcome of [A, E] ... = Combinators.RaceOutcome of [A, E];`.
   `Std.Execution.Tasks` redeclares `RaceOutcome` publicly and maps from `Combinators.RaceWinner`.
 - **Parameter shadowing of top-level routines**: FPAS rejects top-level parameter names that shadow same-unit top-level routine names (`FP3001`).
   `Shared.Region` ([shared.fpas](../../src/fpas/std/memory/shared.fpas)) exposes `Capacity` and `Name` as instance methods instead of top-level functions.
 - **Generic `error` types**: FPAS does not support generic `error` declarations.
-  `Std.Execution.SingleFlight` returns the generic `Outcome of (T, E)` enum instead of a generic `error` type.
+  `Std.Execution.SingleFlight` returns the generic `Outcome of [T, E]` enum instead of a generic `error` type.
 - **Intrinsic `Std.Process.Environment` routine name collision**: `Std.Process` is a compiler intrinsic unit whose `Environment(Name)` routine occupies `fpas doc Std.Process.Environment`.
   The read-only snapshot unit uses the distinct name [`Std.Process.EnvironmentVariables`](../pascal/std/process/environmentvariables.md).
 

@@ -8,7 +8,9 @@ uses Native.Runtime.Wasm.Storage as Storage;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 
-library Preview 'wasi_snapshot_preview1';
+library Preview
+  base 'wasi_snapshot_preview1';
+end library;
 
 @Rt.Routine
 function Info(

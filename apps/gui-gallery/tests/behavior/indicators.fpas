@@ -15,11 +15,11 @@ uses Tests.Support.Host as Host;
 uses Tests.Support.Inspection as Inspect;
 uses Tests.Support.Steps as S;
 
-type Child = V.View of boolean;
+type Child = V.View of [boolean];
 
-type View = V.View of int64;
+type View = V.View of [int64];
 
-type Shot = Gui.Snapshot of int64;
+type Shot = Gui.Snapshot of [int64];
 
 type Input = Gui.Input;
 

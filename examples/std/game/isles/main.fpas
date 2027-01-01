@@ -18,11 +18,11 @@ uses Isles.Travel.Checks as TravelChecks;
 uses Isles.View as View;
 uses Isles.World as World;
 
-type App = Desktop.Application of (World.Model, World.Action, int64, World.Model);
+type App = Desktop.Application of [World.Model, World.Action, int64, World.Model];
 
-type Outcome = Desktop.Report of World.Model;
+type Outcome = Desktop.Report of [World.Model];
 
-function Silent(Item: Game.Effect of int64): option of Desktop.Cue;
+function Silent(Item: Game.Effect of [int64]): option of [Desktop.Cue];
 begin
   return None;
 end function;
@@ -64,8 +64,8 @@ begin
   end if;
 end function;
 
-function Run(Args: array of string): result of (Outcome, Desktop.DesktopError);
-ensures (Value: result of (Outcome, Desktop.DesktopError)): not Value.IsOk()
+function Run(Args: array of string): result of [Outcome, Desktop.DesktopError];
+ensures (Value: result of [Outcome, Desktop.DesktopError]): not Value.IsOk()
   or (Value.Unwrap().Step >= 0);
 begin
   const DesktopType: W.Backend := if '--x11' in Args then
@@ -75,8 +75,11 @@ begin
   else
     W.Backend.Automatic
   end if;
-  var Finish: option of function(Model: World.Model; Counters: Desktop.Statistics): boolean := None;
-  var Limit: option of uint64 := None;
+  var Finish: option of [function(
+    Model: World.Model;
+    Counters: Desktop.Statistics
+  ): boolean] := None;
+  var Limit: option of [uint64] := None;
   if '--once' in Args then
     Finish := Some(Shown);
     Limit := Some(Time.MonotonicMilliseconds().Unwrap() + 15000);
@@ -167,7 +170,5 @@ begin
       Console.WriteErrorLn(Problem);
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

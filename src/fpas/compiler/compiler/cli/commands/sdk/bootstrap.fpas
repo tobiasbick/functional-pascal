@@ -36,7 +36,7 @@ const Native: string := Layout.Native;
 const Driver: string := Native + Layout.Stage1;
 const SeedFiles: array of string := [Layout.Stage1, Layout.Cui];
 
-function Current(Image: string; Rows: string): result of (boolean, string);
+function Current(Image: string; Rows: string): result of [boolean, string];
 begin
   if (Inputs.HostKey() is Error(_)) or (Image <> (try Storage.Key(Driver)))
     or (Rows <> (try Storage.Read(Layout.Host + 'sources')))
@@ -62,7 +62,7 @@ end function;
 
 // Build the host and immutable assets with Stage 1 from Directory.
 // Return false when the existing host still matches. Write the receipt last.
-public function Prepare(Directory: string): result of (boolean, string);
+public function Prepare(Directory: string): result of [boolean, string];
 requires Directory <> '';
 begin
   const Source: string := Directory + '/' + Layout.Stage1;

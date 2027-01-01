@@ -12,9 +12,9 @@ uses Std.Ui.Window as W;
 uses Isles.Travel as Travel;
 uses Isles.World as World;
 
-type Command = Host.Command of World.Action;
+type Command = Host.Command of [World.Action];
 
-type Context = Desktop.Context of World.Model;
+type Context = Desktop.Context of [World.Model];
 
 function Send(State: Context; Action: World.Action): array of Command;
 begin
@@ -69,7 +69,7 @@ begin
     return [];
   end if;
   const Display: S.Display := State.Display.Unwrap();
-  const Panel: option of int64 := Display.Hit(Event.X, Event.Y);
+  const Panel: option of [int64] := Display.Hit(Event.X, Event.Y);
   if Panel is Some(_) then
     if (Event.Kind = W.Kind.Button) and (Event.Code = 1) then
       return Switch(State, Panel.Unwrap());
@@ -78,7 +78,7 @@ begin
     return [];
   end if;
 
-  const Position: option of T.Cell := Display.PickCell(Event.X, Event.Y);
+  const Position: option of [T.Cell] := Display.PickCell(Event.X, Event.Y);
   if State.Model.Trip() is Some(_) then
     if (Position is None) or (Display.Mapping.Map is None) then
       return [];

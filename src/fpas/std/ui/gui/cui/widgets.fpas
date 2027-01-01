@@ -28,7 +28,7 @@ public type Submission = record
   // Selection flags in item order for controls with selectable items.
   public Selection: array of boolean := [];
   // Only for plain editors. Never collect password or verification code buffers.
-  public Value: option of string := None;
+  public Value: option of [string] := None;
   // Omit credential text, including individual code digits.
   public Sensitive: boolean := false;
   // Anonymous widgets can only be identified by their first layout row.
@@ -38,7 +38,7 @@ public type Submission = record
 end record;
 
 // State shared across one render pass. TMsg is the application message type.
-public type FrameState of TMsg = record
+public type FrameState of [TMsg] = record
   // Active native context.
   public Ui: Raw.Context;
   // Whether a grid row can accept cell editors.
@@ -52,21 +52,21 @@ public type FrameState of TMsg = record
   // Whether to collect control data for layout inspection.
   public Observe: boolean := false;
   // The driver supplies the next layout row while observing anonymous widgets.
-  public Position: option of function(Context: Raw.Context): int32 := None;
+  public Position: option of [function(Context: Raw.Context): int32] := None;
   // Controls submitted during this pass in draw order.
   public Controls: array of Submission := [];
   // Scoped IDs of hover cards displayed in this pass.
   public HoverCards: array of string := [];
   // Unconsumed scoped focus request.
-  public Focus: option of string;
+  public Focus: option of [string];
   // Messages collected in draw order.
   public Messages: array of TMsg := [];
   // First invalid value or allocation failure.
-  public Failure: option of string := None;
+  public Failure: option of [string] := None;
 end record;
 
 // Record Message when Frame has not already recorded a failure.
-public procedure Fail of TMsg(var Frame: FrameState of TMsg; Message: string);
+public procedure Fail of [TMsg](var Frame: FrameState of [TMsg]; Message: string);
 begin
   if Frame.Failure is None then
     Frame.Failure := Some(Message);
@@ -92,17 +92,17 @@ begin
 end function;
 
 // Copy NUL-free Value into Frame's arena. Set Frame.Failure if it cannot be copied.
-public function Text of TMsg(
-  var Frame: FrameState of TMsg;
+public function Text of [TMsg](
+  var Frame: FrameState of [TMsg];
   Value: string
-): option of cpointer of C.Char;
+): option of [cpointer of C.Char];
 begin
   if not Editors.ValidText(Value) then
     Fail(var Frame, 'GUI text cannot contain a NUL character.');
     return None;
   end if;
 
-  const Copied: option of cpointer of C.Char := Raw.FrameText(Frame.Ui, Value);
+  const Copied: option of [cpointer of C.Char] := Raw.FrameText(Frame.Ui, Value);
   if Copied is None then
     Fail(var Frame, 'Could not allocate GUI frame text.');
   end if;
@@ -110,7 +110,7 @@ begin
   return Copied;
 end function;
 
-function ValidId of TMsg(var Frame: FrameState of TMsg; Id: string): boolean;
+function ValidId of [TMsg](var Frame: FrameState of [TMsg]; Id: string): boolean;
 begin
   if (Id = '') or ('/' in Id) then
     Fail(var Frame, 'A GUI ID must be nonempty and cannot contain a slash.');
@@ -121,10 +121,10 @@ begin
 end function;
 
 // Encode a local Id for CUI. Return None and set Frame.Failure if the ID is invalid.
-public function IdText of TMsg(
-  var Frame: FrameState of TMsg;
+public function IdText of [TMsg](
+  var Frame: FrameState of [TMsg];
   Id: string
-): option of cpointer of C.Char;
+): option of [cpointer of C.Char];
 begin
   if not ValidId(var Frame, Id) then
     return None;
@@ -135,10 +135,10 @@ begin
 end function;
 
 // Encode an optional local Id for this Frame.
-public function OptionalId of TMsg(
-  var Frame: FrameState of TMsg;
-  Id: option of string
-): option of cpointer of C.Char;
+public function OptionalId of [TMsg](
+  var Frame: FrameState of [TMsg];
+  Id: option of [string]
+): option of [cpointer of C.Char];
 begin
   return case Id of
     when Some(const Name: string): IdText(var Frame, Name);
@@ -147,7 +147,7 @@ begin
 end function;
 
 // Draw Value as text in this Frame.
-public procedure Label of TMsg(var Frame: FrameState of TMsg; Value: string);
+public procedure Label of [TMsg](var Frame: FrameState of [TMsg]; Value: string);
 begin
   case Text(var Frame, Value) of
     when Some(const LabelText: cpointer of C.Char):
@@ -158,7 +158,7 @@ begin
 end procedure;
 
 // Save the start of a widget during an inspection pass.
-public function Mark of TMsg(Frame: FrameState of TMsg): int32;
+public function Mark of [TMsg](Frame: FrameState of [TMsg]): int32;
 begin
   case Frame.Position of
     when Some(const Read: function(Context: Raw.Context): int32):
@@ -169,8 +169,8 @@ begin
 end function;
 
 // Attach a role only if the widget actually submitted a layout.
-public procedure RecordWidget of TMsg(
-  var Frame: FrameState of TMsg;
+public procedure RecordWidget of [TMsg](
+  var Frame: FrameState of [TMsg];
   First: int32;
   Role: string;
   Name: string;
@@ -185,11 +185,11 @@ begin
 end procedure;
 
 // Register a composite control for tests without moving keyboard focus to its container.
-public procedure Observe of TMsg(
-  var Frame: FrameState of TMsg;
+public procedure Observe of [TMsg](
+  var Frame: FrameState of [TMsg];
   Scope: string;
   Id: string;
-  Key: option of cpointer of C.Char;
+  Key: option of [cpointer of C.Char];
   Flags: array of boolean
 );
 begin
@@ -211,7 +211,7 @@ begin
 end procedure;
 
 // Apply a pending focus request matching local Id and Scope.
-public procedure Focus of TMsg(var Frame: FrameState of TMsg; Scope: string; Id: string);
+public procedure Focus of [TMsg](var Frame: FrameState of [TMsg]; Scope: string; Id: string);
 begin
   if Frame.Observe then
     Observe(var Frame, Scope, Id, None, []);
@@ -229,11 +229,11 @@ begin
 end procedure;
 
 // Combine Value and Id into a native label with a stable identity.
-public function Caption of TMsg(
-  var Frame: FrameState of TMsg;
+public function Caption of [TMsg](
+  var Frame: FrameState of [TMsg];
   Id: string;
   Value: string
-): option of cpointer of C.Char;
+): option of [cpointer of C.Char];
 begin
   if not ValidId(var Frame, Id) then
     return None;
@@ -254,8 +254,8 @@ begin
 end function;
 
 // Draw a button and deliver its Message when it is enabled and pressed.
-public procedure Button of TMsg(
-  var Frame: FrameState of TMsg;
+public procedure Button of [TMsg](
+  var Frame: FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: string;
@@ -288,8 +288,8 @@ begin
 end procedure;
 
 // Draw a slider and turn a changed native value into an application message.
-public procedure Slider of TMsg(
-  var Frame: FrameState of TMsg;
+public procedure Slider of [TMsg](
+  var Frame: FrameState of [TMsg];
   Scope: string;
   Id: string;
   Minimum: float64;
@@ -318,12 +318,12 @@ begin
     Frame.Failure := Some('A GUI slider step must be finite and nonnegative.');
     return;
   end if;
-  var Format: option of cpointer of C.Char := None;
+  var Format: option of [cpointer of C.Char] := None;
   if Style.Percent then
     Format := Text(var Frame, '%.0f%%');
   end if;
 
-  using const Options: C.Block of Raw.SliderOptions := C.Allocate(1);
+  using const Options: C.Block of [Raw.SliderOptions] := C.Allocate(1);
   Options.Store(
     0,
     Raw.SliderOptions(Step := Style.Step, Format := Format, ShowValue := Style.Label <> '')

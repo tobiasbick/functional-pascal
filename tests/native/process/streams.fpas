@@ -53,7 +53,12 @@ begin
   end if;
   const LongText: string := Utf8.Decode(array.CreateFilled(Count, cast 120 as uint8)).Unwrap();
 
-  for Argument: string in ['', 'Grüße aus WSL', 'slashes'#92#92'"quote"'#92, LongText] do
+  for Argument: string in [
+    '',
+    'Grüße aus WSL',
+    'slashes' + #92 + #92 + '"quote"' + #92,
+    LongText
+  ] do
     const Captured: Child.RunOutput := Child.Run(
       Harness.Join(Work.Directory, 'output.exe'),
       [Argument],
@@ -61,7 +66,7 @@ begin
     ).Unwrap();
     Assert.Equal(Child.ExitStatus.Exited(0), Captured.Status);
     Assert.Empty(Captured.Stderr);
-    Assert.Equal(('P4'#10#0 + Argument + #10).ToUtf8Bytes(), Captured.Stdout);
+    Assert.Equal(('P4' + #10 + #0 + Argument + #10).ToUtf8Bytes(), Captured.Stdout);
   end for;
 end procedure;
 
@@ -87,7 +92,7 @@ begin
     Environment,
     [],
     39,
-    'Grüße'#10
+    'Grüße' + #10
   );
   Harness.ExpectText(Success.Diagnostic, ['native-arc commits=', ' live=0 peak=']);
   const Failure: Harness.Execution := Harness.RunWithEnv(
@@ -97,7 +102,7 @@ begin
     Environment,
     [],
     1,
-    'Grüße'#10
+    'Grüße' + #10
   );
   Harness.ExpectText(
     Failure.Diagnostic,
@@ -113,8 +118,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'reported.fpas',
-    'program Reported;'#10'uses Std.Process.Native as Native;'#10
-    'begin Native.' + Operation + '(''Grüße''#0''診断''); end;'#10'end program;'#10
+    'program Reported;' + #10 + 'uses Std.Process.Native as Native;' + #10 +
+    'begin Native.' + Operation + '(''Grüße'' + #0 + ''診断''); end program;' + #10
   );
   Harness.Compile(Work.Directory, 'reported.fpas', 'reported.exe');
   const Captured: Child.RunOutput := Child.Run(
@@ -125,7 +130,7 @@ begin
 
   Assert.Equal(Child.ExitStatus.Exited(1), Captured.Status);
   Assert.Equal(
-    ('Grüße'#0'診断'#10).ToUtf8Bytes(),
+    ('Grüße' + #0 + '診断' + #10).ToUtf8Bytes(),
     if ErrorStream then
       Captured.Stderr
     else
@@ -146,10 +151,13 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'terminal.fpas',
-    'program TerminalCheck;'#10'uses Std.Console as Console;'#10
-    'begin'#10'  if not (Console.OpenTerminal() is Error(Console.IoError.TerminalInputAndOutputRequired)) then'#10
-    '    panic(''Expected redirected streams to be rejected'');'#10'  end if;'#10
-    '  Console.Write(''Grüße ▀'');'#10'  Console.WriteError(''診断'');'#10'end;'#10'end program;'#10
+    'program TerminalCheck;' + #10 + 'uses Std.Console as Console;' + #10 +
+    'begin' + #10 +
+    '  if not (Console.OpenTerminal() is Error(Console.IoError.TerminalInputAndOutputRequired)) then' +
+    #10 +
+    '    panic(''Expected redirected streams to be rejected'');' + #10 + '  end if;' + #10 +
+    '  Console.Write(''Grüße ▀'');' + #10 + '  Console.WriteError(''診断'');' + #10 +
+    'end program;' + #10
   );
   Harness.Compile(Work.Directory, 'terminal.fpas', 'terminal.exe');
   const Captured: Child.RunOutput := Child.Run(
@@ -169,19 +177,25 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'platform.fpas',
-    'program PlatformCheck;'#10'uses Std.Console as Console; uses Std.Process as Process;'#10
-    'uses Std.Process.Native as Native; uses Std.Io.Fs as Fs; uses Std.Time as Time; uses Std.Test.Assert as Assert;'#10
-    'begin'#10
-    '  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();'#10
-    '  Assert.IsTrue(Time.UnixSeconds().Unwrap() > cast 0 as uint64);'#10
-    '  Assert.Equal(''Grüße 診断'', Process.Environment(''FPAS_TEST_SCALAR_VALUE'').Unwrap());'#10
-    '  Assert.Equal('''', Process.Environment(''FPAS_TEST_SCALAR_EMPTY'').Unwrap());'#10
-    '  Assert.IsTrue(Process.Environment(''FPAS_TEST_SCALAR_MISSING'') is Error(Fs.IoError.NotFound));'#10
-    '  Assert.IsTrue(Process.Environment(''INVALID=NAME'') is Error(Fs.IoError.InvalidText));'#10
-    '  Assert.IsTrue(Process.Environment(''INVALID''#0''NAME'') is Error(Fs.IoError.InvalidText));'#10
-    '  Assert.Equal(cast 0 as uint64, Native.TerminalInfo().Unwrap());'#10
-    '  Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() >= Started);'#10
-    '  Console.WriteLn(''platform-ok'');'#10'end;'#10'end program;'#10
+    'program PlatformCheck;' + #10 + 'uses Std.Console as Console; uses Std.Process as Process;' +
+    #10 +
+    'uses Std.Process.Native as Native; uses Std.Io.Fs as Fs; uses Std.Time as Time; uses Std.Test.Assert as Assert;' +
+    #10 +
+    'begin' + #10 +
+    '  const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();' + #10 +
+    '  Assert.IsTrue(Time.UnixSeconds().Unwrap() > cast 0 as uint64);' + #10 +
+    '  Assert.Equal(''Grüße 診断'', Process.Environment(''FPAS_TEST_SCALAR_VALUE'').Unwrap());' +
+    #10 +
+    '  Assert.Equal('''', Process.Environment(''FPAS_TEST_SCALAR_EMPTY'').Unwrap());' + #10 +
+    '  Assert.IsTrue(Process.Environment(''FPAS_TEST_SCALAR_MISSING'') is Error(Fs.IoError.NotFound));' +
+    #10 +
+    '  Assert.IsTrue(Process.Environment(''INVALID=NAME'') is Error(Fs.IoError.InvalidText));' +
+    #10 +
+    '  Assert.IsTrue(Process.Environment(''INVALID'' + #0 + ''NAME'') is Error(Fs.IoError.InvalidText));' +
+    #10 +
+    '  Assert.Equal(cast 0 as uint64, Native.TerminalInfo().Unwrap());' + #10 +
+    '  Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() >= Started);' + #10 +
+    '  Console.WriteLn(''platform-ok'');' + #10 + 'end program;' + #10
   );
   Harness.Compile(Work.Directory, 'platform.fpas', 'platform.exe');
   const Environment: dict of string to string := [
@@ -190,7 +204,7 @@ begin
   ];
   discard Harness.RunWithEnv(
     Work.Directory, 'platform.exe', [], Environment,
-    ['FPAS_TEST_SCALAR_MISSING'], 0, 'platform-ok'#10
+    ['FPAS_TEST_SCALAR_MISSING'], 0, 'platform-ok' + #10
   );
 end procedure;
 
@@ -207,7 +221,7 @@ begin
     Assert.IsTrue(Current >= Previous);
     Fractional := Fractional or (((Current - Previous) mod 1000000) <> 0);
     Previous := Current;
-  until Time.MonotonicMilliseconds().Unwrap() - StartedMs >= 50;
+  end repeat until Time.MonotonicMilliseconds().Unwrap() - StartedMs >= 50;
 
   Assert.IsTrue(Previous - Started >= 10000000);
   Assert.IsTrue(Fractional);
@@ -222,7 +236,7 @@ begin
     Harness.Join(Work.Directory, 'echo.exe'), [],
     Child.StartOptions(InteractiveStdin := true)
   ).Unwrap();
-  const Payload: array of uint8 := ('P4'#10#0'Grüße aus WSL'#10).ToUtf8Bytes();
+  const Payload: array of uint8 := ('P4' + #10 + #0 + 'Grüße aus WSL' + #10).ToUtf8Bytes();
   Assert.Equal(cast Payload.Length() as uint64, Child.WriteStdin(Running, Payload, 5000).Unwrap());
   discard Child.CloseStdin(Running).Unwrap();
 
@@ -304,7 +318,7 @@ begin
     Assert.IsTrue(Child.WaitNext(Owner, 10000).Unwrap() is Some(Child.Event.Stdout(_)));
     Assert.IsTrue(File.TryLock(WorkerPath) is Error(Fs.IoError.Busy));
     Assert.IsTrue(Child.Stop(Owner).Unwrap());
-    using const Probe: result of (FsNative.FileLock, FsNative.IoError) := File.LockWithin(
+    using const Probe: result of [FsNative.FileLock, FsNative.IoError] := File.LockWithin(
       WorkerPath,
       3000
     );
@@ -322,50 +336,53 @@ begin
   Harness.Write(
     Work.Directory,
     'std_streams.fpas',
-    'program StdStreams;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Io.Fs as Fs;'#10
-    'uses Std.Io.Fs.File as File;'#10
-    'uses Std.Io.Fs.Native as Native;'#10
-    'uses Std.Io.Streams as Streams;'#10
-    'uses Std.Process as Process;'#10
-    'procedure Check(Cond: boolean; Msg: string); begin if not Cond then panic(Msg); end if; end procedure;'#10
-    'begin'#10
-    '  case Process.Arguments()[0] of'#10
-    '    when ''binary'':'#10
-    '      Console.Write(''O'');'#10
-    '      begin'#10
-    '        using const Out: Native.Reader := Streams.OpenStdout().Unwrap();'#10
-    '        Check(File.ReadChunk(Out, 1) is Error(Fs.IoError.WrongType), ''stdout read'');'#10
-    '        Check(File.Seek(Out, 0) is Error(Fs.IoError.WrongType), ''stdout seek'');'#10
-    '        Check(File.WriteAll(Out, []).Unwrap() = 0, ''empty write'');'#10
-    '        const Payload: array of uint8 := [0, 10, 13, 128, 255];'#10
-    '        Check(File.WriteChunk(Out, Payload).Unwrap() = 5, ''stdout binary'');'#10
-    '      end;'#10
-    '      Console.Write(''o'');'#10
-    '      begin'#10
-    '        using const Err: Native.Reader := Streams.OpenStderr().Unwrap();'#10
-    '        Check(File.SetLength(Err, 0) is Error(Fs.IoError.WrongType), ''stderr resize'');'#10
-    '        const Payload: array of uint8 := [255, 0, 10, 13];'#10
-    '        Check(File.WriteAll(Err, Payload).Unwrap() = 4, ''stderr binary'');'#10
-    '      end;'#10
-    '      using const Again: Native.Reader := Streams.OpenStderr().Unwrap();'#10
-    '      discard File.WriteAll(Again, ''e''.ToUtf8Bytes()).Unwrap();'#10
-    '    when ''utf8'':'#10
-    '      using const Out: Native.Reader := Streams.OpenStdout().Unwrap();'#10
-    '      discard File.WriteAll(Out, [195]).Unwrap();'#10
-    '      Console.Write(''!'');'#10
-    '      discard File.WriteAll(Out, [188]).Unwrap();'#10
-    '    when ''large'':'#10
-    '      using const Out: Native.Reader := Streams.OpenStdout().Unwrap();'#10
-    '      using const Err: Native.Reader := Streams.OpenStderr().Unwrap();'#10
-    '      discard File.WriteAll(Out, array.CreateFilled(70000, cast 254 as uint8)).Unwrap();'#10
-    '      discard File.WriteAll(Err, array.CreateFilled(70000, cast 255 as uint8)).Unwrap();'#10
-    '    else'#10
-    '      panic(''mode'');'#10
-    '  end case;'#10
-    'end;'#10
-    'end program;'#10
+    'program StdStreams;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Io.Fs as Fs;' + #10 +
+    'uses Std.Io.Fs.File as File;' + #10 +
+    'uses Std.Io.Fs.Native as Native;' + #10 +
+    'uses Std.Io.Streams as Streams;' + #10 +
+    'uses Std.Process as Process;' + #10 +
+    'procedure Check(Cond: boolean; Msg: string); begin if not Cond then panic(Msg); end if; end procedure;' +
+    #10 +
+    'begin' + #10 +
+    '  case Process.Arguments()[0] of' + #10 +
+    '    when ''binary'':' + #10 +
+    '      Console.Write(''O'');' + #10 +
+    '      begin' + #10 +
+    '        using const Out: Native.Reader := Streams.OpenStdout().Unwrap();' + #10 +
+    '        Check(File.ReadChunk(Out, 1) is Error(Fs.IoError.WrongType), ''stdout read'');' + #10 +
+    '        Check(File.Seek(Out, 0) is Error(Fs.IoError.WrongType), ''stdout seek'');' + #10 +
+    '        Check(File.WriteAll(Out, []).Unwrap() = 0, ''empty write'');' + #10 +
+    '        const Payload: array of uint8 := [0, 10, 13, 128, 255];' + #10 +
+    '        Check(File.WriteChunk(Out, Payload).Unwrap() = 5, ''stdout binary'');' + #10 +
+    '      end;' + #10 +
+    '      Console.Write(''o'');' + #10 +
+    '      begin' + #10 +
+    '        using const Err: Native.Reader := Streams.OpenStderr().Unwrap();' + #10 +
+    '        Check(File.SetLength(Err, 0) is Error(Fs.IoError.WrongType), ''stderr resize'');' +
+    #10 +
+    '        const Payload: array of uint8 := [255, 0, 10, 13];' + #10 +
+    '        Check(File.WriteAll(Err, Payload).Unwrap() = 4, ''stderr binary'');' + #10 +
+    '      end;' + #10 +
+    '      using const Again: Native.Reader := Streams.OpenStderr().Unwrap();' + #10 +
+    '      discard File.WriteAll(Again, ''e''.ToUtf8Bytes()).Unwrap();' + #10 +
+    '    when ''utf8'':' + #10 +
+    '      using const Out: Native.Reader := Streams.OpenStdout().Unwrap();' + #10 +
+    '      discard File.WriteAll(Out, [195]).Unwrap();' + #10 +
+    '      Console.Write(''!'');' + #10 +
+    '      discard File.WriteAll(Out, [188]).Unwrap();' + #10 +
+    '    when ''large'':' + #10 +
+    '      using const Out: Native.Reader := Streams.OpenStdout().Unwrap();' + #10 +
+    '      using const Err: Native.Reader := Streams.OpenStderr().Unwrap();' + #10 +
+    '      discard File.WriteAll(Out, array.CreateFilled(70000, cast 254 as uint8)).Unwrap();' +
+    #10 +
+    '      discard File.WriteAll(Err, array.CreateFilled(70000, cast 255 as uint8)).Unwrap();' +
+    #10 +
+    '    else' + #10 +
+    '      panic(''mode'');' + #10 +
+    '  end case;' + #10 +
+    'end program;' + #10
   );
   Harness.Compile(Work.Directory, 'std_streams.fpas', 'std_streams.exe');
   const Exe: string := Harness.Join(Work.Directory, 'std_streams.exe');

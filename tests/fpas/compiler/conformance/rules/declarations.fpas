@@ -16,10 +16,10 @@ begin
     'release procedure Drop(Self: Res); begin Console.WriteLn(''drop''); end procedure; end record;' +
     'procedure Invoke(Action: procedure()); begin Action(); end procedure;' +
     'procedure Read(R: Res); begin const Call: procedure(Action: procedure()) := Invoke;' +
-    'Call(Action := procedure() begin Console.WriteLn(R.Id); end procedure); end procedure;' +
+    'Call(Action := procedure(); begin Console.WriteLn(R.Id); end procedure); end procedure;' +
     'begin using const R: Res := Res(Id := 42); Read(R);' +
-    'Invoke(procedure() begin Console.WriteLn(R.Id); end procedure); end; end program;',
-    0, '42'#10'42'#10'drop'#10, []
+    'Invoke(procedure(); begin Console.WriteLn(R.Id); end procedure); end program;',
+    0, '42' + #10 + '42' + #10 + 'drop' + #10, []
   );
 end procedure;
 
@@ -30,7 +30,7 @@ begin
     'procedure Invoke(Action: procedure()); begin Action(); end procedure;' +
     'procedure Forward(Action: procedure()); begin Invoke(Action); end procedure;' +
     'function Keep(Action: escaping procedure()): procedure(); begin return Action; end function;',
-    'using const R: Res := MakeRes(); Forward(procedure() begin discard R.Id; end procedure);' +
+    'using const R: Res := MakeRes(); Forward(procedure(); begin discard R.Id; end procedure);' +
     'const Later: procedure() := Keep(Proc); Later();'
   );
 end procedure;
@@ -46,13 +46,13 @@ end procedure;
   'null;', 'Callback may escape'
 )
 @Test.InlineData(
-  'procedure Leak(Action: procedure()); begin const Later: procedure() := procedure() begin Action(); end procedure; end procedure;',
+  'procedure Leak(Action: procedure()); begin const Later: procedure() := procedure(); begin Action(); end procedure; end procedure;',
   'null;', 'Callback may escape'
 )
 @Test.InlineData(
   'procedure Save(Action: escaping procedure()); begin null; end procedure;',
   'const Indirect: procedure(Action: escaping procedure()) := Save;' +
-  'using const R: Res := MakeRes(); Indirect(procedure() begin discard R.Id; end procedure);',
+  'using const R: Res := MakeRes(); Indirect(procedure(); begin discard R.Id; end procedure);',
   'Closures cannot capture resource bindings'
 )
 @Test.InlineData(
@@ -66,7 +66,7 @@ end procedure;
 )
 @Test.InlineData(
   'procedure Save(Action: escaping procedure()); begin null; end procedure;',
-  'using const R: Res := MakeRes(); Save(procedure() begin discard R.Id; end procedure);',
+  'using const R: Res := MakeRes(); Save(procedure(); begin discard R.Id; end procedure);',
   'Closures cannot capture resource bindings'
 )
 @Test.InlineData(
@@ -75,7 +75,7 @@ end procedure;
 )
 @Test.InlineData(
   'function ReadId(Item: Res): int64; begin return Item.Id; end function;',
-  'using const A: array of Res := [MakeRes()]; const Later: function(): int64 := function(): int64 begin return ReadId(A[0]); end function;',
+  'using const A: array of Res := [MakeRes()]; const Later: function(): int64 := function(): int64; begin return ReadId(A[0]); end function;',
   'Closures cannot capture resource bindings'
 )
 @Test.InlineData(
@@ -109,23 +109,23 @@ end procedure;
   'A resource cannot be passed as a var parameter'
 )
 @Test.InlineData(
-  'function F of T(X: T): T; where T: int64; begin return X; end function;',
+  'function F of [T](X: T): T; where T: int64; begin return X; end function;',
   'null;',
   'FP3027: Expected a constraint'
 )
 @Test.InlineData(
-  'library Lib ''demo'';',
+  'library Lib base ''demo''; end library;',
   'discard C.Callback(Fn);',
   'FP3094: C.Callback needs an expected C function pointer type'
 )
 @Test.InlineData(
-  'function F of T(X: T): T; begin return F([X])[0]; end function;',
+  'function F of [T](X: T): T; begin return F([X])[0]; end function;',
   'discard F(1);',
   'Generic routine instantiation depth limit exceeded'
 )
 @Test.InlineData(
-  'type G of T = record public V: T; end record;',
-  'const X: G of string := G(V := 1);',
+  'type G of [T] = record public V: T; end record;',
+  'const X: G of [string] := G(V := 1);',
   'Field initializer has a different type'
 )
 @Test.InlineData(
@@ -136,7 +136,7 @@ end procedure;
 @Test.InlineData('var A: Res := MakeRes();', 'null;', 'FP3066: Globals cannot hold resource values')
 @Test.InlineData(
   'type H = record public R: Res; end record; function ReadId(Item: Res): int64; begin return Item.Id; end function;',
-  'using const Box: H := H(R := MakeRes()); const ReadLater: function(): int64 := function(): int64 begin return ReadId(Box.R); end function;',
+  'using const Box: H := H(R := MakeRes()); const ReadLater: function(): int64 := function(): int64; begin return ReadId(Box.R); end function;',
   'Closures cannot capture resource bindings'
 )
 @Test.InlineData(
@@ -160,7 +160,7 @@ end procedure;
   'var arguments are not allowed in a contract clause'
 )
 @Test.InlineData(
-  'function T1(): result of (int64, Bad); begin try Rs(); return Ok(1); end function;',
+  'function T1(): result of [int64, Bad]; begin try Rs(); return Ok(1); end function;',
   'null;',
   'Function results must be used; write discard to ignore one'
 )
@@ -170,22 +170,22 @@ end procedure;
   'requires clauses must precede ensures clauses'
 )
 @Test.InlineData(
-  'function F of T(X: T): T; begin return X.Unwrap(); end function;',
+  'function F of [T](X: T): T; begin return X.Unwrap(); end function;',
   'discard F(1);',
   'Unwrap needs an option or result'
 )
 @Test.InlineData(
-  'function F of T(X: T): T; begin return X[0]; end function;',
+  'function F of [T](X: T): T; begin return X[0]; end function;',
   'discard F(1);',
   'Only strings, arrays and dictionaries can be indexed'
 )
 @Test.InlineData(
-  'function F of T(X: T): T; begin return not X; end function;',
+  'function F of [T](X: T): T; begin return not X; end function;',
   'discard F(''a'');',
   'not requires a boolean or an integer'
 )
 @Test.InlineData(
-  'function F of T(X: T): string; begin return cast X as string; end function;',
+  'function F of [T](X: T): string; begin return cast X as string; end function;',
   'discard F(1);',
   'A conversion needs a numeric value'
 )
@@ -208,7 +208,7 @@ end procedure;
 )
 @Test.InlineData('type E2 = error A = ''''; end error;', 'null;', 'Error message cannot be empty')
 @Test.InlineData(
-  'type E2 = error A = ''a''#10; end error;',
+  'type E2 = error A = ''a'' + #10; end error;',
   'null;',
   'Error message must be a single quoted string literal'
 )
@@ -238,7 +238,7 @@ end procedure;
   'A release method must be a procedure'
 )
 @Test.InlineData(
-  'type R2 = record public A: int64; release procedure D1 of T(Self: R2); begin null; end procedure; end record;',
+  'type R2 = record public A: int64; release procedure D1 of [T](Self: R2); begin null; end procedure; end record;',
   'null;',
   'Release procedures cannot declare type parameters'
 )

@@ -76,7 +76,5 @@ begin
         panic('Unknown test');
     end case;
   end if;
-end;
-
 end program;
 

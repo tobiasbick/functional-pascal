@@ -83,7 +83,5 @@ begin
   Console.WriteLn(
     $'3D world velocity = ({WorldVel3.X().ToMetersPerSecond():F1}, {WorldVel3.Y().ToMetersPerSecond():F1}, {WorldVel3.Z().ToMetersPerSecond():F1}) m/s'
   );
-end;
-
 end program;
 

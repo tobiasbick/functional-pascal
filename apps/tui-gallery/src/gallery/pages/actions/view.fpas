@@ -10,29 +10,29 @@ uses Gallery.Shared.Catalog as Catalog;
 
 // Draw the actions for S, using Ink for headings and results.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   S: A.State;
   Ink: Tui.Style;
   Lift: function(Value: A.Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
-  var Items: array of Views.View of M := [
+  var Items: array of Views.View of [M] := [
     Views.View.Text('Job queue', Ink),
     Views.View.Text(Catalog.Num(S.Count) + ' of 20 slots used', Tui.Style()),
     Views.View.Text(Views.Progress(S.Count * 5, 38), Ink)
   ];
   if S.Menu then
-    Items := Items + [Views.View.Text(#10'Choose a command', Ink)];
+    Items := Items + [Views.View.Text(#10 + 'Choose a command', Ink)];
     for I: int64 := 0 to A.Items.Length() - 1 do
       Items := Items + [
         Views.View.Link('item-' + Catalog.Num(I), A.Items[I], Lift(A.Message.Run(I)), Tui.Style())
       ];
     end for;
 
-    Items := Items + [Views.View.Text(#10'↑↓ Move   Enter Run   Esc Cancel', Ink)];
+    Items := Items + [Views.View.Text(#10 + '↑↓ Move   Enter Run   Esc Cancel', Ink)];
   else
     Items := Items + [
-      Views.View.Text(#10'Actions', Ink),
+      Views.View.Text(#10 + 'Actions', Ink),
       Views.View.Row(
         [
           Views.View.Button('first', 'Add job', Lift(A.Message.Add), S.Count < 20),
@@ -40,8 +40,8 @@ begin
           Views.View.Button('more', 'More…', Lift(A.Message.Toggle), true)
         ], Views.Flow(Gap := 1)
       ),
-      Views.View.Text(#10'Insert Add   Delete Run   F3 Menu', Tui.Style()),
-      Views.View.Text(#10'Last action', Ink),
+      Views.View.Text(#10 + 'Insert Add   Delete Run   F3 Menu', Tui.Style()),
+      Views.View.Text(#10 + 'Last action', Ink),
       Views.View.Text(S.Notice, Tui.Style())
     ];
   end if;

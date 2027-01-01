@@ -31,7 +31,7 @@ public type Session = record
   public Scale: string := '1';
 end record;
 
-type Outcome = result of (Child.RunOutput, Fs.IoError);
+type Outcome = result of [Child.RunOutput, Fs.IoError];
 
 function Join(Base: string; Name: string): string;
 begin
@@ -118,7 +118,7 @@ end function;
 public function Prepare(var S: Session): boolean;
 begin
   const Data: string := Read('fpas', ['env', '--json'], S);
-  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(Data.ToUtf8Bytes());
+  const Parsed: result of [Json.JsonDocument, Json.ParseError] := Json.Parse(Data.ToUtf8Bytes());
   if Parsed is Error(_) then
     Report.Note(S.Root, 'blocked: fpas env --json failed');
     return false;
@@ -143,7 +143,7 @@ begin
     'libcui.so'
   end if;
   const Path: string := Join(Paths.Parent(S.Compiler, Paths.NativeStyle()), Library);
-  const Digest: result of (array of uint8, Fs.IoError) := Hash.Sha256File(Path);
+  const Digest: result of [array of uint8, Fs.IoError] := Hash.Sha256File(Path);
   if Digest is Error(_) then
     Report.Note(S.Root, 'blocked: cannot read SDK ' + Library);
     return false;

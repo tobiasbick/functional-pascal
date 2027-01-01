@@ -149,29 +149,15 @@ end procedure;
 procedure ValidatesMemberStorageAndSignature();
 begin
   const Item: Archive.Member := SampleArchive().Members[0];
-  const AtLimit: Archive.Member := Item with
-    Storage := Archive.MaxStorage;
-  end with;
+  const AtLimit: Archive.Member := Item with (Storage := Archive.MaxStorage);
   Assert.IsTrue(Archive.Decode(Archive.Encode(Archive.Contents(Members := [AtLimit]))) is Ok(_));
   for Invalid: Archive.Member in [
-    Item with
-      Storage := 3;
-    end with,
-    Item with
-      Storage := Archive.MaxStorage + 8;
-    end with,
-    Item with
-      Returned := 19;
-    end with,
-    Item with
-      Entry := Contracts.RuntimeEntryResolveObject + 1;
-    end with,
-    Item with
-      Parameters := [0];
-    end with,
-    Item with
-      Parameters := [19];
-    end with
+    Item with (Storage := 3),
+    Item with (Storage := Archive.MaxStorage + 8),
+    Item with (Returned := 19),
+    Item with (Entry := Contracts.RuntimeEntryResolveObject + 1),
+    Item with (Parameters := [0]),
+    Item with (Parameters := [19])
   ] do
     const Data: Archive.Contents := Archive.Contents(Members := [Invalid]);
     Assert.IsTrue(Archive.Decode(Archive.Encode(Data)) is Error(_));
@@ -183,10 +169,10 @@ procedure ResolvesRelativeBodyOffsetsInAnyOrder();
 begin
   const Saved: Archive.Contents := Archive.Selected;
   const First: Archive.Member := SampleArchive().Members[0];
-  const Next: Archive.Member := First with
-    Name := 'Native.Sample.Pong'.ToUtf8Bytes();
-    Code := array.CreateFilled(4097, cast $90 as uint8);
-  end with;
+  const Next: Archive.Member := First with (
+    Name := 'Native.Sample.Pong'.ToUtf8Bytes(),
+    Code := array.CreateFilled(4097, cast $90 as uint8)
+  );
   const Encoded: array of uint8 := Archive.Encode(Archive.Contents(Members := [First, Next]));
   Archive.Selected := Archive.Decode(Encoded).Unwrap();
   Assert.Equal(Next.Code, Archive.LoadMember(1).Unwrap().Code);
@@ -200,21 +186,31 @@ procedure ReencodesUnloadedMembersAfterEditingAnotherMember();
 begin
   const Saved: Archive.Contents := Archive.Selected;
   const First: Archive.Member := SampleArchive().Members[0];
-  const Second: Archive.Member := First with
-    Name := 'Native.Sample.Pong'.ToUtf8Bytes();
-    Code := [cast $90 as uint8, $c3];
-    Links := [1, 2, 3, 0];
-  end with;
+  const Second: Archive.Member := First with (
+    Name := 'Native.Sample.Pong'.ToUtf8Bytes(), Code := [
+      cast $90 as uint8,
+      $c3
+    ], Links := [
+      1,
+      2,
+      3,
+      0
+    ]
+  );
   const Original: array of uint8 := Archive.Encode(Archive.Contents(Members := [First, Second]));
   const Lazy: Archive.Contents := Archive.Decode(Original).Unwrap();
   Assert.Equal(Original, Archive.Encode(Lazy));
 
   Archive.Selected := Lazy;
-  const Edited: Archive.Member := Archive.LoadMember(0).Unwrap() with
-    Name := 'Native.Sample.Renamed'.ToUtf8Bytes();
-    Code := [cast $90 as uint8, $90, $c3];
-    Links := [];
-  end with;
+  const Edited: Archive.Member := Archive.LoadMember(
+    0
+  ).Unwrap() with (
+    Name := 'Native.Sample.Renamed'.ToUtf8Bytes(), Code := [
+      cast $90 as uint8,
+      $90,
+      $c3
+    ], Links := []
+  );
   var Mixed: Archive.Contents := Archive.Selected;
   Mixed.Members[0] := Edited;
   Archive.Selected := Saved;
@@ -224,9 +220,7 @@ begin
   Assert.Equal(Edited, Archive.LoadMember(0).Unwrap());
   Archive.Selected := Saved;
 
-  const Invalid: Archive.Contents := Lazy with
-    BodyBase := Original.Length();
-  end with;
+  const Invalid: Archive.Contents := Lazy with (BodyBase := Original.Length());
   Assert.Equal(0, Archive.Encode(Invalid).Length());
 end procedure;
 

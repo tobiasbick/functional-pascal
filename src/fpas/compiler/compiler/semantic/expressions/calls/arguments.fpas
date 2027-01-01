@@ -108,9 +108,7 @@ begin
     const Checked: Model.Expression := Model.ExpressionAt(UnitData, Item.NodeId);
     if Checked.ParameterSlot <> Index then
       Model.SetExpression(
-        var UnitData, Item.NodeId, Checked with
-          ParameterSlot := Index;
-        end with
+        var UnitData, Item.NodeId, Checked with (ParameterSlot := Index)
       );
     end if;
     const ByVar: boolean := (Index < Shape.Borrows.Length()) and Shape.Borrows[Index];

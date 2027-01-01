@@ -11,12 +11,10 @@ uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
 
 function Policy(Mode: N.Diagonal): N.Rules;
 begin
-  return F.Rules() with
-    Diagonals := Mode;
-  end with;
+  return F.Rules() with (Diagonals := Mode);
 end function;
 
-procedure Check(Board: T.Board; Mode: N.Diagonal; Direct: boolean; Total: option of int64);
+procedure Check(Board: T.Board; Mode: N.Diagonal; Direct: boolean; Total: option of [int64]);
 begin
   const Start: T.Cell := F.At(-1, -1);
   const Goal: T.Cell := T.Cell();

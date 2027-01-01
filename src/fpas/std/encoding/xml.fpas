@@ -85,19 +85,19 @@ begin
 end function;
 
 // Create a new streaming XML reader configured with `Options`.
-public function NewReader(Options: ReadOptions): result of (Reader, XmlError);
+public function NewReader(Options: ReadOptions): result of [Reader, XmlError];
 begin
   return ReaderUnit.NewReader(Options);
 end function;
 
 // Feed a UTF-8 byte chunk into `R` and return any completed XML events.
-public function Feed(var R: Reader; Chunk: array of uint8): result of (array of Event, XmlError);
+public function Feed(var R: Reader; Chunk: array of uint8): result of [array of Event, XmlError];
 begin
   return ReaderUnit.Feed(var R, Chunk);
 end function;
 
 // Finalize `R`, validate end-of-document invariants, and return any remaining events.
-public function FinishReader(var R: Reader): result of (array of Event, XmlError);
+public function FinishReader(var R: Reader): result of [array of Event, XmlError];
 begin
   return ReaderUnit.Finish(var R);
 end function;
@@ -106,13 +106,13 @@ end function;
 public function ReadEvents(
   Input: array of uint8;
   Options: ReadOptions
-): result of (array of Event, XmlError);
+): result of [array of Event, XmlError];
 begin
   return ReaderUnit.ReadEvents(Input, Options);
 end function;
 
 // Create a new XML event writer configured with `Options`.
-public function NewWriter(Options: WriteOptions): result of (Writer, XmlError);
+public function NewWriter(Options: WriteOptions): result of [Writer, XmlError];
 begin
   return WriterUnit.NewWriter(Options);
 end function;
@@ -124,25 +124,25 @@ public function StartElement(
   LocalName: string;
   Attributes: array of Attribute;
   Namespaces: array of NamespaceDecl
-): result of (boolean, XmlError);
+): result of [boolean, XmlError];
 begin
   return WriterUnit.StartElement(var W, Prefix, LocalName, Attributes, Namespaces);
 end function;
 
 // Close the most recently opened element.
-public function EndElement(var W: Writer): result of (boolean, XmlError);
+public function EndElement(var W: Writer): result of [boolean, XmlError];
 begin
   return WriterUnit.EndElement(var W);
 end function;
 
 // Write escaped character data.
-public function Text(var W: Writer; Content: string): result of (boolean, XmlError);
+public function Text(var W: Writer; Content: string): result of [boolean, XmlError];
 begin
   return WriterUnit.Text(var W, Content);
 end function;
 
 // Write an XML comment.
-public function Comment(var W: Writer; Content: string): result of (boolean, XmlError);
+public function Comment(var W: Writer; Content: string): result of [boolean, XmlError];
 begin
   return WriterUnit.Comment(var W, Content);
 end function;
@@ -152,13 +152,13 @@ public function ProcessingInstruction(
   var W: Writer;
   Target: string;
   Data: string
-): result of (boolean, XmlError);
+): result of [boolean, XmlError];
 begin
   return WriterUnit.ProcessingInstruction(var W, Target, Data);
 end function;
 
 // Finish `W` and return the serialized UTF-8 XML bytes.
-public function FinishWriter(W: Writer): result of (array of uint8, XmlError);
+public function FinishWriter(W: Writer): result of [array of uint8, XmlError];
 begin
   return WriterUnit.Finish(W);
 end function;
@@ -167,7 +167,7 @@ end function;
 public function WriteEvents(
   Events: array of Event;
   Options: WriteOptions
-): result of (array of uint8, XmlError);
+): result of [array of uint8, XmlError];
 begin
   return WriterUnit.WriteEvents(Events, Options);
 end function;

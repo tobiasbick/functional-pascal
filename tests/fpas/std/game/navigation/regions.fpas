@@ -31,14 +31,10 @@ begin
   Assert.IsTrue(T.SetLayer(var Board, F.At(-2, -1), T.Layer.Terrain(1)) is Error(_));
   Assert.IsTrue(Path.IsCurrent(Board, P));
   Assert.IsTrue(Area.IsCurrent(Board, P));
-  const Changed: N.Rules := F.Rules() with
-    Revision := 9;
-  end with;
+  const Changed: N.Rules := F.Rules() with (Revision := 9);
   Assert.IsFalse(Path.IsCurrent(Board, Changed));
   Assert.IsFalse(Area.IsCurrent(Board, Changed));
-  const Corners: N.Rules := F.Rules() with
-    Diagonals := N.Diagonal.Never;
-  end with;
+  const Corners: N.Rules := F.Rules() with (Diagonals := N.Diagonal.Never);
   Assert.IsFalse(Path.IsCurrent(Board, Corners));
   Assert.IsFalse(Area.IsCurrent(Board, Corners));
   Assert.IsFalse(Path.IsCurrent(F.Map(T.Topology.Square, Start, F.At(5, 5)), P));
@@ -90,7 +86,8 @@ begin
   const Saved: T.Region := T.Unload(var Board, Start).Unwrap();
   Assert.IsFalse(Original.IsCurrent(Board, F.Rules()));
   discard T.Load(
-    var Board, Start, function(Position: T.Cell): int64 begin
+    var Board, Start, function(Position: T.Cell): int64;
+    begin
       return if Position = Gate then
         0
       else

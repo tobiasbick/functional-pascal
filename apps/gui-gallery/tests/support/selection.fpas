@@ -12,7 +12,7 @@ uses Pages.Pickers.State as Pickers;
 uses Tests.Support.Evidence as Log;
 uses Tests.Support.Host as Host;
 
-type Journey = result of (array of Host.Presentation, Gui.Problem);
+type Journey = result of [array of Host.Presentation, Gui.Problem];
 
 type Batch = record
   public Frame: int64;
@@ -22,7 +22,7 @@ end record;
 function RemoveFirst(var Driver: Gui.Driver): Journey;
 begin
   var State: Model.State := Update.Update(Model.State(), Model.Message.SelectPage(11)).Model;
-  const Found: result of (Gui.Control, Gui.Problem) := Gui.WaitFor(
+  const Found: result of [Gui.Control, Gui.Problem] := Gui.WaitFor(
     var Driver,
     Scene.Describe(State),
     'langs',

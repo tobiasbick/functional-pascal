@@ -17,7 +17,7 @@ end function;
 // Inspect a parsed JSON document as a JSON Schema Draft 2020-12 document.
 public function InspectDocument(
   Doc: Json.JsonDocument
-): result of (Model.SchemaDocument, Model.SchemaError);
+): result of [Model.SchemaDocument, Model.SchemaError];
 begin
   case Doc.GetNode(Doc.Root).Value of
     when Json.JsonValue.BoolValue(_):
@@ -29,7 +29,7 @@ begin
         )
       );
     when Json.JsonValue.ObjectValue(_, _):
-      var SchemaUri: option of string := None;
+      var SchemaUri: option of [string] := None;
       case Json.Field(Doc, Doc.Root, '$schema') of
         when Some(const FieldIdx: int64):
           case Doc.GetNode(FieldIdx).Value of
@@ -86,7 +86,7 @@ public function ApplyCoreKeyword(
   CurrentRes: int64;
   var Resources: array of Model.ResourceEntry;
   var Compiled: Model.CompiledNode
-): result of (boolean, Model.SchemaError);
+): result of [boolean, Model.SchemaError];
 begin
   if Key = '$schema' then
     case Doc.GetNode(ValIdx).Value of

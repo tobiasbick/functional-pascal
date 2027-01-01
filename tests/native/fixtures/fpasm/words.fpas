@@ -7,7 +7,7 @@ uses Std.Math.Bits as Bits;
 uses Std.Math.Integer as Integer;
 
 // Construct a signed or unsigned value without converting an out-of-range literal.
-function Pattern of T(Sample: T; Value: uint64; Width: uint64): T;
+function Pattern of [T](Sample: T; Value: uint64; Width: uint64): T;
 where T: Integral;
 begin
   const One: T := cast 1 as T;
@@ -21,7 +21,7 @@ begin
 end function;
 
 // Compute the expected counts and permutations from individual bits.
-procedure Compare of T(Sample: T; Width: uint64; Input: uint64; Other: uint64);
+procedure Compare of [T](Sample: T; Width: uint64; Input: uint64; Other: uint64);
 where T: Integral;
 begin
   const One: uint64 := 1;
@@ -82,7 +82,7 @@ begin
   end if;
 end procedure;
 
-procedure Check of T(Sample: T; Width: uint64);
+procedure Check of [T](Sample: T; Width: uint64);
 where T: Integral;
 begin
   const All: uint64 := $FFFFFFFFFFFFFFFF;
@@ -109,7 +109,7 @@ begin
 end procedure;
 
 // A user declaration with the same short name must keep its own result.
-function CountOnes of T(Word: T): uint64;
+function CountOnes of [T](Word: T): uint64;
 where T: Integral;
 begin
   return if Word = cast 0 as T then
@@ -133,7 +133,5 @@ begin
   end if;
 
   Console.WriteLn('words ok');
-end;
-
 end program;
 

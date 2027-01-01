@@ -241,10 +241,7 @@ begin
   ResetCompiler();
   Deferred.EagerAll := false;
   Debug.Enabled := false;
-  return Built with
-    ExportNames := Names;
-    ExportSlots := Slots;
-  end with;
+  return Built with (ExportNames := Names, ExportSlots := Slots);
 end function;
 
 end unit;

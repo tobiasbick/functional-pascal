@@ -22,7 +22,7 @@ end function;
 function CheckedConvolutionLength(
   InputLength: int64;
   KernelLength: int64
-): result of (int64, Model.SignalError);
+): result of [int64, Model.SignalError];
 begin
   if (InputLength = 0) or (KernelLength = 0) then
     return Error(Model.SignalError.EmptyInput);
@@ -70,8 +70,8 @@ public function DirectConvolve(
   Input: array of float64;
   Kernel: array of float64;
   var Output: array of float64
-): result of (int64, Model.SignalError);
-ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+): result of [int64, Model.SignalError];
+ensures (Outcome: result of [int64, Model.SignalError]): not Outcome.IsOk()
   or (Outcome.Unwrap() >= 1);
 begin
   const InLen: int64 := Input.Length();
@@ -109,7 +109,7 @@ end function;
 public function DirectConvolveAlloc(
   Input: array of float64;
   Kernel: array of float64
-): result of (array of float64, Model.SignalError);
+): result of [array of float64, Model.SignalError];
 begin
   const OutLen: int64 := try CheckedConvolutionLength(Input.Length(), Kernel.Length());
   var Output: array of float64 := array.CreateFilled(OutLen, 0.0);
@@ -163,7 +163,7 @@ public type FirFilter = record
   public static function Create(
     Kernel: array of float64;
     Channels: int64
-  ): result of (FirFilter, Model.SignalError);
+  ): result of [FirFilter, Model.SignalError];
   begin
     const TapCount: int64 := Kernel.Length();
     if TapCount < 1 then
@@ -312,8 +312,8 @@ public type FirFilter = record
     Input: array of float64;
     FrameCount: int64;
     var Output: array of float64
-  ): result of (int64, Model.SignalError);
-  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+  ): result of [int64, Model.SignalError];
+  ensures (Outcome: result of [int64, Model.SignalError]): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
     const Channels: int64 := Filter.ChannelCount;
@@ -336,8 +336,8 @@ public type FirFilter = record
     Input: array of float32;
     FrameCount: int64;
     var Output: array of float32
-  ): result of (int64, Model.SignalError);
-  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+  ): result of [int64, Model.SignalError];
+  ensures (Outcome: result of [int64, Model.SignalError]): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
     const Channels: int64 := Filter.ChannelCount;
@@ -358,8 +358,8 @@ public type FirFilter = record
   public static function FlushInterleaved(
     var Filter: FirFilter;
     var Output: array of float64
-  ): result of (int64, Model.SignalError);
-  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+  ): result of [int64, Model.SignalError];
+  ensures (Outcome: result of [int64, Model.SignalError]): not Outcome.IsOk()
     or (Outcome.Unwrap() = Filter.TailFrames());
   begin
     const Channels: int64 := Filter.ChannelCount;
@@ -383,7 +383,7 @@ public type FirFilter = record
   public function DelaySnapshot(
     Self: FirFilter;
     ChannelIndex: int64
-  ): result of (array of float64, Model.SignalError);
+  ): result of [array of float64, Model.SignalError];
   begin
     if not FirIsInitialized(Self) then
       return Error(

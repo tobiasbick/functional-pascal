@@ -285,9 +285,7 @@ function ShortenPrefixCandidate(
 ): array of Choices.Choice;
 begin
   var Updated: array of Choices.Choice := CloneChoices(Items);
-  Updated[Index] := Updated[Index] with
-    Value := NewLen;
-  end with;
+  Updated[Index] := Updated[Index] with (Value := NewLen);
   return RemoveSlice(Updated, Index + 1 + cast NewLen as int64, Drop);
 end function;
 
@@ -351,9 +349,7 @@ function ReplaceValue(
 ): array of Choices.Choice;
 begin
   var Updated: array of Choices.Choice := CloneChoices(Items);
-  Updated[Index] := Updated[Index] with
-    Value := NewValue;
-  end with;
+  Updated[Index] := Updated[Index] with (Value := NewValue);
   return Updated;
 end function;
 

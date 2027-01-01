@@ -9,7 +9,9 @@ uses Std.Time as Time;
 const MaxWaitMs: uint64 := $ffffffffffffffff;
 
 // Result of joining or leading a deduplicated flight keyed by string.
-public type Outcome of (T, E) where E: Error = enum
+public type Outcome of [T, E] = enum
+  where E: Error;
+
   // The leader completed with a success value.
   Value(Result: T);
   // The leader completed with an expected error.
@@ -22,43 +24,55 @@ public type Outcome of (T, E) where E: Error = enum
   Closed;
 end enum;
 
-type WaitChannel of (T, E) where E: Error = enum
-  Gate(Box: Mailboxes.Mailbox of boolean);
-  Signal(Box: Mailboxes.Mailbox of Outcome of (T, E));
+type WaitChannel of [T, E] = enum
+  where E: Error;
+
+  Gate(Box: Mailboxes.Mailbox of [boolean]);
+  Signal(Box: Mailboxes.Mailbox of [Outcome of [T, E]]);
 end enum;
 
-type Waiter of (T, E) where E: Error = record
+type Waiter of [T, E] = record
+  where E: Error;
+
   Id: uint64;
-  Channel: WaitChannel of (T, E);
-  ResultSlot: Mailboxes.Mailbox of Outcome of (T, E);
+  Channel: WaitChannel of [T, E];
+  ResultSlot: Mailboxes.Mailbox of [Outcome of [T, E]];
 end record;
 
-type FlightEntry of (T, E) where E: Error = record
+type FlightEntry of [T, E] = record
+  where E: Error;
+
   Key: string;
   FlightId: uint64;
-  Waiters: array of Waiter of (T, E);
+  Waiters: array of Waiter of [T, E];
 end record;
 
-type GroupData of (T, E) where E: Error = record
+type GroupData of [T, E] = record
+  where E: Error;
+
   Closed: boolean;
   NextFlightId: uint64;
   NextWaiterId: uint64;
-  InFlight: array of FlightEntry of (T, E);
+  InFlight: array of FlightEntry of [T, E];
 end record;
 
 // Coordinates concurrent calls so only one execution runs per key at a time.
 // Copies of a Group refer to the same in-flight table.
-public type Group of (T, E) where E: Error = record
-  StateSlot: Mailboxes.Mailbox of GroupData of (T, E);
+public type Group of [T, E] = record
+  where E: Error;
+
+  StateSlot: Mailboxes.Mailbox of [GroupData of [T, E]];
 end record;
 
-type LeaderGuard of (T, E) where E: Error = record
-  StateSlot: Mailboxes.Mailbox of GroupData of (T, E);
+type LeaderGuard of [T, E] = record
+  where E: Error;
+
+  StateSlot: Mailboxes.Mailbox of [GroupData of [T, E]];
   Key: string;
   FlightId: uint64;
   Done: Atomics.U64;
 
-  release procedure Cleanup(Self: LeaderGuard of (T, E));
+  release procedure Cleanup(Self: LeaderGuard of [T, E]);
   begin
     if Atomics.ExchangeU64(Self.Done, 1) = 0 then
       FinishFlight(Self.StateSlot, Self.Key, Self.FlightId, Outcome.LeaderCancelled);
@@ -66,14 +80,16 @@ type LeaderGuard of (T, E) where E: Error = record
   end procedure;
 end record;
 
-type FollowerGuard of (T, E) where E: Error = record
-  StateSlot: Mailboxes.Mailbox of GroupData of (T, E);
+type FollowerGuard of [T, E] = record
+  where E: Error;
+
+  StateSlot: Mailboxes.Mailbox of [GroupData of [T, E]];
   Key: string;
   FlightId: uint64;
   WaiterId: uint64;
   Done: Atomics.U64;
 
-  release procedure Cleanup(Self: FollowerGuard of (T, E));
+  release procedure Cleanup(Self: FollowerGuard of [T, E]);
   begin
     if Atomics.ExchangeU64(Self.Done, 1) = 0 then
       RemoveFollower(Self.StateSlot, Self.Key, Self.FlightId, Self.WaiterId);
@@ -81,14 +97,14 @@ type FollowerGuard of (T, E) where E: Error = record
   end procedure;
 end record;
 
-function TakeState of (T, E)(
-  StateSlot: Mailboxes.Mailbox of GroupData of (T, E)
-): GroupData of (T, E);
+function TakeState of [T, E](
+  StateSlot: Mailboxes.Mailbox of [GroupData of [T, E]]
+): GroupData of [T, E];
 where E: Error;
 begin
   while true do
     case Mailboxes.Receive(StateSlot, MaxWaitMs) of
-      when Mailboxes.Delivery.Received(const Data: GroupData of (T, E)):
+      when Mailboxes.Delivery.Received(const Data: GroupData of [T, E]):
         return Data;
       when Mailboxes.Delivery.TimedOut:
         null;
@@ -98,9 +114,9 @@ begin
   end while;
 end function;
 
-procedure PutState of (T, E)(
-  StateSlot: Mailboxes.Mailbox of GroupData of (T, E);
-  Data: GroupData of (T, E)
+procedure PutState of [T, E](
+  StateSlot: Mailboxes.Mailbox of [GroupData of [T, E]];
+  Data: GroupData of [T, E]
 );
 where E: Error;
 begin
@@ -109,7 +125,7 @@ begin
   end if;
 end procedure;
 
-function FindFlight of (T, E)(Items: array of FlightEntry of (T, E); Key: string): int64;
+function FindFlight of [T, E](Items: array of FlightEntry of [T, E]; Key: string): int64;
 where E: Error;
 begin
   for I: int64 := 0 to Items.Length() - 1 do
@@ -121,7 +137,7 @@ begin
   return -1;
 end function;
 
-function FindWaiter of (T, E)(Items: array of Waiter of (T, E); Id: uint64): int64;
+function FindWaiter of [T, E](Items: array of Waiter of [T, E]; Id: uint64): int64;
 where E: Error;
 begin
   for I: int64 := 0 to Items.Length() - 1 do
@@ -133,10 +149,10 @@ begin
   return -1;
 end function;
 
-function RemoveFlightAt of (T, E)(
-  Items: array of FlightEntry of (T, E);
+function RemoveFlightAt of [T, E](
+  Items: array of FlightEntry of [T, E];
   Index: int64
-): array of FlightEntry of (T, E);
+): array of FlightEntry of [T, E];
 where E: Error;
 begin
   const Length: int64 := Items.Length();
@@ -155,10 +171,10 @@ begin
   return Items[0..Index - 1] + Items[Index + 1..Length - 1];
 end function;
 
-function RemoveWaiterAt of (T, E)(
-  Items: array of Waiter of (T, E);
+function RemoveWaiterAt of [T, E](
+  Items: array of Waiter of [T, E];
   Index: int64
-): array of Waiter of (T, E);
+): array of Waiter of [T, E];
 where E: Error;
 begin
   const Length: int64 := Items.Length();
@@ -177,44 +193,44 @@ begin
   return Items[0..Index - 1] + Items[Index + 1..Length - 1];
 end function;
 
-procedure NotifyWaiter of (T, E)(Target: Waiter of (T, E); Result: Outcome of (T, E));
+procedure NotifyWaiter of [T, E](Target: Waiter of [T, E]; Result: Outcome of [T, E]);
 where E: Error;
 begin
   case Target.Channel of
-    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of [boolean]):
       discard Mailboxes.Offer(Target.ResultSlot, Result);
       discard Mailboxes.Receive(Box, 0);
-    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of Outcome of (T, E)):
+    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of [Outcome of [T, E]]):
       discard Mailboxes.Offer(Box, Result);
   end case;
 end procedure;
 
-procedure CloseWaiterChannel of (T, E)(Target: Waiter of (T, E));
+procedure CloseWaiterChannel of [T, E](Target: Waiter of [T, E]);
 where E: Error;
 begin
   case Target.Channel of
-    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of [boolean]):
       Mailboxes.Close(Box);
       Mailboxes.Close(Target.ResultSlot);
-    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of Outcome of (T, E)):
+    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of [Outcome of [T, E]]):
       Mailboxes.Close(Box);
   end case;
 end procedure;
 
-procedure FinishFlight of (T, E)(
-  StateSlot: Mailboxes.Mailbox of GroupData of (T, E);
+procedure FinishFlight of [T, E](
+  StateSlot: Mailboxes.Mailbox of [GroupData of [T, E]];
   Key: string;
   FlightId: uint64;
-  Result: Outcome of (T, E)
+  Result: Outcome of [T, E]
 );
 where E: Error;
 begin
-  var Data: GroupData of (T, E) := TakeState(StateSlot);
+  var Data: GroupData of [T, E] := TakeState(StateSlot);
   const Index: int64 := FindFlight(Data.InFlight, Key);
   if (Index >= 0) and (Data.InFlight[Index].FlightId = FlightId) then
-    const Waiters: array of Waiter of (T, E) := Data.InFlight[Index].Waiters;
+    const Waiters: array of Waiter of [T, E] := Data.InFlight[Index].Waiters;
     Data.InFlight := RemoveFlightAt(Data.InFlight, Index);
-    for Item: Waiter of (T, E) in Waiters do
+    for Item: Waiter of [T, E] in Waiters do
       NotifyWaiter(Item, Result);
     end for;
   end if;
@@ -222,21 +238,21 @@ begin
   PutState(StateSlot, Data);
 end procedure;
 
-procedure RemoveFollower of (T, E)(
-  StateSlot: Mailboxes.Mailbox of GroupData of (T, E);
+procedure RemoveFollower of [T, E](
+  StateSlot: Mailboxes.Mailbox of [GroupData of [T, E]];
   Key: string;
   FlightId: uint64;
   WaiterId: uint64
 );
 where E: Error;
 begin
-  var Data: GroupData of (T, E) := TakeState(StateSlot);
+  var Data: GroupData of [T, E] := TakeState(StateSlot);
   const FlightIdx: int64 := FindFlight(Data.InFlight, Key);
   if (FlightIdx >= 0) and (Data.InFlight[FlightIdx].FlightId = FlightId) then
-    var Entry: FlightEntry of (T, E) := Data.InFlight[FlightIdx];
+    var Entry: FlightEntry of [T, E] := Data.InFlight[FlightIdx];
     const WaiterIdx: int64 := FindWaiter(Entry.Waiters, WaiterId);
     if WaiterIdx >= 0 then
-      const Removed: Waiter of (T, E) := Entry.Waiters[WaiterIdx];
+      const Removed: Waiter of [T, E] := Entry.Waiters[WaiterIdx];
       Entry.Waiters := RemoveWaiterAt(Entry.Waiters, WaiterIdx);
       Data.InFlight[FlightIdx] := Entry;
       CloseWaiterChannel(Removed);
@@ -272,21 +288,21 @@ begin
   return DeadlineMs - NowMs;
 end function;
 
-function RunLeader of (T, E)(
-  G: Group of (T, E);
+function RunLeader of [T, E](
+  G: Group of [T, E];
   Key: string;
   FlightId: uint64;
-  Work: function(): result of (T, E)
-): Outcome of (T, E);
+  Work: function(): result of [T, E]
+): Outcome of [T, E];
 where E: Error;
 begin
-  using const Guard: LeaderGuard of (T, E) := LeaderGuard(
+  using const Guard: LeaderGuard of [T, E] := LeaderGuard(
     StateSlot := G.StateSlot,
     Key := Key,
     FlightId := FlightId,
     Done := Atomics.NewU64(0)
   );
-  const FinalOutcome: Outcome of (T, E) := case Work() of
+  const FinalOutcome: Outcome of [T, E] := case Work() of
     when Ok(const Value: T): Outcome.Value(Value);
     when Error(const Cause: E): Outcome.Failed(Cause);
   end case;
@@ -298,10 +314,10 @@ begin
 end function;
 
 // Return a new empty SingleFlight group for value type T and error type E.
-public function Open of (T, E)(): Group of (T, E);
+public function Open of [T, E](): Group of [T, E];
 where E: Error;
 begin
-  const Slot: Mailboxes.Mailbox of GroupData of (T, E) := Mailboxes.Open(1);
+  const Slot: Mailboxes.Mailbox of [GroupData of [T, E]] := Mailboxes.Open(1);
   PutState(
     Slot,
     GroupData(
@@ -317,14 +333,14 @@ end function;
 // Execute Work for Key, or wait for the in-progress execution of Key and share its outcome.
 // The key is removed immediately after the leader returns, cancels, or faults.
 // Cancelling a follower removes only that follower; remaining callers still receive the result.
-public function Call of (T, E)(
-  G: Group of (T, E);
+public function Call of [T, E](
+  G: Group of [T, E];
   Key: string;
-  Work: function(): result of (T, E)
-): Outcome of (T, E);
+  Work: function(): result of [T, E]
+): Outcome of [T, E];
 where E: Error;
 begin
-  var Data: GroupData of (T, E) := TakeState(G.StateSlot);
+  var Data: GroupData of [T, E] := TakeState(G.StateSlot);
   if Data.Closed then
     PutState(G.StateSlot, Data);
     return Outcome.Closed;
@@ -344,17 +360,17 @@ begin
   const FlightId: uint64 := Data.InFlight[FlightIdx].FlightId;
   const WaiterId: uint64 := Data.NextWaiterId;
   Data.NextWaiterId := Data.NextWaiterId + cast 1 as uint64;
-  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Gate: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
   discard Mailboxes.Offer(Gate, true);
-  const ResultSlot: Mailboxes.Mailbox of Outcome of (T, E) := Mailboxes.Open(1);
-  var Entry: FlightEntry of (T, E) := Data.InFlight[FlightIdx];
+  const ResultSlot: Mailboxes.Mailbox of [Outcome of [T, E]] := Mailboxes.Open(1);
+  var Entry: FlightEntry of [T, E] := Data.InFlight[FlightIdx];
   Entry.Waiters := Entry.Waiters + [
     Waiter(Id := WaiterId, Channel := WaitChannel.Gate(Gate), ResultSlot := ResultSlot)
   ];
   Data.InFlight[FlightIdx] := Entry;
   PutState(G.StateSlot, Data);
 
-  using const Reg: FollowerGuard of (T, E) := FollowerGuard(
+  using const Reg: FollowerGuard of [T, E] := FollowerGuard(
     StateSlot := G.StateSlot,
     Key := Key,
     FlightId := FlightId,
@@ -364,10 +380,10 @@ begin
   discard Mailboxes.Send(Gate, true);
   if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
     Mailboxes.Close(Gate);
-    const Reply: Mailboxes.Delivery of Outcome of (T, E) := Mailboxes.Receive(ResultSlot, 0);
+    const Reply: Mailboxes.Delivery of [Outcome of [T, E]] := Mailboxes.Receive(ResultSlot, 0);
     Mailboxes.Close(ResultSlot);
     return case Reply of
-      when Mailboxes.Delivery.Received(const Result: Outcome of (T, E)): Result;
+      when Mailboxes.Delivery.Received(const Result: Outcome of [T, E]): Result;
       when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed: Outcome.Closed;
     end case;
   end if;
@@ -378,12 +394,12 @@ end function;
 // Execute Work for Key if idle, or wait up to TimeoutMs milliseconds for an in-progress flight.
 // For a follower, timing out removes only that follower and leaves the leader running.
 // For the leader (first caller for an idle key), Work runs to completion.
-public function CallWithin of (T, E)(
-  G: Group of (T, E);
+public function CallWithin of [T, E](
+  G: Group of [T, E];
   Key: string;
   TimeoutMs: uint64;
-  Work: function(): result of (T, E)
-): Outcome of (T, E);
+  Work: function(): result of [T, E]
+): Outcome of [T, E];
 where E: Error;
 begin
   const DeadlineMs: uint64 := if TimeoutMs = cast 0 as uint64 then
@@ -391,7 +407,7 @@ begin
   else
     DeadlineAfter(TimeoutMs)
   end if;
-  var Data: GroupData of (T, E) := TakeState(G.StateSlot);
+  var Data: GroupData of [T, E] := TakeState(G.StateSlot);
   if Data.Closed then
     PutState(G.StateSlot, Data);
     return Outcome.Closed;
@@ -416,16 +432,16 @@ begin
   const FlightId: uint64 := Data.InFlight[FlightIdx].FlightId;
   const WaiterId: uint64 := Data.NextWaiterId;
   Data.NextWaiterId := Data.NextWaiterId + cast 1 as uint64;
-  const Signal: Mailboxes.Mailbox of Outcome of (T, E) := Mailboxes.Open(1);
-  const UnusedResult: Mailboxes.Mailbox of Outcome of (T, E) := Mailboxes.Open(1);
-  var Entry: FlightEntry of (T, E) := Data.InFlight[FlightIdx];
+  const Signal: Mailboxes.Mailbox of [Outcome of [T, E]] := Mailboxes.Open(1);
+  const UnusedResult: Mailboxes.Mailbox of [Outcome of [T, E]] := Mailboxes.Open(1);
+  var Entry: FlightEntry of [T, E] := Data.InFlight[FlightIdx];
   Entry.Waiters := Entry.Waiters + [
     Waiter(Id := WaiterId, Channel := WaitChannel.Signal(Signal), ResultSlot := UnusedResult)
   ];
   Data.InFlight[FlightIdx] := Entry;
   PutState(G.StateSlot, Data);
 
-  using const Reg: FollowerGuard of (T, E) := FollowerGuard(
+  using const Reg: FollowerGuard of [T, E] := FollowerGuard(
     StateSlot := G.StateSlot,
     Key := Key,
     FlightId := FlightId,
@@ -435,7 +451,7 @@ begin
   while true do
     const Left: uint64 := RemainingUntil(DeadlineMs);
     case Mailboxes.Receive(Signal, Left) of
-      when Mailboxes.Delivery.Received(const Result: Outcome of (T, E)):
+      when Mailboxes.Delivery.Received(const Result: Outcome of [T, E]):
         if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
           Mailboxes.Close(Signal);
           Mailboxes.Close(UnusedResult);
@@ -457,11 +473,11 @@ begin
 end function;
 
 // Return the number of keys currently in flight inside G.
-public function InFlightCount of (T, E)(G: Group of (T, E)): int64;
+public function InFlightCount of [T, E](G: Group of [T, E]): int64;
 where E: Error;
 ensures (Result: int64): Result >= 0;
 begin
-  const Data: GroupData of (T, E) := TakeState(G.StateSlot);
+  const Data: GroupData of [T, E] := TakeState(G.StateSlot);
   const Count: int64 := Data.InFlight.Length();
   PutState(G.StateSlot, Data);
   return Count;
@@ -469,16 +485,16 @@ end function;
 
 // Close G and wake all waiting followers with Outcome.Closed.
 // Running leaders finish normally without publishing to removed waiters.
-public procedure Close of (T, E)(G: Group of (T, E));
+public procedure Close of [T, E](G: Group of [T, E]);
 where E: Error;
 begin
-  var Data: GroupData of (T, E) := TakeState(G.StateSlot);
+  var Data: GroupData of [T, E] := TakeState(G.StateSlot);
   if not Data.Closed then
     Data.Closed := true;
-    const Entries: array of FlightEntry of (T, E) := Data.InFlight;
+    const Entries: array of FlightEntry of [T, E] := Data.InFlight;
     Data.InFlight := [];
-    for Entry: FlightEntry of (T, E) in Entries do
-      for Item: Waiter of (T, E) in Entry.Waiters do
+    for Entry: FlightEntry of [T, E] in Entries do
+      for Item: Waiter of [T, E] in Entry.Waiters do
         NotifyWaiter(Item, Outcome.Closed);
       end for;
     end for;

@@ -149,9 +149,9 @@ public type Request = record
 end record;
 
 type Collector = record
-  public Records: List.Buffer of RecordSpec := List.Empty();
-  public Enums: List.Buffer of EnumSpec := List.Empty();
-  public Types: List.Buffer of TypeRef := List.Empty();
+  public Records: List.Buffer of [RecordSpec] := List.Empty();
+  public Enums: List.Buffer of [EnumSpec] := List.Empty();
+  public Types: List.Buffer of [TypeRef] := List.Empty();
   public RecordBySymbol: dict of int64 to int64 := [:];
   public EnumBySymbol: dict of int64 to int64 := [:];
   public ErrorMessage: string := '';
@@ -178,7 +178,7 @@ begin
   return true;
 end function;
 
-function SplitQualifiedType(FullName: string): option of QualifiedRef;
+function SplitQualifiedType(FullName: string): option of [QualifiedRef];
 begin
   var LastDot: int64 := -1;
   for Index: int64 := 0 to FullName.Length() - 1 do
@@ -199,7 +199,7 @@ begin
   return Some(QualifiedRef(UnitName := UnitName, TypeName := TypeName));
 end function;
 
-function ScalarFor(Shape: Types.TypeInfo): option of ScalarKind;
+function ScalarFor(Shape: Types.TypeInfo): option of [ScalarKind];
 begin
   if Shape.Tag = Types.Kind.BoolValue then
     return Some(ScalarKind.BoolKind);
@@ -380,7 +380,7 @@ begin
   );
   State.RecordBySymbol[SymId] := RecordIndex;
   const NextActive: array of int64 := Active + [SymId];
-  var Fields: List.Buffer of FieldSpec := List.Empty();
+  var Fields: List.Buffer of [FieldSpec] := List.Empty();
   for MemberName: string in Sym.Members do
     const Member: Model.Symbol := Model.SymbolAt(World, Sym.Members[MemberName]);
     if Member.Kind <> Model.SymbolKind.RecordField then
@@ -459,7 +459,7 @@ begin
     return -1;
   end if;
 
-  var Variants: List.Buffer of string := List.Empty();
+  var Variants: List.Buffer of [string] := List.Empty();
   for MemberName: string in Sym.Members do
     const Member: Model.Symbol := Model.SymbolAt(World, Sym.Members[MemberName]);
     if Member.Kind <> Model.SymbolKind.EnumVariant then
@@ -541,7 +541,7 @@ begin
       return -1;
     end if;
 
-    const InnerLabel: string := 'option of ' + List.Get(State.Types, InnerId).Label;
+    const InnerLabel: string := 'option of [' + List.Get(State.Types, InnerId).Label + ']';
     return AddTypeRef(
       var State,
       TypeRef(
@@ -648,7 +648,7 @@ end function;
 function ComputeCacheKey(Data: Plan): string;
 begin
   var Out: Builder.Buffer := Builder.Empty();
-  Builder.Append(var Out, 'json-codec-v2'#10);
+  Builder.Append(var Out, 'json-codec-v2' + #10);
   Builder.Append(var Out, 'unit=' + Json.Quote(Data.UnitName) + #10);
   Builder.Append(var Out, 'doc-link=' + Json.Quote(Data.DocLink) + #10);
   Builder.Append(
@@ -668,7 +668,7 @@ begin
     Builder.Append(var Out, Json.Quote(Data.SelectedTypes[Index]));
   end for;
 
-  Builder.Append(var Out, ']'#10);
+  Builder.Append(var Out, ']' + #10);
   for Rec: RecordSpec in Data.Records do
     Builder.Append(
       var Out,
@@ -681,7 +681,7 @@ begin
       );
     end for;
 
-    Builder.Append(var Out, '}'#10);
+    Builder.Append(var Out, '}' + #10);
   end for;
 
   for Item: EnumSpec in Data.Enums do
@@ -693,7 +693,7 @@ begin
       Builder.Append(var Out, Json.Quote(Variant) + ';');
     end for;
 
-    Builder.Append(var Out, '}'#10);
+    Builder.Append(var Out, '}' + #10);
   end for;
 
   return Fingerprints.Bytes(Builder.Finish(Out).ToUtf8Bytes());
@@ -712,7 +712,7 @@ begin
   end for;
 
   var Used: dict of string to boolean := [:];
-  var Roots: List.Buffer of RootSpec := List.Empty();
+  var Roots: List.Buffer of [RootSpec] := List.Empty();
   for Index: int64 in RootIndices do
     const Rec: RecordSpec := Records[Index];
     var CodecName: string := if ShortCounts[Rec.TypeName] > 1 then
@@ -731,14 +731,14 @@ begin
   return List.Finish(Roots);
 end function;
 
-function NormalizeSelections(Raw: array of string): result of (array of string, string);
+function NormalizeSelections(Raw: array of string): result of [array of string, string];
 begin
   if Raw.Length() = 0 then
     return Error('Supply at least one --type UNIT.RECORD selector.');
   end if;
 
   var Unique: dict of string to boolean := [:];
-  var Items: List.Buffer of string := List.Empty();
+  var Items: List.Buffer of [string] := List.Empty();
   for Entry: string in Raw do
     if not (SplitQualifiedType(Entry) is Some(_)) then
       return Error('Invalid --type selector "' + Entry + '". Expected UNIT.RECORD.');
@@ -756,7 +756,7 @@ end function;
 function ResolveSelectedRecord(
   World: Model.WorkspaceSemantics;
   FullName: string
-): result of (int64, string);
+): result of [int64, string];
 begin
   const Ref: QualifiedRef := SplitQualifiedType(FullName).Unwrap();
   if not (Ref.UnitName in World.Names) then
@@ -830,7 +830,7 @@ begin
   end if;
 
   var State: Collector := Collector();
-  var RootIndices: List.Buffer of int64 := List.Empty();
+  var RootIndices: List.Buffer of [int64] := List.Empty();
   for FullName: string in Selected do
     var SymId: int64 := -1;
     case ResolveSelectedRecord(World, FullName) of

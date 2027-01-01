@@ -43,12 +43,12 @@ begin
   Assert.Equal(Raw, Schema.Serialize(Doc));
 
   // Reject unsupported dialect and unsupported required $vocabulary.
-  const Draft07: result of (Schema.SchemaDocument, Schema.SchemaError) := Schema.ParseDocument(
+  const Draft07: result of [Schema.SchemaDocument, Schema.SchemaError] := Schema.ParseDocument(
     '{"$schema":"http://json-schema.org/draft-07/schema#","type":"string"}'.ToUtf8Bytes()
   );
   Assert.IsTrue(Draft07 is Error(Schema.SchemaError.UnsupportedFeature(_, _, _)));
 
-  const BadVocab: result of (Schema.SchemaDocument, Schema.SchemaError) := Schema.ParseDocument(
+  const BadVocab: result of [Schema.SchemaDocument, Schema.SchemaError] := Schema.ParseDocument(
     '{"$vocabulary":{"https://example.com/vocab/unknown":true}}'.ToUtf8Bytes()
   );
   Assert.IsTrue(BadVocab is Error(Schema.SchemaError.UnsupportedFeature(_, _, _)));
@@ -130,16 +130,12 @@ begin
   var Limit: Schema.CompiledSchema := CompileDefault('{"minimum":1}');
   const Root: int64 := Limit.RootNode;
   Limit.Nodes[Root].Minimum := Some(
-    Limit.Nodes[Root].Minimum.Unwrap() with
-      Exp := 9223372036854775807;
-    end with
+    Limit.Nodes[Root].Minimum.Unwrap() with (Exp := 9223372036854775807)
   );
   Assert.IsFalse(CheckValid(Limit, '1e-2'));
 
   Limit.Nodes[Root].Minimum := Some(
-    Limit.Nodes[Root].Minimum.Unwrap() with
-      Exp := -9223372036854775807 - 1;
-    end with
+    Limit.Nodes[Root].Minimum.Unwrap() with (Exp := -9223372036854775807 - 1)
   );
   Assert.IsTrue(CheckValid(Limit, '1e2'));
 end procedure;
@@ -215,7 +211,7 @@ begin
   Assert.IsFalse(CheckValid(FmtAssert, '"not-a-date"'));
 
   // Unsupported regex feature (lookahead) reports UnsupportedFeature.
-  const BadRegex: result of (Schema.CompiledSchema, Schema.SchemaError) := Schema.CompileBytes(
+  const BadRegex: result of [Schema.CompiledSchema, Schema.SchemaError] := Schema.CompileBytes(
     '{"pattern":"(?=abc)"}'.ToUtf8Bytes(),
     Schema.DefaultOptions()
   );
@@ -278,7 +274,7 @@ begin
   Assert.IsFalse(CheckValid(Compiled, '{"id":1,"note":99}'));
 
   // Without external document, compilation fails with UnresolvedRef (no implicit network access).
-  const Missing: result of (Schema.CompiledSchema, Schema.SchemaError) := Schema.CompileBytes(
+  const Missing: result of [Schema.CompiledSchema, Schema.SchemaError] := Schema.CompileBytes(
     MainRaw.ToUtf8Bytes(),
     Schema.DefaultOptions()
   );
@@ -365,7 +361,7 @@ begin
   Assert.IsTrue(CheckValid(TimeSchema, '"23:59:60Z"'));
   Assert.IsFalse(CheckValid(TimeSchema, '"12:34:60Z"'));
 
-  const DupRequired: result of (Schema.CompiledSchema, Schema.SchemaError) := Schema.CompileBytes(
+  const DupRequired: result of [Schema.CompiledSchema, Schema.SchemaError] := Schema.CompileBytes(
     '{"type":"object","required":["a","a"]}'.ToUtf8Bytes(),
     Schema.DefaultOptions()
   );

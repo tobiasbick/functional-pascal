@@ -14,7 +14,9 @@ uses Tests.Reference.Instruments.Native as N;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Persistent state for the direct CUI scene.
 public type State = record
@@ -37,7 +39,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Style: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Style: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Style.Store(0, Value);
   discard Raw.Box(Ui, Style.Address());
 end procedure;
@@ -52,17 +54,17 @@ end procedure;
 
 procedure Reading(Ui: Raw.Context; Label: string; Value: string; Style: N.Reading);
 begin
-  using const O: C.Block of N.Reading := C.Allocate(1);
+  using const O: C.Block of [N.Reading] := C.Allocate(1);
   O.Store(0, Style);
   N.Readout(Ui, Text(Ui, Label), Text(Ui, Value), O.Address());
 end procedure;
 
 procedure Track(Ui: Raw.Context; var Cups: I.Timeline);
 begin
-  using const Times: C.Block of float64 := C.Allocate(8);
-  using const Count: C.Block of int32 := C.Allocate(1);
-  using const Selected: C.Block of int32 := C.Allocate(1);
-  using const Options: C.Block of N.TrackOptions := C.Allocate(1);
+  using const Times: C.Block of [float64] := C.Allocate(8);
+  using const Count: C.Block of [int32] := C.Allocate(1);
+  using const Selected: C.Block of [int32] := C.Allocate(1);
+  using const Options: C.Block of [N.TrackOptions] := C.Allocate(1);
   for J: int64 := 0 to Cups.Times.Length() - 1 do
     Times.Store(J, Cups.Times[J]);
   end for;
@@ -175,7 +177,7 @@ begin
     C.Offset(Notes, 2),
     N.Note(X := R.At, Label := Some(Text(Ui, 'PEAK ' + Peak + ' MG')), Detail := Some(Text(Ui, At)))
   );
-  using const O: C.Block of N.ChartOptions := C.Allocate(1);
+  using const O: C.Block of [N.ChartOptions] := C.Allocate(1);
   O.Store(
     0, N.ChartOptions(
       First := 6.0,
@@ -208,7 +210,7 @@ begin
   Track(Ui, var S.Cups);
   Raw.EndBox(Ui);
   Section(Ui, 'Dot-matrix display', 'Text in a 5 by 7 dot font; a long line can scroll.');
-  using const D: C.Block of N.Display := C.Allocate(1);
+  using const D: C.Block of [N.Display] := C.Allocate(1);
   D.Store(0, N.Display(Pitch := 3.0, Accent := Over));
   N.Matrix(
     Ui, Text(

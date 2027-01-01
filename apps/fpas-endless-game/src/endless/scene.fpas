@@ -34,9 +34,9 @@ begin
     cast Island.CamY as float64 * Z;
   const TickF: float64 := cast Picture.Tick as float64;
 
-  var TerrainList: List.Buffer of S.Face := List.Empty();
-  var Canopies: List.Buffer of Depth.Card := List.Empty();
-  var TuftList: List.Buffer of S.Sprite := List.Empty();
+  var TerrainList: List.Buffer of [S.Face] := List.Empty();
+  var Canopies: List.Buffer of [Depth.Card] := List.Empty();
+  var TuftList: List.Buffer of [S.Sprite] := List.Empty();
   var NextId: int64 := 1000;
 
   Surface.Paint(var TerrainList, Picture, OriginX, OriginY);

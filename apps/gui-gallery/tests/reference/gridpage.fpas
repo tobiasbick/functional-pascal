@@ -14,7 +14,9 @@ uses Tests.Reference.Host.Editors as Editors;
 uses Tests.Reference.Layout.Native as Layout;
 uses Tests.Reference.Navigation.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Direct CUI values between captures.
 public type State = record
@@ -53,7 +55,7 @@ end function;
 
 procedure Section(Ui: Raw.Context; Title: string; Hint: string);
 begin
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Box.Store(0, Raw.BoxOptions(Gap := 4.0, PadTop := 18.0));
   discard Raw.Box(Ui, Box.Address());
   Native.Heading(Ui, Text(Ui, Title), 4);
@@ -70,9 +72,9 @@ begin
     ['Active', 'Away', 'Invited'],
     ['Owner', 'Admin', 'Member']
   ];
-  using const Values: C.Block of cpointer of C.Char := C.Allocate(15);
-  using const Fields: C.Block of Grid.Field := C.Allocate(3);
-  using const Masks: C.Block of uint32 := C.Allocate(3);
+  using const Values: C.Block of [cpointer of C.Char] := C.Allocate(15);
+  using const Fields: C.Block of [Grid.Field] := C.Allocate(3);
+  using const Masks: C.Block of [uint32] := C.Allocate(3);
   for I: int64 := 0 to 2 do
     for J: int64 := 0 to Groups[I].Length() - 1 do
       Values.Store(I * 5 + J, Text(Ui, Groups[I][J]));
@@ -109,7 +111,7 @@ procedure Row(Ui: Raw.Context; I: int32; var Item: P.Person);
 begin
   discard Grid.Row(Ui, I);
   Grid.Cell(Ui);
-  using const Face: C.Block of Feedback.AvatarOptions := C.Allocate(1);
+  using const Face: C.Block of [Feedback.AvatarOptions] := C.Allocate(1);
   Face.Store(0, Feedback.AvatarOptions(Size := 24.0));
   Feedback.Avatar(Ui, Text(Ui, Item.Name), Face.Address());
   const Buffer: Editors.Buffer := Editors.Preview(Ui, Item.Name, 48).Unwrap();
@@ -117,15 +119,15 @@ begin
   Item.Name := C.CopyText(Buffer.Address);
   CellText(Ui, Text(Ui, Item.Email));
   Grid.Cell(Ui);
-  using const Tag: C.Block of Native.BadgeOptions := C.Allocate(1);
+  using const Tag: C.Block of [Native.BadgeOptions] := C.Allocate(1);
   Tag.Store(0, Native.BadgeOptions());
   Native.Badge(Ui, Text(Ui, Item.Team), Tag.Address());
   CellText(Ui, Text(Ui, P.Num(Item.Commits)));
   Grid.Cell(Ui);
-  using const Track: C.Block of Feedback.ProgressOptions := C.Allocate(1);
+  using const Track: C.Block of [Feedback.ProgressOptions] := C.Allocate(1);
   Track.Store(0, Feedback.ProgressOptions(Width := Px(70.0), Height := 5.0));
   Feedback.Progress(Ui, (cast Item.Points as float32) / 10.0 / 100.0, Track.Address());
-  using const Label: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Label: C.Block of [Native.TextOptions] := C.Allocate(1);
   Label.Store(
     0,
     Native.TextOptions(
@@ -142,14 +144,15 @@ begin
   if S.Data.Order.Length() = 0 then
     P.Sort(var S.Data, 3, true);
     S.Flags := array.Generate(
-      P.Count, function(I: int64): boolean begin
+      P.Count, function(I: int64): boolean;
+      begin
         return false;
       end function
     );
   end if;
   const Names: array of string := ['Name', 'Email', 'Team', 'Commits', 'Score'];
   const Widths: array of float32 := [200.0, 196.0, 110.0, 96.0, 130.0];
-  using const Columns: C.Block of Grid.Column := C.Allocate(5);
+  using const Columns: C.Block of [Grid.Column] := C.Allocate(5);
   for I: int64 := 0 to 4 do
     Columns.Store(
       I, Grid.Column(
@@ -162,14 +165,14 @@ begin
     );
   end for;
 
-  using const Flags: C.Block of boolean := C.Allocate(P.Count);
+  using const Flags: C.Block of [boolean] := C.Allocate(P.Count);
   for I: int64 := 0 to P.Count - 1 do
     Flags.Store(I, S.Flags[I]);
   end for;
 
-  using const Order: C.Block of Table.Sort := C.Allocate(1);
+  using const Order: C.Block of [Table.Sort] := C.Allocate(1);
   Order.Store(0, S.Sort);
-  using const Options: C.Block of Grid.Settings := C.Allocate(1);
+  using const Options: C.Block of [Grid.Settings] := C.Allocate(1);
   Options.Store(
     0,
     Grid.Settings(
@@ -240,7 +243,7 @@ procedure Files(Ui: Raw.Context; var S: State);
   begin
     discard Table.Row(Ui, false);
     Table.Cell(Ui);
-    using const Value: C.Block of boolean := C.Allocate(1);
+    using const Value: C.Block of [boolean] := C.Allocate(1);
     if Branch then
       Value.Store(0, Folders[cast Depth as int64]);
     end if;
@@ -261,7 +264,7 @@ procedure Files(Ui: Raw.Context; var S: State);
   end procedure;
 
 begin
-  using const Columns: C.Block of Table.Column := C.Allocate(3);
+  using const Columns: C.Block of [Table.Column] := C.Allocate(3);
   Columns.Store(
     0,
     Table.Column(
@@ -271,9 +274,9 @@ begin
   );
   Columns.Store(1, Table.Column(Title := Text(Ui, 'Files'), Width := Px(80.0), Align := 2));
   Columns.Store(2, Table.Column(Title := Text(Ui, 'Size'), Width := Px(100.0), Align := 2));
-  using const Order: C.Block of Table.Sort := C.Allocate(1);
+  using const Order: C.Block of [Table.Sort] := C.Allocate(1);
   Order.Store(0, Table.Sort(Column := -1, Descending := false));
-  using const Style: C.Block of Table.Options := C.Allocate(1);
+  using const Style: C.Block of [Table.Options] := C.Allocate(1);
   Style.Store(0, Table.Options(Sort := Order.Address(), Selectable := false));
   if Table.Table(Ui, Text(Ui, 'tree'), Columns.Address(), 3, Style.Address()) then
     FileRow(var S.Folders, 'src', 0, true, #57559, '42', '1.2 MB');
@@ -294,7 +297,7 @@ end procedure;
 // Render the native grid example for Ui and update S.
 public procedure Draw(Ui: Raw.Context; var S: State);
 begin
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Box.Store(0, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
   discard Raw.Box(Ui, Box.Address());
   Native.Heading(Ui, Text(Ui, 'Data grid'), 2);

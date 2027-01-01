@@ -15,9 +15,9 @@ uses Pages.Canvas.State as Drawing;
 uses Tests.Support.Host as Host;
 uses Tests.Support.Steps as Steps;
 
-type View = V.View of int64;
+type View = V.View of [int64];
 
-type Shot = Gui.Snapshot of int64;
+type Shot = Gui.Snapshot of [int64];
 
 function Present(var Driver: Gui.Driver; Tree: View): Shot;
 begin
@@ -240,7 +240,7 @@ begin
   Assert.IsTrue(Gui.Run(640.0, 480.0, Scroll));
 end procedure;
 
-type PageShot = Gui.Snapshot of Model.Message;
+type PageShot = Gui.Snapshot of [Model.Message];
 
 function Pager(var D: Gui.Driver): boolean;
 
@@ -331,7 +331,7 @@ begin
   return Drawing.Message.Design('canvas-graph', Value);
 end function;
 
-type GraphView = V.View of Drawing.Message;
+type GraphView = V.View of [Drawing.Message];
 
 function WrappedCursor(var D: Gui.Driver): boolean;
 begin
@@ -357,10 +357,10 @@ begin
       Changed := GraphChange
     )
   );
-  const Initial: Gui.Snapshot of Drawing.Message := Gui.Step(var D, Tree, [], 0.016);
+  const Initial: Gui.Snapshot of [Drawing.Message] := Gui.Step(var D, Tree, [], 0.016);
   Assert.Equal(None, Initial.Failure);
   const Before: uint32 := Gui.Geometry(D);
-  const Later: Gui.Snapshot of Drawing.Message := Gui.Step(var D, Tree, [], 8.0);
+  const Later: Gui.Snapshot of [Drawing.Message] := Gui.Step(var D, Tree, [], 8.0);
   Assert.Equal(None, Later.Failure);
   Assert.IsTrue(Gui.Find(Later, 'canvas-graph').Unwrap().Visible.Width > 0.0);
   Assert.IsTrue(Gui.Geometry(D) <> Before);

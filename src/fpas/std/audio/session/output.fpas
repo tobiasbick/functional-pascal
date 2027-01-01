@@ -28,7 +28,7 @@ function Fill(
   var Output: Worker.Device;
   var Sink: Driver.Port;
   var Pending: Packet
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 begin
   var Space: int64 := try Driver.Available(var Sink);
   const Limit: int64 := Output.Link.Settings.BlockFrames;
@@ -67,7 +67,7 @@ function Wait(
   Sink: Driver.Port;
   Link: Protocol.Channels;
   Deadline: uint64
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 begin
   const Guard: uint64 := 2000;
   const Delay: uint64 := if Deadline < Guard then
@@ -83,7 +83,7 @@ begin
   return Ok(true);
 end function;
 
-function Play(var Output: Worker.Device; var Sink: Driver.Port): result of (int64, Pcm.AudioError);
+function Play(var Output: Worker.Device; var Sink: Driver.Port): result of [int64, Pcm.AudioError];
 begin
   var Pending: Packet := Packet();
   var Idle: boolean := true;
@@ -129,7 +129,7 @@ begin
   return Ok(Output.Clock());
 end function;
 
-function Serve(var Output: Worker.Device): result of (int64, Pcm.AudioError);
+function Serve(var Output: Worker.Device): result of [int64, Pcm.AudioError];
 begin
   const Link: Protocol.Channels := Output.Link;
   if Link.Signals.Control = 0 then
@@ -155,7 +155,7 @@ begin
         Link.Ready,
         Ok(Protocol.Startup(Keys := Output.Keys, Info := Some(Sink.Info)))
       );
-      const Result: result of (int64, Pcm.AudioError) := Play(var Output, var Sink);
+      const Result: result of [int64, Pcm.AudioError] := Play(var Output, var Sink);
       Driver.Close(Sink);
       case Result of
         when Ok(_):
@@ -173,9 +173,9 @@ end function;
 public function Run(
   Within: Threads.Scope;
   Link: Protocol.Channels
-): result of (int64, Pcm.AudioError);
+): result of [int64, Pcm.AudioError];
 requires Link.Settings.IsValid();
-ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+ensures (Value: result of [int64, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap() >= 0);
 begin
   case Worker.Create(Within, Link) of
     when Error(const Problem: Pcm.AudioError):

@@ -13,7 +13,7 @@ Command-line arguments, the running process, and its exit status. Import as
   operating system of the executable. Use this value to select OS-specific behavior.
 - `function ExecutablePath(): string;` — returns the path of the running
   executable, or an empty string if the host has no UTF-8 path.
-- `function Environment(Name: string): result of (string, Std.Io.Fs.IoError);` —
+- `function Environment(Name: string): result of [string, Std.Io.Fs.IoError];` —
   returns the UTF-8 value of environment variable `Name`, `NotFound` when unset,
   or `InvalidText` when `Name` or its value is invalid.
 - `procedure SetExitCode(Code: uint8);` — sets the process exit status on normal
@@ -47,8 +47,6 @@ begin
   for Arg: string in Process.Arguments() do
     Console.WriteLn(Arg);
   end for;
-end;
-
 end program;
 
 ```

@@ -30,57 +30,57 @@ public type UncertaintyResult = Model.UncertaintyResult;
 public type RunningStats = Descriptive.RunningStats;
 
 // Return the shifted Neumaier-compensated arithmetic mean of `Values`, or `StatsError.EmptyInput`.
-public function Mean(Values: array of float64): result of (float64, StatsError);
+public function Mean(Values: array of float64): result of [float64, StatsError];
 begin
   return Descriptive.Mean(Values);
 end function;
 
 // Return the minimum observation in `Values`, or `StatsError.EmptyInput`.
-public function Minimum(Values: array of float64): result of (float64, StatsError);
+public function Minimum(Values: array of float64): result of [float64, StatsError];
 begin
   return Descriptive.Minimum(Values);
 end function;
 
 // Return the maximum observation in `Values`, or `StatsError.EmptyInput`.
-public function Maximum(Values: array of float64): result of (float64, StatsError);
+public function Maximum(Values: array of float64): result of [float64, StatsError];
 begin
   return Descriptive.Maximum(Values);
 end function;
 
 // Return the compensated two-pass population variance divided by `Count`, or `StatsError.EmptyInput`.
-public function PopulationVariance(Values: array of float64): result of (float64, StatsError);
-ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+public function PopulationVariance(Values: array of float64): result of [float64, StatsError];
+ensures (Result: result of [float64, StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   return Descriptive.PopulationVariance(Values);
 end function;
 
 // Return the compensated two-pass sample variance divided by `Count - 1`, or `EmptyInput` / `InsufficientSamples(2, 1)`.
-public function SampleVariance(Values: array of float64): result of (float64, StatsError);
-ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+public function SampleVariance(Values: array of float64): result of [float64, StatsError];
+ensures (Result: result of [float64, StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   return Descriptive.SampleVariance(Values);
 end function;
 
 // Return the compensated two-pass population standard deviation, or `StatsError.EmptyInput`.
-public function PopulationStdDev(Values: array of float64): result of (float64, StatsError);
-ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+public function PopulationStdDev(Values: array of float64): result of [float64, StatsError];
+ensures (Result: result of [float64, StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   return Descriptive.PopulationStdDev(Values);
 end function;
 
 // Return the compensated two-pass sample standard deviation, or `EmptyInput` / `InsufficientSamples(2, 1)`.
-public function SampleStdDev(Values: array of float64): result of (float64, StatsError);
-ensures (Result: result of (float64, StatsError)): not Result.IsOk()
+public function SampleStdDev(Values: array of float64): result of [float64, StatsError];
+ensures (Result: result of [float64, StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   return Descriptive.SampleStdDev(Values);
 end function;
 
 // Return a descriptive `Summary` of `Values` using compensated two-pass mean and variance, or `StatsError.EmptyInput`.
-public function Summarize(Values: array of float64): result of (Summary, StatsError);
+public function Summarize(Values: array of float64): result of [Summary, StatsError];
 begin
   return Descriptive.Summarize(Values);
 end function;
@@ -90,13 +90,13 @@ end function;
 public function QuantileFromSorted(
   Sorted: array of float64;
   Probability: float64
-): result of (float64, StatsError);
+): result of [float64, StatsError];
 begin
   return Descriptive.QuantileFromSorted(Sorted, Probability);
 end function;
 
 // Return the median (0.5 Type-7 quantile) from an already ascending `Sorted` array, or `EmptyInput`.
-public function MedianFromSorted(Sorted: array of float64): result of (float64, StatsError);
+public function MedianFromSorted(Sorted: array of float64): result of [float64, StatsError];
 begin
   return Descriptive.MedianFromSorted(Sorted);
 end function;
@@ -106,7 +106,7 @@ end function;
 public function Quantile(
   Values: array of float64;
   Probability: float64
-): result of (float64, StatsError);
+): result of [float64, StatsError];
 begin
   return Descriptive.Quantile(Values, Probability);
 end function;
@@ -116,13 +116,13 @@ end function;
 public function Quantiles(
   Values: array of float64;
   Probabilities: array of float64
-): result of (array of float64, StatsError);
+): result of [array of float64, StatsError];
 begin
   return Descriptive.Quantiles(Values, Probabilities);
 end function;
 
 // Return the median (0.5 Type-7 quantile) of `Values` without reordering `Values`, or `EmptyInput`.
-public function Median(Values: array of float64): result of (float64, StatsError);
+public function Median(Values: array of float64): result of [float64, StatsError];
 begin
   return Descriptive.Median(Values);
 end function;
@@ -132,7 +132,7 @@ end function;
 public function PopulationCovariance(
   X: array of float64;
   Y: array of float64
-): result of (float64, StatsError);
+): result of [float64, StatsError];
 begin
   return Regression.PopulationCovariance(X, Y);
 end function;
@@ -142,7 +142,7 @@ end function;
 public function SampleCovariance(
   X: array of float64;
   Y: array of float64
-): result of (float64, StatsError);
+): result of [float64, StatsError];
 begin
   return Regression.SampleCovariance(X, Y);
 end function;
@@ -153,8 +153,8 @@ end function;
 public function PearsonCorrelation(
   X: array of float64;
   Y: array of float64
-): result of (float64, StatsError);
-ensures (Output: result of (float64, StatsError)): not Output.IsOk()
+): result of [float64, StatsError];
+ensures (Output: result of [float64, StatsError]): not Output.IsOk()
   or ((Output.Unwrap() >= -1.0) and (Output.Unwrap() <= 1.0));
 begin
   return Regression.PearsonCorrelation(X, Y);
@@ -165,8 +165,8 @@ end function;
 public function SimpleLinearRegression(
   X: array of float64;
   Y: array of float64
-): result of (RegressionResult, StatsError);
-ensures (Output: result of (RegressionResult, StatsError)): not Output.IsOk()
+): result of [RegressionResult, StatsError];
+ensures (Output: result of [RegressionResult, StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Count = X.Length())
   and (Output.Unwrap().Residuals.Length() = X.Length())
   and (Output.Unwrap().ResidualSumOfSquares >= 0.0)
@@ -181,8 +181,8 @@ end function;
 public function MultipleLinearRegressionQr(
   Design: Dense.Matrix;
   Response: Dense.Vector
-): result of (MultipleRegressionResult, StatsError);
-ensures (Output: result of (MultipleRegressionResult, StatsError)): not Output.IsOk()
+): result of [MultipleRegressionResult, StatsError];
+ensures (Output: result of [MultipleRegressionResult, StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Coefficients.Length() = Design.Columns())
   and (Output.Unwrap().Residuals.Length() = Design.Rows())
   and (Output.Unwrap().ResidualSumOfSquares >= 0.0));
@@ -195,8 +195,8 @@ end function;
 // Return `EmptyInput` if empty or `InvalidBound(0.0, U)` if any uncertainty is negative.
 public function IndependentCovariance(
   StandardUncertainties: array of float64
-): result of (Dense.Matrix, StatsError);
-ensures (Output: result of (Dense.Matrix, StatsError)): not Output.IsOk()
+): result of [Dense.Matrix, StatsError];
+ensures (Output: result of [Dense.Matrix, StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
   and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
 begin
@@ -212,8 +212,8 @@ public function CovarianceFromCorrelations(
   CorrelationMatrix: Dense.Matrix;
   SymmetryTolerance: float64;
   SemidefiniteTolerance: float64
-): result of (Dense.Matrix, StatsError);
-ensures (Output: result of (Dense.Matrix, StatsError)): not Output.IsOk()
+): result of [Dense.Matrix, StatsError];
+ensures (Output: result of [Dense.Matrix, StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Rows() = StandardUncertainties.Length())
   and (Output.Unwrap().Columns() = StandardUncertainties.Length()));
 begin
@@ -230,8 +230,8 @@ end function;
 public function PropagateIndependentUncertainty(
   Sensitivities: array of float64;
   StandardUncertainties: array of float64
-): result of (UncertaintyResult, StatsError);
-ensures (Output: result of (UncertaintyResult, StatsError)): not Output.IsOk()
+): result of [UncertaintyResult, StatsError];
+ensures (Output: result of [UncertaintyResult, StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
 begin
   return Uncertainty.PropagateIndependentUncertainty(Sensitivities, StandardUncertainties);
@@ -246,8 +246,8 @@ public function PropagateUncertainty(
   Covariance: Dense.Matrix;
   SymmetryTolerance: float64;
   SemidefiniteTolerance: float64
-): result of (UncertaintyResult, StatsError);
-ensures (Output: result of (UncertaintyResult, StatsError)): not Output.IsOk()
+): result of [UncertaintyResult, StatsError];
+ensures (Output: result of [UncertaintyResult, StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Variance >= 0.0) and (Output.Unwrap().StandardUncertainty >= 0.0));
 begin
   return Uncertainty.PropagateUncertainty(

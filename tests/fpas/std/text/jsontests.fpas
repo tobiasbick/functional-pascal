@@ -8,7 +8,7 @@ uses Std.Text.Json as Json;
 uses Std.Text.Json.Writer as Writer;
 uses Std.Text.Utf8 as Utf8;
 
-function Index(Value: option of int64): int64;
+function Index(Value: option of [int64]): int64;
 begin
   case Value of
     when Some(const Found: int64):
@@ -103,7 +103,7 @@ begin
       Writer.Unsigned(13),
       Writer.Decimal(1.25),
       Writer.Real(2.5),
-      Writer.String('x'#0#10'"')
+      Writer.String('x' + #0 + #10 + '"')
     ]
   ).Unwrap();
   const Value: Writer.Value := Writer.Object([Writer.Field(Name := 'a"', Item := Items)]).Unwrap();
@@ -132,9 +132,9 @@ procedure StringBatchesPreserveScalarsEscapesAndOffsets();
 begin
   var Prefix: string := '';
   for I: int64 := 0 to 80 do
-    const Text: string := Prefix + #0#34#92#128512'日本語';
+    const Text: string := Prefix + #0 + #34 + #92 + #128512 + '日本語';
     const Encoded: string := Json.Quote(Text);
-    Assert.Equal('"' + Prefix + '\u0000\"\\'#128512'日本語"', Encoded);
+    Assert.Equal('"' + Prefix + '\u0000\"\\' + #128512 + '日本語"', Encoded);
     const Doc: Json.JsonDocument := Json.Parse(Encoded.ToUtf8Bytes()).Unwrap();
     Assert.Equal(Json.JsonValue.StringValue(Text), Doc.GetNode(Doc.Root).Value);
     Assert.Equal(Text, Utf8.Decode(Text.ToUtf8Bytes()).Unwrap());
@@ -158,7 +158,7 @@ begin
   const Number: string := '-123456789012345678901234567890.00123000E+009';
   const Input: string := '["中文\n\n\n\n\n\n\n\n\né",' + Number + ']';
   const Doc: Json.JsonDocument := Json.Parse(Input.ToUtf8Bytes()).Unwrap();
-  const Text: string := '中文'#10#10#10#10#10#10#10#10#10'é';
+  const Text: string := '中文' + #10 + #10 + #10 + #10 + #10 + #10 + #10 + #10 + #10 + 'é';
   Assert.Equal(
     Json.JsonValue.StringValue(Text),
     Doc.GetNode(Index(Json.Item(Doc, Doc.Root, 0))).Value
@@ -195,7 +195,7 @@ end procedure;
 @Test.Fact
 procedure QuotingPreservesUnchangedRunsAcrossEscapes();
 begin
-  const Text: string := #34'🙂'#31'中'#92#0;
+  const Text: string := #34 + '🙂' + #31 + '中' + #92 + #0;
   Assert.Equal('"\"🙂\u001f中\\\u0000"', Json.Quote(Text));
   Assert.Equal('"🙂"', Json.Quote('🙂'));
   Assert.Equal('""', Json.Quote(''));

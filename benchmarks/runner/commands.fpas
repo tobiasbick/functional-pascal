@@ -33,10 +33,10 @@ begin
   end case;
 end function;
 
-function RequireIo of T(
-  Outcome: result of (T, Fs.IoError);
+function RequireIo of [T](
+  Outcome: result of [T, Fs.IoError];
   Message: string
-): result of (T, Model.BenchError);
+): result of [T, Model.BenchError];
 begin
   case Outcome of
     when Ok(const Value: T):
@@ -55,7 +55,7 @@ public function RunCommand(
   Environment: dict of string to string;
   TimeoutMs: uint64;
   Label: string
-): result of (CommandResult, Model.BenchError);
+): result of [CommandResult, Model.BenchError];
 requires (ProgramPath <> '') and (TimeoutMs > 0);
 begin
   const CpuStart: uint64 := try Cpu.Read();
@@ -112,9 +112,9 @@ begin
 end function;
 
 // Return the nonzero executable length at ExecutablePath or a file error.
-public function ReadExecutableSize(ExecutablePath: string): result of (uint64, Model.BenchError);
+public function ReadExecutableSize(ExecutablePath: string): result of [uint64, Model.BenchError];
 requires ExecutablePath <> '';
-ensures (Size: result of (uint64, Model.BenchError)): not (Size is Ok(0));
+ensures (Size: result of [uint64, Model.BenchError]): not (Size is Ok(0));
 begin
   const Info: Fs.EntryInfo := try RequireIo(
     Fs.Stat(ExecutablePath),
@@ -130,7 +130,7 @@ end function;
 // Read and validate the profile from ProfilePath. Return its counters or a diagnostic.
 public function ReadProfileFile(
   ProfilePath: string
-): result of (Model.ProfileStats, Model.BenchError);
+): result of [Model.ProfileStats, Model.BenchError];
 requires ProfilePath <> '';
 begin
   const Bytes: array of uint8 := try RequireIo(
@@ -144,7 +144,7 @@ begin
   return Profile.ParseProfile(Bytes);
 end function;
 
-function ExtractChecksum(Output: string; Label: string): result of (string, Model.BenchError);
+function ExtractChecksum(Output: string; Label: string): result of [string, Model.BenchError];
 begin
   const Prefix: string := 'checksum=';
   const Bytes: array of uint8 := Output.ToUtf8Bytes();
@@ -168,7 +168,7 @@ public function VerifyChecksum(
   Expected: string;
   Output: string;
   Label: string
-): result of (string, Model.BenchError);
+): result of [string, Model.BenchError];
 begin
   const Actual: string := try ExtractChecksum(Output, Label);
   if (Expected <> '') and (Expected <> Actual) then

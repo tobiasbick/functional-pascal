@@ -11,7 +11,8 @@ Choose a star count.
 ```pascal fragment=gui-view
   const Sample: View := View.Rating(
     'rating', 4, 5,
-    function(Value: int32): string begin
+    function(Value: int32): string;
+    begin
       return 'changed';
     end function
   );

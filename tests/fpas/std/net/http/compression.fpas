@@ -22,7 +22,7 @@ begin
   return 'http://127.0.0.1:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal) + Path;
 end function;
 
-function WaitPort(Box: Mailboxes.Mailbox of uint16): uint16;
+function WaitPort(Box: Mailboxes.Mailbox of [uint16]): uint16;
 begin
   case Mailboxes.Receive(Box, 5000) of
     when Mailboxes.Delivery.Received(const Port: uint16):
@@ -62,10 +62,10 @@ begin
   const Tag: string := Format.UInt64(
     cast Data.Length() as uint64,
     Format.Radix.Hexadecimal
-  ) + #13#10;
+  ) + #13 + #10;
   discard Net.Write(Stream, Tag.ToUtf8Bytes(), 5000);
   discard Net.Write(Stream, Data, 5000);
-  discard Net.Write(Stream, #13#10.ToUtf8Bytes(), 5000);
+  discard Net.Write(Stream, (#13 + #10).ToUtf8Bytes(), 5000);
 end procedure;
 
 @Test.Fact
@@ -73,21 +73,24 @@ procedure SupportsAutomaticDecodingRawModeOriginalHeadersAndExpansionLimits();
 begin
   const Plain: array of uint8 := 'repeated-content-0123456789-repeated-content-0123456789'.ToUtf8Bytes();
   const Compressed: array of uint8 := Gzip.Compress(Plain).Unwrap();
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Outcome: result of (boolean, GzipHttpFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, GzipHttpFault) begin
-      const Server: Tasks.Handle of (boolean, GzipHttpFault) := Tasks.Start(
-        Within, function(): result of (boolean, GzipHttpFault) begin
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Outcome: result of [boolean, GzipHttpFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [boolean, GzipHttpFault];
+    begin
+      const Server: Tasks.Handle of [boolean, GzipHttpFault] := Tasks.Start(
+        Within, function(): result of [boolean, GzipHttpFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
           discard Mailboxes.Send(PortBox, Net.LocalPort(Listener).Unwrap());
-          const HeadResp: string := 'HTTP/1.1 200 OK'#13#10'Content-Encoding: gzip'#13#10 +
+          const HeadResp: string := 'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Encoding: gzip' + #13 +
+            #10 +
             'Content-Length: ' + Format.UInt64(
             cast Compressed.Length() as uint64,
             Format.Radix.Decimal
           ) +
-            #13#10#13#10;
+            #13 + #10 + #13 + #10;
           begin
             using const C1: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
             const Req: string := ReadHeadText(C1);
@@ -98,7 +101,7 @@ begin
           begin
             using const C2: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
             const Req: string := ReadHeadText(C2);
-            Assert.IsTrue(Strings.IndexOf(Req, 'Accept-Encoding: gzip'#13#10) <> None);
+            Assert.IsTrue(Strings.IndexOf(Req, 'Accept-Encoding: gzip' + #13 + #10) <> None);
             discard Net.Write(C2, HeadResp.ToUtf8Bytes() + Compressed, 5000);
           end;
 
@@ -146,12 +149,14 @@ end procedure;
 @Test.Fact
 procedure StreamsCompressedSseBeforeEofAndDiscardsConnectionOnCorruptTrailer();
 begin
-  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Outcome: result of (int64, GzipHttpFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, GzipHttpFault) begin
-      const Server: Tasks.Handle of (int64, GzipHttpFault) := Tasks.Start(
-        Within, function(): result of (int64, GzipHttpFault) begin
+  const Gate: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Outcome: result of [int64, GzipHttpFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [int64, GzipHttpFault];
+    begin
+      const Server: Tasks.Handle of [int64, GzipHttpFault] := Tasks.Start(
+        Within, function(): result of [int64, GzipHttpFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
@@ -161,33 +166,35 @@ begin
             discard ReadHeadText(C1);
             discard Net.Write(
               C1,
-              'HTTP/1.1 200 OK'#13#10'Content-Encoding: gzip'#13#10'Transfer-Encoding: chunked'#13#10#13#10.ToUtf8Bytes(),
+              ('HTTP/1.1 200 OK' + #13 + #10 + 'Content-Encoding: gzip' + #13 + #10 +
+                'Transfer-Encoding: chunked' + #13 + #10 + #13 + #10).ToUtf8Bytes(),
               5000
             );
             var Enc: Gzip.Encoder := Gzip.StartEncoder();
             const Part1: array of uint8 := Gzip.EncodeChunk(
               var Enc,
-              'data: first'#10#10.ToUtf8Bytes()
+              ('data: first' + #10 + #10).ToUtf8Bytes()
             ).Unwrap();
             WriteChunk(C1, Part1);
             Assert.IsTrue(Mailboxes.Receive(Gate, 5000) is Mailboxes.Delivery.Received(true));
             const Part2: array of uint8 := Gzip.EncodeChunk(
               var Enc,
-              'data: second'#10#10.ToUtf8Bytes()
+              ('data: second' + #10 + #10).ToUtf8Bytes()
             ).Unwrap();
             const Tail: array of uint8 := Gzip.FinishEncoder(var Enc).Unwrap();
             WriteChunk(C1, Part2 + Tail);
-            discard Net.Write(C1, '0'#13#10#13#10.ToUtf8Bytes(), 5000);
+            discard Net.Write(C1, ('0' + #13 + #10 + #13 + #10).ToUtf8Bytes(), 5000);
 
             discard ReadHeadText(C1);
             var Bad: array of uint8 := Gzip.Compress('corrupt'.ToUtf8Bytes()).Unwrap();
             Bad[Bad.Length() - 6] := Bad[Bad.Length() - 6] xor $FF;
-            const BadHead: string := 'HTTP/1.1 200 OK'#13#10'Content-Encoding: gzip'#13#10 +
+            const BadHead: string := 'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Encoding: gzip' +
+              #13 + #10 +
               'Content-Length: ' + Format.UInt64(
               cast Bad.Length() as uint64,
               Format.Radix.Decimal
             ) +
-              #13#10#13#10;
+              #13 + #10 + #13 + #10;
             discard Net.Write(C1, BadHead.ToUtf8Bytes() + Bad, 5000);
           end;
 
@@ -196,7 +203,8 @@ begin
             discard ReadHeadText(C2);
             discard Net.Write(
               C2,
-              'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10'ok'.ToUtf8Bytes(),
+              ('HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 2' + #13 + #10 + #13 + #10 +
+                'ok').ToUtf8Bytes(),
               5000
             );
           end;
@@ -207,27 +215,29 @@ begin
       const Port: uint16 := WaitPort(PortBox);
 
       const Session: Http.Session := Http.OpenSession(Within, Http.SessionOptions()).Unwrap();
-      const Events: Mailboxes.Mailbox of string := Mailboxes.Open(4);
+      const Events: Mailboxes.Mailbox of [string] := Mailboxes.Open(4);
       const EmptyProd: function(
         Context: boolean;
         Offset: uint64;
         Limit: uint64
-      ): result of (array of uint8, Http.HttpError) := function(
+      ): result of [array of uint8, Http.HttpError] := function(
         Context: boolean;
         Offset: uint64;
         Limit: uint64
-      ): result of (array of uint8, Http.HttpError) begin
+      ): result of [array of uint8, Http.HttpError];
+      begin
         return Ok([]);
       end function;
       const ConsumeSse: function(
-        Context: Mailboxes.Mailbox of string;
+        Context: Mailboxes.Mailbox of [string];
         Info: Http.ResponseHead;
         Data: array of uint8
-      ): result of (boolean, Http.HttpError) := function(
-        Context: Mailboxes.Mailbox of string;
+      ): result of [boolean, Http.HttpError] := function(
+        Context: Mailboxes.Mailbox of [string];
         Info: Http.ResponseHead;
         Data: array of uint8
-      ): result of (boolean, Http.HttpError) begin
+      ): result of [boolean, Http.HttpError];
+      begin
         const Text: string := Utf8.Decode(Data).Unwrap();
         if Strings.IndexOf(Text, 'data: first') <> None then
           discard Mailboxes.Offer(Gate, true);

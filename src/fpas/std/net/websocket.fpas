@@ -25,11 +25,11 @@ public type Client = record
   public Protocol: string;
   Pipes: Duplex.Channels;
   Limits: Options;
-  Worker: Tasks.Handle of (Message, Failure);
+  Worker: Tasks.Handle of [Message, Failure];
 end record;
 
 // Connect to Url in Scope with Config. Reserve one available task for the client.
-public function Open(Scope: Tasks.Scope; Url: string; Config: Options): result of (Client, Failure);
+public function Open(Scope: Tasks.Scope; Url: string; Config: Options): result of [Client, Failure];
 begin
   if (Config.FrameBytes < 2) or (Config.FrameBytes > 2147483647)
     or (Config.MessageBytes < 1) or (Config.MessageBytes > 2147483647)
@@ -42,8 +42,9 @@ begin
     Ready := Box.Open(1), Wake := Box.Open(1),
     Incoming := Box.Open(Config.Capacity), Outgoing := Box.Open(Config.Capacity)
   );
-  const Worker: Tasks.Handle of (Message, Failure) := Tasks.Start(
-    Scope, function(): result of (Message, Failure) begin
+  const Worker: Tasks.Handle of [Message, Failure] := Tasks.Start(
+    Scope, function(): result of [Message, Failure];
+    begin
       return Connection.Run(Url, Config, Pipes);
     end function
   );
@@ -68,7 +69,7 @@ end function;
 
 // Queue Item for Client without blocking. Full leaves ownership with the caller.
 // A close message ends admission and starts the close exchange after prior messages.
-public function Send(Link: Client; Item: Message): result of (boolean, Failure);
+public function Send(Link: Client; Item: Message): result of [boolean, Failure];
 begin
   const Packet: Frames.Packet := try Frames.Prepare(Item, Link.Limits);
   case Box.Offer(Link.Pipes.Outgoing, Packet) of
@@ -88,7 +89,7 @@ end function;
 
 // Wait up to TimeoutMs for a message from Link. None means the wait expired.
 // After queued messages, return the peer close or the terminal failure.
-public function Receive(Link: Client; TimeoutMs: uint64): result of (option of Message, Failure);
+public function Receive(Link: Client; TimeoutMs: uint64): result of [option of [Message], Failure];
 begin
   case Box.Receive(Link.Pipes.Incoming, TimeoutMs) of
     when Box.Delivery.Received(const Item: Message):

@@ -156,7 +156,7 @@ begin
     Builder.Append(var Out, Format.Int64(Frac, Format.Radix.Decimal));
     Builder.Append(var Out, ',"tag":"');
     Builder.Append(var Out, Token);
-    Builder.Append(var Out, '-αβγ"}'#10);
+    Builder.Append(var Out, '-αβγ"}' + #10);
   end for;
 
   return Builder.Finish(Out).ToUtf8Bytes();
@@ -243,7 +243,7 @@ begin
   else
     32
   end if;
-  var Plain: array of uint8 := 'FPAS payload 0123456789'#0'🙂'#10.ToUtf8Bytes();
+  var Plain: array of uint8 := ('FPAS payload 0123456789' + #0 + '🙂' + #10).ToUtf8Bytes();
   for I: int64 := 1 to 8 do
     Plain := Plain + Plain;
   end for;
@@ -279,7 +279,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

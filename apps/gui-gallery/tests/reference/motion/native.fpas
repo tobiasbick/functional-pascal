@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Navigation as Nav;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Native Effect data.
 @C.Layout
@@ -136,9 +138,9 @@ public type Tile = record
   // Reserved field.
   public Reserved: int32 := 0;
   // Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
   // Color field.
   public Color: Raw.Color := Raw.Color();
   // Width field.
@@ -295,7 +297,7 @@ public function Waveform(
   Key: cpointer of C.Char;
   Peaks: cpointer of float32;
   Count: int32;
-  Progress: option of cpointer of float32;
+  Progress: option of [cpointer of float32];
   Options: cpointer of Signal
 ): boolean external Cui name 'cui_waveform_ex';
 

@@ -72,7 +72,7 @@ function RunListsAndArrays(Count: int64): int64;
 requires Count > 0;
 ensures (Total: int64): (Total >= 0) and (Total < ChecksumMod);
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Reserve(var Items, Count);
   var Seed: int64 := 17;
 
@@ -103,7 +103,7 @@ begin
   end for;
 
   const Raw: array of int64 := ArrayList.Finish(Items);
-  const Part: ArrayView.View of int64 := ArrayView.View.Slice(Raw, 0, Raw.Length() div 2);
+  const Part: ArrayView.View of [int64] := ArrayView.View.Slice(Raw, 0, Raw.Length() div 2);
   Checksum := MixChecksum(Checksum, Part.Fold(0, FoldSum));
   ArrayList.Clear(var Items);
   const Mapped: array of int64 := Arrays.Map(Raw, ScaleItem);
@@ -125,11 +125,11 @@ function RunMaps(Count: int64): int64;
 requires Count > 0;
 ensures (Total: int64): (Total >= 0) and (Total < ChecksumMod);
 begin
-  var IntMap: LinkedHashMap.Table of (int64, int64) := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
-  var TextMap: LinkedHashMap.Table of (string, int64) := LinkedHashMap.Empty(
+  var IntMap: LinkedHashMap.Table of [int64, int64] := LinkedHashMap.Empty(LinkedHashMap.HashInt64);
+  var TextMap: LinkedHashMap.Table of [string, int64] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
-  var Ordered: TreeMap.Table of (int64, int64) := TreeMap.Empty();
+  var Ordered: TreeMap.Table of [int64, int64] := TreeMap.Empty();
   var NativeMap: dict of string to int64 := [:];
   var Seed: int64 := 91;
 
@@ -175,15 +175,15 @@ begin
   Checksum := MixChecksum(Checksum, TreeMap.LastEntry(Ordered).Unwrap().Key);
   Checksum := MixChecksum(Checksum, TreeMap.LowerEntry(Ordered, -1).Unwrap().Key);
   Checksum := MixChecksum(Checksum, TreeMap.HigherEntry(Ordered, -2).Unwrap().Key);
-  for Entry: TreeMap.Entry of (int64, int64) in TreeMap.Range(Ordered, Count div 2, Count) do
+  for Entry: TreeMap.Entry of [int64, int64] in TreeMap.Range(Ordered, Count div 2, Count) do
     Checksum := MixChecksum(Checksum, Entry.Key);
   end for;
 
-  for Entry: LinkedHashMap.Entry of (string, int64) in TextMap do
+  for Entry: LinkedHashMap.Entry of [string, int64] in TextMap do
     Checksum := MixChecksum(Checksum, Entry.Value + NativeMap[Entry.Key]);
   end for;
 
-  for Entry: TreeMap.Entry of (int64, int64) in Ordered do
+  for Entry: TreeMap.Entry of [int64, int64] in Ordered do
     Checksum := MixChecksum(Checksum, Entry.Key + Entry.Value);
   end for;
 
@@ -205,11 +205,14 @@ end function;
 function RunSetsAndLinks(Count: int64): int64;
 requires Count > 2;
 begin
-  var Left: LinkedHashSet.Set of int64 := LinkedHashSet.EmptyWithEquality(HashBucket, SameBucket);
-  var Right: LinkedHashSet.Set of int64 := LinkedHashSet.EmptyWithEquality(HashBucket, SameBucket);
-  var Ordered: TreeSet.Set of int64 := TreeSet.Empty();
+  var Left: LinkedHashSet.Set of [int64] := LinkedHashSet.EmptyWithEquality(HashBucket, SameBucket);
+  var Right: LinkedHashSet.Set of [int64] := LinkedHashSet.EmptyWithEquality(
+    HashBucket,
+    SameBucket
+  );
+  var Ordered: TreeSet.Set of [int64] := TreeSet.Empty();
   var Members: BitSet.Set := BitSet.Empty();
-  var Chain: LinkedList.List of int64 := LinkedList.Empty();
+  var Chain: LinkedList.List of [int64] := LinkedList.Empty();
 
   for Index: int64 := 0 to Count - 1 do
     LinkedHashSet.Add(var Left, Index);
@@ -270,8 +273,8 @@ function RunQueues(Count: int64): int64;
 requires Count > 0;
 ensures (Total: int64): (Total >= 0) and (Total < ChecksumMod);
 begin
-  var Ring: ArrayDeque.Queue of int64 := ArrayDeque.Empty();
-  var Heap: PriorityQueue.Queue of int64 := PriorityQueue.Empty(LessInt);
+  var Ring: ArrayDeque.Queue of [int64] := ArrayDeque.Empty();
+  var Heap: PriorityQueue.Queue of [int64] := PriorityQueue.Empty(LessInt);
   var Seed: int64 := 313;
   var Checksum: int64 := 0;
 
@@ -344,15 +347,15 @@ end function;
 function ListUpdates(Count: int64; Writes: int64; Rounds: int64; Keep: boolean): int64;
 requires (Count > 0) and (Writes > 0) and (Writes <= Count) and (Rounds > 0);
 begin
-  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for I: int64 := 0 to Count - 1 do
     ArrayList.Append(var Items, I);
   end for;
 
-  const Original: ArrayList.Buffer of int64 := Items;
+  const Original: ArrayList.Buffer of [int64] := Items;
   var Sum: int64 := 0;
   for Round: int64 := 1 to Rounds do
-    var History: array of ArrayList.Buffer of int64 := if Keep then
+    var History: array of ArrayList.Buffer of [int64] := if Keep then
       array.CreateFilled(Writes, Items)
     else
       []
@@ -384,7 +387,7 @@ end function;
 
 function PriorityUpdates(Count: int64): int64;
 begin
-  var Items: PriorityQueue.Queue of int64 := PriorityQueue.Empty(LessInt);
+  var Items: PriorityQueue.Queue of [int64] := PriorityQueue.Empty(LessInt);
   for I: int64 := 0 to Count - 1 do
     PriorityQueue.Push(var Items, (I * 173) mod Count);
   end for;
@@ -405,11 +408,11 @@ end function;
 function TreeUpdates(Count: int64; Rounds: int64): int64;
 requires (Count > 0) and (Rounds > 0);
 begin
-  var Items: TreeMap.Table of (int64, int64) := TreeMap.Empty();
+  var Items: TreeMap.Table of [int64, int64] := TreeMap.Empty();
   for Key: int64 := 0 to Count - 1 do
     TreeMap.Set(var Items, Key, Key);
   end for;
-  const Snapshot: TreeMap.Table of (int64, int64) := Items;
+  const Snapshot: TreeMap.Table of [int64, int64] := Items;
   var Sum: int64 := 0;
   for Round: int64 := 1 to Rounds do
     for I: int64 := 0 to Count - 1 do
@@ -491,7 +494,5 @@ begin
   const Checksum: int64 := RunWorkload(Scale);
 
   Console.WriteLn('checksum=' + FormatDecimal(Checksum));
-end;
-
 end program;
 

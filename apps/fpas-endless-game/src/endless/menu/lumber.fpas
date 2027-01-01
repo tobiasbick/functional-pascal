@@ -86,7 +86,7 @@ begin
       else
         Text(De, 'Pause machen', 'Take a break')
       end if, 327, true
-    ) with
+    ) with (
       Art := Some(
         Art.Tool(
           if Work.Paused then
@@ -95,8 +95,8 @@ begin
             14
           end if, 36, false
         )
-      );
-    end with
+      )
+    )
   else
     Art.Button(WindowId, 'build-cabin', Text(De, 'Holzfällerhütte', 'Woodcutter cabin'), 327, true)
   end if;
@@ -104,9 +104,13 @@ begin
     Art.Line(WindowId, 'lumber-status', Status(Current, De), 249, 30, 120),
     Art.Line(WindowId, 'lumber-stock', Note, 282, 32, 126),
     Toggle,
-    Art.Button(WindowId, 'build-store', StoreLabel(Current), 391, false) with
-      Art := Some(Art.Tool(0, 40, false));
-    end with,
+    Art.Button(
+      WindowId,
+      'build-store',
+      StoreLabel(Current),
+      391,
+      false
+    ) with (Art := Some(Art.Tool(0, 40, false))),
     Art.Button(WindowId, 'lumber-close', Text(De, 'Schließen', 'Close'), 455, false)
   ];
 end function;
@@ -124,7 +128,7 @@ begin
 end function;
 
 // Map a button Id to the relevant command for Work.
-public function Activate(Id: string; Work: L.State): option of M.Action;
+public function Activate(Id: string; Work: L.State): option of [M.Action];
 begin
   if Id = 'build-cabin' then
     if Work.Home is Some(_) then

@@ -6,7 +6,5 @@ uses Std.Math as Math;
 
 begin
   discard Math.ExactInt64(-1.5);
-end;
-
 end program;
 

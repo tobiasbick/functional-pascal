@@ -64,8 +64,6 @@ begin
   else
     Console.WriteLn('above zero');
   end if;
-end;
-
 end program;
 
 ```

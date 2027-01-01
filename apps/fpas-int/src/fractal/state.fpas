@@ -30,7 +30,7 @@ public type Message = enum
 end enum;
 
 // The next window state and any host commands.
-public type Transition = Mvu.Transition of (Model, Message, boolean);
+public type Transition = Mvu.Transition of [Model, Message, boolean];
 
 // A dock supports 48 panels. Reuse closed slots before allocating another.
 public function CanAdd(M: Model): boolean;
@@ -81,7 +81,7 @@ begin
         when D.Event.Invoke(const Key: string):
           case Key of
             when 'exit':
-              const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(
+              const Request: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(
                 Mvu.HostAction.Close
               );
               return Transition(Model := M, Commands := [Mvu.Command.Host(Request)]);

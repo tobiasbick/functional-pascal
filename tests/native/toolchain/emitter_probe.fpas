@@ -148,7 +148,5 @@ begin
       Process.SetExitCode(1);
     end if;
   end if;
-end;
-
 end program;
 

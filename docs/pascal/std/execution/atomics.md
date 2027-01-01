@@ -21,12 +21,13 @@ type Fault = error
   Missing;
 end error;
 
-function Issue(Within: Threads.Scope): result of (uint64, Fault);
+function Issue(Within: Threads.Scope): result of [uint64, Fault];
 begin
   const Next: A.U64 := A.NewU64(0);
-  const Worker: Threads.Handle of (uint64, Fault) := Threads.Start(
+  const Worker: Threads.Handle of [uint64, Fault] := Threads.Start(
     Within,
-    function(): result of (uint64, Fault) begin
+    function(): result of [uint64, Fault];
+    begin
       return Ok(A.FetchAddU64(Next, 1));
     end function,
     Threads.Options()
@@ -43,8 +44,6 @@ end function;
 begin
   const Count: uint64 := Threads.Run(Issue, 1).Unwrap();
   Console.WriteLn($'tickets={Count}');
-end;
-
 end program;
 
 ```

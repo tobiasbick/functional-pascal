@@ -9,7 +9,7 @@ uses Std.Math.Linear.Dense.Storage as Storage;
 public function VectorAdd(
   Left: Storage.Vector;
   Right: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
+): result of [Storage.Vector, Storage.DenseError];
 begin
   const Count: int64 := Left.Length();
   if Count <> Right.Length() then
@@ -34,7 +34,7 @@ end function;
 public function VectorSubtract(
   Left: Storage.Vector;
   Right: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
+): result of [Storage.Vector, Storage.DenseError];
 begin
   const Count: int64 := Left.Length();
   if Count <> Right.Length() then
@@ -96,7 +96,7 @@ public function VectorAxpy(
   Alpha: float64;
   X: Storage.Vector;
   Y: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
+): result of [Storage.Vector, Storage.DenseError];
 begin
   const Count: int64 := X.Length();
   if Count <> Y.Length() then
@@ -121,7 +121,7 @@ end function;
 public function Dot(
   Left: Storage.Vector;
   Right: Storage.Vector
-): result of (float64, Storage.DenseError);
+): result of [float64, Storage.DenseError];
 begin
   const Count: int64 := Left.Length();
   if Count <> Right.Length() then
@@ -194,8 +194,8 @@ end function;
 public function VectorDistance2(
   Left: Storage.Vector;
   Right: Storage.Vector
-): result of (float64, Storage.DenseError);
-ensures (Distance: result of (float64, Storage.DenseError)): not Distance.IsOk()
+): result of [float64, Storage.DenseError];
+ensures (Distance: result of [float64, Storage.DenseError]): not Distance.IsOk()
   or not (Distance.Unwrap() < 0.0);
 begin
   const Count: int64 := Left.Length();
@@ -234,7 +234,7 @@ end function;
 public function MatrixAdd(
   Left: Storage.Matrix;
   Right: Storage.Matrix
-): result of (Storage.Matrix, Storage.DenseError);
+): result of [Storage.Matrix, Storage.DenseError];
 begin
   if (Left.Rows() <> Right.Rows()) or (Left.Columns() <> Right.Columns()) then
     return Error(
@@ -266,7 +266,7 @@ end function;
 public function MatrixSubtract(
   Left: Storage.Matrix;
   Right: Storage.Matrix
-): result of (Storage.Matrix, Storage.DenseError);
+): result of [Storage.Matrix, Storage.DenseError];
 begin
   if (Left.Rows() <> Right.Rows()) or (Left.Columns() <> Right.Columns()) then
     return Error(
@@ -447,7 +447,7 @@ end function;
 public function MultiplyVector(
   Left: Storage.Matrix;
   Right: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
+): result of [Storage.Vector, Storage.DenseError];
 begin
   const Rows: int64 := Left.Rows();
   const Cols: int64 := Left.Columns();
@@ -484,7 +484,7 @@ end function;
 public function MultiplyTransposeVector(
   Left: Storage.Matrix;
   Right: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
+): result of [Storage.Vector, Storage.DenseError];
 begin
   const Rows: int64 := Left.Rows();
   const Cols: int64 := Left.Columns();
@@ -520,7 +520,7 @@ end function;
 public function Multiply(
   Left: Storage.Matrix;
   Right: Storage.Matrix
-): result of (Storage.Matrix, Storage.DenseError);
+): result of [Storage.Matrix, Storage.DenseError];
 begin
   const M: int64 := Left.Rows();
   const K: int64 := Left.Columns();
@@ -563,7 +563,7 @@ public function Residual(
   System: Storage.Matrix;
   Candidate: Storage.Vector;
   RightHandSide: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
+): result of [Storage.Vector, Storage.DenseError];
 begin
   if System.Columns() <> Candidate.Length() then
     return Error(
@@ -586,8 +586,8 @@ public function ScaledResidualInfinityNorm(
   System: Storage.Matrix;
   Candidate: Storage.Vector;
   RightHandSide: Storage.Vector
-): result of (float64, Storage.DenseError);
-ensures (Scaled: result of (float64, Storage.DenseError)): not Scaled.IsOk()
+): result of [float64, Storage.DenseError];
+ensures (Scaled: result of [float64, Storage.DenseError]): not Scaled.IsOk()
   or (Scaled.Unwrap() >= 0.0);
 begin
   const Res: Storage.Vector := try Residual(System, Candidate, RightHandSide);

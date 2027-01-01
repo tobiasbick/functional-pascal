@@ -11,20 +11,20 @@ uses Std.Console as Console;
 uses Std.Math.Linear.Dense as Dense;
 uses Std.Math.Numerics as Numerics;
 
-function Quartic(X: float64): result of (float64, string);
+function Quartic(X: float64): result of [float64, string];
 begin
   const Sq: float64 := X * X;
   return Ok(Sq * Sq);
 end function;
 
-function SystemResidual(Point: Dense.Vector): result of (Dense.Vector, string);
+function SystemResidual(Point: Dense.Vector): result of [Dense.Vector, string];
 begin
   const X: float64 := Point.Get(0);
   const Y: float64 := Point.Get(1);
   return Ok(Dense.Vector.FromArray([X * X + Y * Y - 5.0, X - Y - 1.0]).Unwrap());
 end function;
 
-function SystemJacobian(Point: Dense.Vector): result of (Dense.Matrix, string);
+function SystemJacobian(Point: Dense.Vector): result of [Dense.Matrix, string];
 begin
   const X: float64 := Point.Get(0);
   const Y: float64 := Point.Get(1);
@@ -55,8 +55,6 @@ begin
   Console.WriteLn(
     $'newton=[{Root.Point.Get(0):F4}, {Root.Point.Get(1):F4}] iters={Root.Iterations}'
   );
-end;
-
 end program;
 
 ```
@@ -79,7 +77,7 @@ newton=[2.0000, 1.0000] iters=5
 
 ## Calculus
 
-All calculus routines accept a scalar callback `function(X: float64): result of (float64, string)` and return `result of (ScalarResult, NumericsError)`.
+All calculus routines accept a scalar callback `function(X: float64): result of [float64, string]` and return `result of [ScalarResult, NumericsError]`.
 
 | Routine | Behavior |
 | --- | --- |

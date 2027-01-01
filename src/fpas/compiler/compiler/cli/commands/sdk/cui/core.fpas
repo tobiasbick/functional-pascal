@@ -9,7 +9,7 @@ uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 // The directory that supplies the upstream header and implementation.
 public const Upstream: string := 'third-party/cui/upstream/';
 
-function Rewrite(Data: string; Original: string; Replacement: string): result of (string, string);
+function Rewrite(Data: string; Original: string; Replacement: string): result of [string, string];
 begin
   case S.SplitOnce(Data, Original) of
     when Some(const Parts: S.SplitResult) if not (Original in Parts.After):
@@ -19,7 +19,7 @@ begin
   end case;
 end function;
 
-function WithoutGl(Data: string): result of (string, string);
+function WithoutGl(Data: string): result of [string, string];
 begin
   const App: string := '#ifndef CUI_NO_APP';
   case S.SplitOnce(Data, '/* ==== src/render/cui_render_gl.c ==== */') of
@@ -37,7 +37,7 @@ end function;
 
 // Write the software renderer to Path. Route browser controls through the adapter for Web.
 // Return true on success. A changed upstream boundary fails before the compiler starts.
-public function Generate(Path: string; Web: boolean): result of (boolean, string);
+public function Generate(Path: string; Web: boolean): result of [boolean, string];
 requires Path <> '';
 begin
   var Code: string := try WithoutGl(try Storage.Read(Upstream + 'cui.c'));

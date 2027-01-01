@@ -11,7 +11,7 @@ uses Std.Text.Utf8 as Utf8;
 // A URI split into its fragmentless resource URI and optional raw fragment.
 public type SplitUri = record
   public Base: string;
-  public Fragment: option of string;
+  public Fragment: option of [string];
 end record;
 
 // Escape one RFC 6901 JSON Pointer reference token.
@@ -56,7 +56,7 @@ begin
 end function;
 
 // Unescape one RFC 6901 reference token. Return None on malformed tilde escapes.
-public function UnescapeToken(Token: string): option of string;
+public function UnescapeToken(Token: string): option of [string];
 begin
   if not ('~' in Token) then
     return Some(Token);
@@ -99,7 +99,7 @@ begin
 end function;
 
 // Split a JSON Pointer (empty string or starting with '/') into unescaped tokens.
-public function ParsePointer(Pointer: string): option of array of string;
+public function ParsePointer(Pointer: string): option of [array of string];
 begin
   if Pointer = '' then
     return Some([]);
@@ -113,7 +113,7 @@ begin
     Strings.Slice(Pointer, 1, Pointer.Length() - 1),
     '/'
   );
-  var Tokens: ArrayList.Buffer of string := ArrayList.Empty();
+  var Tokens: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Part: string in Parts do
     case UnescapeToken(Part) of
       when Some(const Decoded: string):
@@ -127,7 +127,7 @@ begin
 end function;
 
 // Parse a non-negative canonical RFC 6901 array index token ('0' or '[1-9][0-9]*').
-public function ParseArrayIndex(Token: string): option of int64;
+public function ParseArrayIndex(Token: string): option of [int64];
 begin
   const Bytes: array of uint8 := Token.ToUtf8Bytes();
   if Bytes.Length() = 0 then
@@ -195,7 +195,7 @@ begin
 end function;
 
 // Resolve Link against BaseUri using RFC 3986 rules.
-public function ResolveUri(BaseUri: string; Link: string): option of string;
+public function ResolveUri(BaseUri: string; Link: string): option of [string];
 begin
   case Uri.Parse(BaseUri) of
     when Error(_):
@@ -216,7 +216,7 @@ begin
 end function;
 
 // Percent-decode a URI fragment before interpreting it as a JSON Pointer or anchor.
-public function DecodeFragment(Fragment: string): option of string;
+public function DecodeFragment(Fragment: string): option of [string];
 begin
   case Uri.DecodeComponent(Fragment) of
     when Ok(const Text: string):

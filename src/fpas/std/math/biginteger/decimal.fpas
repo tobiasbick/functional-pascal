@@ -39,7 +39,7 @@ end function;
 public pure function Parse(
   Text: string;
   Budget: Lim.Limits
-): result of (ParsedMagnitude, Lim.BigIntError);
+): result of [ParsedMagnitude, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);
@@ -157,7 +157,7 @@ public pure function ToDecimal(
   Negative: boolean;
   Words: array of uint32;
   Budget: Lim.Limits
-): result of (string, Lim.BigIntError);
+): result of [string, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);
@@ -180,7 +180,7 @@ begin
   end if;
 
   const Capacity: int64 := ((Budget.MaxDecimalDigits - 1) div ChunkDigits) + 1;
-  const Parts: option of array of uint32 := Mag.RadixDigits(Norm, ChunkBase, Capacity);
+  const Parts: option of [array of uint32] := Mag.RadixDigits(Norm, ChunkBase, Capacity);
   if Parts = None then
     return Error(Lim.BigIntError.LimitExceeded);
   end if;

@@ -181,7 +181,7 @@ begin
   if Count = 0 then
     return [];
   end if;
-  var Bindings: ArrayList.Buffer of Model.CapturedBinding := ArrayList.Empty();
+  var Bindings: ArrayList.Buffer of [Model.CapturedBinding] := ArrayList.Empty();
   for Slot: int64 := 1 to Count do
     const Binding: int64 := Ids.ReadSymbol(var Input, Plan);
     const Site: Nodes.Span := ReadSpan(var Input);
@@ -258,7 +258,7 @@ begin
   const Modifier: string := Wire.ReadText(var Input);
   const IsPure: boolean := Wire.ReadFlag(var Input);
   const HasBacking: boolean := Wire.ReadFlag(var Input);
-  const Backing: option of int64 := if HasBacking then
+  const Backing: option of [int64] := if HasBacking then
     Some(Wire.ReadWide(var Input))
   else
     None

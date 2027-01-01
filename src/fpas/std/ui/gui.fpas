@@ -11,9 +11,9 @@ uses Std.Ui.Mvu as Mvu;
 
 // Process one browser call on State. Describe maps TModel to views emitting TMsg.
 // Pending holds messages until presentation. THost identifies synchronous host requests.
-public procedure Step of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
-  Describe: function(Model: TModel): Views.View of TMsg;
+public procedure Step of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost];
+  Describe: function(Model: TModel): Views.View of [TMsg];
   var Pending: array of TMsg
 );
 begin
@@ -21,20 +21,20 @@ begin
 end procedure;
 
 // Browser subscription data retained across calls. TMsg is the session message type.
-public type BrowserState of TMsg = record
+public type BrowserState of [TMsg] = record
   // Events waiting for a successful canvas presentation.
   public Pending: array of TMsg := [];
   // The previous viewport, focus and active timer deadlines.
-  public Active: EventState.State of TMsg := EventState.State(Focused := false);
+  public Active: EventState.State of [TMsg] := EventState.State(Focused := false);
 end record;
 
 // Process one full-window browser call for State. Describe and Subscribe use the committed
 // TModel. Input retains events of TMsg across calls. THost identifies custom host requests.
-public procedure StepWithSubscriptions of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
-  Describe: function(Model: TModel): Views.View of TMsg;
-  var Input: BrowserState of TMsg;
-  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg
+public procedure StepWithSubscriptions of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost];
+  Describe: function(Model: TModel): Views.View of [TMsg];
+  var Input: BrowserState of [TMsg];
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of [TMsg]
 );
 begin
   Session.StepWithSubscriptions(
@@ -74,9 +74,9 @@ public type Options = record
   // Open fullscreen and retain the normal bounds for Restore.
   public Fullscreen: boolean := false;
   // Software drawing threads including the caller. None lets CUI choose.
-  public SoftwareThreads: option of int32 := None;
+  public SoftwareThreads: option of [int32] := None;
   // Called once on the window thread. Display is borrowed and absent outside native X11 and Wayland.
-  public OnNativeDisplay: option of procedure(Display: option of cpointer of C.Untyped) := None;
+  public OnNativeDisplay: option of [procedure(Display: option of [cpointer of C.Untyped])] := None;
   // Initial width in logical points.
   public Width: int32 := 960;
   // Initial height in logical points.
@@ -90,7 +90,7 @@ public type Options = record
   // Maximum number of independent jobs that can run at once.
   public Workers: int64 := 4;
   // Inset the view by this many logical points. None uses the CUI root directly.
-  public ContentPadding: option of float32 := Some(16.0);
+  public ContentPadding: option of [float32] := Some(16.0);
   // Scale button and inspector spacing. Zero selects the default.
   public Spacing: float32 := 1.0;
 end record;
@@ -122,8 +122,8 @@ end function;
 
 // Render Tree with message type M for Count frames at scale one, using Settings
 // for size, padding and fonts. Return true if the final frame was written to Path.
-public function SavePng of M(
-  Tree: Views.View of M;
+public function SavePng of [M](
+  Tree: Views.View of [M];
   Settings: Options;
   Count: int64;
   Path: string
@@ -137,17 +137,17 @@ begin
     return false;
   end if;
 
-  const RendererOpt: option of Core.SwRenderer := Core.SwCreate();
+  const RendererOpt: option of [Core.SwRenderer] := Core.SwCreate();
   if RendererOpt is None then
     return false;
   end if;
   const Sw: Core.SwRenderer := RendererOpt.Unwrap();
-  using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+  using const Desc: C.Block of [Core.ContextDesc] := C.Allocate(1);
   Desc.Store(
     0,
     Core.ContextDesc(Renderer := Core.SwIface(Sw), LoadSystemCjk := Settings.LoadSystemCjk)
   );
-  const ContextOpt: option of Core.Context := Core.Create(Some(Desc.Address()));
+  const ContextOpt: option of [Core.Context] := Core.Create(Some(Desc.Address()));
   if ContextOpt is None then
     Core.SwDestroy(Sw);
     return false;
@@ -178,7 +178,7 @@ begin
     end if;
   end for;
 
-  using const Pixels: C.Block of uint8 := C.Allocate(Area * 4);
+  using const Pixels: C.Block of [uint8] := C.Allocate(Area * 4);
   const Stride: int32 := Width * 4;
   Core.SwRender(
     Sw,
@@ -189,7 +189,7 @@ begin
     Stride,
     Core.SwFormat.Rgba
   );
-  using const FileName: C.Block of C.Char := C.TextBlock(Path);
+  using const FileName: C.Block of [C.Char] := C.TextBlock(Path);
   const Saved: boolean := Core.WritePng(
     FileName.Address(),
     C.Erase(Pixels.Address()),
@@ -246,22 +246,22 @@ end function;
 // Notify observes host requests after a commit. Custom requests are delivered to Notify.
 // Subscribe selects native event handlers, timers, and background sources from each model.
 // Settings controls the window size and work admission. Returns true on normal closure.
-public function RunWithSubscriptions of (TModel, TMsg, THost)(
+public function RunWithSubscriptions of [TModel, TMsg, THost](
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
   Settings: Options;
-  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg
-): result of (boolean, RunError);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of [TMsg]
+): result of [boolean, RunError];
 requires (Settings.Width > 0) and (Settings.Height > 0)
   and (Settings.Capacity > 0) and (Settings.Workers > 0);
-ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, RunError]): not (Outcome is Ok(false));
   procedure ForwardDisplay(Display: Window.NativeDisplay);
   begin
     case Settings.OnNativeDisplay of
-      when Some(const InspectDisplay: procedure(Display: option of cpointer of C.Untyped)):
-        const Raw: option of cpointer of C.Untyped := if Display.Kind in [
+      when Some(const InspectDisplay: procedure(Display: option of [cpointer of C.Untyped])):
+        const Raw: option of [cpointer of C.Untyped] := if Display.Kind in [
           Window.NativeDisplayKind.Xcb, Window.NativeDisplayKind.Wayland
         ]
         then
@@ -280,9 +280,9 @@ begin
     return Error(RunError.InvalidTitle);
   end if;
 
-  const DisplayHook: option of procedure(
+  const DisplayHook: option of [procedure(
     Display: Window.NativeDisplay
-  ) := if Settings.OnNativeDisplay is Some(_) then
+  )] := if Settings.OnNativeDisplay is Some(_) then
     Some(ForwardDisplay)
   else
     None
@@ -316,17 +316,17 @@ end function;
 
 // Run a desktop application with the same model, view, observer, and settings contract as
 // RunWithSubscriptions. Use the platform's default close behavior.
-public function Run of (TModel, TMsg, THost)(
+public function Run of [TModel, TMsg, THost](
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
   Settings: Options
-): result of (boolean, RunError);
+): result of [boolean, RunError];
 requires (Settings.Width > 0) and (Settings.Height > 0)
   and (Settings.Capacity > 0) and (Settings.Workers > 0);
-ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
-  function EmptySources(Committed: TModel): Events.Subscriptions of TMsg;
+ensures (Outcome: result of [boolean, RunError]): not (Outcome is Ok(false));
+  function EmptySources(Committed: TModel): Events.Subscriptions of [TMsg];
   begin
     discard Committed;
     return Events.Subscriptions();

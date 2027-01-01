@@ -11,7 +11,7 @@ Callers append application names and choose directory permissions.
 
 | Routine | Result |
 | --- | --- |
-| `Get(Kind: Purpose)` | `result of (string, DirectoryError)` for the requested purpose |
+| `Get(Kind: Purpose)` | `result of [string, DirectoryError]` for the requested purpose |
 | `Home()` | User home directory |
 | `Config()` | User configuration directory |
 | `Cache()` | User cache directory |
@@ -90,8 +90,6 @@ begin
     when Error(_):
       Console.WriteErrorLn('Configuration directory is unavailable.');
   end case;
-end;
-
 end program;
 
 ```

@@ -111,7 +111,7 @@ begin
       return;
     end if;
     // A base variant can make a previously visited field possible on the next pass.
-  until Proven.Length() = Before;
+  end repeat until Proven.Length() = Before;
 
   Model.Problem(
     var UnitData, Entry.NameSpan, Codes.RecursiveType,

@@ -61,7 +61,7 @@ function Emit(
   Text: string;
   Path: string;
   Pos: Position
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   const ByteCount: int64 := Text.ToUtf8Bytes().Length();
   if ByteCount > State.Budget.MaxOutputBytes - State.OutputBytes then
@@ -78,7 +78,7 @@ function EmitIndent(
   Spaces: int64;
   Path: string;
   Pos: Position
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   if Spaces <= 0 then
     return Ok(true);
@@ -277,7 +277,7 @@ function FormatString(
   Budget: Limits;
   Path: string;
   Pos: Position
-): result of (string, YamlError);
+): result of [string, YamlError];
 begin
   if Text.ToUtf8Bytes().Length() > Budget.MaxStringBytes then
     return Error(Scanner.FailAt(Pos, Path, 'String exceeds MaxStringBytes'));
@@ -290,7 +290,7 @@ begin
   return Ok(Text);
 end function;
 
-function FormatFloat(Number: float64; Path: string; Pos: Position): result of (string, YamlError);
+function FormatFloat(Number: float64; Path: string; Pos: Position): result of [string, YamlError];
 begin
   if (Number <> Number) or (Number - Number <> 0.0) then
     return Error(Scanner.FailAt(Pos, Path, 'Non-finite floating-point value cannot be written'));
@@ -329,7 +329,7 @@ function CheckNodeIndex(
   State: WriterState;
   Index: int64;
   Path: string
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   if (Index < 0) or (Index >= State.Doc.NodeCount()) then
     return Error(Scanner.FailAt(Position(), Path, 'YAML node index out of range'));
@@ -349,7 +349,7 @@ function WriteScalar(
   Value: YamlValue;
   Path: string;
   Pos: Position
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   case Value of
     when YamlValue.NullValue:
@@ -389,7 +389,7 @@ function WriteSequence(
   Depth: int64;
   Path: string;
   Pos: Position
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   if Depth > State.Budget.MaxDepth then
     return Error(Scanner.FailAt(Pos, Path, 'YAML nesting exceeds MaxDepth'));
@@ -461,7 +461,7 @@ function WriteMapping(
   Depth: int64;
   Path: string;
   Pos: Position
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   if Depth > State.Budget.MaxDepth then
     return Error(Scanner.FailAt(Pos, Path, 'YAML nesting exceeds MaxDepth'));
@@ -475,7 +475,7 @@ begin
     return Error(Scanner.FailAt(Pos, Path, 'Mapping exceeds MaxEntries'));
   end if;
 
-  var Seen: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+  var Seen: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
   for I: int64 := 0 to Keys.Length() - 1 do
@@ -543,7 +543,7 @@ end function;
 public function Write(
   Doc: YamlDocument;
   Options: WriteOptions
-): result of (array of uint8, YamlError);
+): result of [array of uint8, YamlError];
 begin
   discard try Scanner.ValidateLimits(Options.Budget, '');
   if Doc.NodeCount() > Options.Budget.MaxNodes then

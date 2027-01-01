@@ -36,9 +36,9 @@ type LineSearchResult = record
 end record;
 
 function CallScalar(
-  Func: function(X: float64): result of (float64, string);
+  Func: function(X: float64): result of [float64, string];
   Point: float64
-): result of (float64, Model.NumericsError);
+): result of [float64, Model.NumericsError];
 begin
   case Func(Point) of
     when Ok(const Value: float64):
@@ -67,10 +67,10 @@ begin
 end function;
 
 function CallResidual(
-  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string);
+  ResidualFn: function(X: Dense.Vector): result of [Dense.Vector, string];
   Point: Dense.Vector;
   Dim: int64
-): result of (Dense.Vector, Model.NumericsError);
+): result of [Dense.Vector, Model.NumericsError];
 begin
   case ResidualFn(Point) of
     when Ok(const Value: Dense.Vector):
@@ -85,10 +85,10 @@ begin
 end function;
 
 function CallJacobian(
-  JacobianFn: function(X: Dense.Vector): result of (Dense.Matrix, string);
+  JacobianFn: function(X: Dense.Vector): result of [Dense.Matrix, string];
   Point: Dense.Vector;
   Dim: int64
-): result of (Dense.Matrix, Model.NumericsError);
+): result of [Dense.Matrix, Model.NumericsError];
 begin
   case JacobianFn(Point) of
     when Ok(const Value: Dense.Matrix):
@@ -109,7 +109,7 @@ end function;
 function FactorJacobian(
   Jacobian: Dense.Matrix;
   Iteration: int64
-): result of (Dense.LuFactorization, Model.NumericsError);
+): result of [Dense.LuFactorization, Model.NumericsError];
 begin
   case Dense.FactorLu(Jacobian) of
     when Ok(const Factor: Dense.LuFactorization):
@@ -125,7 +125,7 @@ function SolveNewtonStep(
   Factor: Dense.LuFactorization;
   RightHandSide: Dense.Vector;
   Dim: int64
-): result of (Dense.Vector, Model.NumericsError);
+): result of [Dense.Vector, Model.NumericsError];
 begin
   case Factor.Solve(RightHandSide) of
     when Ok(const Step: Dense.Vector):
@@ -160,8 +160,8 @@ function BacktrackStep(
   ResNorm: float64;
   Options: NewtonOptions;
   var Evals: int64;
-  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string)
-): result of (LineSearchResult, Model.NumericsError);
+  ResidualFn: function(X: Dense.Vector): result of [Dense.Vector, string]
+): result of [LineSearchResult, Model.NumericsError];
 begin
   const Dim: int64 := CurrentX.Length();
   var Alpha: float64 := 1.0;
@@ -217,9 +217,9 @@ public function MinimizeGoldenSection(
   Upper: float64;
   Tol: Model.Tolerances;
   MaxEvaluations: int64;
-  Objective: function(X: float64): result of (float64, string)
-): result of (Model.MinimumResult, Model.NumericsError);
-ensures (Output: result of (Model.MinimumResult, Model.NumericsError)): not Output.IsOk()
+  Objective: function(X: float64): result of [float64, string]
+): result of [Model.MinimumResult, Model.NumericsError];
+ensures (Output: result of [Model.MinimumResult, Model.NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().Point >= Lower)
   and (Output.Unwrap().Point <= Upper)
   and (Output.Unwrap().BracketError >= 0.0)
@@ -375,10 +375,10 @@ end function;
 public function SolveNonlinearNewton(
   InitialGuess: Dense.Vector;
   Options: NewtonOptions;
-  ResidualFn: function(X: Dense.Vector): result of (Dense.Vector, string);
-  JacobianFn: function(X: Dense.Vector): result of (Dense.Matrix, string)
-): result of (Model.NonlinearResult, Model.NumericsError);
-ensures (Output: result of (Model.NonlinearResult, Model.NumericsError)): not Output.IsOk()
+  ResidualFn: function(X: Dense.Vector): result of [Dense.Vector, string];
+  JacobianFn: function(X: Dense.Vector): result of [Dense.Matrix, string]
+): result of [Model.NonlinearResult, Model.NumericsError];
+ensures (Output: result of [Model.NonlinearResult, Model.NumericsError]): not Output.IsOk()
   or ((Output.Unwrap().Point.Length() = InitialGuess.Length())
   and (Output.Unwrap().Residual.Length() = InitialGuess.Length())
   and (Output.Unwrap().ResidualNorm >= 0.0)

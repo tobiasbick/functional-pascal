@@ -22,7 +22,7 @@ end error;
 
 var Calls: int64 := 0;
 
-procedure Compare of T(Value: T);
+procedure Compare of [T](Value: T);
 where T: Printable;
 begin
   Console.WriteLn(Value);
@@ -83,8 +83,8 @@ begin
   const Person: Row := Row(Name := 'Alé', Scores := [2, 3]);
   const Years: Age := cast 42 as Age;
   const Lookup: dict of string to int64 := ['one': 1, 'two': 2];
-  const Maybe: option of Row := Some(Person);
-  const Answer: result of (Row, LookupError) := Ok(Person);
+  const Maybe: option of [Row] := Some(Person);
+  const Answer: result of [Row, LookupError] := Ok(Person);
   Compare(Person);
   Compare(Status.Active(Person));
   Compare(Years);
@@ -94,7 +94,5 @@ begin
   Compare(LookupError.Missing(7));
   Compare(cast 9728 as char);
   Compare(true);
-end;
-
 end program;
 

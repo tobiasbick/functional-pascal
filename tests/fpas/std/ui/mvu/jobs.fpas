@@ -12,7 +12,7 @@ var Generated: array of int64 := [];
 
 @Test.Fact
 procedure GeneratorStopsAtNoneWithoutAnExtraReply();
-  function Next(Index: int64): option of int64;
+  function Next(Index: int64): option of [int64];
   begin
     if Index = 4 then
       return None;
@@ -23,9 +23,10 @@ procedure GeneratorStopsAtNoneWithoutAnExtraReply();
 
 begin
   Generated := [];
-  const Stream: function(Emit: procedure(Value: int64)): option of int64 := Mvu.Generate(Next);
-  const Last: option of int64 := Stream(
-    procedure(Value: int64) begin
+  const Stream: function(Emit: procedure(Value: int64)): option of [int64] := Mvu.Generate(Next);
+  const Last: option of [int64] := Stream(
+    procedure(Value: int64);
+    begin
       Generated := Generated + [Value];
     end procedure
   );
@@ -45,8 +46,8 @@ begin
   Assert.Equal(2, Mvu.Snapshot(Session).Work.Length());
   Assert.Equal(Mvu.WorkPhase.Pending, Mvu.Snapshot(Session).Work[0].Phase);
 
-  const First: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
-  const Last: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const First: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
+  const Last: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
   Assert.Equal('first', First.Id);
   Assert.Equal('last', Last.Id);
   Assert.IsTrue(First.Generation < Last.Generation);
@@ -70,7 +71,7 @@ procedure FullMailboxPreservesCompletionForRetry();
 begin
   var Session: App.Session := App.Open(1);
   Mvu.Dispatch(var Session, App.Message.Load('load', 4));
-  const Work: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const Work: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
   const Value: App.Message := Mvu.Run(Work);
 
   Assert.Equal(Mvu.Admission.Accepted, Mvu.Reply(var Session, Work, App.Message.Add(3)));
@@ -95,10 +96,10 @@ procedure ReplacingWorkDropsProgressAndLateCompletion();
 begin
   var Session: App.Session := App.Open(4);
   Mvu.Dispatch(var Session, App.Message.Load('load', 10));
-  const Old: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const Old: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
   Assert.Equal(Mvu.Admission.Accepted, Mvu.Reply(var Session, Old, App.Message.Add(8)));
   Mvu.Dispatch(var Session, App.Message.Load('load', 2));
-  const New: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const New: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
   Assert.IsTrue(Old.Generation < New.Generation);
   Assert.Equal(Mvu.WorkPhase.Cancelled, Mvu.Snapshot(Session).Work[0].Phase);
   Assert.Equal(Mvu.Admission.Stale, Mvu.Reply(var Session, Old, App.Message.Add(20)));
@@ -117,7 +118,7 @@ procedure CancellationInvalidatesUnconsumedFinalReplies();
 begin
   var Session: App.Session := App.Open(4);
   Mvu.Dispatch(var Session, App.Message.Load('load', 10));
-  const Work: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const Work: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
   discard Mvu.Reply(var Session, Work, App.Message.Add(20));
   discard Mvu.Complete(var Session, Work, Some(App.Message.Add(30)));
   Assert.Equal(2, Mvu.Snapshot(Session).Work[0].Replies);
@@ -135,7 +136,7 @@ procedure CompletionWithoutAMessageKeepsAdmittedProgress();
 begin
   var Session: App.Session := App.Open(4);
   Mvu.Dispatch(var Session, App.Message.Load('load', 10));
-  const Work: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const Work: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
   discard Mvu.Reply(var Session, Work, App.Message.Add(6));
   discard Mvu.Reply(var Session, Work, App.Message.Add(7));
   Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, Work, None));
@@ -154,8 +155,8 @@ begin
   Mvu.Dispatch(var Session, App.Message.Load('first', 1));
   Mvu.Dispatch(var Session, App.Message.Load('second', 2));
   Mvu.Dispatch(var Session, App.Message.Load('pending', 3));
-  const First: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
-  const Second: Mvu.Job of App.Message := Mvu.TakeWork(var Session).Unwrap();
+  const First: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
+  const Second: Mvu.Job of [App.Message] := Mvu.TakeWork(var Session).Unwrap();
   discard Mvu.Reply(var Session, First, App.Message.Add(5));
   Mvu.Close(var Session);
   Mvu.Close(var Session);
@@ -178,11 +179,11 @@ end procedure;
 
 type StreamMsg = enum
   RunOnce(Value: int64);
-  RunStream(Id: string; Finish: option of int64);
+  RunStream(Id: string; Finish: option of [int64]);
   Item(Value: int64);
 end enum;
 
-function StreamUpdate(Model: int64; Msg: StreamMsg): Mvu.Transition of (int64, StreamMsg, int64);
+function StreamUpdate(Model: int64; Msg: StreamMsg): Mvu.Transition of [int64, StreamMsg, int64];
 begin
   return case Msg of
     when StreamMsg.RunOnce(const Value: int64): Mvu.Transition(
@@ -190,18 +191,20 @@ begin
       Commands := [
         Mvu.Command.Start(
           'once',
-          function(): StreamMsg begin
+          function(): StreamMsg;
+          begin
             return StreamMsg.Item(Value);
           end function
         )
       ]
     );
-    when StreamMsg.RunStream(const Id: string, const Finish: option of int64): Mvu.Transition(
+    when StreamMsg.RunStream(const Id: string, const Finish: option of [int64]): Mvu.Transition(
       Model := Model,
       Commands := [
         Mvu.Command.StartStream(
           Id,
-          function(Emit: procedure(Value: StreamMsg)): option of StreamMsg begin
+          function(Emit: procedure(Value: StreamMsg)): option of [StreamMsg];
+          begin
             Emit(StreamMsg.Item(10));
             Emit(StreamMsg.Item(20));
             return case Finish of
@@ -216,7 +219,7 @@ begin
   end case;
 end function;
 
-procedure IgnoreStreamHost(Model: int64; Request: Mvu.HostRequest of int64);
+procedure IgnoreStreamHost(Model: int64; Request: Mvu.HostRequest of [int64]);
 begin
   discard Model;
   discard Request;
@@ -237,7 +240,7 @@ end procedure;
 @Test.Fact
 procedure RunWithRepliesHandlesOnceAndStartStream();
 begin
-  var Session: Mvu.Session of (int64, StreamMsg, string, int64) := Mvu.Start(
+  var Session: Mvu.Session of [int64, StreamMsg, string, int64] := Mvu.Start(
     0,
     StreamUpdate,
     IgnoreStreamHost,
@@ -247,8 +250,8 @@ begin
 
   // Once job via RunWithReplies returns Some(final) and does not call Emit.
   Mvu.Dispatch(var Session, StreamMsg.RunOnce(42));
-  const OnceJob: Mvu.Job of StreamMsg := Mvu.TakeWork(var Session).Unwrap();
-  const OnceResult: option of StreamMsg := Mvu.RunWithReplies(OnceJob, CollectStreamItem);
+  const OnceJob: Mvu.Job of [StreamMsg] := Mvu.TakeWork(var Session).Unwrap();
+  const OnceResult: option of [StreamMsg] := Mvu.RunWithReplies(OnceJob, CollectStreamItem);
   Assert.Equal(0, StreamEmitted.Length());
   Assert.Equal(Some(StreamMsg.Item(42)), OnceResult);
   Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, OnceJob, OnceResult));
@@ -257,8 +260,8 @@ begin
 
   // StartStream job with a final message emits intermediate replies and returns Some(final).
   Mvu.Dispatch(var Session, StreamMsg.RunStream('s1', Some(30)));
-  const StreamJob1: Mvu.Job of StreamMsg := Mvu.TakeWork(var Session).Unwrap();
-  const StreamResult1: option of StreamMsg := Mvu.RunWithReplies(StreamJob1, CollectStreamItem);
+  const StreamJob1: Mvu.Job of [StreamMsg] := Mvu.TakeWork(var Session).Unwrap();
+  const StreamResult1: option of [StreamMsg] := Mvu.RunWithReplies(StreamJob1, CollectStreamItem);
   Assert.Equal([10, 20], StreamEmitted);
   Assert.Equal(Some(StreamMsg.Item(30)), StreamResult1);
   Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, StreamJob1, StreamResult1));
@@ -268,8 +271,8 @@ begin
   // StartStream job with no final message emits intermediate replies and returns None.
   StreamEmitted := [];
   Mvu.Dispatch(var Session, StreamMsg.RunStream('s2', None));
-  const StreamJob2: Mvu.Job of StreamMsg := Mvu.TakeWork(var Session).Unwrap();
-  const StreamResult2: option of StreamMsg := Mvu.RunWithReplies(StreamJob2, CollectStreamItem);
+  const StreamJob2: Mvu.Job of [StreamMsg] := Mvu.TakeWork(var Session).Unwrap();
+  const StreamResult2: option of [StreamMsg] := Mvu.RunWithReplies(StreamJob2, CollectStreamItem);
   Assert.Equal([10, 20], StreamEmitted);
   Assert.IsTrue(StreamResult2 is None);
   Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, StreamJob2, StreamResult2));

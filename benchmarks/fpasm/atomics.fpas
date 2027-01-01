@@ -17,7 +17,7 @@ type Fault = error
   Timeout;
 end error;
 
-type Job = Threads.Handle of (uint64, Fault);
+type Job = Threads.Handle of [uint64, Fault];
 
 type Sample = record
   // Sum of the ticket numbers issued by all workers.
@@ -26,7 +26,7 @@ type Sample = record
   public Elapsed: uint64;
 end record;
 
-function Receive(Queue: Boxes.Mailbox of uint64): uint64;
+function Receive(Queue: Boxes.Mailbox of [uint64]): uint64;
 begin
   case Boxes.Receive(Queue, 10000) of
     when Boxes.Delivery.Received(const Ticket: uint64):
@@ -36,14 +36,14 @@ begin
   end case;
 end function;
 
-procedure Send(Queue: Boxes.Mailbox of uint64; Value: uint64);
+procedure Send(Queue: Boxes.Mailbox of [uint64]; Value: uint64);
 begin
   if Boxes.Offer(Queue, Value) <> Boxes.Admission.Accepted then
     panic('Unexpected duplicate token');
   end if;
 end procedure;
 
-function Mailbox(Queue: Boxes.Mailbox of uint64; Count: uint64): uint64;
+function Mailbox(Queue: Boxes.Mailbox of [uint64]; Count: uint64): uint64;
 begin
   var Total: uint64 := 0;
   for I: uint64 := 1 to Count do
@@ -108,14 +108,16 @@ begin
   end if;
 
   return Threads.Run(
-    function(Within: Threads.Scope): result of (Sample, Fault) begin
-      const Ready: Boxes.Mailbox of uint64 := Boxes.Open(Workers);
-      const Start: Boxes.Mailbox of uint64 := Boxes.Open(Workers);
+    function(Within: Threads.Scope): result of [Sample, Fault];
+    begin
+      const Ready: Boxes.Mailbox of [uint64] := Boxes.Open(Workers);
+      const Start: Boxes.Mailbox of [uint64] := Boxes.Open(Workers);
       var Jobs: array of Job := [];
       for I: int64 := 1 to Workers do
         const Handle: Job := Threads.Start(
           Within,
-          function(): result of (uint64, Fault) begin
+          function(): result of [uint64, Fault];
+          begin
             Send(Ready, 1);
             if Boxes.Receive(Start, 10000) <> Boxes.Delivery.Received(cast 1 as uint64) then
               return Error(Fault.Timeout);
@@ -150,7 +152,7 @@ end function;
 
 function Run(Name: string; Workers: int64; Count: uint64): Sample;
 begin
-  const Queue: Boxes.Mailbox of uint64 := Boxes.Open(1);
+  const Queue: Boxes.Mailbox of [uint64] := Boxes.Open(1);
   Send(Queue, 0);
   const Cell: Cells.U64 := Cells.NewU64(0);
   const Base: Mem.Address := Mem.Allocate(8);
@@ -161,7 +163,8 @@ begin
   Mem.AtomicStoreU64(Base, 0, 0);
 
   const Result: Sample := Measure(
-    function(N: uint64): uint64 begin
+    function(N: uint64): uint64;
+    begin
       case Name of
         when 'atomic-mailbox':
           return Mailbox(Queue, N);
@@ -198,7 +201,8 @@ procedure Pair(Baseline: string; Current: string; Workers: int64; Count: uint64)
 begin
   Timing.Compare(
     $'{Baseline}/{Current} workers={Workers} tickets={Count}',
-    function(Index: int64): uint64 begin
+    function(Index: int64): uint64;
+    begin
       return Run(
         if Index = 0 then
           Baseline
@@ -263,7 +267,5 @@ begin
     const Result: Sample := Run(Counter, Workers, Count);
     Console.WriteLn($'checksum={Result.Sum}');
   end if;
-end;
-
 end program;
 

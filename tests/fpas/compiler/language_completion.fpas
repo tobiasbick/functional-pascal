@@ -6,10 +6,10 @@ const Earlier: int64 := 7;
 const Initialized: int64 := GetEarlier();
 const Deferred: function(): int64 := ReadLater;
 const Later: int64 := 35;
-const Wrap: function(Value: int64): option of int64 := Some;
-const Succeed: function(Value: int64): result of (int64, string) := Ok;
-const FailWith: function(Value: string): result of (int64, string) := Error;
-const DuringInitialization: option of int64 := Wrap(42);
+const Wrap: function(Value: int64): option of [int64] := Some;
+const Succeed: function(Value: int64): result of [int64, string] := Ok;
+const FailWith: function(Value: string): result of [int64, string] := Error;
+const DuringInitialization: option of [int64] := Wrap(42);
 
 function GetEarlier(): int64;
 begin
@@ -21,12 +21,12 @@ begin
   return Later;
 end function;
 
-function Apply(Wrapping: function(Input: int64): option of int64; Item: int64): option of int64;
+function Apply(Wrapping: function(Input: int64): option of [int64]; Item: int64): option of [int64];
 begin
   return Wrapping(Item);
 end function;
 
-function WrapGeneric of T(Value: T): function(Item: T): option of T;
+function WrapGeneric of [T](Value: T): function(Item: T): option of [T];
 begin
   discard Value;
   return Some;
@@ -81,11 +81,11 @@ function Spins(): int64;
 begin
   repeat
     null;
-  until false;
+  end repeat until false;
 end function;
 
 begin
-  const GenericWrap: function(Item: string): option of string := WrapGeneric('generic');
+  const GenericWrap: function(Item: string): option of [string] := WrapGeneric('generic');
   if (Initialized <> 7) or (Deferred() <> 35) then
     panic('global initialization order');
   end if;
@@ -102,7 +102,5 @@ begin
   then
     panic('function reachability');
   end if;
-end;
-
 end program;
 

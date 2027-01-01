@@ -268,7 +268,5 @@ begin
   );
   Check(Enlarged, 'Maximize button failed');
   Console.WriteLn('PASS Windows gallery input');
-end;
-
 end program;
 

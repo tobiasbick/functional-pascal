@@ -133,9 +133,7 @@ begin
   end case;
 
   const Scene: S.Scene := View.Terrain(Land, Current.Style, C.Camera(X := -222.0, Y := -177.0));
-  return Scene with
-    Layers := Scene.Layers + Layers;
-  end with;
+  return Scene with (Layers := Scene.Layers + Layers);
 end function;
 
 end unit;

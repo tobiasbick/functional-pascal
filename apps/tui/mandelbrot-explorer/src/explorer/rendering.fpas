@@ -142,7 +142,8 @@ begin
   const Step: float64 := Model.PixelStep(Scene, Box.Rows);
   const Left: float64 := Scene.X + (0.5 - 0.5 * (cast Box.Columns as float64)) * Step;
   const Rows: array of array of int64 := array.GenerateParallel(
-    Box.Rows, function(Row: int64): array of int64 begin
+    Box.Rows, function(Row: int64): array of int64;
+    begin
       const Top: float64 := Scene.Y + ((cast (Box.Rows - 2 * Row) as float64) - 0.5) * Step;
       const Bottom: float64 := Top - Step;
       var Line: array of int64 := array.CreateFilled(Box.Columns, 0);

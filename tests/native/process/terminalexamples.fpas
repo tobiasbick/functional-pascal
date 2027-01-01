@@ -52,9 +52,9 @@ end procedure;
 @Test.Fact
 procedure CellWidthsKeepWideAndCombiningGlyphsIntact();
 begin
-  Assert.Equal(4, Tui.Width('界e'#769'!'));
-  Assert.Equal('界e'#769, Tui.Clip('界e'#769'!', 3));
-  Assert.Equal('', Tui.Clip('界e'#769, 1));
+  Assert.Equal(4, Tui.Width('界e' + #769 + '!'));
+  Assert.Equal('界e' + #769, Tui.Clip('界e' + #769 + '!', 3));
+  Assert.Equal('', Tui.Clip('界e' + #769, 1));
   Assert.Equal(2, Tui.Width('👩‍💻'));
   Assert.Equal(2, Tui.Width('🇩🇪'));
 end procedure;
@@ -144,8 +144,8 @@ begin
   Assert.DoesNotContainText('Workspace', Change);
 #if target.os = 'linux' or target.os = 'freebsd'
   // POSIX passes through the application's ANSI sequences. ConPTY can rewrite them.
-  Assert.ContainsText(#27'[2J', Initial);
-  Assert.DoesNotContainText(#27'[2J', Change);
+  Assert.ContainsText(#27 + '[2J', Initial);
+  Assert.DoesNotContainText(#27 + '[2J', Change);
 #endif
   Pty.Write(Session, 'q');
   Assert.Equal(0, Pty.WaitExit(Session, 10000).ExitCode);
@@ -188,7 +188,7 @@ begin
     State
   ).Unwrap();
 
-  Terminal.ExpectLine(Session, var State, 2, '界 e'#769);
+  Terminal.ExpectLine(Session, var State, 2, '界 e' + #769);
 #if target.os = 'linux' or target.os = 'freebsd'
   const Ink: Terminal.Appearance := Terminal.Appearance(
     Foreground := Some(Terminal.Color.Rgb(Tui.Rgb(Red := 0, Green := 200, Blue := 220)))
@@ -223,17 +223,17 @@ begin
   Assert.ContainsText('Terminal screen', Output);
   Assert.ContainsText('Draw each row', Output);
 #if target.os = 'linux' or target.os = 'freebsd'
-  Assert.ContainsText(#27'[?7l', Output);
-  Assert.ContainsText(#27'[?25l', Output);
-  Assert.ContainsText(#27'[2;1H', Output);
+  Assert.ContainsText(#27 + '[?7l', Output);
+  Assert.ContainsText(#27 + '[?25l', Output);
+  Assert.ContainsText(#27 + '[2;1H', Output);
 #endif
   Pty.Write(Session, 'q');
   const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
   Assert.Equal(0, Finished.ExitCode);
 #if target.os = 'linux' or target.os = 'freebsd'
   const Restored: string := Utf8.Decode(Finished.Bytes).Unwrap();
-  Assert.ContainsText(#27'[?7h', Restored);
-  Assert.ContainsText(#27'[?25h', Restored);
+  Assert.ContainsText(#27 + '[?7h', Restored);
+  Assert.ContainsText(#27 + '[?25h', Restored);
   Assert.IsTrue(Pty.MatchesInitialMode(Session));
 #endif
 end procedure;

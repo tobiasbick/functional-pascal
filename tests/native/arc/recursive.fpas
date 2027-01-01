@@ -90,7 +90,7 @@ end procedure;
 procedure Observed();
 begin
   var Root: Tree := Grow(3, 1);
-  const Watch: Memory.Weak of Tree := Memory.Weaken(Root);
+  const Watch: Memory.Weak of [Tree] := Memory.Weaken(Root);
   Root := Increment(Root);
   if (Memory.Target(Watch) is Some(_)) or (Sum(Root) <> 16) then
     panic('weak reference saw the replacement');
@@ -117,7 +117,5 @@ begin
   end if;
 
   Console.WriteLn('recursive-ok');
-end;
-
 end program;
 

@@ -149,7 +149,7 @@ begin
 end function;
 
 // Verify that every field in Budget is strictly positive.
-public function ValidateLimits(Budget: Limits; Path: string): result of (boolean, YamlError);
+public function ValidateLimits(Budget: Limits; Path: string): result of [boolean, YamlError];
 begin
   const Origin: Position := Position();
   if Budget.MaxInputBytes <= 0 then
@@ -245,7 +245,7 @@ begin
 end function;
 
 // Validate that Bytes is well-formed UTF-8 and return the first failure position if not.
-public function ValidateUtf8(Bytes: array of uint8; Path: string): result of (boolean, YamlError);
+public function ValidateUtf8(Bytes: array of uint8; Path: string): result of [boolean, YamlError];
 begin
   case Utf8.Decode(Bytes) of
     when Ok(_):
@@ -515,7 +515,7 @@ public function ClassifyPlainScalar(
   Text: string;
   Pos: Position;
   Path: string
-): result of (YamlValue, YamlError);
+): result of [YamlValue, YamlError];
 begin
   if IsNullSpelling(Text) then
     return Ok(YamlValue.NullValue);
@@ -556,7 +556,7 @@ function AppendChecked(
   MaxBytes: int64;
   Pos: Position;
   Path: string
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   const Added: int64 := Text.ToUtf8Bytes().Length();
   if Added > MaxBytes - TotalBytes then
@@ -576,7 +576,7 @@ function AppendScalarChecked(
   MaxBytes: int64;
   Pos: Position;
   Path: string
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   const Width: int64 := Utf8Width(CodePoint);
   if Width > MaxBytes - TotalBytes then
@@ -594,7 +594,7 @@ function ReadHexEscape(
   Count: int64;
   EscPos: Position;
   Path: string
-): result of (int64, YamlError);
+): result of [int64, YamlError];
 begin
   var Value: int64 := 0;
   for I: int64 := 1 to Count do
@@ -624,7 +624,7 @@ function FoldQuotedNewlines(
   MaxBytes: int64;
   StartPos: Position;
   Path: string
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   var Breaks: int64 := 0;
   while true do
@@ -658,7 +658,7 @@ public function ScanDoubleQuoted(
   var State: Cursor;
   MaxBytes: int64;
   Path: string
-): result of (string, YamlError);
+): result of [string, YamlError];
 requires (PeekByte(State) = 34) and (MaxBytes > 0);
 begin
   const StartPos: Position := CurrentPos(State);
@@ -837,7 +837,7 @@ public function ScanSingleQuoted(
   var State: Cursor;
   MaxBytes: int64;
   Path: string
-): result of (string, YamlError);
+): result of [string, YamlError];
 requires (PeekByte(State) = 39) and (MaxBytes > 0);
 begin
   const StartPos: Position := CurrentPos(State);
@@ -963,7 +963,7 @@ public function ScanPlainScalar(
   InFlow: boolean;
   MaxBytes: int64;
   Path: string
-): result of (string, YamlError);
+): result of [string, YamlError];
 requires MaxBytes > 0;
 begin
   const StartOffset: int64 := State.Offset;
@@ -1018,7 +1018,7 @@ end function;
 public function RejectUnsupportedStarter(
   State: Cursor;
   Path: string
-): result of (boolean, YamlError);
+): result of [boolean, YamlError];
 begin
   const Byte: int64 := PeekByte(State);
   const Pos: Position := CurrentPos(State);

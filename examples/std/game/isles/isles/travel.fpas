@@ -37,7 +37,7 @@ begin
   return (Place.Tile.Terrain <> 0) and (Place.Tile.Object is None);
 end function;
 
-function Cost(Origin: N.Location; Destination: N.Location): option of int32;
+function Cost(Origin: N.Location; Destination: N.Location): option of [int32];
 begin
   if Destination.Tile.Overlay is Some(_) then
     return Some(1);
@@ -108,7 +108,7 @@ end function;
 function Walk(Board: T.Board; Trip: Journey): Journey;
 begin
   const Goal: T.Cell := Trip.Path.Goal();
-  const Highlight: option of int64 := Trip.Area.Cost(Goal);
+  const Highlight: option of [int64] := Trip.Area.Cost(Goal);
   if (Highlight is None) or (Trip.Path.Cost() <> Highlight) or (Goal = Trip.Area.Start()) then
     return Trip;
   end if;
@@ -116,7 +116,7 @@ begin
   const Steps: array of N.Visit := Trip.Path.Steps();
   var Paid: int64 := 0;
   for I: int64 := 1 to Steps.Length() - 1 do
-    const Fee: option of int32 := N.StepCost(
+    const Fee: option of [int32] := N.StepCost(
       Board,
       Steps[I - 1].Position,
       Steps[I].Position,

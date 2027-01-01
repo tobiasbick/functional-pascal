@@ -72,7 +72,8 @@ begin
     var World: T.Board := T.Board.Open(Settings).Unwrap();
     const Block: T.Region := T.Load(
       var World, Settings.Locate(Edge).Key,
-      function(Position: T.Cell): int64 begin
+      function(Position: T.Cell): int64;
+      begin
         Assert.Equal(Edge, Position);
         return Position.Id();
       end function
@@ -87,17 +88,9 @@ procedure ChecksCapacityAndBoundsBeforeCallingTheGenerator();
 begin
   const Config: T.Settings := T.Settings(Grid := Grid(), Side := 4, Capacity := 1);
   for Bad: T.Settings in [
-    Config with
-      Capacity := 0;
-    end with, Config with
-      Side := 0;
-    end with,
-    Config with
-      Side := 257;
-    end with,
-    Config with
-      Grid := T.Grid(First := T.Cell(X := 1), Last := T.Cell());
-    end with
+    Config with (Capacity := 0), Config with (Side := 0),
+    Config with (Side := 257),
+    Config with (Grid := T.Grid(First := T.Cell(X := 1), Last := T.Cell()))
   ] do
     Assert.IsTrue(T.Board.Open(Bad) is Error(T.TileError.InvalidSettings));
   end for;
@@ -156,14 +149,8 @@ begin
   Assert.Equal(0, World.Count());
 
   for Other: T.Settings in [
-    Config with
-      Side := 3;
-    end with,
-    Config with
-      Grid := Grid() with
-        Kind := T.Topology.Hexagonal;
-      end with;
-    end with
+    Config with (Side := 3),
+    Config with (Grid := Grid() with (Kind := T.Topology.Hexagonal))
   ] do
     var Incompatible: T.Board := T.Board.Open(Other).Unwrap();
     Assert.IsTrue(T.Restore(var Incompatible, Edited) is Error(T.TileError.Incompatible));
@@ -171,9 +158,7 @@ begin
   end for;
 
   var Reloaded: T.Board := T.Board.Open(
-    Config with
-      Capacity := 3;
-    end with
+    Config with (Capacity := 3)
   ).Unwrap();
   const East: T.Region := T.Load(var Reloaded, Right, Terrain).Unwrap();
   discard T.Restore(var Reloaded, Edited).Unwrap();

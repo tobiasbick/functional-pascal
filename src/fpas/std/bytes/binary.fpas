@@ -41,7 +41,7 @@ begin
 end function;
 
 // Return the byte at Offset in Data, or an error if Offset is outside bounds.
-public function GetU8(Data: array of uint8; Offset: int64): result of (uint8, BinaryError);
+public function GetU8(Data: array of uint8; Offset: int64): result of [uint8, BinaryError];
 begin
   if (Offset < 0) or (Offset > Data.Length() - 1) then
     return Error(RangeError(Data.Length(), Offset, 1));
@@ -51,7 +51,7 @@ begin
 end function;
 
 // Return the two's complement int8 at Offset in Data.
-public function GetI8(Data: array of uint8; Offset: int64): result of (int8, BinaryError);
+public function GetI8(Data: array of uint8; Offset: int64): result of [int8, BinaryError];
 begin
   const Raw: uint8 := try GetU8(Data, Offset);
   return Ok(Words.U8ToI8(Raw));
@@ -62,7 +62,7 @@ public function GetU16(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (uint16, BinaryError);
+): result of [uint16, BinaryError];
 begin
   if (Offset < 0) or (Offset > Data.Length() - 2) then
     return Error(RangeError(Data.Length(), Offset, 2));
@@ -76,7 +76,7 @@ public function GetI16(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (int16, BinaryError);
+): result of [int16, BinaryError];
 begin
   const Raw: uint16 := try GetU16(Data, Offset, Order);
   return Ok(Words.U16ToI16(Raw));
@@ -87,7 +87,7 @@ public function GetU32(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (uint32, BinaryError);
+): result of [uint32, BinaryError];
 begin
   if (Offset < 0) or (Offset > Data.Length() - 4) then
     return Error(RangeError(Data.Length(), Offset, 4));
@@ -101,7 +101,7 @@ public function GetI32(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (int32, BinaryError);
+): result of [int32, BinaryError];
 begin
   const Raw: uint32 := try GetU32(Data, Offset, Order);
   return Ok(Words.U32ToI32(Raw));
@@ -112,7 +112,7 @@ public function GetU64(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (uint64, BinaryError);
+): result of [uint64, BinaryError];
 begin
   if (Offset < 0) or (Offset > Data.Length() - 8) then
     return Error(RangeError(Data.Length(), Offset, 8));
@@ -126,7 +126,7 @@ public function GetI64(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   const Raw: uint64 := try GetU64(Data, Offset, Order);
   return Ok(Words.U64ToI64(Raw));
@@ -137,7 +137,7 @@ public function GetU128(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (uint128, BinaryError);
+): result of [uint128, BinaryError];
 begin
   if (Offset < 0) or (Offset > Data.Length() - 16) then
     return Error(RangeError(Data.Length(), Offset, 16));
@@ -151,7 +151,7 @@ public function GetI128(
   Data: array of uint8;
   Offset: int64;
   Order: ByteOrder
-): result of (int128, BinaryError);
+): result of [int128, BinaryError];
 begin
   const Raw: uint128 := try GetU128(Data, Offset, Order);
   return Ok(Codec.U128ToI128(Raw));
@@ -164,7 +164,7 @@ begin
 end function;
 
 // Convert raw IEEE 754 binary32 bits to a finite float32, or return None for NaN or infinity.
-public function TryFloat32FromBits(Bits: uint32): option of float32;
+public function TryFloat32FromBits(Bits: uint32): option of [float32];
 begin
   return C.ToFloat32(cast Bits as C.Float32Bits);
 end function;
@@ -176,7 +176,7 @@ begin
 end function;
 
 // Convert raw IEEE 754 binary64 bits to a finite float64, or return None for NaN or infinity.
-public function TryFloat64FromBits(Bits: uint64): option of float64;
+public function TryFloat64FromBits(Bits: uint64): option of [float64];
 begin
   return C.ToFloat64(cast Bits as C.Float64Bits);
 end function;
@@ -193,7 +193,7 @@ public function FromRange(
   Data: array of uint8;
   Start: int64;
   Count: int64
-): result of (Reader, BinaryError);
+): result of [Reader, BinaryError];
 begin
   if (Start < 0) or (Count < 0) or (Start > Data.Length() - Count) then
     return Error(RangeError(Data.Length(), Start, Count));
@@ -238,7 +238,7 @@ begin
 end function;
 
 // Read the next byte from R without advancing its position.
-public function PeekU8(R: Reader): result of (uint8, BinaryError);
+public function PeekU8(R: Reader): result of [uint8, BinaryError];
 begin
   if R.EndPos - R.Pos < 1 then
     return Error(BinaryError.UnexpectedEof(R.Pos, 1));
@@ -248,14 +248,14 @@ begin
 end function;
 
 // Read the next two's complement int8 from R without advancing its position.
-public function PeekI8(R: Reader): result of (int8, BinaryError);
+public function PeekI8(R: Reader): result of [int8, BinaryError];
 begin
   const Raw: uint8 := try PeekU8(R);
   return Ok(Words.U8ToI8(Raw));
 end function;
 
 // Read the next unsigned 16-bit integer from R in Order without advancing.
-public function PeekU16(R: Reader; Order: ByteOrder): result of (uint16, BinaryError);
+public function PeekU16(R: Reader; Order: ByteOrder): result of [uint16, BinaryError];
 begin
   if R.EndPos - R.Pos < 2 then
     return Error(BinaryError.UnexpectedEof(R.Pos, 2));
@@ -265,14 +265,14 @@ begin
 end function;
 
 // Read the next two's complement int16 from R in Order without advancing.
-public function PeekI16(R: Reader; Order: ByteOrder): result of (int16, BinaryError);
+public function PeekI16(R: Reader; Order: ByteOrder): result of [int16, BinaryError];
 begin
   const Raw: uint16 := try PeekU16(R, Order);
   return Ok(Words.U16ToI16(Raw));
 end function;
 
 // Read the next unsigned 32-bit integer from R in Order without advancing.
-public function PeekU32(R: Reader; Order: ByteOrder): result of (uint32, BinaryError);
+public function PeekU32(R: Reader; Order: ByteOrder): result of [uint32, BinaryError];
 begin
   if R.EndPos - R.Pos < 4 then
     return Error(BinaryError.UnexpectedEof(R.Pos, 4));
@@ -282,14 +282,14 @@ begin
 end function;
 
 // Read the next two's complement int32 from R in Order without advancing.
-public function PeekI32(R: Reader; Order: ByteOrder): result of (int32, BinaryError);
+public function PeekI32(R: Reader; Order: ByteOrder): result of [int32, BinaryError];
 begin
   const Raw: uint32 := try PeekU32(R, Order);
   return Ok(Words.U32ToI32(Raw));
 end function;
 
 // Read the next unsigned 64-bit integer from R in Order without advancing.
-public function PeekU64(R: Reader; Order: ByteOrder): result of (uint64, BinaryError);
+public function PeekU64(R: Reader; Order: ByteOrder): result of [uint64, BinaryError];
 begin
   if R.EndPos - R.Pos < 8 then
     return Error(BinaryError.UnexpectedEof(R.Pos, 8));
@@ -299,14 +299,14 @@ begin
 end function;
 
 // Read the next two's complement int64 from R in Order without advancing.
-public function PeekI64(R: Reader; Order: ByteOrder): result of (int64, BinaryError);
+public function PeekI64(R: Reader; Order: ByteOrder): result of [int64, BinaryError];
 begin
   const Raw: uint64 := try PeekU64(R, Order);
   return Ok(Words.U64ToI64(Raw));
 end function;
 
 // Read the next unsigned 128-bit integer from R in Order without advancing.
-public function PeekU128(R: Reader; Order: ByteOrder): result of (uint128, BinaryError);
+public function PeekU128(R: Reader; Order: ByteOrder): result of [uint128, BinaryError];
 begin
   if R.EndPos - R.Pos < 16 then
     return Error(BinaryError.UnexpectedEof(R.Pos, 16));
@@ -316,14 +316,14 @@ begin
 end function;
 
 // Read the next two's complement int128 from R in Order without advancing.
-public function PeekI128(R: Reader; Order: ByteOrder): result of (int128, BinaryError);
+public function PeekI128(R: Reader; Order: ByteOrder): result of [int128, BinaryError];
 begin
   const Raw: uint128 := try PeekU128(R, Order);
   return Ok(Codec.U128ToI128(Raw));
 end function;
 
 // Copy the next Count bytes from R without advancing its position.
-public function PeekBytes(R: Reader; Count: int64): result of (array of uint8, BinaryError);
+public function PeekBytes(R: Reader; Count: int64): result of [array of uint8, BinaryError];
 begin
   if (Count < 0) or (Count > R.EndPos - R.Pos) then
     return Error(RangeError(R.EndPos, R.Pos, Count));
@@ -337,7 +337,7 @@ begin
 end function;
 
 // Read the next byte from R and advance its position by 1.
-public function ReadU8(var R: Reader): result of (uint8, BinaryError);
+public function ReadU8(var R: Reader): result of [uint8, BinaryError];
 begin
   const At: int64 := R.Pos;
   if R.EndPos - At < 1 then
@@ -350,14 +350,14 @@ begin
 end function;
 
 // Read the next two's complement int8 from R and advance its position by 1.
-public function ReadI8(var R: Reader): result of (int8, BinaryError);
+public function ReadI8(var R: Reader): result of [int8, BinaryError];
 begin
   const Raw: uint8 := try ReadU8(var R);
   return Ok(Words.U8ToI8(Raw));
 end function;
 
 // Read the next unsigned 16-bit integer from R in Order and advance by 2 bytes.
-public function ReadU16(var R: Reader; Order: ByteOrder): result of (uint16, BinaryError);
+public function ReadU16(var R: Reader; Order: ByteOrder): result of [uint16, BinaryError];
 begin
   const At: int64 := R.Pos;
   if R.EndPos - At < 2 then
@@ -370,14 +370,14 @@ begin
 end function;
 
 // Read the next two's complement int16 from R in Order and advance by 2 bytes.
-public function ReadI16(var R: Reader; Order: ByteOrder): result of (int16, BinaryError);
+public function ReadI16(var R: Reader; Order: ByteOrder): result of [int16, BinaryError];
 begin
   const Raw: uint16 := try ReadU16(var R, Order);
   return Ok(Words.U16ToI16(Raw));
 end function;
 
 // Read the next unsigned 32-bit integer from R in Order and advance by 4 bytes.
-public function ReadU32(var R: Reader; Order: ByteOrder): result of (uint32, BinaryError);
+public function ReadU32(var R: Reader; Order: ByteOrder): result of [uint32, BinaryError];
 begin
   const At: int64 := R.Pos;
   if R.EndPos - At < 4 then
@@ -390,14 +390,14 @@ begin
 end function;
 
 // Read the next two's complement int32 from R in Order and advance by 4 bytes.
-public function ReadI32(var R: Reader; Order: ByteOrder): result of (int32, BinaryError);
+public function ReadI32(var R: Reader; Order: ByteOrder): result of [int32, BinaryError];
 begin
   const Raw: uint32 := try ReadU32(var R, Order);
   return Ok(Words.U32ToI32(Raw));
 end function;
 
 // Read the next unsigned 64-bit integer from R in Order and advance by 8 bytes.
-public function ReadU64(var R: Reader; Order: ByteOrder): result of (uint64, BinaryError);
+public function ReadU64(var R: Reader; Order: ByteOrder): result of [uint64, BinaryError];
 begin
   const At: int64 := R.Pos;
   if R.EndPos - At < 8 then
@@ -410,14 +410,14 @@ begin
 end function;
 
 // Read the next two's complement int64 from R in Order and advance by 8 bytes.
-public function ReadI64(var R: Reader; Order: ByteOrder): result of (int64, BinaryError);
+public function ReadI64(var R: Reader; Order: ByteOrder): result of [int64, BinaryError];
 begin
   const Raw: uint64 := try ReadU64(var R, Order);
   return Ok(Words.U64ToI64(Raw));
 end function;
 
 // Read the next unsigned 128-bit integer from R in Order and advance by 16 bytes.
-public function ReadU128(var R: Reader; Order: ByteOrder): result of (uint128, BinaryError);
+public function ReadU128(var R: Reader; Order: ByteOrder): result of [uint128, BinaryError];
 begin
   const At: int64 := R.Pos;
   if R.EndPos - At < 16 then
@@ -430,26 +430,26 @@ begin
 end function;
 
 // Read the next two's complement int128 from R in Order and advance by 16 bytes.
-public function ReadI128(var R: Reader; Order: ByteOrder): result of (int128, BinaryError);
+public function ReadI128(var R: Reader; Order: ByteOrder): result of [int128, BinaryError];
 begin
   const Raw: uint128 := try ReadU128(var R, Order);
   return Ok(Codec.U128ToI128(Raw));
 end function;
 
 // Read the next IEEE 754 binary32 raw bit pattern from R in Order and advance by 4 bytes.
-public function ReadFloat32Bits(var R: Reader; Order: ByteOrder): result of (uint32, BinaryError);
+public function ReadFloat32Bits(var R: Reader; Order: ByteOrder): result of [uint32, BinaryError];
 begin
   return ReadU32(var R, Order);
 end function;
 
 // Read the next IEEE 754 binary64 raw bit pattern from R in Order and advance by 8 bytes.
-public function ReadFloat64Bits(var R: Reader; Order: ByteOrder): result of (uint64, BinaryError);
+public function ReadFloat64Bits(var R: Reader; Order: ByteOrder): result of [uint64, BinaryError];
 begin
   return ReadU64(var R, Order);
 end function;
 
 // Advance R by Count bytes and return the new position, or leave R unchanged on error.
-public function Skip(var R: Reader; Count: int64): result of (int64, BinaryError);
+public function Skip(var R: Reader; Count: int64): result of [int64, BinaryError];
 begin
   if (Count < 0) or (Count > R.EndPos - R.Pos) then
     return Error(RangeError(R.EndPos, R.Pos, Count));
@@ -461,7 +461,7 @@ begin
 end function;
 
 // Return a zero-copy child reader bounded to the next Count bytes without advancing R.
-public function PeekSubReader(R: Reader; Count: int64): result of (Reader, BinaryError);
+public function PeekSubReader(R: Reader; Count: int64): result of [Reader, BinaryError];
 begin
   if (Count < 0) or (Count > R.EndPos - R.Pos) then
     return Error(RangeError(R.EndPos, R.Pos, Count));
@@ -471,7 +471,7 @@ begin
 end function;
 
 // Return a zero-copy child reader bounded to the next Count bytes and advance R past them.
-public function SubReader(var R: Reader; Count: int64): result of (Reader, BinaryError);
+public function SubReader(var R: Reader; Count: int64): result of [Reader, BinaryError];
 begin
   if (Count < 0) or (Count > R.EndPos - R.Pos) then
     return Error(RangeError(R.EndPos, R.Pos, Count));
@@ -484,7 +484,7 @@ begin
 end function;
 
 // Copy the next Count bytes from R and advance R by Count bytes.
-public function ReadBytes(var R: Reader; Count: int64): result of (array of uint8, BinaryError);
+public function ReadBytes(var R: Reader; Count: int64): result of [array of uint8, BinaryError];
 begin
   if (Count < 0) or (Count > R.EndPos - R.Pos) then
     return Error(RangeError(R.EndPos, R.Pos, Count));
@@ -521,7 +521,7 @@ begin
 end function;
 
 // Create an empty writer limited to MaxBytes bytes.
-public function WithLimit(MaxBytes: int64): result of (Writer, BinaryError);
+public function WithLimit(MaxBytes: int64): result of [Writer, BinaryError];
 begin
   if (MaxBytes < 0) or (MaxBytes > Bytes.MaxLength) then
     return Error(BinaryError.InvalidRange(0, MaxBytes));
@@ -553,7 +553,7 @@ begin
 end function;
 
 // Reserve capacity for Count additional bytes in W and return the new total reserved target.
-public function Reserve(var W: Writer; Count: int64): result of (int64, BinaryError);
+public function Reserve(var W: Writer; Count: int64): result of [int64, BinaryError];
 begin
   const WrittenCount: int64 := Bytes.Length(W.Data);
   if Count < 0 then
@@ -575,12 +575,12 @@ begin
 end function;
 
 // The callers supply the width of T in bytes. Change byte order once per word.
-function AppendWord of T(
+function AppendWord of [T](
   var W: Writer;
   Value: T;
   Order: ByteOrder;
   Width: int64
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 where T: Integral;
 begin
   const At: int64 := W.Data.Count;
@@ -602,7 +602,7 @@ begin
 end function;
 
 // Append one unsigned byte to W and return its start offset.
-public function WriteU8(var W: Writer; Value: uint8): result of (int64, BinaryError);
+public function WriteU8(var W: Writer; Value: uint8): result of [int64, BinaryError];
 begin
   const At: int64 := Bytes.Length(W.Data);
   if 1 > W.Limit - At then
@@ -614,7 +614,7 @@ begin
 end function;
 
 // Append one two's complement int8 to W and return its start offset.
-public function WriteI8(var W: Writer; Value: int8): result of (int64, BinaryError);
+public function WriteI8(var W: Writer; Value: int8): result of [int64, BinaryError];
 begin
   return WriteU8(var W, Words.I8ToU8(Value));
 end function;
@@ -624,7 +624,7 @@ public function WriteU16(
   var W: Writer;
   Value: uint16;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return AppendWord(var W, Value, Order, 2);
 end function;
@@ -634,7 +634,7 @@ public function WriteI16(
   var W: Writer;
   Value: int16;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return WriteU16(var W, Words.I16ToU16(Value), Order);
 end function;
@@ -644,7 +644,7 @@ public function WriteU32(
   var W: Writer;
   Value: uint32;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return AppendWord(var W, Value, Order, 4);
 end function;
@@ -654,7 +654,7 @@ public function WriteI32(
   var W: Writer;
   Value: int32;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return WriteU32(var W, Words.I32ToU32(Value), Order);
 end function;
@@ -664,7 +664,7 @@ public function WriteU64(
   var W: Writer;
   Value: uint64;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return AppendWord(var W, Value, Order, 8);
 end function;
@@ -674,7 +674,7 @@ public function WriteI64(
   var W: Writer;
   Value: int64;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return WriteU64(var W, Words.I64ToU64(Value), Order);
 end function;
@@ -684,7 +684,7 @@ public function WriteU128(
   var W: Writer;
   Value: uint128;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return AppendWord(var W, Value, Order, 16);
 end function;
@@ -694,7 +694,7 @@ public function WriteI128(
   var W: Writer;
   Value: int128;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return WriteU128(var W, Codec.I128ToU128(Value), Order);
 end function;
@@ -704,7 +704,7 @@ public function WriteFloat32(
   var W: Writer;
   Value: float32;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return WriteU32(var W, Float32ToBits(Value), Order);
 end function;
@@ -714,13 +714,13 @@ public function WriteFloat64(
   var W: Writer;
   Value: float64;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return WriteU64(var W, Float64ToBits(Value), Order);
 end function;
 
 // Append all bytes in Items to W and return the start offset.
-public function WriteBytes(var W: Writer; Items: array of uint8): result of (int64, BinaryError);
+public function WriteBytes(var W: Writer; Items: array of uint8): result of [int64, BinaryError];
 begin
   const At: int64 := Bytes.Length(W.Data);
   const Count: int64 := Items.Length();
@@ -732,13 +732,13 @@ begin
   return Ok(At);
 end function;
 
-function SetWord of T(
+function SetWord of [T](
   var W: Writer;
   Offset: int64;
   Value: T;
   Order: ByteOrder;
   Width: int64
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 where T: Integral;
 begin
   if (Offset < 0) or (Offset > W.Data.Count - Width) then
@@ -759,7 +759,7 @@ begin
 end function;
 
 // Overwrite the unsigned byte at Offset in W and return Offset.
-public function SetU8(var W: Writer; Offset: int64; Value: uint8): result of (int64, BinaryError);
+public function SetU8(var W: Writer; Offset: int64; Value: uint8): result of [int64, BinaryError];
 begin
   if (Offset < 0) or (Offset > W.Data.Count - 1) then
     return Error(BinaryError.InvalidRange(Offset, 1));
@@ -770,7 +770,7 @@ begin
 end function;
 
 // Overwrite the two's complement int8 at Offset in W and return Offset.
-public function SetI8(var W: Writer; Offset: int64; Value: int8): result of (int64, BinaryError);
+public function SetI8(var W: Writer; Offset: int64; Value: int8): result of [int64, BinaryError];
 begin
   return SetU8(var W, Offset, Words.I8ToU8(Value));
 end function;
@@ -781,7 +781,7 @@ public function SetU16(
   Offset: int64;
   Value: uint16;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetWord(var W, Offset, Value, Order, 2);
 end function;
@@ -792,7 +792,7 @@ public function SetI16(
   Offset: int64;
   Value: int16;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetU16(var W, Offset, Words.I16ToU16(Value), Order);
 end function;
@@ -803,7 +803,7 @@ public function SetU32(
   Offset: int64;
   Value: uint32;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetWord(var W, Offset, Value, Order, 4);
 end function;
@@ -814,7 +814,7 @@ public function SetI32(
   Offset: int64;
   Value: int32;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetU32(var W, Offset, Words.I32ToU32(Value), Order);
 end function;
@@ -825,7 +825,7 @@ public function SetU64(
   Offset: int64;
   Value: uint64;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetWord(var W, Offset, Value, Order, 8);
 end function;
@@ -836,7 +836,7 @@ public function SetI64(
   Offset: int64;
   Value: int64;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetU64(var W, Offset, Words.I64ToU64(Value), Order);
 end function;
@@ -847,7 +847,7 @@ public function SetU128(
   Offset: int64;
   Value: uint128;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetWord(var W, Offset, Value, Order, 16);
 end function;
@@ -858,7 +858,7 @@ public function SetI128(
   Offset: int64;
   Value: int128;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetU128(var W, Offset, Codec.I128ToU128(Value), Order);
 end function;
@@ -869,7 +869,7 @@ public function SetFloat32(
   Offset: int64;
   Value: float32;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetU32(var W, Offset, Float32ToBits(Value), Order);
 end function;
@@ -880,7 +880,7 @@ public function SetFloat64(
   Offset: int64;
   Value: float64;
   Order: ByteOrder
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   return SetU64(var W, Offset, Float64ToBits(Value), Order);
 end function;
@@ -890,7 +890,7 @@ public function SetBytes(
   var W: Writer;
   Offset: int64;
   Items: array of uint8
-): result of (int64, BinaryError);
+): result of [int64, BinaryError];
 begin
   const Count: int64 := Items.Length();
   if (Offset < 0) or (Offset > W.Data.Count - Count) then

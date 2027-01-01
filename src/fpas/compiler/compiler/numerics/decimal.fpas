@@ -76,7 +76,7 @@ end function;
 // Convert Lit to the IR decimal representation with ties-to-even rounding. Return a
 // one-byte sign, signed little-endian exponent, and 16-byte coefficient, or None if it cannot
 // be represented.
-public function EncodeDecimal(Lit: NumLiteral.LiteralSpec): option of array of uint8;
+public function EncodeDecimal(Lit: NumLiteral.LiteralSpec): option of [array of uint8];
 begin
   var SignByte: uint8 := 0;
   if Lit.Negative then

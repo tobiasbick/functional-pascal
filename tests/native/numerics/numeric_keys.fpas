@@ -25,7 +25,7 @@ type InvalidReading = error
   Rejected(Value: float64);
 end error;
 
-type Outcome = result of (option of Measurement, InvalidReading);
+type Outcome = result of [option of [Measurement], InvalidReading];
 
 function Negate(Value: float64): float64;
 begin
@@ -73,9 +73,9 @@ begin
   const Direct: Measurement := Measurement.Single(NegativeZero);
   Check(Direct = Measurement.Single(0.0), 'Variant float64 payload compares signed zeros');
   Check(Direct <> Measurement.Single(0.5), 'Variant float64 payload distinguishes nonzero');
-  const Wrapped: option of Measurement := Some(Group(0, NegativeZero));
-  const Same: option of Measurement := Some(Group(0, 0.0));
-  const Changed: option of Measurement := Some(Group(0, 1.5));
+  const Wrapped: option of [Measurement] := Some(Group(0, NegativeZero));
+  const Same: option of [Measurement] := Some(Group(0, 0.0));
+  const Changed: option of [Measurement] := Some(Group(0, 1.5));
   const Good: Outcome := Ok(Wrapped);
   const EqualValue: Outcome := Ok(Same);
   const Other: Outcome := Ok(Changed);
@@ -169,7 +169,5 @@ begin
   CheckCompositeKeys(NegativeZero);
   CheckIndexedKeys(1.0000000000, 1.0, -0.0);
   CheckIndexedKeys(-12345678901234567890123.00000, -12345678901234567890123.0, -0.0);
-end;
-
 end program;
 

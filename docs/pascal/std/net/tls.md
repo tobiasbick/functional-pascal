@@ -94,8 +94,6 @@ begin
   const Channel: Tls.TlsChannel := Tls.Share(Stream).Unwrap();
   const Data: array of uint8 := Channel.Read(1024, 5000).Unwrap();
   Console.WriteLn(Data.Length());
-end;
-
 end program;
 
 ```

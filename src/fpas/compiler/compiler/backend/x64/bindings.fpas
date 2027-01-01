@@ -51,7 +51,7 @@ end function;
 function ExportName(
   Prog: Program.Module;
   Routine: uint64;
-  Index: Maps.Table of (string, uint64)
+  Index: Maps.Table of [string, uint64]
 ): uint64;
 begin
   const Text: array of uint8 := Prog.Strings[cast Routines.Name(Prog, Routine) as int64];
@@ -86,7 +86,7 @@ public function SelectRuntime(State: Mem.Address): string;
 begin
   const Prog: Program.Module := Code.Program();
   const Entries: array of Imports.Entry := Imports.Catalog();
-  var EntryMap: Maps.Table of (string, uint64) := Maps.Empty(Maps.HashText);
+  var EntryMap: Maps.Table of [string, uint64] := Maps.Empty(Maps.HashText);
   for EntryIndex: int64 := 0 to Entries.Length() - 1 do
     // Preserve the first matching catalog entry (e.g. fpn_raw_allocate before its default alias).
     discard Maps.PutIfAbsent(var EntryMap, Entries[EntryIndex].Name, cast EntryIndex as uint64);

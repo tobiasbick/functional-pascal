@@ -128,7 +128,7 @@ begin
   var Added: int64 := 0;
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     var Body: Ssa.Block := Graph.Blocks[B];
-    var Rewritten: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+    var Rewritten: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
     var Start: int64 := 0;
     for I: int64 := 0 to Body.Operations.Length() - 1 do
       const Step: Ssa.Instruction := Body.Operations[I];

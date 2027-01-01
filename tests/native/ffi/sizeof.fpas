@@ -46,10 +46,8 @@ begin
   Require(C.SizeOf(Mode) = 4, 'Mode enum size');
   Require(C.SizeOf(Tight) = 7, 'Tight packed struct size');
 
-  using const PaddedBlock: C.Block of Padded := C.Allocate(1);
+  using const PaddedBlock: C.Block of [Padded] := C.Allocate(1);
   Require(C.SizeOf(Padded) = PaddedBlock.ElementSize(), 'Padded matches ElementSize');
   Console.WriteLn('sizeof-ok');
-end;
-
 end program;
 

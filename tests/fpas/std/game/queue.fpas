@@ -9,7 +9,7 @@ uses Std.Time as Time;
 
 uses Tests.Fpas.Std.Game.Counter as Counter;
 
-function Item(Target: int64; Sequence: int64; Value: string): G.Action of string;
+function Item(Target: int64; Sequence: int64; Value: string): G.Action of [string];
 begin
   return G.Action(Target := Target, Sequence := Sequence, Value := Value);
 end function;
@@ -36,7 +36,7 @@ begin
   Assert.Equal(G.Describe(State), G.Describe(State));
   Assert.Equal(3, State.Pending());
 
-  const First: array of G.Effect of string := G.Step(var State).Unwrap();
+  const First: array of G.Effect of [string] := G.Step(var State).Unwrap();
   Assert.Equal(2, First.Length());
   Assert.Equal(G.Effect(Step := 1, Sequence := 0, Value := 'first'), First[0]);
   Assert.Equal(G.Effect(Step := 1, Sequence := 1, Value := 'last'), First[1]);
@@ -44,7 +44,7 @@ begin
   Assert.Equal(G.Admission.Late, G.QueueAction(var State, Item(1, 0, 'old')));
   Assert.Equal(G.Admission.Duplicate, G.QueueAction(var State, Item(2, 0, 'duplicate')));
   Assert.Equal(G.Admission.Accepted, G.QueueAction(var State, Item(2, 1, 'later')));
-  const Second: array of G.Effect of string := G.Step(var State).Unwrap();
+  const Second: array of G.Effect of [string] := G.Step(var State).Unwrap();
   Assert.Equal(2, Second.Length());
   Assert.Equal(G.Effect(Step := 2, Sequence := 0, Value := 'future'), Second[0]);
   Assert.Equal(G.Effect(Step := 2, Sequence := 1, Value := 'later'), Second[1]);
@@ -65,14 +65,14 @@ begin
   Assert.Equal(G.Admission.Accepted, G.QueueAction(var State, Item(1, 0, 'low')));
   var Fork: Counter.Session := State;
   Assert.Equal(G.Admission.Accepted, G.QueueAction(var Fork, Item(1, 1, 'fork')));
-  const Original: array of G.Effect of string := G.Step(var State).Unwrap();
+  const Original: array of G.Effect of [string] := G.Step(var State).Unwrap();
   Assert.Equal(2, Original.Length());
   Assert.Equal('low', Original[0].Value);
   Assert.Equal('high', Original[1].Value);
   Assert.Equal(2, State.Pending());
   Assert.Equal(0, Fork.StepNumber());
   Assert.Equal(5, Fork.Pending());
-  const Branch: array of G.Effect of string := G.Step(var Fork).Unwrap();
+  const Branch: array of G.Effect of [string] := G.Step(var Fork).Unwrap();
   Assert.Equal(3, Branch.Length());
   Assert.Equal('fork', Branch[1].Value);
   Assert.Equal('high', Branch[2].Value);
@@ -96,7 +96,7 @@ begin
 
     Assert.Equal(G.Admission.Full, G.QueueAction(var State, Item(Base + 5, 0, 'overflow')));
 
-    const Batch: G.Report of string := G.AdvanceTime(
+    const Batch: G.Report of [string] := G.AdvanceTime(
       var State,
       Time.FromMilliseconds(200)
     ).Unwrap();

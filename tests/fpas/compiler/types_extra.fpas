@@ -71,7 +71,7 @@ begin
   return X * 2;
 end function;
 
-function LookupValue(Key: int64): result of (int64, AppError);
+function LookupValue(Key: int64): result of [int64, AppError];
 begin
   if Key < 0 then
     return Error(AppError.InvalidInput(Code := Key, Detail := 'negative'));
@@ -84,7 +84,7 @@ begin
   return Ok(Key * 10);
 end function;
 
-function DoubleLookup(Key: int64): result of (int64, AppError);
+function DoubleLookup(Key: int64): result of [int64, AppError];
 begin
   const Value: int64 := try LookupValue(Key);
   return Ok(Value * 2);
@@ -201,7 +201,5 @@ begin
     when Error(const Err: AppError):
       AssertTrue(Err is AppError.NotFound, 'error is pattern');
   end case;
-end;
-
 end program;
 

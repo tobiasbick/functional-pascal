@@ -9,7 +9,7 @@ uses Compiler.Source.Numerics.Literal as NumLiteral;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 
 // Decode the text literal beginning at StartByte in the active document, or None if not text.
-public function DecodeText(StartByte: int64): option of array of uint8;
+public function DecodeText(StartByte: int64): option of [array of uint8];
 begin
   const Doc: Directives.Document := Origin.Document();
   const At: int64 := Lexeme.SkipBlanks(Doc.Tokens, StartByte);
@@ -22,7 +22,10 @@ begin
 end function;
 
 // Decode the numeric literal beginning at StartByte in the active document, or None if not numeric.
-public function DecodeNumber(StartByte: int64; Negative: boolean): option of NumLiteral.LiteralSpec;
+public function DecodeNumber(
+  StartByte: int64;
+  Negative: boolean
+): option of [NumLiteral.LiteralSpec];
 begin
   const Doc: Directives.Document := Origin.Document();
   const At: int64 := Lexeme.SkipBlanks(Doc.Tokens, StartByte);

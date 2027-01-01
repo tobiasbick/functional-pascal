@@ -130,7 +130,8 @@ ensures (Result: Dense.Vector): Result.Length() = Length;
 begin
   return Dense.Vector.Generate(
     Length,
-    function(I: int64): float64 begin
+    function(I: int64): float64;
+    begin
       const Raw: int64 := ((I * 17 + Seed * 31 + 5) mod 29) - 14;
       const Signed: int64 := if Raw >= 0 then
         Raw + 1
@@ -150,7 +151,8 @@ begin
   return Dense.Matrix.Generate(
     Dim,
     Dim,
-    function(R: int64; C: int64): float64 begin
+    function(R: int64; C: int64): float64;
+    begin
       return SwapMatrixEntry(R, C, Dim);
     end function
   ).Unwrap();
@@ -178,7 +180,8 @@ begin
   const Factor: Dense.Matrix := Dense.Matrix.Generate(
     Dim,
     Dim,
-    function(R: int64; C: int64): float64 begin
+    function(R: int64; C: int64): float64;
+    begin
       return SpdFactorEntry(R, C);
     end function
   ).Unwrap();
@@ -212,7 +215,8 @@ begin
   return Dense.Matrix.Generate(
     Rows,
     Cols,
-    function(R: int64; C: int64): float64 begin
+    function(R: int64; C: int64): float64;
+    begin
       return TallMatrixEntry(R, C, Cols);
     end function
   ).Unwrap();
@@ -326,7 +330,8 @@ begin
     LastA := Dense.Matrix.Generate(
       Dim,
       Dim,
-      function(R: int64; C: int64): float64 begin
+      function(R: int64; C: int64): float64;
+      begin
         return SwapMatrixEntry(R, C, Dim);
       end function
     ).Unwrap();
@@ -356,7 +361,7 @@ begin
   ReportPhase('small_matmul', Repeats, T5 - T4, Detail);
 
   var LuFactorAcc: float64 := 0.0;
-  var LuFactorOpt: option of Dense.LuFactorization := None;
+  var LuFactorOpt: option of [Dense.LuFactorization] := None;
   const T6: uint64 := Time.MonotonicNanoseconds().Unwrap();
   for Iter: int64 := 0 to Repeats - 1 do
     const CurLu: Dense.LuFactorization := Dense.FactorLu(BaseA).Unwrap();
@@ -542,7 +547,8 @@ begin
     LastA := Dense.Matrix.Generate(
       Dim,
       Dim,
-      function(R: int64; C: int64): float64 begin
+      function(R: int64; C: int64): float64;
+      begin
         return SwapMatrixEntry(R, C, Dim);
       end function
     ).Unwrap();
@@ -596,7 +602,7 @@ begin
   ReportPhase('large_matmul', MatMulIters, T9 - T8, Detail);
 
   var LuFactorAcc: float64 := 0.0;
-  var LuFactorOpt: option of Dense.LuFactorization := None;
+  var LuFactorOpt: option of [Dense.LuFactorization] := None;
   const T10: uint64 := Time.MonotonicNanoseconds().Unwrap();
   for Iter: int64 := 0 to LuFactorIters - 1 do
     const CurLu: Dense.LuFactorization := Dense.FactorLu(BaseA).Unwrap();
@@ -858,7 +864,8 @@ begin
   if N <= Dense.MaxElements div N then
     const Reference: Dense.Matrix := Dense.Matrix.Generate(
       N, N,
-      function(I: int64; J: int64): float64 begin
+      function(I: int64; J: int64): float64;
+      begin
         if I = J then
           return 2.0;
         end if;
@@ -935,7 +942,5 @@ begin
 
   const Check: int64 := (Small.Checksum + Large.Checksum) mod ChecksumMod;
   Console.WriteLn($'checksum={Check}');
-end;
-
 end program;
 

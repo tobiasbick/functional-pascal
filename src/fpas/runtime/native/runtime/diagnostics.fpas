@@ -65,7 +65,7 @@ begin
   end if;
 
   const Context: Mem.Address := Values.NewContext(Heap, Table);
-  const Preview: Mem.Address := Values.NewPreview(Mem.Text(#10'    '));
+  const Preview: Mem.Address := Values.NewPreview(Mem.Text(#10 + '    '));
   var Accepted: boolean := true;
   if (Context <> Mem.NullAddress) and (Preview <> Mem.NullAddress)
     and not Text.Failed(Values.Buffer(Preview))
@@ -99,7 +99,7 @@ begin
       end if;
 
       if not Write(Addressing.At(Source, Start), Past - Start, true, Scratch)
-        or not Write(Mem.Text(#10'    '), cast 5 as uint64, true, Scratch)
+        or not Write(Mem.Text(#10 + '    '), cast 5 as uint64, true, Scratch)
       then
         return false;
       end if;
@@ -171,7 +171,7 @@ begin
   end if;
 
   if not Compact then
-    Text.Append(Out, Mem.Text('FPAS stack trace:'#10));
+    Text.Append(Out, Mem.Text('FPAS stack trace:' + #10));
   end if;
   var Index: uint64 := cast 0 as uint64;
   while Index < Count do
@@ -204,7 +204,7 @@ begin
   end while;
 
   if not Compact and Mem.LoadU8(Failure, Layout.FailureTraceTruncated) <> cast 0 as uint8 then
-    Text.Append(Out, Mem.Text('  ... more FPAS frames'#10));
+    Text.Append(Out, Mem.Text('  ... more FPAS frames' + #10));
   end if;
 end procedure;
 

@@ -68,7 +68,7 @@ function Dispatch(var Item: Message): int64 external User name 'DispatchMessageW
 function Caption(Id: uint64; Title: C.WString): int32 external User name 'SetWindowTextW';
 
 // Make the auto-reset event in Data. Return the native error on failure.
-public function Open(Data: Storage.View): option of Model.WindowError;
+public function Open(Data: Storage.View): option of [Model.WindowError];
 begin
   const Id: uint64 := CreateEvent(0, 0, 0, 0);
   if Id = 0 then
@@ -88,7 +88,7 @@ begin
 end procedure;
 
 // Set the Title of the window in Data. Return the system error on failure.
-public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+public function SetTitle(Data: Storage.View; Title: string): result of [boolean, Model.WindowError];
 begin
   if Caption(C.Load(Data.Id), cast Title as C.WString) = 0 then
     return Error(Model.WindowError.Native('SetWindowTextW', cast C.LastError() as int64));
@@ -98,7 +98,7 @@ begin
 end function;
 
 // Set Signal from any producer thread. Report a failed signal.
-public function Wake(Signal: uint64): result of (boolean, Model.WindowError);
+public function Wake(Signal: uint64): result of [boolean, Model.WindowError];
 begin
   if SetEvent(Signal) = 0 then
     return Error(Model.WindowError.Native('SetEvent', cast C.LastError() as int64));
@@ -108,7 +108,7 @@ begin
 end function;
 
 // Drain one bounded batch for Data without starving deadlines or submitted work.
-public function Poll(Data: Storage.View): option of Model.WindowError;
+public function Poll(Data: Storage.View): option of [Model.WindowError];
 begin
   case WaitOne(C.Load(Data.Signal), 0) of
     when 0:
@@ -142,7 +142,7 @@ end function;
 
 // Block for a message or the wake event of Data. A negative Timeout means no deadline.
 // Return a system error on failure. The owner checks the original deadline again.
-public function Wait(Data: Storage.View; Timeout: int32): option of Model.WindowError;
+public function Wait(Data: Storage.View; Timeout: int32): option of [Model.WindowError];
 begin
   const Interval: uint32 := if Timeout < 0 then
     $ffffffff

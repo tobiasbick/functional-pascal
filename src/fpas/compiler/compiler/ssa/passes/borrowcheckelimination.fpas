@@ -469,7 +469,8 @@ begin
     GlobalRoots.Summary()
   end if;
   const Local: array of Ssa.Graph := array.Generate(
-    Graphs.Length(), function(I: int64): Ssa.Graph begin
+    Graphs.Length(), function(I: int64): Ssa.Graph;
+    begin
       const Graph: Ssa.Graph := Graphs[I];
       if Graph.Blocks.Length() = 0 then
         return Graph;

@@ -7,7 +7,7 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Regex as Regex;
 uses Std.Text.Strings as Strings;
 
-function Required(Value: option of Regex.Match): Regex.Match;
+function Required(Value: option of [Regex.Match]): Regex.Match;
 begin
   case Value of
     when Some(const Found: Regex.Match):
@@ -73,14 +73,14 @@ begin
   Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('[\W]', Fold).Unwrap(), 'K'));
   Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('[\W]', Fold).Unwrap(), '🙂'));
   Assert.IsTrue(Regex.IsMatch(Regex.Compile('^\p{L}[^0-9]\x{1F642}$').Unwrap(), 'Ab🙂'));
-  Assert.IsFalse(Regex.IsMatch(Regex.Compile('a.b').Unwrap(), 'a'#10'b'));
+  Assert.IsFalse(Regex.IsMatch(Regex.Compile('a.b').Unwrap(), 'a' + #10 + 'b'));
   Assert.IsTrue(
-    Regex.IsMatch(Regex.CompileWith('a.b', Regex.Options(DotAll := true)).Unwrap(), 'a'#10'b')
+    Regex.IsMatch(Regex.CompileWith('a.b', Regex.Options(DotAll := true)).Unwrap(), 'a' + #10 + 'b')
   );
   Assert.IsTrue(
     Regex.IsMatch(
       Regex.CompileWith('^a$', Regex.Options(Multiline := true)).Unwrap(),
-      'b'#10'a'#10'c'
+      'b' + #10 + 'a' + #10 + 'c'
     )
   );
   Assert.IsTrue(Regex.IsMatch(Regex.Compile('\bcat\b').Unwrap(), 'a cat!'));
@@ -108,7 +108,8 @@ begin
   Assert.IsError(Regex.Compile('(?:a{1000}){1000}'));
   const Repeated: string := Strings.Join(
     array.Generate(
-      1000, function(Index: int64): string begin
+      1000, function(Index: int64): string;
+      begin
         return 'a';
       end function
     ), ''
@@ -125,10 +126,10 @@ begin
 
   // \A and \z stay anchored to the whole input even with Multiline enabled.
   const Multi: Regex.Options := Regex.Options(Multiline := true);
-  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('\Aa', Multi).Unwrap(), 'a'#10'b'));
-  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('\Ab', Multi).Unwrap(), 'a'#10'b'));
-  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('b\z', Multi).Unwrap(), 'a'#10'b'));
-  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('a\z', Multi).Unwrap(), 'a'#10'b'));
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('\Aa', Multi).Unwrap(), 'a' + #10 + 'b'));
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('\Ab', Multi).Unwrap(), 'a' + #10 + 'b'));
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('b\z', Multi).Unwrap(), 'a' + #10 + 'b'));
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('a\z', Multi).Unwrap(), 'a' + #10 + 'b'));
 
   // Limit = 0 returns no matches/splits/replacements.
   const Empty: Regex.Pattern := Regex.Compile('').Unwrap();

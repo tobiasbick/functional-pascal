@@ -25,29 +25,29 @@ type Fault = error
   MissingReply;
 end error;
 
-function Identify(): result of (uint64, Fault);
+function Identify(): result of [uint64, Fault];
 begin
   return Ok(ThreadId());
 end function;
 
-function Joined(Handle: Tasks.Handle of (uint64, Fault)): uint64;
+function Joined(Handle: Tasks.Handle of [uint64, Fault]): uint64;
 begin
   case Tasks.Join(Handle) of
-    when Some(const Value: result of (uint64, Fault)):
+    when Some(const Value: result of [uint64, Fault]):
       return Value.Unwrap();
     when None:
       panic('Expected a task outcome');
   end case;
 end function;
 
-function Nested(Scope: Tasks.Scope): result of (array of uint64, Fault);
+function Nested(Scope: Tasks.Scope): result of [array of uint64, Fault];
 begin
   const Parent: uint64 := ThreadId();
-  const Child: Tasks.Handle of (uint64, Fault) := Tasks.Start(Scope, Identify);
+  const Child: Tasks.Handle of [uint64, Fault] := Tasks.Start(Scope, Identify);
   return Ok([Parent, Joined(Child)]);
 end function;
 
-function Compute(): result of (uint64, Fault);
+function Compute(): result of [uint64, Fault];
 begin
   const Carrier: uint64 := ThreadId();
   const Pair: array of uint64 := Tasks.Run(Nested, 2).Unwrap();
@@ -65,7 +65,8 @@ begin
     const Right: int64 := 26;
   end parallel;
   const Values: array of string := array.GenerateParallel(
-    Sum, function(Index: int64): string begin
+    Sum, function(Index: int64): string;
+    begin
       return 'row ' + string.FromCodePoint(65 + Index mod 26);
     end function
   );
@@ -76,7 +77,7 @@ begin
   return Ok(Carrier);
 end function;
 
-function BlockInC(Started: Mailboxes.Mailbox of boolean): result of (uint64, Fault);
+function BlockInC(Started: Mailboxes.Mailbox of [boolean]): result of [uint64, Fault];
 begin
   discard Mailboxes.Send(Started, true);
   if WaitForReply('reply-42') <> 42.5 then
@@ -86,7 +87,7 @@ begin
   return Ok(ThreadId());
 end function;
 
-function ReplyDuringBlock(Started: Mailboxes.Mailbox of boolean): result of (uint64, Fault);
+function ReplyDuringBlock(Started: Mailboxes.Mailbox of [boolean]): result of [uint64, Fault];
 begin
   if Mailboxes.Receive(Started, 5000) <> Mailboxes.Delivery.Received(true) then
     return Error(Fault.MissingReply);
@@ -105,16 +106,18 @@ begin
   return Error(Fault.MissingReply);
 end function;
 
-function Run(Scope: Tasks.Scope): result of (boolean, Fault);
+function Run(Scope: Tasks.Scope): result of [boolean, Fault];
 begin
-  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const Reply: Tasks.Handle of (uint64, Fault) := Tasks.Start(
-    Scope, function(): result of (uint64, Fault) begin
+  const Started: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const Reply: Tasks.Handle of [uint64, Fault] := Tasks.Start(
+    Scope, function(): result of [uint64, Fault];
+    begin
       return ReplyDuringBlock(Started);
     end function
   );
-  const Blocked: Tasks.Handle of (uint64, Fault) := Tasks.Start(
-    Scope, function(): result of (uint64, Fault) begin
+  const Blocked: Tasks.Handle of [uint64, Fault] := Tasks.Start(
+    Scope, function(): result of [uint64, Fault];
+    begin
       return BlockInC(Started);
     end function
   );
@@ -123,14 +126,13 @@ end function;
 
 begin
   if Threads.Run(
-    function(Scope: Threads.Scope): result of (boolean, Fault) begin
+    function(Scope: Threads.Scope): result of [boolean, Fault];
+    begin
       return Run(Threads.TaskScope(Scope));
     end function, 2
   ) <> Ok(true)
   then
     panic('A blocking C call must leave other independent children runnable');
   end if;
-end;
-
 end program;
 

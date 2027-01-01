@@ -33,7 +33,7 @@ public type Content = enum
   // Zero-based index for the file callback and declared size.
   Disk(Index: int64; Size: uint64);
   // Indexed source of unknown size. Read takes a byte offset and a maximum count.
-  Stream(Read: function(Offset: uint64; Limit: uint64): result of (Block, Http.HttpError));
+  Stream(Read: function(Offset: uint64; Limit: uint64): result of [Block, Http.HttpError]);
 end enum;
 
 // One form part.
@@ -59,10 +59,10 @@ public type Form = record
 end record;
 
 // Return a token with 192 random bits or a random source failure.
-public function Boundary(): result of (string, FormError);
-ensures (R: result of (string, FormError)): (R is Error(_)) or (R.Unwrap().Length() = 32);
+public function Boundary(): result of [string, FormError];
+ensures (R: result of [string, FormError]): (R is Error(_)) or (R.Unwrap().Length() = 32);
 begin
-  const Data: result of (array of uint8, Random.RandomError) := Random.RandomBytes(24);
+  const Data: result of [array of uint8, Random.RandomError] := Random.RandomBytes(24);
   if Data is Error(_) then
     return Error(FormError.RandomFailure(0));
   end if;
@@ -74,7 +74,7 @@ begin
   );
 end function;
 
-function Add(A: uint64; B: uint64): result of (uint64, FormError);
+function Add(A: uint64; B: uint64): result of [uint64, FormError];
 begin
   if B > (cast $ffffffffffffffff as uint64) - A then
     return Error(FormError.Limit(0));
@@ -84,8 +84,8 @@ begin
 end function;
 
 // Prepare Parts in order with delimiter Token. Return framing and the producer context.
-public function Prepare(Token: string; Parts: array of Part): result of (Form, FormError);
-ensures (R: result of (Form, FormError)): (R is Error(_)) or (R.Unwrap().Prefixes.Length() =
+public function Prepare(Token: string; Parts: array of Part): result of [Form, FormError];
+ensures (R: result of [Form, FormError]): (R is Error(_)) or (R.Unwrap().Prefixes.Length() =
   Parts.Length() + 1);
 begin
   if not Fields.Valid(Token) then
@@ -102,9 +102,9 @@ begin
   var Lead: string := '';
   for Item: Part in Parts do
     const Header: array of uint8 := try Fields.Encode(Item.Info, 0);
-    const Prefix: array of uint8 := (Lead + '--' + Token + #13#10).ToUtf8Bytes() + Header;
+    const Prefix: array of uint8 := (Lead + '--' + Token + #13 + #10).ToUtf8Bytes() + Header;
     Prefixes := Prefixes + [Prefix];
-    Lead := #13#10;
+    Lead := #13 + #10;
     Total := try Add(Total, cast Prefix.Length() as uint64);
     case Item.Body of
       when Content.Buffer(const Value: array of uint8):
@@ -123,7 +123,7 @@ begin
         Fixed := false;
     end case;
   end for;
-  const Closing: array of uint8 := (#13#10'--' + Token + '--'#13#10).ToUtf8Bytes();
+  const Closing: array of uint8 := (#13 + #10 + '--' + Token + '--' + #13 + #10).ToUtf8Bytes();
   Total := try Add(Total, cast Closing.Length() as uint64);
   const Mode: Http.BodyMode := if Fixed then
     Http.BodyMode.Fixed(Total)
@@ -163,9 +163,9 @@ function ReadFile(
   Input: File.Reader;
   At: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 begin
-  const Shared: result of (File.FileChannel, Fs.IoError) := File.Share(Input);
+  const Shared: result of [File.FileChannel, Fs.IoError] := File.Share(Input);
   if not Shared.IsOk() then
     return Error(Http.HttpError.Transport);
   end if;
@@ -193,12 +193,12 @@ public function Pull(
     Index: int64;
     At: uint64;
     Count: uint64
-  ): result of (array of uint8, Http.HttpError);
+  ): result of [array of uint8, Http.HttpError];
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 requires (Limit > 0) and (Source.Prefixes.Length() = Source.Parts.Length() + 1);
-ensures (R: result of (array of uint8, Http.HttpError)): (R is Error(_))
+ensures (R: result of [array of uint8, Http.HttpError]): (R is Error(_))
   or (cast R.Unwrap().Length() as uint64 <= Limit);
 begin
   var At: uint64 := Offset;
@@ -235,7 +235,7 @@ begin
       when Content.Stream(const Read: function(
         Offset: uint64;
         Limit: uint64
-      ): result of (Block, Http.HttpError)):
+      ): result of [Block, Http.HttpError]):
         const Chunk: Block := try Read(At, Limit);
         case Chunk of
           when Block.EndAt(const Size: uint64):
@@ -265,7 +265,7 @@ function Missing(
   Index: int64;
   At: uint64;
   Count: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 begin
   return Error(Http.HttpError.UploadLength);
 end function;
@@ -275,9 +275,9 @@ public function Produce(
   Source: Form;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 requires (Limit > 0) and (Source.Prefixes.Length() = Source.Parts.Length() + 1);
-ensures (R: result of (array of uint8, Http.HttpError)): (R is Error(_))
+ensures (R: result of [array of uint8, Http.HttpError]): (R is Error(_))
   or (cast R.Unwrap().Length() as uint64 <= Limit);
 begin
   if Source.LastFile >= 0 then
@@ -292,9 +292,9 @@ public function ProduceFiles(
   Source: FileForm;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 requires (Limit > 0) and (Source.Source.Prefixes.Length() = Source.Source.Parts.Length() + 1);
-ensures (R: result of (array of uint8, Http.HttpError)): (R is Error(_))
+ensures (R: result of [array of uint8, Http.HttpError]): (R is Error(_))
   or (cast R.Unwrap().Length() as uint64 <= Limit);
 begin
   if Source.Source.LastFile >= Source.Inputs.Length() then
@@ -303,11 +303,8 @@ begin
 
   return Pull(
     Source.Source,
-    function(
-      Index: int64;
-      At: uint64;
-      Count: uint64
-    ): result of (array of uint8, Http.HttpError) begin
+    function(Index: int64; At: uint64; Count: uint64): result of [array of uint8, Http.HttpError];
+    begin
       return ReadFile(Source.Inputs[Index], At, Count);
     end function,
     Offset, Limit
@@ -324,8 +321,8 @@ public type Reader = Parser.State;
 public type Piece = Parser.Piece;
 
 // Initialize a receiver for Token with the specified Budget.
-public function Start(Token: string; Budget: Limits): result of (Reader, FormError);
-ensures (R: result of (Reader, FormError)): (R is Error(_)) or (R.Unwrap().Budget = Budget);
+public function Start(Token: string; Budget: Limits): result of [Reader, FormError];
+ensures (R: result of [Reader, FormError]): (R is Error(_)) or (R.Unwrap().Budget = Budget);
 begin
   return Parser.Start(Token, Budget);
 end function;
@@ -335,7 +332,7 @@ public function Feed(
   var S: Reader;
   Input: array of uint8;
   var Cursor: int64
-): result of (option of Piece, FormError);
+): result of [option of [Piece], FormError];
 requires (Cursor >= 0) and (Cursor <= Input.Length());
 ensures Cursor <= Input.Length();
 begin
@@ -343,8 +340,8 @@ begin
 end function;
 
 // Close S. Return true only after a complete final delimiter.
-public function Finish(var S: Reader): result of (boolean, FormError);
-ensures (R: result of (boolean, FormError)): (R is Error(_)) or R.Unwrap();
+public function Finish(var S: Reader): result of [boolean, FormError];
+ensures (R: result of [boolean, FormError]): (R is Error(_)) or R.Unwrap();
 begin
   return Parser.Finish(var S);
 end function;

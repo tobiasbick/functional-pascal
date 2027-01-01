@@ -74,7 +74,7 @@ begin
   end case;
 end function;
 
-function ParseMonth(Name: string): option of int64;
+function ParseMonth(Name: string): option of [int64];
 begin
   return case Name of
     when 'Jan': Some(1);
@@ -93,7 +93,7 @@ begin
   end case;
 end function;
 
-function ParseDecimalInt(Text: string): option of int64;
+function ParseDecimalInt(Text: string): option of [int64];
 begin
   if Text = '' then
     return None;
@@ -117,7 +117,7 @@ begin
   end case;
 end function;
 
-function HttpDateToUnixSeconds(Text: string): option of int64;
+function HttpDateToUnixSeconds(Text: string): option of [int64];
 begin
   // IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
   const Parts: array of string := Strings.Split(Text, ' ');
@@ -187,9 +187,9 @@ begin
 end function;
 
 // Parse a Retry-After header value (delta-seconds or HTTP-date) relative to NowUnixSeconds.
-public function ParseRetryAfterMs(Value: string; NowUnixSeconds: int64): option of uint64;
+public function ParseRetryAfterMs(Value: string; NowUnixSeconds: int64): option of [uint64];
 begin
-  const Trimmed: string := Strings.TrimCharacters(Value, #9' ');
+  const Trimmed: string := Strings.TrimCharacters(Value, #9 + ' ');
   if Trimmed = '' then
     return None;
   end if;
@@ -228,7 +228,7 @@ end function;
 public function ComputeDelayMs(
   Attempt: uint64;
   Policy: Model.RetryPolicy;
-  RetryAfterHeader: option of string;
+  RetryAfterHeader: option of [string];
   NowUnixSeconds: int64;
   JitterUnit: float64
 ): uint64;
@@ -310,7 +310,7 @@ begin
 end function;
 
 // Extract the first Retry-After header value from Fields, if present.
-public function FirstRetryAfter(Fields: array of Model.Header): option of string;
+public function FirstRetryAfter(Fields: array of Model.Header): option of [string];
 begin
   const Values: array of string := Headers.Values(Fields, 'retry-after');
   if Values.Length() > 0 then
@@ -339,7 +339,7 @@ end procedure;
 public function WaitBeforeRetry(
   DelayMs: uint64;
   Clock: Transport.Deadline
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   if DelayMs = 0 then
     discard try Transport.Remaining(Clock);

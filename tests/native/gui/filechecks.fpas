@@ -13,11 +13,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -32,7 +34,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -181,7 +183,7 @@ begin
   const Ui: Raw.Context := Create(None).Unwrap();
   Size(Ui, 800.0, 720.0, 1.0);
   var Buffers: Editors.Table := Editors.Open();
-  const Root: View := Mapping.MapView(Node(A.Item.Terminal('ready' #10, '> ')), Lift, 'console');
+  const Root: View := Mapping.MapView(Node(A.Item.Terminal('ready' + #10, '> ')), Lift, 'console');
   for Tick: int64 := 1 to 21 do
     if Tick in [5, 11] then
       TypeText(Ui, 'help');
@@ -225,9 +227,9 @@ begin
   Exercise(true);
   Cancel();
   Commands();
-  Reject(Node(A.Item.Browse(A.Browser(Path := 'bad' #0 'path'))));
-  Reject(Node(A.Item.Pick(A.Dialog(Name := 'bad' #0 'name'))));
-  Reject(Node(A.Item.Terminal('x' #0, '> ')));
+  Reject(Node(A.Item.Browse(A.Browser(Path := 'bad' + #0 + 'path'))));
+  Reject(Node(A.Item.Pick(A.Dialog(Name := 'bad' + #0 + 'name'))));
+  Reject(Node(A.Item.Terminal('x' + #0, '> ')));
   Reject(Node(A.Item.Table(A.Tree(Rows := [A.Node(Name := 'loop', Sibling := 0)]))));
   Reject(Node(A.Item.Table(A.Tree(Rows := [A.Node(Name := 'root', Child := 2)]))));
   Reject(

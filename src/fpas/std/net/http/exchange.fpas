@@ -15,14 +15,14 @@ uses Std.Net.Http.Upload as Upload;
 uses Std.Text.Strings as Strings;
 
 type AttemptOutcome = record
-  public Answer: result of (Model.Response, Model.HttpError);
+  public Answer: result of [Model.Response, Model.HttpError];
   public Written: boolean;
   public Delivered: boolean;
 end record;
 
 function WithoutBodyFields(Previous: array of Model.Header): array of Model.Header;
 begin
-  var Fields: ArrayList.Buffer of Model.Header := ArrayList.Empty();
+  var Fields: ArrayList.Buffer of [Model.Header] := ArrayList.Empty();
   for Field: Model.Header in Previous do
     if not (Strings.LowerAscii(Field.Name) in [
       'content-type',
@@ -43,7 +43,7 @@ end function;
 function ValidateOptions(
   Limits: Model.Options;
   Buffered: boolean
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   if (Limits.ConnectTimeoutMs = 0) or (Limits.IdleTimeoutMs = 0)
     or (Limits.TotalTimeoutMs = Some(cast 0 as uint64))
@@ -71,7 +71,7 @@ begin
       ProxyAuth := None,
       AdvertiseGzip := Limits.Decompress
     );
-    when Proxy.Route.HttpProxy(_, const Auth: option of string): Upload.HeadOptions(
+    when Proxy.Route.HttpProxy(_, const Auth: option of [string]): Upload.HeadOptions(
       KeepAlive := KeepAlive,
       AbsoluteTarget := true,
       ProxyAuth := Auth,
@@ -86,8 +86,8 @@ begin
   end case;
 end function;
 
-function RunAttempt of (A, B)(
-  Pooled: option of SessionImpl.Client;
+function RunAttempt of [A, B](
+  Pooled: option of [SessionImpl.Client];
   Initial: Model.Request;
   Limits: Model.Options;
   InitialFrame: Model.BodyMode;
@@ -95,15 +95,15 @@ function RunAttempt of (A, B)(
   Started: uint64;
   Attempt: uint64;
   Source: A;
-  ResetSource: option of function(
+  ResetSource: option of [function(
     Context: A;
     Attempt: uint64
-  ): result of (boolean, Model.HttpError);
+  ): result of [boolean, Model.HttpError]];
   Destination: B;
-  Hooks: Model.Callbacks of (A, B)
+  Hooks: Model.Callbacks of [A, B]
 ): AttemptOutcome;
 begin
-  const InitDest: result of (Target.Destination, Model.HttpError) := Target.Prepare(Initial.Url);
+  const InitDest: result of [Target.Destination, Model.HttpError] := Target.Prepare(Initial.Url);
   if not InitDest.IsOk() then
     case InitDest of
       when Error(const Cause: Model.HttpError):
@@ -118,7 +118,7 @@ begin
   var Following: uint64 := 0;
   const KeepAlive: boolean := not (Pooled is None);
   while true do
-    const ViaRes: result of (Proxy.Route, Model.HttpError) := Proxy.Resolve(At, Limits.Proxy);
+    const ViaRes: result of [Proxy.Route, Model.HttpError] := Proxy.Resolve(At, Limits.Proxy);
     if not ViaRes.IsOk() then
       case ViaRes of
         when Error(const Cause: Model.HttpError):
@@ -128,7 +128,7 @@ begin
       end case;
     end if;
     const Via: Proxy.Route := ViaRes.Unwrap();
-    const EncRes: result of (array of uint8, Model.HttpError) := Upload.Head(
+    const EncRes: result of [array of uint8, Model.HttpError] := Upload.Head(
       Current, At, Frame, Limits.MaxHeaderBytes, WireHeadOptions(Via, Limits, KeepAlive)
     );
     if not EncRes.IsOk() then
@@ -181,7 +181,7 @@ begin
             Delivered := false
           );
         end if;
-        const NextRes: result of (Target.Destination, Model.HttpError) := Target.Redirect(
+        const NextRes: result of [Target.Destination, Model.HttpError] := Target.Redirect(
           At,
           Location
         );
@@ -210,7 +210,7 @@ begin
             when Some(const Reset: function(
               Context: A;
               TryIndex: uint64
-            ): result of (boolean, Model.HttpError)):
+            ): result of [boolean, Model.HttpError]):
               case Reset(Source, Attempt) of
                 when Error(const Cause: Model.HttpError):
                   return AttemptOutcome(
@@ -248,20 +248,20 @@ begin
 end function;
 
 // Execute an HTTP exchange with redirects and opt-in retries while preserving the total clock.
-public function Run of (A, B)(
-  Pooled: option of SessionImpl.Client;
+public function Run of [A, B](
+  Pooled: option of [SessionImpl.Client];
   Initial: Model.Request;
   Limits: Model.Options;
   InitialFrame: Model.BodyMode;
   Replayable: boolean;
   Source: A;
-  ResetSource: option of function(
+  ResetSource: option of [function(
     Context: A;
     Attempt: uint64
-  ): result of (boolean, Model.HttpError);
+  ): result of [boolean, Model.HttpError]];
   Destination: B;
-  Hooks: Model.Callbacks of (A, B)
-): result of (Model.Response, Model.HttpError);
+  Hooks: Model.Callbacks of [A, B]
+): result of [Model.Response, Model.HttpError];
 begin
   discard try ValidateOptions(Limits, Hooks.Consume is None);
   const Started: uint64 := try Transport.Now();
@@ -280,7 +280,7 @@ begin
         when Some(const Reset: function(
           Context: A;
           TryIndex: uint64
-        ): result of (boolean, Model.HttpError)):
+        ): result of [boolean, Model.HttpError]):
           discard try Reset(Source, Attempt);
         when None:
           null;

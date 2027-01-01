@@ -10,7 +10,7 @@ procedure CallPlugin(Path: string);
 begin
   using const Plugin: C.Library := C.Open(Path).Unwrap();
   if (Plugin.Find('ffi_plugin_missing') <> None) or (Plugin.Find('') <> None)
-    or (Plugin.Find('ffi_plugin_init'#0'other') <> None)
+    or (Plugin.Find('ffi_plugin_init' + #0 + 'other') <> None)
   then
     panic('A missing or invalid export was found');
   end if;
@@ -27,7 +27,7 @@ begin
 end procedure;
 
 begin
-  for Name: string in ['', 'lib'#0'plugin'] do
+  for Name: string in ['', 'lib' + #0 + 'plugin'] do
     case C.Open(Name) of
       when Error(C.LoadError.InvalidPath(const Invalid: string)):
         if Invalid <> Name then
@@ -59,7 +59,5 @@ begin
 #endif
   CallPlugin(LibraryPath);
   CallPlugin(LibraryPath);
-end;
-
 end program;
 

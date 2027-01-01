@@ -252,13 +252,13 @@ begin
   );
 end function;
 
-function QuarticIntegrand(X: float64): result of (float64, string);
+function QuarticIntegrand(X: float64): result of [float64, string];
 begin
   const X2: float64 := X * X;
   return Ok(X2 * X2);
 end function;
 
-function ExpIntegrand(X: float64): result of (float64, string);
+function ExpIntegrand(X: float64): result of [float64, string];
 begin
   return Ok(Math.Exp(X));
 end function;
@@ -343,14 +343,14 @@ begin
   );
 end function;
 
-function CircleLineResidual(Point: Dense.Vector): result of (Dense.Vector, string);
+function CircleLineResidual(Point: Dense.Vector): result of [Dense.Vector, string];
 begin
   const X: float64 := Point.Get(0);
   const Y: float64 := Point.Get(1);
   return Ok(Dense.Vector.FromArray([X * X + Y * Y - 5.0, X - Y - 1.0]).Unwrap());
 end function;
 
-function CircleLineJacobian(Point: Dense.Vector): result of (Dense.Matrix, string);
+function CircleLineJacobian(Point: Dense.Vector): result of [Dense.Matrix, string];
 begin
   const X: float64 := Point.Get(0);
   const Y: float64 := Point.Get(1);
@@ -532,7 +532,7 @@ end function;
 function HarmonicOscillatorDerivative(
   TimeVal: float64;
   State: array of float64
-): result of (array of float64, string);
+): result of [array of float64, string];
 begin
   discard TimeVal;
   return Ok([State[1], -State[0]]);
@@ -724,7 +724,5 @@ begin
   Check := AddChecksumInt(Check, SplineRes.Checksum);
   Check := AddChecksumInt(Check, OdeRes.Checksum);
   Console.WriteLn($'checksum={Check}');
-end;
-
 end program;
 

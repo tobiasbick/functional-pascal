@@ -41,9 +41,9 @@ public function Parse(
   Data: array of uint8;
   Start: int64;
   Song: M.Track
-): result of (Info, P.AudioError);
+): result of [Info, P.AudioError];
 requires (Start >= 0) and (Start <= Data.Length());
-ensures (R: result of (Info, P.AudioError)): not R.IsOk() or (R.Unwrap().Count > 0);
+ensures (R: result of [Info, P.AudioError]): not R.IsOk() or (R.Unwrap().Count > 0);
 begin
   if Start + 6 > Data.Length() then
     return Error(P.AudioError.Truncated);

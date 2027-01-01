@@ -33,7 +33,7 @@ begin
   Assert.Equal([cast 125000 as uint64], Values.MixNs);
 end procedure;
 
-function ShortWrites(Within: Threads.Scope; Clip: A.Clip): result of (boolean, A.AudioError);
+function ShortWrites(Within: Threads.Scope; Clip: A.Clip): result of [boolean, A.AudioError];
 requires Clip.Frames() = 8;
 begin
   const Settings: A.Options := A.Options(OutputId := 'short', BlockFrames := 8);
@@ -56,9 +56,7 @@ begin
   const Done: A.Completion := A.Poll(var Mix).Unwrap();
   Assert.Equal(
     A.Event.Ended(
-      Done with
-        Id := Id;
-      end with
+      Done with (Id := Id)
     ), Audio.Poll().Unwrap()
   );
   return Ok(Audio.Poll() is None);
@@ -69,7 +67,7 @@ function Fail(
   Clip: A.Clip;
   Mode: string;
   Cause: A.AudioError
-): result of (boolean, A.AudioError);
+): result of [boolean, A.AudioError];
 requires Clip.Frames() = 8;
 begin
   const Settings: A.Options := A.Options(
@@ -82,7 +80,7 @@ begin
   const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 8)));
   const Id: A.Voice := try Audio.Play(Clip, Loop);
   // Failure can close the inbox just before the owner submits the wait.
-  const Wait: result of (boolean, A.AudioError) := Audio.WaitIdle(2000);
+  const Wait: result of [boolean, A.AudioError] := Audio.WaitIdle(2000);
   Assert.IsTrue((Wait is Error(A.AudioError.DeviceLost)) or (Wait = Error(Cause)));
   Assert.IsTrue(Audio.Control(Id, A.Change.Pause) is Error(A.AudioError.DeviceLost));
   Assert.IsTrue(Audio.Measure() is Error(A.AudioError.DeviceLost));
@@ -93,7 +91,7 @@ begin
   return Ok(Audio.Poll() is None);
 end function;
 
-function Cancel(Within: Threads.Scope; Clip: A.Clip): result of (boolean, A.AudioError);
+function Cancel(Within: Threads.Scope; Clip: A.Clip): result of [boolean, A.AudioError];
 requires Clip.Frames() = 8;
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := 'cancel'));
@@ -113,7 +111,7 @@ begin
   return Ok(Audio.Poll() is None);
 end function;
 
-function Probe(Within: Threads.Scope): result of (boolean, A.AudioError);
+function Probe(Within: Threads.Scope): result of [boolean, A.AudioError];
 begin
   const Clip: A.Clip := try A.Clip.FromPcm(
     A.Format(Channels := 2), [
@@ -129,7 +127,5 @@ end function;
 begin
   Deadlines();
   Assert.IsTrue(Threads.Run(Probe, 1).Unwrap());
-end;
-
 end program;
 

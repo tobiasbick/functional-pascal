@@ -16,7 +16,5 @@ end procedure;
 
 begin
   AliasAt(0, 0);
-end;
-
 end program;
 

@@ -130,9 +130,7 @@ begin
         Tag := Types.Kind.Callable, Parts := [IndexType, Info.ReceiverType], Borrows := [false]
       )
     );
-    return Info with
-      TypeId := Described;
-    end with;
+    return Info with (TypeId := Described);
   end if;
   const IsPayload: boolean := (Info.BuiltinUnit = '')
     and (Info.BuiltinName in ['Some', 'Ok', 'Error']);
@@ -151,9 +149,7 @@ begin
     return Info;
   end if;
 
-  return Info with
-    TypeId := Expected;
-  end with;
+  return Info with (TypeId := Expected);
 end function;
 
 end unit;

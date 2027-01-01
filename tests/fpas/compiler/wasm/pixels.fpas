@@ -44,7 +44,5 @@ begin
   if (B[1] <> 0) or (C.Data[1] <> 2) or (C.Data[2] <> 127) or (A[1] <> 5) or (A[2] <> 9) then
     panic('pixel data');
   end if;
-end;
-
 end program;
 

@@ -54,12 +54,12 @@ public type Transform = record
 
   // Return the world pixel at drawable X, Y using Self and a neutral displayed View.
   // Return None outside the visible grid or when either transform is invalid.
-  public function Pick(Self: Transform; View: G.Viewport; X: int32; Y: int32): option of G.Point;
+  public function Pick(Self: Transform; View: G.Viewport; X: int32; Y: int32): option of [G.Point];
   begin
     if not Self.IsValid() or (View.Camera <> G.Camera()) then
       return None;
     end if;
-    const Grid: option of G.Point := View.Pick(X, Y);
+    const Grid: option of [G.Point] := View.Pick(X, Y);
     if Grid is None then
       return None;
     end if;
@@ -85,8 +85,8 @@ public type Camera = record
 
   // Derive a layer from Self and Factors. Round its translation once for all sprite edges.
   // Return None for a bad zoom or a translation outside the exact integer range of float64.
-  public function Layer(Self: Camera; Factors: Scroll): option of Transform;
-  ensures (View: option of Transform): (View is None) or View.Unwrap().IsValid();
+  public function Layer(Self: Camera; Factors: Scroll): option of [Transform];
+  ensures (View: option of [Transform]): (View is None) or View.Unwrap().IsValid();
   begin
     if (Self.Zoom < 1) or (Self.Zoom > 64) then
       return None;

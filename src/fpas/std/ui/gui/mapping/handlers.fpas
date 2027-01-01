@@ -5,7 +5,7 @@ unit Std.Ui.Gui.Mapping.Handlers;
 uses Std.Collections.Arrays as Arrays;
 
 // Translate all cells in Input and preserve the table shape.
-public function Matrix of (A, B)(
+public function Matrix of [A, B](
   Input: array of array of A;
   Translate: function(Item: A): B
 ): array of array of B;
@@ -19,7 +19,7 @@ begin
 end function;
 
 // Map each cell from Build through Translate when the visible row is requested.
-public function Rows of (A, B)(
+public function Rows of [A, B](
   Build: escaping function(Index: int64): array of A;
   Translate: escaping function(Item: A): B
 ): function(Index: int64): array of B;
@@ -33,7 +33,7 @@ begin
 end function;
 
 // Return a callback that converts a proposed value to a child message and then a parent message.
-public function Map of (TValue, TChild, TParent)(
+public function Map of [TValue, TChild, TParent](
   Change: escaping function(Value: TValue): TChild;
   LiftMsg: escaping function(Value: TChild): TParent
 ): function(Value: TValue): TParent;
@@ -47,10 +47,10 @@ begin
 end function;
 
 // Convert an optional child message with LiftMsg. Preserve an absent message.
-public function MapOptional of (TChild, TParent)(
-  Input: option of TChild;
+public function MapOptional of [TChild, TParent](
+  Input: option of [TChild];
   LiftMsg: function(Value: TChild): TParent
-): option of TParent;
+): option of [TParent];
 begin
   return case Input of
     when Some(const Value: TChild): Some(LiftMsg(Value));
@@ -59,7 +59,7 @@ begin
 end function;
 
 // Pass the row Index to Choose and lift the result into the parent.
-public function Choice of (TChild, TParent)(
+public function Choice of [TChild, TParent](
   Choose: escaping function(Index: int64): TChild;
   LiftMsg: escaping function(Value: TChild): TParent
 ): function(Index: int64): TParent;
@@ -73,10 +73,10 @@ begin
 end function;
 
 // Convert an optional table row handler through LiftMsg.
-public function SelectRow of (A, B)(
-  Choose: option of function(Index: int64): A;
+public function SelectRow of [A, B](
+  Choose: option of [function(Index: int64): A];
   LiftMsg: escaping function(Value: A): B
-): option of function(Index: int64): B;
+): option of [function(Index: int64): B];
 begin
   return case Choose of
     when None: None;

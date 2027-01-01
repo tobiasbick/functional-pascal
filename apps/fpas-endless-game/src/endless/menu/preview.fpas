@@ -29,13 +29,13 @@ requires View.IsValid();
 ensures (Items: array of Ui.Control): Items.Length() <= 14;
 begin
   const Island: World.State := Current.Island;
-  const Tool: option of B.Kind := Current.Builder.Tool;
+  const Tool: option of [B.Kind] := Current.Builder.Tool;
   if (not Island.GodMode and (Tool is None)) or not Local.Pointed or (Local.Hover <> '')
     or (Local.Modal <> '') or (Local.Capture <> '') or (Current.PanAnchor is Some(_))
   then
     return [];
   end if;
-  const Hit: option of Tm.Cell := World.PickAt(Island, View, Local.X, Local.Y);
+  const Hit: option of [Tm.Cell] := World.PickAt(Island, View, Local.X, Local.Y);
   if Hit is None then
     return [];
   end if;

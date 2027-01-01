@@ -142,7 +142,7 @@ begin
   return '';
 end function;
 
-function LocalInputs(Path: string): result of (array of string, Fs.IoError);
+function LocalInputs(Path: string): result of [array of string, Fs.IoError];
 begin
   using const Cursor: Dir.Cursor := try Dir.Open('.');
   var Found: array of string := [];
@@ -182,7 +182,7 @@ end function;
 procedure Section(Color: boolean; Title: string; Style: string; Lines: array of string);
 begin
   if Lines.Length() > 0 then
-    Console.WriteErrorLn(#10'  ' + Reports.Paint(Color, '36', Title));
+    Console.WriteErrorLn(#10 + '  ' + Reports.Paint(Color, '36', Title));
     for Line: string in Lines do
       Console.WriteErrorLn('    ' + Reports.Paint(Color, Style, Line));
     end for;
@@ -269,7 +269,7 @@ begin
   var Syntax: string := Path;
   case Cli.Parse(Commands, Words + ['--help']) of
     when Ok(Cli.Outcome.Help(const Text: string)):
-      Syntax := S.Replace(S.Split(Text, #10#10)[0], 'Usage: ', '');
+      Syntax := S.Replace(S.Split(Text, #10 + #10)[0], 'Usage: ', '');
     when Ok(_), Error(_):
       null;
   end case;
@@ -328,7 +328,7 @@ begin
     Section(Color, 'Try', '32', Fixes);
   end if;
 
-  Console.WriteErrorLn(#10'  ' + Reports.Paint(Color, '90', Hint));
+  Console.WriteErrorLn(#10 + '  ' + Reports.Paint(Color, '90', Hint));
 end procedure;
 
 end unit;

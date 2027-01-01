@@ -275,8 +275,6 @@ begin
         null;
     end case;
   end while;
-end;
-
 end program;
 
 ```
@@ -353,8 +351,6 @@ uses Std.Test.Assert as Assert;
 begin
   Assert.Equal('FPAS', 'FP' + 'AS');
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```

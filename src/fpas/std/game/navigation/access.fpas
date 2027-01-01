@@ -38,7 +38,8 @@ public type Dependencies = record
   begin
     const Keys: array of T.Cell := Arrays.SortBy(Dict.Keys(Self.Blocks), Before);
     return array.Generate(
-      Keys.Length(), function(I: int64): M.Dependency begin
+      Keys.Length(), function(I: int64): M.Dependency;
+      begin
         const Key: T.Cell := Keys[I];
         return M.Dependency(Key := Key, Revision := Self.Blocks[Key].Revision());
       end function
@@ -57,7 +58,7 @@ public type Dependencies = record
     end if;
 
     for Key: T.Cell in Dict.Keys(Self.Blocks) do
-      const Current: option of T.Region := Board.Snapshot(Key);
+      const Current: option of [T.Region] := Board.Snapshot(Key);
       if (Current is None) or (Current.Unwrap().Revision() <> Self.Blocks[Key].Revision())
         or (Current.Unwrap() <> Self.Blocks[Key])
       then
@@ -85,7 +86,7 @@ public type Reader = record
 end record;
 
 // Return a reader for Board and Rules, or an error for an invalid read limit.
-public function Open(Board: T.Board; Rules: M.Rules): result of (Reader, M.NavigationError);
+public function Open(Board: T.Board; Rules: M.Rules): result of [Reader, M.NavigationError];
 begin
   if (Rules.MaxCells <= 0) or ((cast Rules.MaxCells as int64) > List.MaxLength) then
     return Error(M.NavigationError.InvalidLimit(Rules.MaxCells));
@@ -104,7 +105,7 @@ end function;
 public function CanStand(
   var State: Reader;
   Position: T.Cell
-): result of (boolean, M.NavigationError);
+): result of [boolean, M.NavigationError];
 begin
   if not State.Sources.Grid.Contains(Position) then
     return Error(M.NavigationError.Tile(T.TileError.Outside(Position)));
@@ -121,7 +122,7 @@ begin
 
   const Key: T.Cell := State.Board.Config().Locate(Position).Key;
   if not (Key in State.Sources.Blocks) then
-    const Block: option of T.Region := State.Board.Snapshot(Key);
+    const Block: option of [T.Region] := State.Board.Snapshot(Key);
     if Block is None then
       return Error(M.NavigationError.Tile(T.TileError.Missing(Key)));
     end if;
@@ -145,7 +146,7 @@ function SidesOpen(
   var State: Reader;
   Origin: T.Cell;
   Destination: T.Cell
-): result of (boolean, M.NavigationError);
+): result of [boolean, M.NavigationError];
 begin
   const Horizontal: boolean := try CanStand(var State, T.Cell(X := Destination.X, Y := Origin.Y));
   if State.Rules.Diagonals = M.Diagonal.EitherOpen then
@@ -165,7 +166,7 @@ public function Edge(
   var State: Reader;
   Origin: T.Cell;
   Destination: T.Cell
-): result of (option of int32, M.NavigationError);
+): result of [option of [int32], M.NavigationError];
 requires State.Sources.Grid.Distance(Origin, Destination) = 1;
 begin
   const Corner: boolean := (State.Sources.Grid.Kind = T.Topology.Diagonal)
@@ -185,7 +186,7 @@ begin
     end if;
   end if;
 
-  const Fee: option of int32 := State.Rules.Cost(
+  const Fee: option of [int32] := State.Rules.Cost(
     State.Cells[PageOf(Origin)][Origin].Place,
     State.Cells[PageOf(Destination)][Destination].Place
   );

@@ -6,7 +6,7 @@ uses Std.Console as Console;
 uses Std.Time as Time;
 uses Std.Ui.Window as Window;
 
-function Confirm(Owner: Window.Handle; Id: uint64): result of (boolean, Window.WindowError);
+function Confirm(Owner: Window.Handle; Id: uint64): result of [boolean, Window.WindowError];
 begin
   const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
   while Time.MonotonicMilliseconds().Unwrap() < Until do
@@ -31,7 +31,7 @@ begin
   panic('Mode request timed out');
 end function;
 
-function Exercise(Owner: Window.Handle): result of (boolean, Window.WindowError);
+function Exercise(Owner: Window.Handle): result of [boolean, Window.WindowError];
 begin
   const State: Window.Snapshot := try Window.Inspect(Owner);
   const Outputs: array of Window.Output := try Window.Displays(Owner);
@@ -65,7 +65,7 @@ begin
       const Invalid: Window.Resolution := Window.Resolution(
         Output := Item.Id, Index := $ffffffff, Width := 0, Height := 0, Numerator := 0
       );
-      const Attempt: result of (uint64, Window.WindowError) := Window.RequestMode(
+      const Attempt: result of [uint64, Window.WindowError] := Window.RequestMode(
         Owner, Window.ModeRequest.Fullscreen(Invalid)
       );
       if not ((Attempt is Error(Window.WindowError.ModeRejected))
@@ -126,7 +126,5 @@ begin
   if not Exercise(Owner).Unwrap() then
     panic('The desktop did not confirm the requested mode');
   end if;
-end;
-
 end program;
 

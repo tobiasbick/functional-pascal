@@ -14,10 +14,7 @@ type Point = record
 
   public function Shift(Self: Point; Dx: int64; Dy: int64): Point;
   begin
-    return Self with
-      X := Self.X + Dx;
-      Y := Self.Y + Dy;
-    end with;
+    return Self with (X := Self.X + Dx, Y := Self.Y + Dy);
   end function;
 end record;
 ```
@@ -28,9 +25,9 @@ end record;
 - Fields with default initializers (`:= Expr`) may be omitted; `Point()` uses
   all defaults. Explicitly supplied fields evaluate in written order, followed
   by omitted defaults in declaration order.
-- Record update (`Base with Field := Value; end with`) produces a new copy with
-  the listed fields replaced. At least one field override is required.
-  If no field changes, use `Base` directly. Omit the entire `with` block.
+- A record update produces a copy with the listed fields replaced.
+  Use the same named fields and commas as in a constructor, as in `P with (X := 3, Y := 4)`.
+  Supply at least one field. Use `P` directly if no field changes.
 - A record update cannot copy a resource record.
 - Fields of a `var` record binding can also be mutated in place (`P.X := 10;`).
 - A record field or method is private unless its declaration says `public`.
@@ -51,7 +48,7 @@ end record;
   parameter and are called on a record value (`P.Shift(2, 3)`). They cannot be
   called through the type name.
 - Static and instance method names share one case-sensitive namespace per record.
-- Record methods can declare their own type parameters with `of T` or `of (T, U)`.
+- Record methods can declare their own type parameters with `of [T]` or `of [T, U]`.
 - **Resource cleanup**: a record may declare at most one
   `release procedure Name(Self: EnclosingRecord);` (taking only `Self`, neither
   `static` nor generic). Such records (and aggregates containing them) become
@@ -97,7 +94,7 @@ cannot be flexible arrays.
 Construct a union with one named member. The other bytes start at zero.
 Read a member with `Value.Member` to interpret the current bytes as that
 member type. An invalid C representation fails with `FP5206`. Update a
-member with `Value with Member := Replacement; end with`. The bytes outside
+member with `Value with (Member := Replacement)`. The bytes outside
 that member stay the same.
 
 Pass the union to C by value or through a pointer. Obtain a member address from a C
@@ -118,9 +115,7 @@ type Point = record
 
   public function Right(Self: Point): Point;
   begin
-    return Self with
-      X := Self.X + 1;
-    end with;
+    return Self with (X := Self.X + 1);
   end function;
 end record;
 
@@ -130,8 +125,6 @@ begin
   Console.WriteLn(Start.X);
   Console.WriteLn(Moved.X);
   Console.WriteLn(Moved.Y);
-end;
-
 end program;
 
 ```

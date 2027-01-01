@@ -15,7 +15,8 @@ Select one item from a short list. Pass the ID, segments, selected index, size, 
     0,
     Nav.Size.Medium,
     true,
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return if Index = 0 then
         'light'
       else

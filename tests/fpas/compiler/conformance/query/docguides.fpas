@@ -18,9 +18,11 @@ begin
   return Run.Output;
 end function;
 
-const SampleGuide: string := '# Example'#13#10 +
-  '## `Input`'#13#10'Read a glacier.'#13#10'```text'#13#10'## Literal'#13#10'```'#13#10 +
-  '### Nested'#13#10'Another glacier.'#13#10'## Output'#13#10'Done.'#13#10;
+const SampleGuide: string := '# Example' + #13 + #10 +
+  '## `Input`' + #13 + #10 + 'Read a glacier.' + #13 + #10 + '```text' + #13 + #10 + '## Literal' +
+  #13 + #10 + '```' + #13 + #10 +
+  '### Nested' + #13 + #10 + 'Another glacier.' + #13 + #10 + '## Output' + #13 + #10 + 'Done.' +
+  #13 + #10;
 
 @Test.Fact
 procedure SectionsIncludeChildrenAndIgnoreHeadingsInCode();
@@ -46,7 +48,7 @@ begin
   );
   const Absent: string := Report(Work.Directory, ['gui'], 1);
   Assert.ContainsText('"status":"unavailable"', Absent);
-  Harness.Write(Work.Directory, 'gui.md', ' '#10);
+  Harness.Write(Work.Directory, 'gui.md', ' ' + #10);
   Assert.ContainsText('"status":"unavailable"', Report(Work.Directory, ['gui'], 1));
 end procedure;
 
@@ -79,7 +81,7 @@ begin
   );
   Assert.ContainsText('"status":"invalid_cursor"', ChangedScope);
 
-  Harness.Write(Work.Directory, 'patterns.md', SampleGuide + 'A third glacier.'#10);
+  Harness.Write(Work.Directory, 'patterns.md', SampleGuide + 'A third glacier.' + #10);
   const Stale: string := Report(Work.Directory, Query + ['--cursor', Cursor], 1);
   Assert.ContainsText('"status":"stale_cursor"', Stale);
 end procedure;
@@ -140,15 +142,16 @@ begin
     '"namespaces":["Std.Form","Std.Forms","Std.Hidden"],"exports":["Std.Form","Std.Forms"]}'
   );
   Harness.Write(
-    Here, 'form.fpas', 'unit Std.Form;'#10 +
-      'uses Std.Hidden as Data;'#10'public type Row = Data.Line;'#10'end unit;'
+    Here, 'form.fpas', 'unit Std.Form;' + #10 +
+      'uses Std.Hidden as Data;' + #10 + 'public type Row = Data.Line;' + #10 + 'end unit;'
   );
   Harness.Write(Here, 'forms.fpas', 'unit Std.Forms; public const Glacier: int64 := 1; end unit;');
   Harness.Write(
-    Here, 'hidden.fpas', 'unit Std.Hidden;'#10 +
-      'public type Line = record'#10 +
-      '  // Ice quantity.'#10'  public Glacier: int64;'#10'  PrivateValue: int64;'#10 +
-      'end record;'#10'public const AnotherGlacier: int64 := 2;'#10'end unit;'
+    Here, 'hidden.fpas', 'unit Std.Hidden;' + #10 +
+      'public type Line = record' + #10 +
+      '  // Ice quantity.' + #10 + '  public Glacier: int64;' + #10 + '  PrivateValue: int64;' +
+      #10 +
+      'end record;' + #10 + 'public const AnotherGlacier: int64 := 2;' + #10 + 'end unit;'
   );
   Harness.Write(Here, 'patterns.md', SampleGuide);
   const Roots: array of string := ['--std-root', '.'];
@@ -177,7 +180,7 @@ end procedure;
 procedure ManifestSchemaMatchesProjectKindsAndSelectionErrors();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'projects.md', '# Schema check'#10);
+  Harness.Write(Work.Directory, 'projects.md', '# Schema check' + #10);
   const ReportText: string := Report(Work.Directory, ['projects'], 0);
   const Doc: Json.JsonDocument := Json.Parse(ReportText.ToUtf8Bytes()).Unwrap();
   const Schemas: int64 := Json.Field(Doc, Doc.Root, 'schemas').Unwrap();

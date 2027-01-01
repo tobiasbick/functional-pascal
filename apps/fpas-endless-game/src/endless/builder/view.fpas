@@ -118,14 +118,14 @@ begin
     Pixels * (B.BuildTicks + Built) div (2 * B.BuildTicks)
   end if;
   if Fill > 0 then
-    const Bar: S.Sprite := Back with
-      Id := Sprite.Id + 2;
+    const Bar: S.Sprite := Back with (
+      Id := Sprite.Id + 2,
       Destination := G.Rect(
         X := Back.Destination.X + 1, Y := Back.Destination.Y + 1,
         Width := Fill, Height := Height - 2
-      );
-      Tint := G.Color(Red := 1.0, Green := 0.67, Blue := 0.10);
-    end with;
+      ),
+      Tint := G.Color(Red := 1.0, Green := 0.67, Blue := 0.10)
+    );
     Frame.Items := Frame.Items + [Bar];
   end if;
 end procedure;

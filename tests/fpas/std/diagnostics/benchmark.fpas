@@ -8,7 +8,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Time as Time;
 
-function ReadCell(Box: Mailboxes.Mailbox of uint64): uint64;
+function ReadCell(Box: Mailboxes.Mailbox of [uint64]): uint64;
 begin
   case Mailboxes.Receive(Box, 0) of
     when Mailboxes.Delivery.Received(const Value: uint64):
@@ -20,7 +20,7 @@ begin
   end case;
 end function;
 
-function TakeCell(Box: Mailboxes.Mailbox of uint64): uint64;
+function TakeCell(Box: Mailboxes.Mailbox of [uint64]): uint64;
 begin
   case Mailboxes.Receive(Box, 0) of
     when Mailboxes.Delivery.Received(const Value: uint64):
@@ -31,13 +31,13 @@ begin
   end case;
 end function;
 
-procedure AdvanceCell(Box: Mailboxes.Mailbox of uint64; Delta: uint64);
+procedure AdvanceCell(Box: Mailboxes.Mailbox of [uint64]; Delta: uint64);
 begin
   const Current: uint64 := TakeCell(Box);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(Box, Current + Delta));
 end procedure;
 
-function DrainEvents(Box: Mailboxes.Mailbox of string): array of string;
+function DrainEvents(Box: Mailboxes.Mailbox of [string]): array of string;
 begin
   var Items: array of string := [];
   while true do
@@ -83,7 +83,7 @@ end procedure;
 @Test.Fact
 procedure CalibrateStopsAtMinSampleNs();
 begin
-  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const ClockBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 100));
 
   const Config: Bench.BenchConfig := Bench.BenchConfig(
@@ -94,17 +94,20 @@ begin
     Samples := 1
   );
 
-  const Outcome: result of (int64, Bench.BenchmarkError) := Bench.CalibrateWithClock(
-    function(): uint64 begin
+  const Outcome: result of [int64, Bench.BenchmarkError] := Bench.CalibrateWithClock(
+    function(): uint64;
+    begin
       AdvanceCell(ClockBox, 5000);
       return 1;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       AdvanceCell(ClockBox, 200 * (cast Iterations as uint64));
       return Input + cast Iterations as uint64;
     end function,
     Config,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(ReadCell(ClockBox));
     end function
   );
@@ -117,7 +120,7 @@ end procedure;
 @Test.Fact
 procedure CalibrateCapsAtMaxIterations();
 begin
-  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const ClockBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
 
   const Config: Bench.BenchConfig := Bench.BenchConfig(
@@ -128,16 +131,19 @@ begin
     Samples := 1
   );
 
-  const Outcome: result of (int64, Bench.BenchmarkError) := Bench.CalibrateWithClock(
-    function(): uint64 begin
+  const Outcome: result of [int64, Bench.BenchmarkError] := Bench.CalibrateWithClock(
+    function(): uint64;
+    begin
       return 0;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       AdvanceCell(ClockBox, cast Iterations as uint64);
       return Input;
     end function,
     Config,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(ReadCell(ClockBox));
     end function
   );
@@ -150,7 +156,7 @@ end procedure;
 @Test.Fact
 procedure CalibrateRespectsTimeBudget();
 begin
-  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const ClockBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
 
   const Config: Bench.BenchConfig := Bench.BenchConfig(
@@ -161,16 +167,19 @@ begin
     Samples := 1
   );
 
-  const Outcome: result of (int64, Bench.BenchmarkError) := Bench.CalibrateWithClock(
-    function(): uint64 begin
+  const Outcome: result of [int64, Bench.BenchmarkError] := Bench.CalibrateWithClock(
+    function(): uint64;
+    begin
       return 0;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       AdvanceCell(ClockBox, 100 * (cast Iterations as uint64));
       return Input;
     end function,
     Config,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(ReadCell(ClockBox));
     end function
   );
@@ -184,24 +193,27 @@ end procedure;
 procedure CompareStopsAtTheSharedBudgetBetweenPairs();
 begin
   for Budget: uint64 in [cast 10 as uint64, 11, 30, 31, 50, 51, 70] do
-    const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+    const ClockBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
     Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
     const Work: function(
       Input: uint64;
       Iterations: int64
-    ): uint64 := function(Input: uint64; Iterations: int64): uint64 begin
+    ): uint64 := function(Input: uint64; Iterations: int64): uint64;
+    begin
       AdvanceCell(ClockBox, 10);
       return Input + cast Iterations as uint64;
     end function;
 
     const Report: Bench.PairReport := Bench.CompareWithClock(
       'shared-budget',
-      function(): uint64 begin
+      function(): uint64;
+      begin
         return 1;
       end function,
       Work, Work,
       Bench.BenchConfig(MinSampleNs := 10, TimeBudgetNs := Budget, WarmupPairs := 2, Samples := 3),
-      function(): result of (uint64, Time.IoError) begin
+      function(): result of [uint64, Time.IoError];
+      begin
         return Ok(ReadCell(ClockBox));
       end function
     ).Unwrap();
@@ -234,9 +246,9 @@ end procedure;
 @Test.Fact
 procedure CompareAlternatesOrderAndPreparesEachMember();
 begin
-  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
-  const PrepBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
-  const LogBox: Mailboxes.Mailbox of string := Mailboxes.Open(64);
+  const ClockBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
+  const PrepBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
+  const LogBox: Mailboxes.Mailbox of [string] := Mailboxes.Open(64);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(PrepBox, 0));
 
@@ -251,7 +263,8 @@ begin
 
   const Report: Bench.PairReport := Bench.CompareWithClock(
     'order-test',
-    function(): uint64 begin
+    function(): uint64;
+    begin
       const Id: uint64 := TakeCell(PrepBox) + 1;
       Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(PrepBox, Id));
       Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(LogBox, 'prepare'));
@@ -259,7 +272,8 @@ begin
       AdvanceCell(ClockBox, 50000);
       return Id;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(LogBox, 'baseline'));
       AdvanceCell(ClockBox, 100 * (cast Iterations as uint64));
       return if Input > 0 then
@@ -268,7 +282,8 @@ begin
         0
       end if;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(LogBox, 'candidate'));
       AdvanceCell(ClockBox, 50 * (cast Iterations as uint64));
       return if Input > 0 then
@@ -278,7 +293,8 @@ begin
       end if;
     end function,
     Config,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(ReadCell(ClockBox));
     end function
   ).Unwrap();
@@ -312,9 +328,9 @@ end procedure;
 @Test.Fact
 procedure CompareInvalidatesOnlyMismatchedPairs();
 begin
-  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
-  const BaseCall: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
-  const CandCall: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const ClockBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
+  const BaseCall: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
+  const CandCall: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(BaseCall, 0));
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(CandCall, 0));
@@ -331,10 +347,12 @@ begin
   // Calls: 1 = calibration, 2 = sample 0 (bad baseline), 3 = sample 1 (bad candidate), 4 = sample 2 (ok).
   const Report: Bench.PairReport := Bench.CompareWithClock(
     'checksum-test',
-    function(): uint64 begin
+    function(): uint64;
+    begin
       return 0;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       const Call: uint64 := TakeCell(BaseCall) + 1;
       Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(BaseCall, Call));
       AdvanceCell(ClockBox, 100 * (cast Iterations as uint64));
@@ -344,7 +362,8 @@ begin
         99
       end if;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       const Call: uint64 := TakeCell(CandCall) + 1;
       Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(CandCall, Call));
       AdvanceCell(ClockBox, 50 * (cast Iterations as uint64));
@@ -355,7 +374,8 @@ begin
       end if;
     end function,
     Config,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(ReadCell(ClockBox));
     end function
   ).Unwrap();
@@ -378,7 +398,7 @@ end procedure;
 @Test.Fact
 procedure CompareDetectsPairChecksumMismatchWithoutExpected();
 begin
-  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const ClockBox: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
 
   const Config: Bench.BenchConfig := Bench.BenchConfig(
@@ -392,19 +412,23 @@ begin
 
   const Report: Bench.PairReport := Bench.CompareWithClock(
     'pair-mismatch',
-    function(): uint64 begin
+    function(): uint64;
+    begin
       return 0;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       AdvanceCell(ClockBox, 10);
       return 1;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       AdvanceCell(ClockBox, 10);
       return 2;
     end function,
     Config,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(ReadCell(ClockBox));
     end function
   ).Unwrap();
@@ -588,22 +612,20 @@ begin
     1.0e-12
   );
 
-  const MeasuredReport: Bench.PairReport := Original with
-    MemoryPeak := Bench.MemoryCounter.Measured(4096);
-  end with;
+  const MeasuredReport: Bench.PairReport := Original with (
+    MemoryPeak := Bench.MemoryCounter.Measured(
+      4096
+    )
+  );
   const MeasuredJson: string := Bench.ToJson(MeasuredReport).Unwrap();
   const MeasuredDecoded: Bench.PairReport := Bench.FromJson(MeasuredJson.ToUtf8Bytes()).Unwrap();
   Assert.Equal(Bench.MemoryCounter.Measured(4096), MeasuredDecoded.MemoryPeak);
 
-  const BadVersion: Bench.PairReport := Original with
-    Version := 2;
-  end with;
+  const BadVersion: Bench.PairReport := Original with (Version := 2);
   Assert.IsTrue(Bench.ToJson(BadVersion).Unwrap() <> '');
   Assert.IsTrue(Bench.FromJson(Bench.ToJson(BadVersion).Unwrap().ToUtf8Bytes()) is Error(_));
 
-  const BadFormat: Bench.PairReport := Original with
-    Format := 'other-format';
-  end with;
+  const BadFormat: Bench.PairReport := Original with (Format := 'other-format');
   Assert.IsTrue(Bench.FromJson(Bench.ToJson(BadFormat).Unwrap().ToUtf8Bytes()) is Error(_));
 
   Assert.IsTrue(Bench.FromJson('{"version":1}'.ToUtf8Bytes()) is Error(_));
@@ -622,10 +644,12 @@ begin
 
   const Report: Bench.PairReport := Bench.Compare(
     'live-smoke',
-    function(): uint64 begin
+    function(): uint64;
+    begin
       return 1;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       var Total: uint64 := Input;
       for Step: int64 := 1 to Iterations do
         Total := Total + cast Step as uint64;
@@ -633,7 +657,8 @@ begin
 
       return Total;
     end function,
-    function(Input: uint64; Iterations: int64): uint64 begin
+    function(Input: uint64; Iterations: int64): uint64;
+    begin
       var Total: uint64 := Input;
       for Step: int64 := 1 to Iterations do
         Total := Total + cast Step as uint64;

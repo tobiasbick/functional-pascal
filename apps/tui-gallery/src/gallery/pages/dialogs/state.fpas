@@ -69,7 +69,7 @@ public type Message = enum
   // Read the parent of the current directory.
   Up;
   // Receive the names for Folder and its Parent, or None on a failed read.
-  Loaded(Request: int64; Folder: string; Parent: string; Entries: option of array of string);
+  Loaded(Request: int64; Folder: string; Parent: string; Entries: option of [array of string]);
 end enum;
 
 end unit;

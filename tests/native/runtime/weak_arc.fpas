@@ -12,13 +12,13 @@ begin
 end function;
 
 // Return a weak reference whose target has no strong reference after the return.
-function Forget(Seed: int64): Memory.Weak of array of int64;
+function Forget(Seed: int64): Memory.Weak of [array of int64];
 begin
   return Memory.Weaken(Make(Seed));
 end function;
 
 // Report whether Reference still reaches a target that starts at Seed.
-function Reaches(Reference: Memory.Weak of array of int64; Seed: int64): boolean;
+function Reaches(Reference: Memory.Weak of [array of int64]; Seed: int64): boolean;
 begin
   return case Memory.Target(Reference) of
     when Some(const Found: array of int64): Found[0] = Seed;
@@ -30,7 +30,7 @@ end function;
 procedure CheckPromotion();
 begin
   var Current: array of int64 := MakePureArray(7);
-  const Cell: Memory.Weak of array of int64 := Memory.Weaken(Current);
+  const Cell: Memory.Weak of [array of int64] := Memory.Weaken(Current);
   case Memory.Target(Cell) of
     when Some(const Before: array of int64):
       Current[0] := 42;
@@ -56,12 +56,12 @@ begin
   return BoxedArray(Items := [Seed, Seed + 1]);
 end function;
 
-function ForgetPureArray(Seed: int64): Memory.Weak of array of int64;
+function ForgetPureArray(Seed: int64): Memory.Weak of [array of int64];
 begin
   return Memory.Weaken(MakePureArray(Seed));
 end function;
 
-function ForgetPureRecord(Seed: int64): Memory.Weak of array of int64;
+function ForgetPureRecord(Seed: int64): Memory.Weak of [array of int64];
 begin
   return Memory.Weaken(MakePureRecord(Seed).Items);
 end function;
@@ -74,7 +74,7 @@ begin
   if (Copy[0] <> 42) or (First[0] <> 9) then
     panic('Mutation changed another pure result');
   end if;
-  const SecondLost: Memory.Weak of array of int64 := ForgetPureArray(9);
+  const SecondLost: Memory.Weak of [array of int64] := ForgetPureArray(9);
   if Reaches(SecondLost, 9) then
     panic('Equal pure array results shared storage identity');
   end if;
@@ -84,7 +84,7 @@ begin
   end if;
 
   const FirstRec: BoxedArray := MakePureRecord(11);
-  const SecondRecLost: Memory.Weak of array of int64 := ForgetPureRecord(11);
+  const SecondRecLost: Memory.Weak of [array of int64] := ForgetPureRecord(11);
   if Reaches(SecondRecLost, 11) then
     panic('Equal pure record array fields shared storage identity');
   end if;
@@ -94,10 +94,11 @@ begin
   end if;
 
   const Captured: array of int64 := MakePureArray(13);
-  const Reader: function(): int64 := function(): int64 begin
+  const Reader: function(): int64 := function(): int64;
+  begin
     return Captured[0];
   end function;
-  const OtherLost: Memory.Weak of array of int64 := ForgetPureArray(13);
+  const OtherLost: Memory.Weak of [array of int64] := ForgetPureArray(13);
   if Reaches(OtherLost, 13) or (Reader() <> 13) then
     panic('Captured pure array shared identity with dropped pure result');
   end if;
@@ -107,10 +108,10 @@ begin
   CheckPromotion();
   CheckPureIdentityIsolation();
   const Held: array of int64 := Make(1);
-  const Strong: Memory.Weak of array of int64 := Memory.Weaken(Held);
-  const Lost: Memory.Weak of array of int64 := Forget(2);
-  const Copy: Memory.Weak of array of int64 := Lost;
-  const Scalar: Memory.Weak of int64 := Memory.Weaken(42);
+  const Strong: Memory.Weak of [array of int64] := Memory.Weaken(Held);
+  const Lost: Memory.Weak of [array of int64] := Forget(2);
+  const Copy: Memory.Weak of [array of int64] := Lost;
+  const Scalar: Memory.Weak of [int64] := Memory.Weaken(42);
 
   // Reading a weak reference settles all earlier drops without extra allocation traffic.
   if Reaches(Lost, 2) or Reaches(Copy, 2) then
@@ -138,7 +139,5 @@ begin
   end case;
 
   Console.WriteLn('weak-ok');
-end;
-
 end program;
 

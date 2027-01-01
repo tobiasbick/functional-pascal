@@ -11,7 +11,8 @@ uses Compiler.Cli.Shared.SdkImports as Imports;
 function Collect(Files: dict of string to string): array of string;
 begin
   return Imports.Collect(
-    Files, function(Path: string): result of (array of uint8, Fs.IoError) begin
+    Files, function(Path: string): result of [array of uint8, Fs.IoError];
+    begin
       return Ok(Files[Path].ToUtf8Bytes());
     end function
   );
@@ -27,12 +28,12 @@ begin
   const Kernel: string := 'src/fpas/std/kernels/copy.fpasm';
   const Other: string := 'src/fpas/std/math/complex.fpas';
   var Files: dict of string to string := [
-    Entry: 'unit Probe;'#10
-      'uses Std.Process as Process;'#10
-      'uses Std.Execution.Atomics as Atomics;'#10
-      'uses Std.Console.Native as Console;'#10
-      'uses Std.Interop.C as C;'#10
-      '// uses Std.Math.Complex as Unused;'#10
+    Entry: 'unit Probe;' + #10 +
+      'uses Std.Process as Process;' + #10 +
+      'uses Std.Execution.Atomics as Atomics;' + #10 +
+      'uses Std.Console.Native as Console;' + #10 +
+      'uses Std.Interop.C as C;' + #10 +
+      '// uses Std.Math.Complex as Unused;' + #10 +
       'end unit;',
     Outer: 'unit Std.Interop.C; uses Std.Interop.C.Libraries as Lib; end unit;',
     Inner: 'unit Std.Interop.C.Libraries; uses Std.Kernels.Copy as Copy; end unit;',

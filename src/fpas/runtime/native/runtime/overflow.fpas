@@ -83,7 +83,7 @@ begin
   end if;
 
   if not Compact then
-    Append(Out, Mem.Text('FPAS stack trace:'#10));
+    Append(Out, Mem.Text('FPAS stack trace:' + #10));
   end if;
   var Index: uint64 := cast 0 as uint64;
   while Index < Count do
@@ -115,7 +115,7 @@ begin
   end while;
 
   if not Compact and Mem.LoadU8(Failure, Layout.FailureTraceTruncated) <> cast 0 as uint8 then
-    Append(Out, Mem.Text('  ... more FPAS frames'#10));
+    Append(Out, Mem.Text('  ... more FPAS frames' + #10));
   end if;
 end procedure;
 

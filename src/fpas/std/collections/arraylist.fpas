@@ -14,7 +14,7 @@ public const MaxLength: int64 := 1073741824;
 
 // A growable indexed sequence of non-owning values of type T.
 // Copy a buffer to take a snapshot of its contents.
-public type Buffer of T = record is Iterators.Iterable of T
+public type Buffer of [T] = record is Iterators.Iterable of [T]
   // Number of elements, including the tail.
   public Count: int64 := 0;
   // Planned capacity rounded up to a leaf boundary.
@@ -28,21 +28,22 @@ public type Buffer of T = record is Iterators.Iterable of T
   // Groups of complete leaves. Snapshots share unmodified groups.
   public Pages: array of array of array of T := [];
 
-  function Length(Self: Buffer of T): int64;
+  function Length(Self: Buffer of [T]): int64;
   begin
     return Self.Count;
   end function;
 
-  function ItemAt(Self: Buffer of T; Index: int64): T;
+  function ItemAt(Self: Buffer of [T]; Index: int64): T;
   begin
     return Get(Self, Index);
   end function;
 
   // Read values of type T from this snapshot in index order.
-  public function Iterate(Self: Buffer of T): Iterators.Cursor of T;
+  public function Iterate(Self: Buffer of [T]): Iterators.Cursor of [T];
   begin
     return Iterators.Indexed(
-      Self.Count, function(Index: int64): T begin
+      Self.Count, function(Index: int64): T;
+      begin
         return Get(Self, Index);
       end function
     );
@@ -50,25 +51,25 @@ public type Buffer of T = record is Iterators.Iterable of T
 end record;
 
 // Return an empty buffer of values of type T.
-public function Empty of T(): Buffer of T;
+public function Empty of [T](): Buffer of [T];
 begin
   return Buffer();
 end function;
 
 // Return the number of elements stored in Values of type T.
-public function Length of T(Values: Buffer of T): int64;
+public function Length of [T](Values: Buffer of [T]): int64;
 begin
   return Values.Count;
 end function;
 
 // Return the planned capacity in Values of type T.
-public function Capacity of T(Values: Buffer of T): int64;
+public function Capacity of [T](Values: Buffer of [T]): int64;
 begin
   return Values.Reserved;
 end function;
 
 // Set the planned capacity of Values to at least Count elements of type T.
-public procedure Reserve of T(var Values: Buffer of T; Count: int64);
+public procedure Reserve of [T](var Values: Buffer of [T]; Count: int64);
 requires (Count >= 0) and (Count <= MaxLength);
 begin
   if Count <= Values.Reserved then
@@ -96,12 +97,13 @@ begin
 end function;
 
 // Merge pairs of full pages without copying any of their elements.
-procedure GrowPages of T(var Values: Buffer of T);
+procedure GrowPages of [T](var Values: Buffer of [T]);
 begin
   const Previous: array of array of array of T := Values.Pages;
   Values.Pages := array.Generate(
     Previous.Length() div 2,
-    function(I: int64): array of array of T begin
+    function(I: int64): array of array of T;
+    begin
       return Previous[I * 2] + Previous[I * 2 + 1];
     end function
   );
@@ -109,7 +111,7 @@ begin
 end procedure;
 
 // Append Item of type T to Values after the existing elements.
-public procedure Append of T(var Values: Buffer of T; Item: T);
+public procedure Append of [T](var Values: Buffer of [T]; Item: T);
 requires Values.Count < MaxLength;
 begin
   const Index: int64 := Values.Count;
@@ -171,7 +173,7 @@ begin
 end procedure;
 
 // Return the value of type T at the zero-based Index in Values.
-public function Get of T(Values: Buffer of T; Index: int64): T;
+public function Get of [T](Values: Buffer of [T]; Index: int64): T;
 requires (Index >= 0) and (Index < Values.Count);
 begin
   if Index >= Values.FullCount then
@@ -184,7 +186,7 @@ begin
 end function;
 
 // Replace the value at Index in Values with Item of type T.
-public procedure Set of T(var Values: Buffer of T; Index: int64; Item: T);
+public procedure Set of [T](var Values: Buffer of [T]; Index: int64; Item: T);
 requires (Index >= 0) and (Index < Values.Count);
 begin
   if Index >= Values.FullCount then
@@ -198,7 +200,7 @@ begin
 end procedure;
 
 // Remove and return the last value of type T from Values, or return None when empty.
-public function Pop of T(var Values: Buffer of T): option of T;
+public function Pop of [T](var Values: Buffer of [T]): option of [T];
 begin
   if Values.Count = 0 then
     return None;
@@ -231,7 +233,7 @@ begin
 end function;
 
 // Copy the elements of Values of type T to an array in index order.
-public function Finish of T(Values: Buffer of T): array of T;
+public function Finish of [T](Values: Buffer of [T]): array of T;
 begin
   if Values.Count = 0 then
     return [];
@@ -247,20 +249,21 @@ begin
 
   // Fill the result once instead of merging pairs of pages into temporary arrays.
   return array.Generate(
-    Values.Count, function(Index: int64): T begin
+    Values.Count, function(Index: int64): T;
+    begin
       return Get(Values, Index);
     end function
   );
 end function;
 
-procedure ReplaceRange of T(
-  var Values: Buffer of T;
+procedure ReplaceRange of [T](
+  var Values: Buffer of [T];
   Start: int64;
   Count: int64;
   Replacement: array of T
 );
 begin
-  const Previous: Buffer of T := Values;
+  const Previous: Buffer of [T] := Values;
   const Size: int64 := Previous.Count - Count + Replacement.Length();
   const Full: int64 := Size - (Size mod LeafSize);
   const EndIndex: int64 := Start + Replacement.Length();
@@ -270,7 +273,8 @@ begin
   const Chunk: function(
     Offset: int64;
     Width: int64
-  ): array of T := function(Offset: int64; Width: int64): array of T begin
+  ): array of T := function(Offset: int64; Width: int64): array of T;
+  begin
     if Width = 0 then
       return [];
     end if;
@@ -285,7 +289,8 @@ begin
     end if;
 
     return array.Generate(
-      Width, function(I: int64): T begin
+      Width, function(I: int64): T;
+      begin
         const Index: int64 := Offset + I;
         if Index < Start then
           return Get(Previous, Index);
@@ -299,7 +304,8 @@ begin
   end function;
 
   const Pages: array of array of array of T := array.Generate(
-    (Full + RootSpan - 1) div RootSpan, function(Root: int64): array of array of T begin
+    (Full + RootSpan - 1) div RootSpan, function(Root: int64): array of array of T;
+    begin
       const Offset: int64 := Root * RootSpan;
       if (Previous.PageShift = Shift) and (Offset + RootSpan <= Start) then
         return Previous.Pages[Root];
@@ -310,7 +316,8 @@ begin
         (Full - Offset) div LeafSize
       end if;
       return array.Generate(
-        Leaves, function(Mid: int64): array of T begin
+        Leaves, function(Mid: int64): array of T;
+        begin
           return Chunk(Offset + Mid * LeafSize, LeafSize);
         end function
       );
@@ -324,7 +331,7 @@ begin
 end procedure;
 
 // Insert the values of type T from Items before Index, or append at Length(Values).
-public procedure InsertAll of T(var Values: Buffer of T; Index: int64; Items: array of T);
+public procedure InsertAll of [T](var Values: Buffer of [T]; Index: int64; Items: array of T);
 requires (Index >= 0) and (Index <= Values.Count) and (Items.Length() <= MaxLength - Values.Count);
 begin
   if Index = Values.Count then
@@ -339,14 +346,14 @@ begin
 end procedure;
 
 // Insert Item of type T before Index, or append at Length(Values).
-public procedure Insert of T(var Values: Buffer of T; Index: int64; Item: T);
+public procedure Insert of [T](var Values: Buffer of [T]; Index: int64; Item: T);
 requires (Index >= 0) and (Index <= Values.Count) and (Values.Count < MaxLength);
 begin
   InsertAll(var Values, Index, [Item]);
 end procedure;
 
 // Remove Count elements of type T from the zero-based Start.
-public procedure RemoveRange of T(var Values: Buffer of T; Start: int64; Count: int64);
+public procedure RemoveRange of [T](var Values: Buffer of [T]; Start: int64; Count: int64);
 requires (Start >= 0) and (Start <= Values.Count) and (Count >= 0) and (Count <= Values.Count -
   Start);
 begin
@@ -356,7 +363,7 @@ begin
 end procedure;
 
 // Remove and return the element of type T at the zero-based Index.
-public function RemoveAt of T(var Values: Buffer of T; Index: int64): T;
+public function RemoveAt of [T](var Values: Buffer of [T]; Index: int64): T;
 requires (Index >= 0) and (Index < Values.Count);
 begin
   const Item: T := Get(Values, Index);
@@ -370,7 +377,7 @@ begin
 end function;
 
 // Remove every element of type T and retain planned capacity.
-public procedure Clear of T(var Values: Buffer of T);
+public procedure Clear of [T](var Values: Buffer of [T]);
 ensures Values.Count = 0;
 begin
   Values := Buffer(Reserved := Values.Reserved);
@@ -378,8 +385,8 @@ end procedure;
 
 // Fold Values in index order. Combine each T with the accumulated A, starting at Initial.
 // Return Initial when Values is empty.
-public function Fold of (T, A)(
-  Values: Buffer of T;
+public function Fold of [T, A](
+  Values: Buffer of [T];
   Initial: A;
   Combine: function(State: A; Item: T): A
 ): A;

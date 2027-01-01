@@ -28,10 +28,11 @@ begin
   using const Listener: Net.TcpListener := Net.ListenTcp(
     Net.Endpoint(Address := '127.0.0.1', Port := 8080)
   ).Unwrap();
-  const Stop: Boxes.Mailbox of boolean := Boxes.Open(1);
+  const Stop: Boxes.Mailbox of [boolean] := Boxes.Open(1);
   discard Server.Serve(
     Listener, Stop,
-    function(var Message: Server.Request): result of (Server.Response, Http.HttpError) begin
+    function(var Message: Server.Request): result of [Server.Response, Http.HttpError];
+    begin
       while (try Server.Read(var Message)).Length() > 0 do
         null;
       end while;
@@ -44,8 +45,6 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 
 ```
@@ -56,7 +55,7 @@ curl -i http://127.0.0.1:8080/
 
 ## Read and respond
 
-`Handle(var Message: Server.Request)` returns `result of (Server.Response, Http.HttpError)`.
+`Handle(var Message: Server.Request)` returns `result of [Server.Response, Http.HttpError]`.
 Read `Message.Method`, the origin-form `Message.Path` including the query, and `Message.Headers`.
 Use `Server.Values(Message, Name)` for all matching values in wire order. Names ignore ASCII case.
 Keep the request in its callback. Do not share or copy the read cursor.

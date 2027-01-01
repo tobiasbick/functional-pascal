@@ -59,7 +59,7 @@ function CheckFrames(
   Point: Model.GeographicCoordinate;
   Source: Model.CoordinateReferenceSystem;
   Target: Model.CoordinateReferenceSystem
-): result of (Model.Ellipsoid, Model.GeographyError);
+): result of [Model.Ellipsoid, Model.GeographyError];
 begin
   if not Model.SameSystem(Point.System, Source) then
     return Error(Model.GeographyError.FrameMismatch(Point.System, Source));
@@ -89,7 +89,7 @@ function Geodetic(
   Z: float64;
   Shape: Model.Ellipsoid;
   Target: Model.CoordinateReferenceSystem
-): result of (Model.GeographicCoordinate, Model.GeographyError);
+): result of [Model.GeographicCoordinate, Model.GeographyError];
 begin
   const P: float64 := Math.Hypot(X, Y);
   const A: float64 := Shape.SemiMajorAxis.ToMeters();
@@ -127,7 +127,7 @@ end function;
 public function ApplyHelmert(
   Point: Model.GeographicCoordinate;
   Parameters: Helmert
-): result of (Model.GeographicCoordinate, Model.GeographyError);
+): result of [Model.GeographicCoordinate, Model.GeographyError];
 begin
   const Shape: Model.Ellipsoid := try CheckFrames(Point, Parameters.Source, Parameters.Target);
   // A static terrestrial datum shift uses small rotations and a positive scale near unity.
@@ -164,7 +164,7 @@ function Interpolate(
   Width: int64;
   U: float64;
   V: float64
-): result of (float64, Model.GeographyError);
+): result of [float64, Model.GeographyError];
 begin
   const Index: int64 := Row * Width + Column;
   const A: float64 := Nodes[Index];
@@ -187,7 +187,7 @@ end function;
 public function ApplyGrid(
   Point: Model.GeographicCoordinate;
   Grid: ShiftGrid
-): result of (Model.GeographicCoordinate, Model.GeographyError);
+): result of [Model.GeographicCoordinate, Model.GeographyError];
 begin
   discard try CheckFrames(Point, Grid.Source, Grid.Target);
   if (Grid.Rows < 2) or (Grid.Columns < 2) or (Grid.North.Length() <> Grid.East.Length())

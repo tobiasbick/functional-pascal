@@ -65,8 +65,8 @@ end procedure;
 public function Select(
   Paths: array of string;
   Files: dict of string to string;
-  Read: function(Path: string): result of (array of uint8, Fs.IoError)
-): result of (Selection, string);
+  Read: function(Path: string): result of [array of uint8, Fs.IoError]
+): result of [Selection, string];
 requires Paths.Length() > 0;
 begin
   var TestsOnly: boolean := true;
@@ -98,7 +98,7 @@ begin
       continue;
     end if;
 
-    const Data: result of (array of uint8, Fs.IoError) := Read(Path);
+    const Data: result of [array of uint8, Fs.IoError] := Read(Path);
     if Data is Error(_) then
       return Error('Cannot read ' + Path);
     end if;

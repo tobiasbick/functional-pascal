@@ -34,8 +34,6 @@ begin
 
   const Next: P.Motion := World.Step(Actor).Unwrap();
   Console.WriteLn($'Jumped to {Next.Body.Bounds.X},{Next.Body.Bounds.Y}');
-end;
-
 end program;
 
 ```
@@ -132,7 +130,7 @@ begin
   end if;
 end function;
 
-function Classify(Position: T.Cell; Tile: T.Tile): option of P.Surface;
+function Classify(Position: T.Cell; Tile: T.Tile): option of [P.Surface];
 begin
   if (Position.Y = 0) and (Tile.Terrain = 9) then
     return Some(P.Surface.Solid);
@@ -156,8 +154,6 @@ begin
   );
   const Stop: P.Motion := World.Step(Actor).Unwrap();
   Console.WriteLn($'Left {Stop.Body.Bounds.X} right {Stop.Body.Bounds.Right()}');
-end;
-
 end program;
 
 ```

@@ -39,7 +39,7 @@ begin
     if (Id < 0) or (Item.Tag <> Nodes.Kind.Variant) then
       continue;
     end if;
-    var Known: option of int64 := None;
+    var Known: option of [int64] := None;
     if Item.LastChild >= 0 then
       Known := Constants.Ordinal(UnitData, Item.LastChild);
     elsif Previous < 9223372036854775807 then
@@ -50,9 +50,7 @@ begin
       when Some(const Number: int64):
         const Entity: Model.Symbol := Model.SymbolAt(State, Id);
         Model.SaveSymbol(
-          var State, Entity with
-            EnumBacking := Known;
-          end with
+          var State, Entity with (EnumBacking := Known)
         );
         Previous := Number;
       when None:

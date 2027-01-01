@@ -120,7 +120,7 @@ begin
   end case;
 end procedure;
 
-function ReceivePort(Ports: Mailboxes.Mailbox of uint16): uint16;
+function ReceivePort(Ports: Mailboxes.Mailbox of [uint16]): uint16;
 begin
   case Mailboxes.Receive(Ports, 2000) of
     when Mailboxes.Delivery.Received(const Port: uint16):
@@ -130,7 +130,9 @@ begin
   end case;
 end function;
 
-function ReadInTask(Ports: Mailboxes.Mailbox of uint16): result of (Net.Datagram, Net.SocketError);
+function ReadInTask(
+  Ports: Mailboxes.Mailbox of [uint16]
+): result of [Net.Datagram, Net.SocketError];
 begin
   using const Receiver: Net.UdpSocket := try Net.BindUdp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -141,11 +143,12 @@ end function;
 
 function ExerciseWait(
   Scope: Tasks.Scope;
-  Ports: Mailboxes.Mailbox of uint16
-): result of (boolean, Net.SocketError);
+  Ports: Mailboxes.Mailbox of [uint16]
+): result of [boolean, Net.SocketError];
 begin
-  const Waiting: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
-    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+  const Waiting: Tasks.Handle of [Net.Datagram, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [Net.Datagram, Net.SocketError];
+    begin
       return ReadInTask(Ports);
     end function
   );
@@ -156,14 +159,15 @@ begin
   );
   discard try Net.SendTo(Sender, At, [42], 2000);
   case Tasks.Join(Waiting) of
-    when Some(const Received: result of (Net.Datagram, Net.SocketError)):
+    when Some(const Received: result of [Net.Datagram, Net.SocketError]):
       Assert.Equal([cast 42 as uint8], (try Received).Data);
     when None:
       Assert.Fail('The UDP read task did not finish');
   end case;
 
-  const Cancelled: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
-    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+  const Cancelled: Tasks.Handle of [Net.Datagram, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [Net.Datagram, Net.SocketError];
+    begin
       return ReadInTask(Ports);
     end function
   );
@@ -181,17 +185,18 @@ end function;
 @Test.Fact
 procedure ReadinessAndCancellation();
 begin
-  const Ports: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const Ports: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
   Assert.IsTrue(
     Tasks.Run(
-      function(WithinScope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      function(WithinScope: Tasks.Scope): result of [boolean, Net.SocketError];
+      begin
         return ExerciseWait(WithinScope, Ports);
       end function, 2
     ).Unwrap()
   );
 end procedure;
 
-function RaceCancel(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+function RaceCancel(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
 begin
   using const Sender: Net.UdpSocket := try Net.BindUdp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -200,17 +205,18 @@ begin
     Address := '127.0.0.1',
     Port := try Net.UdpLocalPort(Sender)
   );
-  const Ports: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
+  const Ports: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
   for Index: int64 := 1 to 12 do
-    const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
-      Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+    const Reader: Tasks.Handle of [Net.Datagram, Net.SocketError] := Tasks.Start(
+      Scope, function(): result of [Net.Datagram, Net.SocketError];
+      begin
         return ReadInTask(Ports);
       end function
     );
     const At: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := ReceivePort(Ports));
     discard try Net.SendTo(Sender, At, [41], 2000);
     Tasks.Cancel(Reader);
-    const Outcome: option of result of (Net.Datagram, Net.SocketError) := Tasks.Join(Reader);
+    const Outcome: option of [result of [Net.Datagram, Net.SocketError]] := Tasks.Join(Reader);
     Assert.Equal(Outcome, Tasks.Join(Reader));
     case Outcome of
       when Some(Ok(const Packet: Net.Datagram)):
@@ -241,14 +247,15 @@ begin
   Assert.IsTrue(Tasks.Run(RaceCancel, 1).Unwrap());
   Assert.IsTrue(
     Threads.Run(
-      function(Within: Threads.Scope): result of (boolean, Net.SocketError) begin
+      function(Within: Threads.Scope): result of [boolean, Net.SocketError];
+      begin
         return RaceCancel(Threads.TaskScope(Within));
       end function, 1
     ).Unwrap()
   );
 end procedure;
 
-function RaceTimeout(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+function RaceTimeout(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
 begin
   using const Receiver: Net.UdpSocket := try Net.BindUdp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -256,8 +263,9 @@ begin
   const At: Net.Endpoint := Net.Endpoint(
     Address := '127.0.0.1', Port := try Net.UdpLocalPort(Receiver)
   );
-  const Sender: Tasks.Handle of (uint64, Net.SocketError) := Tasks.Start(
-    Scope, function(): result of (uint64, Net.SocketError) begin
+  const Sender: Tasks.Handle of [uint64, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [uint64, Net.SocketError];
+    begin
       using const Socket: Net.UdpSocket := try Net.BindUdp(
         Net.Endpoint(Address := '127.0.0.1', Port := 0)
       );
@@ -265,7 +273,7 @@ begin
       return Net.SendTo(Socket, At, [17], 2000);
     end function
   );
-  const First: result of (Net.Datagram, Net.SocketError) := Net.ReceiveFrom(Receiver, 1, 20);
+  const First: result of [Net.Datagram, Net.SocketError] := Net.ReceiveFrom(Receiver, 1, 20);
   Assert.Equal(cast 1 as uint64, Tasks.Join(Sender).Unwrap().Unwrap());
   const Packet: Net.Datagram := if First is Error(Net.SocketError.Timeout) then
     try Net.ReceiveFrom(Receiver, 1, 2000)
@@ -283,11 +291,12 @@ begin
   Assert.IsTrue(Tasks.Run(RaceTimeout, 1).Unwrap());
 end procedure;
 
-function LeavePending(Scope: Tasks.Scope): result of (uint16, Net.SocketError);
+function LeavePending(Scope: Tasks.Scope): result of [uint16, Net.SocketError];
 begin
-  const Ports: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
-    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+  const Ports: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Reader: Tasks.Handle of [Net.Datagram, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [Net.Datagram, Net.SocketError];
+    begin
       return ReadInTask(Ports);
     end function
   );

@@ -78,8 +78,8 @@ end record;
 public function PrepareDictionary(
   Data: array of uint8;
   MaxBytes: uint64
-): result of (Dictionary, ZstdError);
-ensures (Prepared: result of (Dictionary, ZstdError)): not Prepared.IsOk()
+): result of [Dictionary, ZstdError];
+ensures (Prepared: result of [Dictionary, ZstdError]): not Prepared.IsOk()
   or (cast Data.Length() as uint64 <= MaxBytes);
 begin
   if cast Data.Length() as uint64 > MaxBytes then
@@ -104,13 +104,13 @@ end function;
 // Limits and compatibility settings for Zstandard decoding.
 public type DecoderOptions = record
   // Optional formatted dictionary. Independent frames ignore it.
-  public Dictionary: option of Dictionary := None;
+  public Dictionary: option of [Dictionary] := None;
   // Maximum frame window size in bytes (default 8 MiB).
   public MaxWindowBytes: uint64 := 8388608;
   // Maximum number of Zstandard frames decoded in one stream.
   public MaxFrames: uint64 := 1024;
   // Maximum cumulative output bytes across all frames. None disables the limit.
-  public MaxOutputBytes: option of uint64 := Some(16777216);
+  public MaxOutputBytes: option of [uint64] := Some(16777216);
   // Maximum bytes allocated for temporary FSE, Huffman, or literal buffers.
   public MaxTableBytes: uint64 := 262144;
   // Maximum payload bytes allowed in one skippable frame.
@@ -132,7 +132,7 @@ public type EncoderOptions = record
   // Maximum uncompressed bytes per block (1..131072).
   public MaxBlockBytes: int64 := 131072;
   // Maximum encoded output bytes allowed. None disables the limit.
-  public MaxOutputBytes: option of uint64 := None;
+  public MaxOutputBytes: option of [uint64] := None;
 end record;
 
 // Progress status returned by incremental decoding steps.
@@ -282,7 +282,7 @@ begin
   return State.FramesDone;
 end function;
 
-function Fail(var State: Decoder; Cause: ZstdError): result of (StepResult, ZstdError);
+function Fail(var State: Decoder; Cause: ZstdError): result of [StepResult, ZstdError];
 begin
   State.Phase := Phase.Failed;
   return Error(Cause);
@@ -439,7 +439,7 @@ begin
   State.BlockBuf := ByteBuf.Empty();
 end procedure;
 
-function EnterAfterHeader(var State: Decoder): result of (boolean, ZstdError);
+function EnterAfterHeader(var State: Decoder): result of [boolean, ZstdError];
 begin
   if State.FrameWindowSize > State.Options.MaxWindowBytes then
     return Error(ZstdError.WindowLimit);
@@ -475,7 +475,7 @@ begin
   end if;
 end procedure;
 
-function FinishFrameOrChecksum(var State: Decoder): result of (boolean, ZstdError);
+function FinishFrameOrChecksum(var State: Decoder): result of [boolean, ZstdError];
 begin
   if State.HasFcs and (State.FrameProduced <> State.ExpectedFcs) then
     return Error(ZstdError.ContentSizeMismatch);
@@ -487,7 +487,7 @@ begin
   return Ok(true);
 end function;
 
-function CompleteBlock(var State: Decoder): result of (boolean, ZstdError);
+function CompleteBlock(var State: Decoder): result of [boolean, ZstdError];
 begin
   if State.BlockLast then
     if State.HasChecksum then
@@ -508,7 +508,7 @@ function DecodeLiterals(
   var State: Decoder;
   Block: array of uint8;
   var Pos: int64
-): result of (array of uint8, ZstdError);
+): result of [array of uint8, ZstdError];
 begin
   const BlockLen: int64 := Block.Length();
   if Pos >= BlockLen then
@@ -689,7 +689,7 @@ function SelectSequenceTable(
   HasPrev: boolean;
   PrevTable: Fse.DTable;
   MaxTableBytes: uint64
-): result of (Fse.DTable, ZstdError);
+): result of [Fse.DTable, ZstdError];
 begin
   if Mode = 0 then
     case Fse.BuildDTable(PredefNorm, PredefAcc, MaxTableBytes) of
@@ -747,7 +747,7 @@ function DecodeCompressedBlockBody(
   var HistCap: int64;
   var HistHead: int64;
   var HistLen: int64
-): result of (boolean, ZstdError);
+): result of [boolean, ZstdError];
 begin
   const CapLimit: int64 := State.EffectiveWindow;
   const BlockLen: int64 := Block.Length();
@@ -1083,14 +1083,14 @@ function DecodeCompressedBlock(
   var State: Decoder;
   Block: array of uint8;
   var Output: ByteBuf.Buffer
-): result of (boolean, ZstdError);
+): result of [boolean, ZstdError];
 begin
   var Hist: array of uint8 := State.HistData;
   State.HistData := [];
   var HistCap: int64 := Hist.Length();
   var HistHead: int64 := State.HistHead;
   var HistLen: int64 := State.HistLen;
-  const Outcome: result of (boolean, ZstdError) := DecodeCompressedBlockBody(
+  const Outcome: result of [boolean, ZstdError] := DecodeCompressedBlockBody(
     var State,
     Block,
     var Output,
@@ -1110,7 +1110,7 @@ public function DecodeStep(
   var State: Decoder;
   Input: array of uint8;
   SingleBlock: boolean
-): result of (StepResult, ZstdError);
+): result of [StepResult, ZstdError];
 begin
   if (State.Phase = Phase.Finished) or (State.Phase = Phase.Failed) then
     return Error(ZstdError.InvalidState);
@@ -1481,7 +1481,7 @@ begin
 end function;
 
 // Finish incremental decoding, verifying that a complete frame ended cleanly.
-public function FinishDecoder(var State: Decoder): result of (StepResult, ZstdError);
+public function FinishDecoder(var State: Decoder): result of [StepResult, ZstdError];
 begin
   if (State.Phase = Phase.Finished) or (State.Phase = Phase.Failed) then
     return Error(ZstdError.InvalidState);

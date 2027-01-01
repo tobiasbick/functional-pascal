@@ -203,13 +203,13 @@ public type Item = enum
 end enum;
 
 // Conversation element with messages M and children V.
-public type Scene of (M, V) = record
+public type Scene of [M, V] = record
   // Local identity.
   public Id: string;
   // Element and options.
   public Content: Item;
   // Map proposals to messages.
-  public Changed: option of function(Value: Event): M := None;
+  public Changed: option of [function(Value: Event): M] := None;
   // Body of a reasoning disclosure.
   public Children: array of V := [];
 end record;

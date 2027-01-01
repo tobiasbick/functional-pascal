@@ -181,8 +181,8 @@ public type SampleLayout = record
     SampleRate: Units.Frequency;
     Channels: int64;
     TimeOrigin: Units.Duration
-  ): result of (SampleLayout, SignalError);
-  ensures (Outcome: result of (SampleLayout, SignalError)): not Outcome.IsOk()
+  ): result of [SampleLayout, SignalError];
+  ensures (Outcome: result of [SampleLayout, SignalError]): not Outcome.IsOk()
     or Outcome.Unwrap().IsValid();
   begin
     const RateHz: float64 := SampleRate.ToHertz();

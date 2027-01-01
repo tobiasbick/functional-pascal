@@ -45,11 +45,13 @@ begin
           case Row.Label of
             when 'Fractal':
               if Selected <> M.Params.Family then
-                M.Params := R.Home(Selected) with
-                  PixelWidth := M.Params.PixelWidth;
-                  PixelHeight := M.Params.PixelHeight;
-                  Smooth := M.Params.Smooth;
-                end with;
+                M.Params := R.Home(
+                  Selected
+                ) with (
+                  PixelWidth := M.Params.PixelWidth,
+                  PixelHeight := M.Params.PixelHeight,
+                  Smooth := M.Params.Smooth
+                );
               end if;
             when 'Palette':
               M.Params.Palette := Selected;

@@ -7,14 +7,14 @@ Keep inventory, movement and simulation time in the [game model](../game.md).
 ## Bind controls to a game
 
 Set `Desktop.Application.Controls` to `Some(Binding)`.
-Use `Ui.Binding of (TModel, TAction)` with the same model and action types as the game.
+Use `Ui.Binding of [TModel, TAction]` with the same model and action types as the game.
 
 | Field | Supply |
 | --- | --- |
 | `Initial` | Start with `Ui.State()` or supply local state for the first frame. |
 | `PauseDialog` | Optional dialog ID for the [application pause](#pause-with-a-dialog). The empty default keeps dialogs independent of simulation time. |
 | `View(Model, Local, Viewport)` | Return a page for the committed model, current UI snapshot and neutral viewport. |
-| `Update(Item, Local, Model, Display)` | Check one signal against the current model and the displayed scene. Return a `Ui.Reply of TAction`. |
+| `Update(Item, Local, Model, Display)` | Check one signal against the current model and the displayed scene. Return a `Ui.Reply of [TAction]`. |
 
 The desktop loop starts a [model, view and update (MVU) session](../ui/mvu.md) on the window thread.
 The owner applies input, requests and successful presentations in order. It uses the same event loop and renderer as the game.

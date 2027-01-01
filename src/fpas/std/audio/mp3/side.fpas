@@ -50,7 +50,7 @@ function Read(
   var Input: B.Cursor;
   High: boolean;
   CopyMask: int64
-): result of (Channel, P.AudioError);
+): result of [Channel, P.AudioError];
 begin
   const Length: int64 := B.Take(var Input, 12);
   const Pairs: int64 := B.Take(var Input, 9);
@@ -130,9 +130,9 @@ begin
 end function;
 
 // Parse the side information of Data with header H. Reject impossible region and payload sizes.
-public function Parse(Data: array of uint8; H: F.Header): result of (Info, P.AudioError);
+public function Parse(Data: array of uint8; H: F.Header): result of [Info, P.AudioError];
 requires Data.Length() = H.Bytes;
-ensures (R: result of (Info, P.AudioError)): not R.IsOk() or (R.Unwrap().Parts.Length() =
+ensures (R: result of [Info, P.AudioError]): not R.IsOk() or (R.Unwrap().Parts.Length() =
   H.Granules * H.Layout.Channels);
 begin
   if not F.Verified(Data, H) then

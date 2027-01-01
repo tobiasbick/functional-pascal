@@ -87,7 +87,5 @@ begin
     Change(var First, var Second);
     panic('borrow conflict binding did not run');
   end if;
-end;
-
 end program;
 

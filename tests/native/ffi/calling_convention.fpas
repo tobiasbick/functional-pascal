@@ -64,7 +64,5 @@ begin
       panic('C floating-point result');
     end if;
   end if;
-end;
-
 end program;
 

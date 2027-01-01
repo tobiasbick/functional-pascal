@@ -25,7 +25,7 @@ public type Cursor = record
   // Previous transform output.
   public History: Decode.State := Decode.State();
   // Lazily prepared tables.
-  public Kernel: option of Synth.Kernel := None;
+  public Kernel: option of [Synth.Kernel] := None;
 end record;
 
 procedure Locate(var Current: Cursor; Track: Index.Track; Target: int64);
@@ -55,7 +55,7 @@ function Advance(
   Track: Index.Track;
   ReadAt: IO.Reader;
   DecodeFrame: boolean
-): result of (boolean, P.AudioError);
+): result of [boolean, P.AudioError];
 begin
   const At: int64 := Current.Offset;
   const H: F.Header := try F.Parse(try F.Fetch(var Current.Cache, ReadAt, Track.Past, At, 4), 0);
@@ -112,10 +112,10 @@ public function Read(
   ReadAt: IO.Reader;
   First: int64;
   Count: int64
-): result of (array of float32, P.AudioError);
+): result of [array of float32, P.AudioError];
 requires (First >= 0) and (Count >= 0) and (First <= Track.Length - Count) and (Count <=
   P.MaxBytes div (4 * Track.Layout.Channels));
-ensures (R: result of (array of float32, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+ensures (R: result of [array of float32, P.AudioError]): not R.IsOk() or (R.Unwrap().Length() =
   Count * Track.Layout.Channels);
 begin
   if Count = 0 then

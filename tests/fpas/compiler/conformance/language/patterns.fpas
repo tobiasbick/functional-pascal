@@ -31,7 +31,7 @@ end procedure;
 procedure CheckAndBuildRequireOneGuardedWholeValueBinding(Body: string);
 begin
   Harness.RejectSource(
-    'program Fixture;'#10'begin'#10 + Body + #10'end;'#10'end program;',
+    'program Fixture;' + #10 + 'begin' + #10 + Body + #10 + 'end program;',
     ['FP3050', 'A case binding needs a guard and must be the only label of its arm']
   );
 end procedure;
@@ -40,8 +40,8 @@ end procedure;
 procedure RejectsAnUnknownHostTypeInAPattern();
 begin
   Harness.RejectSource(
-    'program Fixture; uses Std.Process.Native as Native;'#10 +
-    'begin case Some(1) of when Some(const X: Native.Unknown): null; when None: null; end case; end; end program;',
+    'program Fixture; uses Std.Process.Native as Native;' + #10 +
+    'begin case Some(1) of when Some(const X: Native.Unknown): null; when None: null; end case; end program;',
     ['Unknown type Native.Unknown']
   );
 end procedure;
@@ -83,7 +83,7 @@ end procedure;
 procedure RejectsSomePayloadHasADifferentType();
 begin
   Harness.RejectStatements(
-    '  const Value: option of boolean := Some(0);',
+    '  const Value: option of [boolean] := Some(0);',
     ['Initializer has a different type']
   );
 end procedure;
@@ -128,9 +128,9 @@ end procedure;
 procedure RejectsDuplicateMethodUpdate();
 begin
   Harness.RejectDeclarations(
-    'type Counter = record'#10
-    '                      static procedure Update(); begin null; end procedure;'#10
-    '                      procedure Update(Self: Counter); begin null; end procedure;'#10
+    'type Counter = record' + #10 +
+    '                      static procedure Update(); begin null; end procedure;' + #10 +
+    '                      procedure Update(Self: Counter); begin null; end procedure;' + #10 +
     '                    end record;', ['Duplicate method Update']
   );
 end procedure;
@@ -166,8 +166,8 @@ end procedure;
 procedure RejectsInitializerHasADifferentType();
 begin
   Harness.RejectDeclarations(
-    'type Left = enum Ready; end enum;'#10
-    'type Right = enum Ready; end enum;'#10
+    'type Left = enum Ready; end enum;' + #10 +
+    'type Right = enum Ready; end enum;' + #10 +
     'const Value: Left := Right.Ready;', ['Initializer has a different type']
   );
 end procedure;
@@ -176,7 +176,7 @@ end procedure;
 procedure RejectsUnknownEnumVariantUnknown();
 begin
   Harness.RejectDeclarations(
-    'type State = enum Ready; end enum;'#10
+    'type State = enum Ready; end enum;' + #10 +
     'const Value: State := State.Unknown;', ['Unknown enum variant Unknown']
   );
 end procedure;
@@ -194,7 +194,7 @@ end procedure;
 procedure RejectsMissingPayloadFields();
 begin
   Harness.RejectDeclarations(
-    'type Pair = enum Data(First: int64; Second: boolean); end enum;'#10
+    'type Pair = enum Data(First: int64; Second: boolean); end enum;' + #10 +
     'const Item: Pair := Pair.Data(1);', ['Missing payload fields']
   );
 end procedure;
@@ -203,7 +203,7 @@ end procedure;
 procedure RejectsDuplicatePayloadFieldFirst();
 begin
   Harness.RejectDeclarations(
-    'type Pair = enum Data(First: int64; Second: boolean); end enum;'#10
+    'type Pair = enum Data(First: int64; Second: boolean); end enum;' + #10 +
     'const Item: Pair := Pair.Data(First := 1, First := 2);', ['Duplicate payload field First']
   );
 end procedure;
@@ -212,10 +212,11 @@ end procedure;
 procedure RejectsEnumCaseMustCoverEveryVariantAndAllPayload();
 begin
   Harness.RejectDeclarations(
-    'type Pair = enum Data(Left: boolean; Right: boolean); Empty; end enum;'#10
-    'function Pick(Item: Pair): int64;'#10
-    'begin'#10
-    ' return case Item of when Pair.Data(true, true), Pair.Data(false, false): 1; when Pair.Empty: 0; end case;'#10
+    'type Pair = enum Data(Left: boolean; Right: boolean); Empty; end enum;' + #10 +
+    'function Pick(Item: Pair): int64;' + #10 +
+    'begin' + #10 +
+    ' return case Item of when Pair.Data(true, true), Pair.Data(false, false): 1; when Pair.Empty: 0; end case;' +
+    #10 +
     'end function;', ['Enum case must cover every variant and all payload combinations']
   );
 end procedure;
@@ -226,18 +227,17 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10
-    'type Wrapper of T = enum Value(Payload: option of T); end enum;'#10
-    'function Pick(Item: Wrapper of boolean): int64;'#10
-    'begin'#10
-    '  return case Item of'#10
-    '    when Wrapper.Value(Some(true)): 1;'#10
-    '    when Wrapper.Value(Some(false)): 0;'#10
-    '    when Wrapper.Value(None): 0;'#10
-    '  end case;'#10
-    'end function;'#10
-    'begin if Pick(Wrapper.Value(Some(true))) <> 1 then panic(''Wrong result''); end if; end;'#10
-    'end program;'
+    'program Fixture;' + #10 +
+    'type Wrapper of [T] = enum Value(Payload: option of [T]); end enum;' + #10 +
+    'function Pick(Item: Wrapper of [boolean]): int64;' + #10 +
+    'begin' + #10 +
+    '  return case Item of' + #10 +
+    '    when Wrapper.Value(Some(true)): 1;' + #10 +
+    '    when Wrapper.Value(Some(false)): 0;' + #10 +
+    '    when Wrapper.Value(None): 0;' + #10 +
+    '  end case;' + #10 +
+    'end function;' + #10 +
+    'begin if Pick(Wrapper.Value(Some(true))) <> 1 then panic(''Wrong result''); end if; end program;'
   );
   discard Harness.Compiler(Work.Directory, ['check', 'fixture.fpas'], 0);
   Harness.Compile(Work.Directory, 'fixture.fpas', 'fixture.exe');
@@ -263,7 +263,7 @@ end procedure;
 procedure CheckAndBuildRequireElseForOpenDomains(Declarations: string; Body: string);
 begin
   Harness.RejectSource(
-    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;',
+    'program Fixture;' + #10 + Declarations + #10 + 'begin' + #10 + Body + #10 + 'end program;',
     ['Expected else']
   );
 end procedure;

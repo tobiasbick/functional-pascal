@@ -27,7 +27,5 @@ begin
   elsif Depth(0, -1) = 0 then
     Process.SetExitCode(2);
   end if;
-end;
-
 end program;
 

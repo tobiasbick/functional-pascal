@@ -59,7 +59,7 @@ public function Build(
   Lengths: array of int64;
   Count: int64;
   AllowIncomplete: boolean
-): option of Table;
+): option of [Table];
 requires (Count >= 0) and (Count <= Lengths.Length());
 begin
   var Counts: array of int64 := array.CreateFilled(16, 0);
@@ -131,7 +131,8 @@ end function;
 public function FixedLitLen(): Table;
 begin
   const Lengths: array of int64 := array.Generate(
-    288, function(Index: int64): int64 begin
+    288, function(Index: int64): int64;
+    begin
       if Index <= 143 then
         return 8;
       elsif Index <= 255 then

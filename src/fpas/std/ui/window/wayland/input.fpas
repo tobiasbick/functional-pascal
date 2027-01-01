@@ -229,7 +229,7 @@ begin
     when 1:
       C.Store(Data.LastSerial, Client.At(Args, 0).Number);
       Storage.Focus(Data, true);
-      const Held: option of cpointer of Protocol.Values := Client.At(Args, 2).ArrayValue;
+      const Held: option of [cpointer of Protocol.Values] := Client.At(Args, 2).ArrayValue;
       if Held is Some(_) then
         const ArrayData: Protocol.Values := C.Load(Held.Unwrap());
         if (ArrayData.Data is Some(_)) and (ArrayData.Size <= 2048) then

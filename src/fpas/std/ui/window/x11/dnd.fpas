@@ -56,7 +56,7 @@ function TranslateResult(
   Connection: uint64;
   Request: Properties.Cookie;
   ErrorOut: uint64
-): option of cpointer of TranslateReply external Xcb name 'xcb_translate_coordinates_reply';
+): option of [cpointer of TranslateReply] external Xcb name 'xcb_translate_coordinates_reply';
 
 function ConvertSelection(
   Connection: uint64;
@@ -116,7 +116,7 @@ begin
 
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
-  using const Version: C.Block of uint32 := C.Allocate(1);
+  using const Version: C.Block of [uint32] := C.Allocate(1);
   Version.Store(0, cast 5 as uint32);
   discard Properties.Status(
     Connection,
@@ -158,7 +158,7 @@ begin
     const RootY: int16 := Signed16(D2);
     var ClientX: int32 := C.Load(Data.X.XdndX);
     var ClientY: int32 := C.Load(Data.X.XdndY);
-    const Found: option of cpointer of TranslateReply := TranslateResult(
+    const Found: option of [cpointer of TranslateReply] := TranslateResult(
       Connection,
       Translate(Connection, C.Load(Data.X.Root), Id, RootX, RootY),
       0
@@ -278,7 +278,7 @@ begin
   if (Property <> 0) and (Property = DestProp) then
     const Connection: uint64 := C.Load(Data.Instance);
     const Id: uint32 := cast C.Load(Data.Id) as uint32;
-    const Found: option of cpointer of Properties.PropertyReply := Properties.Read(
+    const Found: option of [cpointer of Properties.PropertyReply] := Properties.Read(
       Connection,
       Properties.Get(Connection, 1, Id, DestProp, 0, 0, 1048576),
       0

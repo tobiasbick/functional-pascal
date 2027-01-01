@@ -7,7 +7,7 @@ uses Std.Console as Console;
 uses Std.Execution.Threads as Threads;
 uses Std.Process as Process;
 
-function ListOutputs(): result of (int64, A.AudioError);
+function ListOutputs(): result of [int64, A.AudioError];
 begin
   const Devices: array of A.Endpoint := try A.Session.Outputs();
   for Device: A.Endpoint in Devices do
@@ -23,9 +23,9 @@ begin
   return Ok(Devices.Length());
 end function;
 
-function Play(Within: Threads.Scope; Source: string; Id: string): result of (int64, A.AudioError);
+function Play(Within: Threads.Scope; Source: string; Id: string): result of [int64, A.AudioError];
 requires Source.Length() > 0;
-ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() > 0);
+ensures (Value: result of [int64, A.AudioError]): not Value.IsOk() or (Value.Unwrap() > 0);
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := Id));
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
@@ -51,7 +51,7 @@ begin
   end while;
 
   while true do
-    const Next: option of A.Event := Audio.Poll();
+    const Next: option of [A.Event] := Audio.Poll();
     if Next is None then
       return Error(A.AudioError.InvalidState);
     end if;
@@ -92,7 +92,8 @@ begin
       ''
     end if;
     case Threads.Run(
-      function(Within: Threads.Scope): result of (int64, A.AudioError) begin
+      function(Within: Threads.Scope): result of [int64, A.AudioError];
+      begin
         return Play(Within, Args[0], Id);
       end function, 2
     ) of
@@ -103,7 +104,5 @@ begin
         Process.SetExitCode(1);
     end case;
   end if;
-end;
-
 end program;
 

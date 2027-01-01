@@ -25,7 +25,7 @@ function ReadNumber(
   UnitData: Model.UnitSemantics;
   Id: int64;
   Negative: boolean
-): option of Spelling;
+): option of [Spelling];
 begin
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
   if Node.Tag <> Nodes.Kind.Literal then
@@ -116,7 +116,7 @@ begin
   if Shape.Tag <> Types.Kind.FractionValue then
     return '';
   end if;
-  const Encoded: option of array of uint8 := if Encoding = ImageWire.DecimalType then
+  const Encoded: option of [array of uint8] := if Encoding = ImageWire.DecimalType then
     DecimalEncoding.EncodeDecimal(Number)
   else
     BinaryEncoding.EncodeBinaryFloat(Number, Encoding)
@@ -128,7 +128,7 @@ begin
   end if;
 end function;
 
-function Signed(UnitData: Model.UnitSemantics; Id: int64): option of Spelling;
+function Signed(UnitData: Model.UnitSemantics; Id: int64): option of [Spelling];
 begin
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
   if (Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-') then
@@ -155,7 +155,7 @@ public function CheckLiteral(
   Table: Types.Table;
   UnitData: Model.UnitSemantics;
   Id: int64
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   case Signed(UnitData, Id) of
     when Some(const Found: Spelling):
@@ -201,7 +201,7 @@ public function CheckConversion(
   Table: Types.Table;
   UnitData: Model.UnitSemantics;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Target: int64 := Model.ExpressionAt(UnitData, Node.LastChild).TypeId;
   case Signed(UnitData, Operand(UnitData, Node)) of
@@ -223,16 +223,16 @@ public function CheckBits(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Target: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
   if Target.Tag <> Nodes.Kind.Slice then
     return None;
   end if;
   const LowId: int64 := Model.NodeAt(UnitData, Target.FirstChild).NextSibling;
-  const Low: option of int64 := Constants.KnownOrdinal(State, UnitData, LowId);
-  const High: option of int64 := Constants.KnownOrdinal(State, UnitData, Target.LastChild);
-  const Value: option of Constants.IntegerValue := Constants.KnownInteger(
+  const Low: option of [int64] := Constants.KnownOrdinal(State, UnitData, LowId);
+  const High: option of [int64] := Constants.KnownOrdinal(State, UnitData, Target.LastChild);
+  const Value: option of [Constants.IntegerValue] := Constants.KnownInteger(
     State,
     UnitData,
     Node.LastChild

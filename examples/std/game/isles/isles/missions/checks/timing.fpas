@@ -11,13 +11,13 @@ uses Isles.Missions.Recording as Recording;
 uses Isles.Missions.Rules as Rules;
 uses Isles.World as World;
 
-type Host = H.Session of (Rules.Model, O.Order, O.Bell, Rules.Model);
+type Host = H.Session of [Rules.Model, O.Order, O.Bell, Rules.Model];
 
-type Batch = H.Pass of O.Bell;
+type Batch = H.Pass of [O.Bell];
 
-type Command = H.Command of O.Order;
+type Command = H.Command of [O.Order];
 
-type Effect = G.Effect of O.Bell;
+type Effect = G.Effect of [O.Bell];
 
 function Match(var Manual: Rules.Session; Owner: Host; Pass: Batch; var Cursor: H.Cursor): boolean;
 begin
@@ -99,8 +99,9 @@ end function;
 public function Run(Land: World.Model): boolean;
 begin
   const Initial: Rules.Session := Recording.Start(Land);
-  const Result: result of (boolean, H.HostError) := Threads.Run(
-    function(Within: Threads.Scope): result of (boolean, H.HostError) begin
+  const Result: result of [boolean, H.HostError] := Threads.Run(
+    function(Within: Threads.Scope): result of [boolean, H.HostError];
+    begin
       for Hertz: int64 in [30, 60, 144] do
         var Owner: Host := H.Open(Within, Initial, 1, None);
         const Matches: boolean := Compare(var Owner, Initial, Hertz);

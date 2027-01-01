@@ -107,8 +107,6 @@ uses Std.Math as Math;
 begin
   Console.WriteLn(Math.ExactInt64(Math.Hypot(3.0, 4.0)));
   Console.WriteLn(Math.ExactInt64(Math.Log2(8.0)));
-end;
-
 end program;
 
 ```

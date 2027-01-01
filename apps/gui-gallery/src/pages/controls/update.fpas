@@ -7,7 +7,7 @@ uses Std.Ui.Mvu as Mvu;
 uses Pages.Controls.State as Local;
 
 // Committed settings and optional desktop commands.
-public type Transition = Mvu.Transition of (Local.State, Local.Msg, boolean);
+public type Transition = Mvu.Transition of [Local.State, Local.Msg, boolean];
 
 // Apply Message to Model and return the committed controls.
 public function Update(Model: Local.State; Message: Local.Msg): Transition;

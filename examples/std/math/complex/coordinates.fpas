@@ -12,7 +12,5 @@ begin
   Console.WriteLn($'z / w = {Z / W:F1}');
   Console.WriteLn($'radius = {C.Magnitude(Z):F2}, angle = {C.Phase(Z):F3} rad');
   Console.WriteLn($'sqrt(z) = {C.Sqrt(Z):F1}');
-end;
-
 end program;
 

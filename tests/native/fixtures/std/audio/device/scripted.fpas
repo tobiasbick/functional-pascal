@@ -21,9 +21,9 @@ end record;
 public function Open(
   Settings: Model.Options;
   Events: Signals.Pair
-): result of (Port, Pcm.AudioError);
+): result of [Port, Pcm.AudioError];
 requires Settings.IsValid() and (Events.Control <> 0);
-ensures (Value: result of (Port, Pcm.AudioError)): Value.IsOk();
+ensures (Value: result of [Port, Pcm.AudioError]): Value.IsOk();
 begin
   const Endpoint: Model.Output := Model.Output(
     Id := Settings.OutputId,
@@ -44,8 +44,8 @@ begin
 end function;
 
 // Return a smaller window after a blocked write. Disconnect Sink on the loss path.
-public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
-ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() <= 8);
+public function Available(var Sink: Port): result of [int64, Pcm.AudioError];
+ensures (Value: result of [int64, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap() <= 8);
 begin
   if Sink.Calls > 0 then
     case Sink.Info.Endpoint.Id of
@@ -73,9 +73,9 @@ public function Write(
   Block: Model.Block;
   First: int64;
   Count: int64
-): result of (int64, Pcm.AudioError);
+): result of [int64, Pcm.AudioError];
 requires (First >= 0) and (Count > 0) and (First <= Block.Frames() - Count);
-ensures (Value: result of (int64, Pcm.AudioError)): Value.IsOk() and (Value.Unwrap() <= Count);
+ensures (Value: result of [int64, Pcm.AudioError]): Value.IsOk() and (Value.Unwrap() <= Count);
 begin
   Sink.Calls := Sink.Calls + 1;
   if Sink.Calls = 2 then
@@ -92,13 +92,13 @@ begin
 end function;
 
 // Return whether Sink received a packet.
-public function Start(var Sink: Port): result of (boolean, Pcm.AudioError);
+public function Start(var Sink: Port): result of [boolean, Pcm.AudioError];
 begin
   return Ok(Sink.Calls > 0);
 end function;
 
 // Return true after all pending data in Sink has been accepted.
-public function Drain(var Sink: Port): result of (boolean, Pcm.AudioError);
+public function Drain(var Sink: Port): result of [boolean, Pcm.AudioError];
 begin
   if (Sink.Calls <> 0) and (Sink.Info.Endpoint.Id = 'short') and (Sink.Calls <> 4) then
     panic('Premature drain');
@@ -112,7 +112,7 @@ public function Wait(
   Sink: Port;
   Events: Signals.Pair;
   Milliseconds: uint64
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
 begin
   if Sink.Info.Endpoint.Id = 'cancel' then

@@ -8,16 +8,19 @@ uses Std.Text.Format as Format;
 uses Tests.Fpas.Std.Net.Http.Server as Server;
 
 // Exact unauthenticated request head for a model list under the test API prefix.
-public const Models: string := 'GET /local/v1/models HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10'Connection: close'#13#10'Accept: application/json'#13#10;
+public const Models: string := 'GET /local/v1/models HTTP/1.1' + #13 + #10 +
+  'Host: 127.0.0.1:{port}' + #13 + #10 + 'Connection: close' + #13 + #10 +
+  'Accept: application/json' + #13 + #10;
 
 // Response head for a close-delimited event stream.
-public const StreamHead: string := 'HTTP/1.1 200 OK'#13#10'Content-Type: text/event-stream'#13#10#13#10;
+public const StreamHead: string := 'HTTP/1.1 200 OK' + #13 + #10 +
+  'Content-Type: text/event-stream' + #13 + #10 + #13 + #10;
 
 // The standard request body for a single streaming question.
 public const StreamBody: string := '{"model":"tiny","messages":[{"role":"user","content":"Hi"}],"stream":true}';
 
 // A stream's final event.
-public const Done: string := 'data: [DONE]'#10#10;
+public const Done: string := 'data: [DONE]' + #10 + #10;
 
 // Return the local endpoint with a path prefix at Port.
 public function Client(Port: uint16): Api.Client;
@@ -49,9 +52,10 @@ begin
   else
     'application/json'
   end if;
-  return 'POST /local/v1/' + Path + ' HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10 +
-    'Connection: close'#13#10'Accept: ' + Accept + #13#10'Content-Type: application/json'#13#10 +
-    'Content-Length: ' + Size(Body) + #13#10#13#10 + Body;
+  return 'POST /local/v1/' + Path + ' HTTP/1.1' + #13 + #10 + 'Host: 127.0.0.1:{port}' + #13 + #10 +
+    'Connection: close' + #13 + #10 + 'Accept: ' + Accept + #13 + #10 +
+    'Content-Type: application/json' + #13 + #10 +
+    'Content-Length: ' + Size(Body) + #13 + #10 + #13 + #10 + Body;
 end function;
 
 // Return a fixed-length JSON reply for the exact Expected request and response Body.
@@ -61,8 +65,11 @@ ensures (Step: Server.Step): Step.Expected = Expected;
 begin
   return Server.Step(
     Expected := Expected, Parts := [
-      'HTTP/1.1 200 OK'#13#10'Content-Type: application/json'#13#10'Content-Length: ' + Size(Body) +
-      #13#10#13#10 + Body
+      'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Type: application/json' + #13 + #10 +
+      'Content-Length: ' + Size(
+        Body
+      ) +
+      #13 + #10 + #13 + #10 + Body
     ]
   );
 end function;

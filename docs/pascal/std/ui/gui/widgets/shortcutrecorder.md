@@ -10,7 +10,8 @@ Record a keyboard shortcut.
 
 ```pascal fragment=gui-view
   const Sample: View := View.ShortcutRecorder(
-    'search', Inputs.Combo(), 'Record shortcut', function(Value: Inputs.Combo): string begin
+    'search', Inputs.Combo(), 'Record shortcut', function(Value: Inputs.Combo): string;
+    begin
       return 'changed';
     end function
   );

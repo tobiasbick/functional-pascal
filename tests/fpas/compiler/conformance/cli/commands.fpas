@@ -21,7 +21,7 @@ begin
   discard File.Copy(Harness.Fixture('compiler/hello.fpas'), SourceFile).Unwrap();
 
   Harness.Compile(Work.Directory, SourceFile, Image);
-  Harness.Run(Work.Directory, Image, [], 0, 'Hello, FPAS'#10'It''s bootstrapped'#10, []);
+  Harness.Run(Work.Directory, Image, [], 0, 'Hello, FPAS' + #10 + 'It''s bootstrapped' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -32,7 +32,14 @@ begin
   discard File.Copy(Harness.Fixture('compiler/hello.fpas'), SourceFile).Unwrap();
 
   Harness.Compile(Work.Directory, SourceFile, 'hello.elf');
-  Harness.Run(Work.Directory, 'hello.elf', [], 0, 'Hello, FPAS'#10'It''s bootstrapped'#10, []);
+  Harness.Run(
+    Work.Directory,
+    'hello.elf',
+    [],
+    0,
+    'Hello, FPAS' + #10 + 'It''s bootstrapped' + #10,
+    []
+  );
 end procedure;
 
 @Test.Fact
@@ -105,12 +112,12 @@ begin
     './Hallo/Hallo'
   end if;
   Assert.Equal(
-    'Created Hallo/Hallo.fpasproj'#10'Created Hallo/main.fpas'#10 +
-    'fpas build Hallo/Hallo.fpasproj'#10 + Executable + #10, Created.Output
+    'Created Hallo/Hallo.fpasproj' + #10 + 'Created Hallo/main.fpas' + #10 +
+    'fpas build Hallo/Hallo.fpasproj' + #10 + Executable + #10, Created.Output
   );
 
   discard Harness.Compiler(Work.Directory, ['build', 'Hallo/Hallo.fpasproj'], 0);
-  Harness.Run(Work.Directory, Executable, [], 0, 'Hello from FPAS'#10, []);
+  Harness.Run(Work.Directory, Executable, [], 0, 'Hello from FPAS' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -196,18 +203,18 @@ begin
     Lookup.Output, [
       'Std.Io.Fs.File.ReadText',
       'uses Std.Io.Fs.File as File;',
-      'function ReadText(Path: string): result of (string, Fs.IoError);',
+      'function ReadText(Path: string): result of [string, Fs.IoError];',
       'Source:',
       'Reads UTF-8 text'
     ]
   );
 
-  const Example: string := Harness.TextBetween(Lookup.Output, '```pascal'#10, '```');
+  const Example: string := Harness.TextBetween(Lookup.Output, '```pascal' + #10, '```');
   Harness.Write(Work.Directory, 'read-text.fpas', Example);
   Harness.Compile(Work.Directory, 'read-text.fpas', 'read-text.elf');
   Harness.Run(Work.Directory, 'read-text.elf', [], 1, '', ['Cannot read input.txt as UTF-8.']);
 
-  const Input: string := 'Grüße from FPAS'#10;
+  const Input: string := 'Grüße from FPAS' + #10;
   Harness.Write(Work.Directory, 'input.txt', Input);
   Harness.Run(Work.Directory, 'read-text.elf', [], 0, Input, []);
 end procedure;
@@ -218,7 +225,7 @@ begin
   ExpectUsage(
     ['doc', 'Std.Test.Assert.Equal'],
     0,
-    ['Std.Test.Assert.Equal', 'procedure Equal of T(', 'where T: Equatable;'],
+    ['Std.Test.Assert.Equal', 'procedure Equal of [T](', 'where T: Equatable;'],
     []
   );
 end procedure;
@@ -287,8 +294,8 @@ begin
   ExpectUsage(
     ['doc', 'Console'], 0, [
       'Std.Console',
-      'procedure WriteLn of T(Text: T); where T: Printable;',
-      'procedure WriteErrorLn of T(Text: T); where T: Printable;',
+      'procedure WriteLn of [T](Text: T); where T: Printable;',
+      'procedure WriteErrorLn of [T](Text: T); where T: Printable;',
       'function OpenTerminal()'
     ], []
   );
@@ -430,9 +437,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'stop.fpas',
-    'program Stop;'#10'uses Std.Console as Console; uses Std.Process as Process;'#10 +
-    'begin'#10'  Console.Write(''out'');'#10'  Console.WriteError(''err'');'#10 +
-    '  Process.SetExitCode(37);'#10'end;'#10'end program;'#10
+    'program Stop;' + #10 + 'uses Std.Console as Console; uses Std.Process as Process;' + #10 +
+    'begin' + #10 + '  Console.Write(''out'');' + #10 + '  Console.WriteError(''err'');' + #10 +
+    '  Process.SetExitCode(37);' + #10 + 'end program;' + #10
   );
   Harness.Compile(Work.Directory, 'stop.fpas', 'stop.exe');
   const Completed: Child.RunOutput := Child.Run(
@@ -451,7 +458,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'boom.fpas',
-    'program Boom;'#10'begin'#10'  panic(''run failed'');'#10'end;'#10'end program;'#10
+    'program Boom;' + #10 + 'begin' + #10 + '  panic(''run failed'');' + #10 + 'end program;' + #10
   );
   Harness.Compile(Work.Directory, 'boom.fpas', 'boom.exe');
   Harness.Run(Work.Directory, 'boom.exe', [], 1, '', ['FP5103:', 'run failed']);
@@ -464,7 +471,7 @@ begin
   Harness.Write(
     Work.Directory,
     'bad.fpas',
-    'program Bad;'#10'begin'#10'  null'#10'end;'#10'end program;'#10
+    'program Bad;' + #10 + 'begin' + #10 + '  null' + #10 + 'end program;' + #10
   );
   Harness.Reject(Work.Directory, 'bad.fpas', ['bad.fpas:', 'Expected']);
   Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'bad.exe')).Unwrap());
@@ -486,10 +493,13 @@ begin
   );
   Harness.Write(
     Work.Directory, 'app/main.fpas',
-    'program Demo; uses Lib.Words as Words; uses Std.Console as Console; uses Std.Process as Process; uses Std.Io.Fs as Fs;'#10 +
-    'begin'#10'  if not Fs.Exists(''caller.txt'').Unwrap() then panic(''wrong working directory''); end if;'#10 +
-    '  Console.WriteLn(Words.Prefix() + Process.Arguments()[0]);'#10 +
-    '  Process.SetExitCode(37);'#10'end; end program;'
+    'program Demo; uses Lib.Words as Words; uses Std.Console as Console; uses Std.Process as Process; uses Std.Io.Fs as Fs;' +
+    #10 +
+    'begin' + #10 +
+    '  if not Fs.Exists(''caller.txt'').Unwrap() then panic(''wrong working directory''); end if;' +
+    #10 +
+    '  Console.WriteLn(Words.Prefix() + Process.Arguments()[0]);' + #10 +
+    '  Process.SetExitCode(37);' + #10 + 'end program;'
   );
   Harness.Write(
     Work.Directory, 'app/demo.fpasproj',
@@ -498,7 +508,7 @@ begin
   Harness.Write(Work.Directory, 'caller.txt', '');
 
   discard Harness.Compiler(Work.Directory, ['build', 'app/demo.fpasproj'], 0);
-  Harness.Run(Work.Directory, 'app/demo.exe', ['--greet'], 37, 'from project: --greet'#10, []);
+  Harness.Run(Work.Directory, 'app/demo.exe', ['--greet'], 37, 'from project: --greet' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -512,7 +522,7 @@ begin
     Image,
     ['--json', '', 'Grüße 😀', '--', '-'],
     0,
-    'arguments ok'#10,
+    'arguments ok' + #10,
     []
   );
 end procedure;

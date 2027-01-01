@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Gui.Feedback as F;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI layout for Banner.
 @C.Layout
@@ -17,9 +19,9 @@ public type Banner = record
   // Semantic color.
   public Tone: F.Tone := F.Tone.Neutral;
   // Leading glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Button label. Empty hides the action.
-  public Action: option of cpointer of C.Char := None;
+  public Action: option of [cpointer of C.Char] := None;
   // Show a close button.
   public Dismissible: boolean := false;
 end record;
@@ -43,13 +45,13 @@ public type Question = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Heading text.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // Supporting text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Confirmation caption.
-  public ConfirmLabel: option of cpointer of C.Char := None;
+  public ConfirmLabel: option of [cpointer of C.Char] := None;
   // Cancellation caption.
-  public CancelLabel: option of cpointer of C.Char := None;
+  public CancelLabel: option of [cpointer of C.Char] := None;
   // Use the destructive button style.
   public Danger: boolean := false;
   // CUI placement index. Zero uses the default.
@@ -77,11 +79,11 @@ public type Card = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Supporting text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Leading glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Header badge text.
-  public Badge: option of cpointer of C.Char := None;
+  public Badge: option of [cpointer of C.Char] := None;
   // Badge color.
   public BadgeTone: F.Tone := F.Tone.Neutral;
 end record;
@@ -101,11 +103,11 @@ end record;
 @C.Layout
 public type Step = record
   // Heading text.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // Supporting text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Button label. Empty hides the action.
-  public Action: option of cpointer of C.Char := None;
+  public Action: option of [cpointer of C.Char] := None;
   // Completion state.
   public Done: boolean := false;
 end record;
@@ -116,9 +118,9 @@ public type ListStyle = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Heading text.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // Supporting text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI layout for Veil.
@@ -127,9 +129,9 @@ public type Veil = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Centered text.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Supporting line.
-  public Hint: option of cpointer of C.Char := None;
+  public Hint: option of [cpointer of C.Char] := None;
   // Allow another click to hide content.
   public Toggle: boolean := false;
   // Corner radius in points.

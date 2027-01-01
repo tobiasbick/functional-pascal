@@ -22,7 +22,7 @@ begin
 
   A.StoreU64(Other, $ffffffffffffffff);
   if (A.FetchAddU64(Other, 1) <> $ffffffffffffffff) or (A.ExchangeU64(Other, 7) <> 0)
-    or (A.CompareExchangeU64(Desired := 12, Cell := Other, Expected := 7) <> 7)
+    or (A.CompareExchangeU64(Cell := Other, Expected := 7, Desired := 12) <> 7)
     or (A.CompareExchangeU64(Other, 11, 99) <> 12) or (A.LoadU64(Other) <> 12)
   then
     panic('Unsigned long operations');
@@ -73,15 +73,16 @@ end procedure;
 // Give the last strong reference to a returned closure, then drop it at the call boundary.
 function Counter(Value: A.U64): function(): uint64;
 begin
-  return function(): uint64 begin
+  return function(): uint64;
+  begin
     return K.Tickets(Value, 1);
   end function;
 end function;
 
-function Expire(): Memory.Weak of A.U64;
+function Expire(): Memory.Weak of [A.U64];
 begin
   var Value: A.U64 := A.NewU64(27);
-  const Weak: Memory.Weak of A.U64 := Memory.Weaken(Value);
+  const Weak: Memory.Weak of [A.U64] := Memory.Weaken(Value);
   const Next: function(): uint64 := Counter(Value);
   Value := A.NewU64(0);
   if (A.LoadU64(Memory.Target(Weak).Unwrap()) <> 27) or (Next() <> 27)
@@ -127,7 +128,7 @@ begin
   end if;
 
   if (Mem.AtomicFetchAddU64(Base, 16, 1) <> $ffffffffffffffff)
-    or (Mem.AtomicCompareExchangeU64(Offset := 16, Desired := 5, Expected := 0, Base := Base) <> 0)
+    or (Mem.AtomicCompareExchangeU64(Base := Base, Offset := 16, Expected := 0, Desired := 5) <> 0)
     or (Mem.AtomicExchangeU64(Base, 16, 42) <> 5) or (Mem.AtomicLoadU64(Base, 16) <> 42)
   then
     panic('Raw unsigned long');
@@ -162,7 +163,5 @@ begin
   Raw(Base);
   Mem.Free(Base);
   Console.WriteLn('atomics ok');
-end;
-
 end program;
 

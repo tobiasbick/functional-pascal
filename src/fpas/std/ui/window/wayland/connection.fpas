@@ -65,7 +65,7 @@ end function;
 
 // Wait on Data for Timeout milliseconds, polling any active clipboard or drag-and-drop pipe too.
 // Pair each successful prepare with one read or cancellation across timeouts, wakes, and failures.
-public function Wait(Data: Storage.View; Timeout: int32): option of Model.WindowError;
+public function Wait(Data: Storage.View; Timeout: int32): option of [Model.WindowError];
 begin
   const Display: uint64 := C.Load(Data.Instance);
   if Prepare(Display) <> 0 then
@@ -107,14 +107,14 @@ begin
 end function;
 
 // Dispatch already buffered callbacks and any immediately readable input on Data.
-public function Poll(Data: Storage.View): option of Model.WindowError;
+public function Poll(Data: Storage.View): option of [Model.WindowError];
 begin
   const Display: uint64 := C.Load(Data.Instance);
   if (Dispatch(Display) < 0) or C.Load(Data.Wayland.Failed) then
     return Some(Model.WindowError.Closed);
   end if;
 
-  const Problem: option of Model.WindowError := Wait(Data, 0);
+  const Problem: option of [Model.WindowError] := Wait(Data, 0);
   if Problem is Some(_) then
     return Problem;
   end if;
@@ -133,7 +133,7 @@ public function Await(
   Data: Storage.View;
   Registry: boolean;
   Deadline: uint64
-): option of Model.WindowError;
+): option of [Model.WindowError];
 begin
   const Display: uint64 := C.Load(Data.Instance);
   while true do
@@ -153,7 +153,7 @@ begin
       return Some(Model.WindowError.Native('Wayland configure timeout', 0));
     end if;
 
-    const Problem: option of Model.WindowError := Wait(Data, cast (Deadline - Now) as int32);
+    const Problem: option of [Model.WindowError] := Wait(Data, cast (Deadline - Now) as int32);
     if Problem is Some(_) then
       return Problem;
     end if;

@@ -31,13 +31,13 @@ procedure Provider(DirName: string; Action: string);
 begin
   Harness.Write(
     DirName, 'operator.fpas',
-    'unit Operator;'#10
-    'var Count: int64 := 0;'#10
-    'procedure Touch(); begin ' + Action + ' end procedure;'#10
-    'public function Apply of T(X: T; F: function(Item: T): T): T;'#10
-    'begin Touch(); return F(X); end function;'#10
-    'public function Relay of T(X: T; Action: function(Item: T): T): T;'#10
-    'begin return Apply(F := Action, X := X); end function; end unit;'
+    'unit Operator;' + #10 +
+    'var Count: int64 := 0;' + #10 +
+    'procedure Touch(); begin ' + Action + ' end procedure;' + #10 +
+    'public function Apply of [T](X: T; F: function(Item: T): T): T;' + #10 +
+    'begin Touch(); return F(X); end function;' + #10 +
+    'public function Relay of [T](X: T; Action: function(Item: T): T): T;' + #10 +
+    'begin return Apply(X := X, F := Action); end function; end unit;'
   );
 end procedure;
 
@@ -45,10 +45,10 @@ procedure Client(DirName: string; Capture: string);
 begin
   Harness.Write(
     DirName, 'middle.fpas',
-    'unit Middle; uses Operator as Op;'#10
-    'var Global: int64 := 1;'#10
-    'public pure function Transform(X: int64; Offset: int64): int64;'#10
-    'begin return Op.Relay(X, function(N: int64): int64 begin return N + ' + Capture +
+    'unit Middle; uses Operator as Op;' + #10 +
+    'var Global: int64 := 1;' + #10 +
+    'public pure function Transform(X: int64; Offset: int64): int64;' + #10 +
+    'begin return Op.Relay(X, function(N: int64): int64; begin return N + ' + Capture +
     '; end function); end function; end unit;'
   );
 end procedure;
@@ -62,9 +62,9 @@ begin
   Client(Home, 'Offset');
   Harness.Write(
     Home, 'app.fpas',
-    'program App; uses Middle as M;'#10
-    'pure function Compute(): int64; begin return M.Transform(41, 1); end function;'#10
-    'begin if Compute() <> 42 then panic(''stale result''); end if; end; end program;'
+    'program App; uses Middle as M;' + #10 +
+    'pure function Compute(): int64; begin return M.Transform(41, 1); end function;' + #10 +
+    'begin if Compute() <> 42 then panic(''stale result''); end if; end program;'
   );
 
   Accept(Home);
@@ -84,19 +84,20 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Home: string := Work.Directory;
   Provider(Home, 'null;');
-  const Intro: string := 'program App; uses Operator as Op;'#10;
+  const Intro: string := 'program App; uses Operator as Op;' + #10;
   const Valid: string := Intro +
-    'pure function Id(X: int64): int64; begin return X; end function;'#10
-    'pure function Work(): int64; begin return Op.Apply(1, Id); end function;'#10
-    'begin if Work() <> 1 then panic(''value''); end if; end; end program;';
+    'pure function Id(X: int64): int64; begin return X; end function;' + #10 +
+    'pure function Work(): int64; begin return Op.Apply(1, Id); end function;' + #10 +
+    'begin if Work() <> 1 then panic(''value''); end if; end program;';
   Harness.Write(Home, 'app.fpas', Valid);
   Accept(Home);
   Harness.Write(
     Home, 'app.fpas', Intro +
-      'type Ptr = option of cpointer of int32;'#10
-    'function Run(P: Ptr): int64; begin discard Op.Apply(P, function(X: Ptr): Ptr begin return X; end function); return 1; end function;'#10
-    'pure function Work(): int64; begin return Run(None); end function;'#10
-    'begin null; end; end program;'
+      'type Ptr = option of [cpointer of int32];' + #10 +
+      'function Run(P: Ptr): int64; begin discard Op.Apply(P, function(X: Ptr): Ptr; begin return X; end function); return 1; end function;' +
+      #10 +
+      'pure function Work(): int64; begin return Run(None); end function;' + #10 +
+      'begin null; end program;'
   );
   Reject(Home, 'cpointer');
   Harness.Write(Home, 'app.fpas', Valid);
@@ -127,9 +128,9 @@ begin
   );
   Harness.Write(
     Home, 'app.fpas',
-    'program App; uses Std.Values as V;'#10
-    'pure function Work(): int64; begin return V.Read(); end function;'#10
-    'begin if Work() <> 42 then panic(''value''); end if; end; end program;'
+    'program App; uses Std.Values as V;' + #10 +
+    'pure function Work(): int64; begin return V.Read(); end function;' + #10 +
+    'begin if Work() <> 42 then panic(''value''); end if; end program;'
   );
 
   const Root: array of string := ['--std-root', 'sdk'];

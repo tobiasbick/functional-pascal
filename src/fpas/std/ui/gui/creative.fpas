@@ -107,7 +107,7 @@ public type Event = enum
 end enum;
 
 // A labeled control that emits messages of type M.
-public type Scene of M = record
+public type Scene of [M] = record
   // Stable identity within the current scope.
   public Id: string;
   // Visible label.

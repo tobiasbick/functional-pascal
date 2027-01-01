@@ -59,7 +59,7 @@ function Short(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, Fs.IoError);
+): result of [int64, Fs.IoError];
 begin
   if Atomics.FetchAddI64(Output.Calls, 1) = 1 then
     return Error(Fs.IoError.Busy);
@@ -74,7 +74,7 @@ function Pause(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, Fs.IoError);
+): result of [Transfer.ReadStep, Fs.IoError];
 begin
   return Ok(Transfer.ReadStep.WouldBlock);
 end function;
@@ -116,7 +116,8 @@ begin
       Error(Streams.CopyFailure.ReadFailed(Streams.ReadFailure.InputFailed(Transfer.Failure.Stopped(0, Transfer.Stop.Timeout))))
     );
     const Cancelled: Transfer.Deadline := Transfer.Start(
-      10000, function(): boolean begin
+      10000, function(): boolean;
+      begin
         return true;
       end function
     ).Unwrap();
@@ -263,7 +264,8 @@ begin
       var Parser,
       Limit(),
       Memory.Pull,
-      function(Row: array of string): boolean begin
+      function(Row: array of string): boolean;
+      begin
         discard Atomics.FetchAddI64(Seen, 1);
         return Row.Length() = 2;
       end function
@@ -341,7 +343,8 @@ begin
       var Parser,
       Limit(),
       Memory.Pull,
-      function(Doc: Json.JsonDocument): boolean begin
+      function(Doc: Json.JsonDocument): boolean;
+      begin
         return Json.Serialize(Doc) = (if Atomics.FetchAddI64(Seen, 1) = 0 then
           '"ä"'
         else

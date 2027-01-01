@@ -92,7 +92,7 @@ begin
 end function;
 
 // Return the earliest pending timer deadline, or None when no timer is pending.
-public function NextDeadlineNs(Clock: SimClock): option of uint64;
+public function NextDeadlineNs(Clock: SimClock): option of [uint64];
 begin
   return ClockMod.NextDeadlineNs(Clock);
 end function;
@@ -146,7 +146,7 @@ begin
 end procedure;
 
 // Return the next recorded uint64 value from Rng, or an error.
-public function NextUInt64(var Rng: SimRandom): result of (uint64, RandomError);
+public function NextUInt64(var Rng: SimRandom): result of [uint64, RandomError];
 begin
   return RandomMod.NextUInt64(var Rng);
 end function;
@@ -155,7 +155,7 @@ end function;
 public function NextBytes(
   var Rng: SimRandom;
   Count: int64
-): result of (array of uint8, RandomError);
+): result of [array of uint8, RandomError];
 begin
   return RandomMod.NextBytes(var Rng, Count);
 end function;
@@ -191,7 +191,7 @@ begin
 end procedure;
 
 // Create a directory in the visible state.
-public function CreateDir(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+public function CreateDir(var Files: SimFiles; Path: string): result of [boolean, SimFileError];
 begin
   return FilesMod.CreateDir(var Files, Path);
 end function;
@@ -201,13 +201,13 @@ public function OpenWrite(
   var Files: SimFiles;
   Path: string;
   Truncate: boolean
-): result of (int64, SimFileError);
+): result of [int64, SimFileError];
 begin
   return FilesMod.OpenWrite(var Files, Path, Truncate);
 end function;
 
 // Open an existing regular file for reading in the visible state.
-public function OpenRead(var Files: SimFiles; Path: string): result of (int64, SimFileError);
+public function OpenRead(var Files: SimFiles; Path: string): result of [int64, SimFileError];
 begin
   return FilesMod.OpenRead(var Files, Path);
 end function;
@@ -217,7 +217,7 @@ public function Write(
   var Files: SimFiles;
   Handle: int64;
   Data: array of uint8
-): result of (int64, SimFileError);
+): result of [int64, SimFileError];
 begin
   return FilesMod.Write(var Files, Handle, Data);
 end function;
@@ -227,25 +227,25 @@ public function Read(
   var Files: SimFiles;
   Handle: int64;
   MaxBytes: int64
-): result of (array of uint8, SimFileError);
+): result of [array of uint8, SimFileError];
 begin
   return FilesMod.Read(var Files, Handle, MaxBytes);
 end function;
 
 // Persist the file opened by Handle and its parent directories to durable state.
-public function Sync(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+public function Sync(var Files: SimFiles; Handle: int64): result of [boolean, SimFileError];
 begin
   return FilesMod.Sync(var Files, Handle);
 end function;
 
 // Persist all visible directories and files into durable state.
-public function SyncAll(var Files: SimFiles): result of (boolean, SimFileError);
+public function SyncAll(var Files: SimFiles): result of [boolean, SimFileError];
 begin
   return FilesMod.SyncAll(var Files);
 end function;
 
 // Close an open file handle.
-public function Close(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+public function Close(var Files: SimFiles; Handle: int64): result of [boolean, SimFileError];
 begin
   return FilesMod.Close(var Files, Handle);
 end function;
@@ -255,13 +255,13 @@ public function Rename(
   var Files: SimFiles;
   OldPath: string;
   NewPath: string
-): result of (boolean, SimFileError);
+): result of [boolean, SimFileError];
 begin
   return FilesMod.Rename(var Files, OldPath, NewPath);
 end function;
 
 // Delete a file or empty directory from the visible state only.
-public function Delete(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+public function Delete(var Files: SimFiles; Path: string): result of [boolean, SimFileError];
 begin
   return FilesMod.Delete(var Files, Path);
 end function;
@@ -276,7 +276,7 @@ end function;
 public function ReadVisible(
   Files: SimFiles;
   Path: string
-): result of (array of uint8, SimFileError);
+): result of [array of uint8, SimFileError];
 begin
   return FilesMod.ReadVisible(Files, Path);
 end function;
@@ -285,7 +285,7 @@ end function;
 public function ReadDurable(
   Files: SimFiles;
   Path: string
-): result of (array of uint8, SimFileError);
+): result of [array of uint8, SimFileError];
 begin
   return FilesMod.ReadDurable(Files, Path);
 end function;
@@ -303,7 +303,7 @@ begin
 end function;
 
 // Return an explicit UnsupportedHostCall error for operations outside the simulation model.
-public function RejectHostCall(Operation: string): result of (boolean, SimFileError);
+public function RejectHostCall(Operation: string): result of [boolean, SimFileError];
 begin
   return FilesMod.RejectHostCall(Operation);
 end function;
@@ -326,7 +326,7 @@ public function Send(
   FromEndpoint: int64;
   Data: array of uint8;
   NowNs: uint64
-): result of (int64, NetError);
+): result of [int64, NetError];
 begin
   return NetworkMod.Send(var Net, FromEndpoint, Data, NowNs);
 end function;
@@ -338,7 +338,7 @@ begin
 end function;
 
 // Return the earliest scheduled delivery timestamp, or None when no packets are in flight.
-public function NextDeliveryNs(Net: SimNetwork): option of uint64;
+public function NextDeliveryNs(Net: SimNetwork): option of [uint64];
 begin
   return NetworkMod.NextDeliveryNs(Net);
 end function;
@@ -349,7 +349,7 @@ public function ScheduleReset(
   FromEndpoint: int64;
   DelayNs: uint64;
   NowNs: uint64
-): result of (boolean, NetError);
+): result of [boolean, NetError];
 begin
   return NetworkMod.ScheduleReset(var Net, FromEndpoint, DelayNs, NowNs);
 end function;
@@ -361,7 +361,7 @@ public function Receive(
   MaxBytes: int64;
   NowNs: uint64;
   DeadlineNs: uint64
-): result of (array of uint8, NetError);
+): result of [array of uint8, NetError];
 begin
   return NetworkMod.Receive(var Net, Endpoint, MaxBytes, NowNs, DeadlineNs);
 end function;
@@ -370,7 +370,7 @@ end function;
 public function ShutdownWrite(
   var Net: SimNetwork;
   FromEndpoint: int64
-): result of (boolean, NetError);
+): result of [boolean, NetError];
 begin
   return NetworkMod.ShutdownWrite(var Net, FromEndpoint);
 end function;
@@ -379,7 +379,7 @@ end function;
 public function ResetConnection(
   var Net: SimNetwork;
   FromEndpoint: int64
-): result of (boolean, NetError);
+): result of [boolean, NetError];
 begin
   return NetworkMod.ResetConnection(var Net, FromEndpoint);
 end function;

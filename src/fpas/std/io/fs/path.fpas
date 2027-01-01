@@ -76,9 +76,9 @@ begin
   return OrdinaryPart(Bytes, Start, Count);
 end function;
 
-function ReadParts(Bytes: array of uint8; Prefix: Root; Rules: Style): Lists.Buffer of Part;
+function ReadParts(Bytes: array of uint8; Prefix: Root; Rules: Style): Lists.Buffer of [Part];
 begin
-  var Parts: Lists.Buffer of Part := Lists.Empty();
+  var Parts: Lists.Buffer of [Part] := Lists.Empty();
   var Start: int64 := Prefix.First;
   while Start < Bytes.Length() do
     const Stop: int64 := Roots.NextSeparator(Bytes, Start, Rules = Style.Windows);
@@ -108,7 +108,7 @@ begin
   Text.Append(var Output, Roots.Slice(Bytes, Item.First, Item.Past));
 end procedure;
 
-function RenderParts(Bytes: array of uint8; Prefix: Root; Parts: Lists.Buffer of Part): string;
+function RenderParts(Bytes: array of uint8; Prefix: Root; Parts: Lists.Buffer of [Part]): string;
 begin
   var Output: Text.Buffer := Text.Empty();
   Text.Append(var Output, Roots.RootText(Prefix));
@@ -139,7 +139,7 @@ begin
   then
     return Raw;
   end if;
-  const Parts: Lists.Buffer of Part := ReadParts(Bytes, Prefix, Rules);
+  const Parts: Lists.Buffer of [Part] := ReadParts(Bytes, Prefix, Rules);
   if Lists.Length(Parts) = 0 then
     const Leading: string := Roots.RootText(Prefix);
     return if Leading = '' then
@@ -253,7 +253,7 @@ end function;
 
 // Return the lexical path from the directory Base to Target. Return None when their roots
 // differ or reaching Target needs a directory name absent from the inputs.
-public function RelativeTo(Base: string; Target: string; Rules: Style): option of string;
+public function RelativeTo(Base: string; Target: string; Rules: Style): option of [string];
 begin
   const Origin: array of uint8 := Base.ToUtf8Bytes();
   const Destination: array of uint8 := Target.ToUtf8Bytes();
@@ -265,8 +265,8 @@ begin
     return None;
   end if;
 
-  const FromParts: Lists.Buffer of Part := ReadParts(Origin, OriginRoot, Rules);
-  const ToParts: Lists.Buffer of Part := ReadParts(Destination, DestinationRoot, Rules);
+  const FromParts: Lists.Buffer of [Part] := ReadParts(Origin, OriginRoot, Rules);
+  const ToParts: Lists.Buffer of [Part] := ReadParts(Destination, DestinationRoot, Rules);
   const FromCount: int64 := Lists.Length(FromParts);
   const ToCount: int64 := Lists.Length(ToParts);
   var Common: int64 := 0;
@@ -318,7 +318,7 @@ end function;
 
 // Resolve Raw against the process working directory and return an absolute native path.
 // Raw can name an entry that has yet to be created.
-public function Absolute(Raw: string): result of (string, Fs.IoError);
+public function Absolute(Raw: string): result of [string, Fs.IoError];
 begin
   case Native.ResolvePath(Raw, false) of
     when Ok(const Resolved: string):
@@ -335,7 +335,7 @@ begin
 end function;
 
 // Resolve Raw to the actual absolute path of an existing entry, following symbolic links.
-public function Canonical(Raw: string): result of (string, Fs.IoError);
+public function Canonical(Raw: string): result of [string, Fs.IoError];
 begin
   return Native.ResolvePath(Raw, true);
 end function;

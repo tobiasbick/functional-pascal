@@ -52,9 +52,9 @@ requires Query <> '';
 begin
   const Needle: string := Strings.LowerAscii(Query);
   const QualifiedQuery: boolean := '.' in Needle;
-  var Nearby: List.Buffer of string := List.Empty();
-  var Hits: List.Buffer of Hit := List.Empty();
-  var Other: List.Buffer of Catalog.Entry := List.Empty();
+  var Nearby: List.Buffer of [string] := List.Empty();
+  var Hits: List.Buffer of [Hit] := List.Empty();
+  var Other: List.Buffer of [Catalog.Entry] := List.Empty();
   for Item: Catalog.Entry in Declarations do
     const Name: string := Strings.LowerAscii(Item.Name);
     const Qualified: string := Strings.LowerAscii(Item.QualifiedName);
@@ -112,13 +112,15 @@ begin
 
   const Ordered: array of Hit := Arrays.SortBy(
     List.Finish(Hits),
-    function(Left: Hit; Right: Hit): boolean begin
+    function(Left: Hit; Right: Hit): boolean;
+    begin
       return (Left.Rank < Right.Rank) or ((Left.Rank = Right.Rank)
         and (Left.Key < Right.Key));
     end function
   );
   return Arrays.Map(
-    Ordered, function(Item: Hit): Match begin
+    Ordered, function(Item: Hit): Match;
+    begin
       return Item.Value;
     end function
   );

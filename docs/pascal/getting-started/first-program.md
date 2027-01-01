@@ -21,8 +21,6 @@ begin
   const Quantity: int64 := 3;
   const Amount: int64 := Total(Quantity, 40);
   Console.WriteLn(Amount);
-end;
-
 end program;
 
 ```
@@ -67,8 +65,6 @@ begin
   end for;
 
   Console.WriteLn(Amount);
-end;
-
 end program;
 
 ```
@@ -90,7 +86,7 @@ program Receipt;
 
 uses Std.Console as Console;
 
-function Total(Count: int64; Cents: int64): option of int64;
+function Total(Count: int64; Cents: int64): option of [int64];
 requires (Count <= 1000) and (Cents <= 1000000);
 begin
   if (Count < 0) or (Cents < 0) then
@@ -107,8 +103,6 @@ begin
     when None:
       Console.WriteLn('invalid order');
   end case;
-end;
-
 end program;
 
 ```

@@ -136,7 +136,7 @@ begin
   return SecondsPast >= -TaiToleranceSeconds;
 end function;
 
-function ValidateEpochFinite(AtEpoch: Model.Epoch): result of (boolean, Model.AstronomyError);
+function ValidateEpochFinite(AtEpoch: Model.Epoch): result of [boolean, Model.AstronomyError];
 begin
   if (not Model.IsFiniteFloat64(AtEpoch.Jd1)) or (not Model.IsFiniteFloat64(AtEpoch.Jd2))
     or (not Model.IsFiniteFloat64(AtEpoch.Jd1 + AtEpoch.Jd2))
@@ -151,7 +151,7 @@ function ShiftEpochSeconds(
   AtEpoch: Model.Epoch;
   DeltaSeconds: float64;
   TargetScale: Model.TimeScale
-): result of (Model.Epoch, Model.AstronomyError);
+): result of [Model.Epoch, Model.AstronomyError];
 begin
   if not Model.IsFiniteFloat64(DeltaSeconds) then
     return Error(Model.AstronomyError.OutOfRange);
@@ -189,7 +189,7 @@ public function FromGregorian(
   Minute: int64;
   Second: float64;
   Scale: Model.TimeScale
-): result of (Model.Epoch, Model.AstronomyError);
+): result of [Model.Epoch, Model.AstronomyError];
 begin
   var MaxDay: int64 := 0;
   case Calendar.DaysInMonth(Year, Month) of
@@ -238,7 +238,7 @@ end function;
 // Keeps host Unix timestamps strictly separate from dynamical TT.
 public function FromUnixInstant(
   Instant: Time.Instant
-): result of (Model.Epoch, Model.AstronomyError);
+): result of [Model.Epoch, Model.AstronomyError];
 begin
   const Parts: Time.UnixParts := Time.ToUnix(Instant);
   if (Parts.Nanosecond < 0) or (Parts.Nanosecond >= 1000000000) then
@@ -264,7 +264,7 @@ end function;
 
 // Convert a UTC Epoch into a host Unix Time.Instant.
 // Requires AtEpoch.Scale = Model.TimeScale.Utc; returns IncompatibleTimeScale otherwise.
-public function ToUnixInstant(AtEpoch: Model.Epoch): result of (Time.Instant, Model.AstronomyError);
+public function ToUnixInstant(AtEpoch: Model.Epoch): result of [Time.Instant, Model.AstronomyError];
 begin
   if AtEpoch.Scale <> Model.TimeScale.Utc then
     return Error(
@@ -313,7 +313,7 @@ end function;
 
 // Return the cumulative TAI - UTC leap-second offset in seconds at UtcEpoch.
 // Requires UtcEpoch.Scale = Model.TimeScale.Utc and validity within [1972-01-01, 2027-06-28) UTC.
-public function LeapSecondsAtUtc(UtcEpoch: Model.Epoch): result of (int64, Model.AstronomyError);
+public function LeapSecondsAtUtc(UtcEpoch: Model.Epoch): result of [int64, Model.AstronomyError];
 begin
   if UtcEpoch.Scale <> Model.TimeScale.Utc then
     return Error(
@@ -357,7 +357,7 @@ end function;
 
 // Convert AtEpoch to International Atomic Time (TAI).
 // TDB requires an external model. Rejects UT1 because converting UT1 to TAI requires an explicit UT1 - UTC offset.
-public function ToTai(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+public function ToTai(AtEpoch: Model.Epoch): result of [Model.Epoch, Model.AstronomyError];
 begin
   return case AtEpoch.Scale of
     when Model.TimeScale.Tai: Ok(AtEpoch);
@@ -388,7 +388,7 @@ end function;
 
 // Convert AtEpoch to Terrestrial Time (TT).
 // TDB requires an external model. Rejects UT1 because converting UT1 to TT requires an explicit UT1 - UTC offset.
-public function ToTt(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+public function ToTt(AtEpoch: Model.Epoch): result of [Model.Epoch, Model.AstronomyError];
 begin
   return case AtEpoch.Scale of
     when Model.TimeScale.Tt: Ok(AtEpoch);
@@ -417,7 +417,7 @@ begin
   end case;
 end function;
 
-function TaiToUtc(TaiEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+function TaiToUtc(TaiEpoch: Model.Epoch): result of [Model.Epoch, Model.AstronomyError];
 begin
   discard try ValidateEpochFinite(TaiEpoch);
 
@@ -454,7 +454,7 @@ end function;
 
 // Convert AtEpoch to Coordinated Universal Time (UTC) using the IERS Bulletin C leap-second table.
 // Rejects UT1 and TDB. Also rejects TAI/TT epochs outside the table's validity window.
-public function ToUtc(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
+public function ToUtc(AtEpoch: Model.Epoch): result of [Model.Epoch, Model.AstronomyError];
 begin
   return case AtEpoch.Scale of
     when Model.TimeScale.Utc: Ok(AtEpoch);
@@ -480,7 +480,7 @@ end function;
 public function ToUt1(
   UtcEpoch: Model.Epoch;
   Ut1MinusUtcSeconds: float64
-): result of (Model.Epoch, Model.AstronomyError);
+): result of [Model.Epoch, Model.AstronomyError];
 begin
   if UtcEpoch.Scale <> Model.TimeScale.Utc then
     return Error(
@@ -504,7 +504,7 @@ end function;
 public function AdvanceSeconds(
   AtEpoch: Model.Epoch;
   DeltaSeconds: float64
-): result of (Model.Epoch, Model.AstronomyError);
+): result of [Model.Epoch, Model.AstronomyError];
 begin
   return ShiftEpochSeconds(AtEpoch, DeltaSeconds, AtEpoch.Scale);
 end function;
@@ -514,7 +514,7 @@ end function;
 public function DifferenceSeconds(
   Later: Model.Epoch;
   Earlier: Model.Epoch
-): result of (float64, Model.AstronomyError);
+): result of [float64, Model.AstronomyError];
 begin
   if Later.Scale <> Earlier.Scale then
     return Error(
@@ -543,7 +543,7 @@ end function;
 // Requires Ut1Epoch.Scale = Model.TimeScale.Ut1; returns IncompatibleTimeScale otherwise.
 public function EarthRotationAngle(
   Ut1Epoch: Model.Epoch
-): result of (Units.Angle, Model.AstronomyError);
+): result of [Units.Angle, Model.AstronomyError];
 begin
   if Ut1Epoch.Scale <> Model.TimeScale.Ut1 then
     return Error(

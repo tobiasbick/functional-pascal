@@ -73,7 +73,8 @@ begin
     var Src,
     0,
     24,
-    function(var ItemSrc: Property.Source): result of (int64, Property.ChoiceError) begin
+    function(var ItemSrc: Property.Source): result of [int64, Property.ChoiceError];
+    begin
       return Property.NextInt64(var ItemSrc, 0, 100);
     end function
   ) of
@@ -95,9 +96,7 @@ end function;
 
 function RunPropGenInt(Rounds: int64): uint64;
 begin
-  const Settings: Property.Config := Property.DefaultConfig() with
-    MaxChoices := 8192;
-  end with;
+  const Settings: Property.Config := Property.DefaultConfig() with (MaxChoices := 8192);
   var Sum: uint64 := 0;
 
   for Round: int64 := 0 to Rounds - 1 do
@@ -126,10 +125,10 @@ end function;
 
 function RunPropGenText(Rounds: int64): uint64;
 begin
-  const Settings: Property.Config := Property.DefaultConfig() with
-    MaxChoices := 8192;
-    MaxLength := 64;
-  end with;
+  const Settings: Property.Config := Property.DefaultConfig() with (
+    MaxChoices := 8192,
+    MaxLength := 64
+  );
   var Sum: uint64 := 0;
 
   for Round: int64 := 0 to Rounds - 1 do
@@ -157,12 +156,10 @@ begin
   var Sum: uint64 := 0;
 
   for Round: int64 := 0 to Rounds - 1 do
-    const Settings: Property.Config := Property.DefaultConfig() with
-      RootSeed := cast (42 + Round) as uint64;
-      Cases := 50;
-      MaxLength := 24;
-      MaxShrinkSteps := 200;
-    end with;
+    const Settings: Property.Config := Property.DefaultConfig() with (
+      RootSeed := cast (42 +
+        Round) as uint64, Cases := 50, MaxLength := 24, MaxShrinkSteps := 200
+    );
     const Report: Property.RunReport := Property.Run('bench-shrink', Settings, FailOnSumOver50);
     if Report.Status <> Property.RunStatus.Failed then
       panic('Expected shrinking benchmark property to fail');
@@ -184,12 +181,12 @@ end function;
 
 function RunPropReplayJson(Rounds: int64): uint64;
 begin
-  const Settings: Property.Config := Property.DefaultConfig() with
-    RootSeed := 42;
-    Cases := 50;
-    MaxLength := 24;
-    MaxShrinkSteps := 200;
-  end with;
+  const Settings: Property.Config := Property.DefaultConfig() with (
+    RootSeed := 42,
+    Cases := 50,
+    MaxLength := 24,
+    MaxShrinkSteps := 200
+  );
   const Initial: Property.RunReport := Property.Run('bench-replay', Settings, FailOnSumOver50);
   const Sample: Property.Recording := Initial.Reduced.Unwrap();
   var Sum: uint64 := 0;
@@ -239,7 +236,8 @@ begin
     discard Simulation.AddAction(
       var Sched,
       'worker-a',
-      function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Simulation.ActionResult begin
+      function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Simulation.ActionResult;
+      begin
         discard MonotonicNs;
         discard WallNs;
         if StepCount = 0 then
@@ -254,7 +252,8 @@ begin
     discard Simulation.AddAction(
       var Sched,
       'worker-b',
-      function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Simulation.ActionResult begin
+      function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Simulation.ActionResult;
+      begin
         discard MonotonicNs;
         discard WallNs;
         if StepCount = 0 then
@@ -268,7 +267,8 @@ begin
     );
     const Result: Simulation.SimResult := Simulation.Run(
       var Sched,
-      function(Candidates: array of int64; Step: int64): int64 begin
+      function(Candidates: array of int64; Step: int64): int64;
+      begin
         const Index: int64 := Step mod Candidates.Length();
         return Candidates[Index];
       end function
@@ -442,7 +442,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

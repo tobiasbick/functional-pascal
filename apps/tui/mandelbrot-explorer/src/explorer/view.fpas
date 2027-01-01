@@ -13,10 +13,10 @@ uses Std.Ui.Tui.Views as Views;
 
 uses Explorer.Model as Model;
 
-type Widget = Views.View of Model.Kind;
+type Widget = Views.View of [Model.Kind];
 
 // Terminal frame with the selectable family links.
-public type Picture = Frames.Frame of Model.Kind;
+public type Picture = Frames.Frame of [Model.Kind];
 
 const Paper: Tui.Rgb := Tui.Rgb(Red := 18, Green := 18, Blue := 18);
 const Blue: Tui.Rgb := Tui.Rgb(Red := 107, Green := 162, Blue := 255);
@@ -151,7 +151,8 @@ end function;
 function Sidebar(State: Model.State; Rows: int64): Widget;
 begin
   const Items: array of Widget := array.Generate(
-    Model.Families.Length(), function(Index: int64): Widget begin
+    Model.Families.Length(), function(Index: int64): Widget;
+    begin
       const Family: Model.Kind := Model.Families[Index];
       const Title: string := Model.Title(Family);
       const Ink: Tui.Style := if (Family = State.Scene.Family) or ((Family = State.Cursor)
@@ -270,7 +271,7 @@ begin
       Columns := Some(State.Area.Columns), Rows := Some(State.Area.Rows)
     )
   );
-  const Focus: option of string := if State.InPlot or State.Help then
+  const Focus: option of [string] := if State.InPlot or State.Help then
     None
   else
     Some(Model.Title(State.Cursor))

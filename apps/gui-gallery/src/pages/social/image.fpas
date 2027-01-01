@@ -16,13 +16,15 @@ end function;
 function Picture(Color: boolean): X.Pixels;
 begin
   const Far: array of float64 := array.Generate(
-    640, function(Col: int64): float64 begin
+    640, function(Col: int64): float64;
+    begin
       const U: float64 := (cast Col as float64) / 640.0;
       return 0.5 + 0.1 * Curves.Sin(U * 6.0 + 0.6) + 0.03 * Curves.Sin(U * 23.0);
     end function
   );
   const Near: array of float64 := array.Generate(
-    640, function(Col: int64): float64 begin
+    640, function(Col: int64): float64;
+    begin
       const U: float32 := (cast Col as float32) / 640.0;
       const A: float32 := cast Curves.Sin(cast (U * 4.0 + 2.1) as float64) as float32;
       const B: float32 := cast Curves.Sin(cast (U * 31.0) as float64) as float32;
@@ -32,7 +34,8 @@ begin
   );
 
   return Pixels.Picture(
-    640, 400, function(Col: int64; Y: int64): uint32 begin
+    640, 400, function(Col: int64; Y: int64): uint32;
+    begin
       const U: float64 := (cast Col as float64) / 640.0;
       const V: float64 := (cast Y as float64) / 400.0;
       var Red: float64 := 0.56 + V * 0.34;

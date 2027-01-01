@@ -27,7 +27,5 @@ begin
   if Check <> 99 then
     panic('CPU graph returned incorrect results');
   end if;
-end;
-
 end program;
 

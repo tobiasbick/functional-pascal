@@ -52,13 +52,13 @@ end function;
 public function Read(
   Bytes: array of uint8;
   Options: ReadOptions
-): result of (YamlDocument, YamlError);
+): result of [YamlDocument, YamlError];
 begin
   return Parser.Read(Bytes, Options);
 end function;
 
 // Parse one UTF-8 YAML 1.2 configuration document from Bytes using default options.
-public function Parse(Bytes: array of uint8): result of (YamlDocument, YamlError);
+public function Parse(Bytes: array of uint8): result of [YamlDocument, YamlError];
 begin
   return Parser.Read(Bytes, Scanner.DefaultReadOptions());
 end function;
@@ -67,13 +67,13 @@ end function;
 public function Write(
   Doc: YamlDocument;
   Options: WriteOptions
-): result of (array of uint8, YamlError);
+): result of [array of uint8, YamlError];
 begin
   return Writer.Write(Doc, Options);
 end function;
 
 // Look up Key at mapping node Index in Doc. Return None when missing or not a mapping.
-public function Field(Doc: YamlDocument; Index: int64; Key: string): option of int64;
+public function Field(Doc: YamlDocument; Index: int64; Key: string): option of [int64];
 begin
   if (Index < 0) or (Index >= Doc.NodeCount()) then
     return None;
@@ -94,7 +94,7 @@ begin
 end function;
 
 // Look up a zero-based sequence Element at node Index in Doc. Return None outside the sequence.
-public function Item(Doc: YamlDocument; Index: int64; Element: int64): option of int64;
+public function Item(Doc: YamlDocument; Index: int64; Element: int64): option of [int64];
 begin
   if (Index < 0) or (Index >= Doc.NodeCount()) or (Element < 0) then
     return None;

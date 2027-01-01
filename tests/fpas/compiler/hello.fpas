@@ -8,7 +8,5 @@ begin
   Console.WriteLn('Hello, FPAS');
   Console.Write('It''s ');
   Console.WriteLn('bootstrapped');
-end;
-
 end program;
 

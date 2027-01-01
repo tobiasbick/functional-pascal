@@ -75,7 +75,7 @@ public function Open(
   Usage: uint32;
   Width: uint32;
   Height: uint32
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires (Width > 0) and (Height > 0) and (Usage <> 0);
 begin
   return OpenLevels(Session, Target, Format, Usage, Width, Height, 1);
@@ -90,7 +90,7 @@ public function OpenLevels(
   Width: uint32;
   Height: uint32;
   Levels: uint32
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires (Width > 0) and (Height > 0) and (Usage <> 0) and (Levels >= 1);
 begin
   const Data: Driver.View := Session.Data;
@@ -130,7 +130,7 @@ public function View(
   Image: uint64;
   Format: uint32;
   Target: cpointer of uint64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   return ViewLevels(Data, Image, Format, Target, 1);
 end function;
@@ -142,7 +142,7 @@ public function ViewLevels(
   Format: uint32;
   Target: cpointer of uint64;
   Levels: uint32
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires Levels > 0;
 begin
   return Resources.Create(

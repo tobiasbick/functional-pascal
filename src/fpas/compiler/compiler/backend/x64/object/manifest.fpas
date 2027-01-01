@@ -77,21 +77,21 @@ var MBaseGlobals: uint64 := 0;
 var MBaseCLibs: uint64 := 0;
 var MBaseCImports: uint64 := 0;
 var MBaseRoutines: uint64 := 0;
-var MNewStrings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
-var MNewTypes: ArrayList.Buffer of Program.TypeDesc := ArrayList.Empty();
-var MNewGlobals: ArrayList.Buffer of Program.Global := ArrayList.Empty();
-var MNewCLibs: ArrayList.Buffer of Program.CLibrary := ArrayList.Empty();
-var MNewCImports: ArrayList.Buffer of Program.CImport := ArrayList.Empty();
-var MNewRoutines: ArrayList.Buffer of Program.Routine := ArrayList.Empty();
+var MNewStrings: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
+var MNewTypes: ArrayList.Buffer of [Program.TypeDesc] := ArrayList.Empty();
+var MNewGlobals: ArrayList.Buffer of [Program.Global] := ArrayList.Empty();
+var MNewCLibs: ArrayList.Buffer of [Program.CLibrary] := ArrayList.Empty();
+var MNewCImports: ArrayList.Buffer of [Program.CImport] := ArrayList.Empty();
+var MNewRoutines: ArrayList.Buffer of [Program.Routine] := ArrayList.Empty();
 var MUsedBundles: array of boolean := [];
 var MDecodedBundles: array of boolean := [];
 var MAllManifestsDecoded: boolean := false;
 var MActiveBundle: int64 := -1;
 var MGlobalInitPresent: dict of string to boolean := [:];
 var MOwnedGlobalByInit: dict of string to string := [:];
-var MPendingBundles: ArrayList.Buffer of int64 := ArrayList.Empty();
+var MPendingBundles: ArrayList.Buffer of [int64] := ArrayList.Empty();
 var MExpandedRoutines: dict of string to boolean := [:];
-var MQueue: ArrayList.Buffer of RoutineRef := ArrayList.Empty();
+var MQueue: ArrayList.Buffer of [RoutineRef] := ArrayList.Empty();
 
 procedure ResetMaterializer();
 begin
@@ -260,7 +260,7 @@ begin
   end for;
 end procedure;
 
-function EnsureBundleManifestDecoded(BundleIdx: int64): result of (boolean, string);
+function EnsureBundleManifestDecoded(BundleIdx: int64): result of [boolean, string];
 begin
   if (BundleIdx < 0) or (BundleIdx >= MBundles.Length()) or MDecodedBundles[BundleIdx] then
     return Ok(true);
@@ -292,7 +292,7 @@ begin
   return Ok(true);
 end function;
 
-function DecodeAllRemainingManifests(): result of (boolean, string);
+function DecodeAllRemainingManifests(): result of [boolean, string];
 begin
   if MAllManifestsDecoded then
     return Ok(true);
@@ -379,7 +379,7 @@ begin
   ArrayList.Append(var MQueue, Ref);
 end procedure;
 
-function EnsureRoutine(var Prog: Program.Module; Name: string): result of (uint64, string);
+function EnsureRoutine(var Prog: Program.Module; Name: string): result of [uint64, string];
 begin
   if Name = '' then
     return Error('empty routine key in link manifest');
@@ -451,7 +451,7 @@ begin
   return Ok(Slot);
 end function;
 
-function EnsureType(var Prog: Program.Module; Key: string): result of (uint64, string);
+function EnsureType(var Prog: Program.Module; Key: string): result of [uint64, string];
 begin
   if Key in MTypeByKey then
     return Ok(MTypeByKey[Key]);
@@ -595,7 +595,7 @@ begin
   return Ok(TypeId);
 end function;
 
-function EnsureGlobal(var Prog: Program.Module; Key: string): result of (uint64, string);
+function EnsureGlobal(var Prog: Program.Module; Key: string): result of [uint64, string];
 begin
   if Key in MGlobalByKey then
     const Existing: uint64 := MGlobalByKey[Key];
@@ -641,7 +641,7 @@ begin
   return Ok(GlobalIdx);
 end function;
 
-function EnsureCLibrary(Prog: Program.Module; Key: string): result of (uint64, string);
+function EnsureCLibrary(Prog: Program.Module; Key: string): result of [uint64, string];
 begin
   if Key in MCLibByKey then
     return Ok(MCLibByKey[Key]);
@@ -674,7 +674,7 @@ begin
   return Ok(LibIdx);
 end function;
 
-function EnsureCImport(var Prog: Program.Module; Key: string): result of (uint64, string);
+function EnsureCImport(var Prog: Program.Module; Key: string): result of [uint64, string];
 begin
   if Key in MCImportByKey then
     return Ok(MCImportByKey[Key]);
@@ -798,7 +798,7 @@ begin
     end if;
   end for;
 
-  var Ordered: ArrayList.Buffer of Program.Global := ArrayList.Empty();
+  var Ordered: ArrayList.Buffer of [Program.Global] := ArrayList.Empty();
   for Bundle: UnitObject.Bundle in MBundles do
     for Name: string in Bundle.OwnedGlobalInits do
       if Name in Pending then
@@ -841,7 +841,7 @@ end procedure;
 function MaterializeBody(
   var Prog: Program.Module;
   Bundles: array of UnitObject.Bundle
-): result of (PreparedIndex, string);
+): result of [PreparedIndex, string];
 begin
   const TailCount: int64 := Archive.Selected.Texts.Length();
   const AppStringsLen: int64 := if (TailCount > 0) and (TailCount <= Prog.Strings.Length()) then
@@ -901,7 +901,7 @@ begin
       const BundleIdx: int64 := ArrayList.Get(MPendingBundles, BundleCursor);
       BundleCursor := BundleCursor + 1;
       const BundleRef: UnitObject.Bundle := MBundles[BundleIdx];
-      var NeededInits: ArrayList.Buffer of string := ArrayList.Empty();
+      var NeededInits: ArrayList.Buffer of [string] := ArrayList.Empty();
       for InitName: string in BundleRef.OwnedGlobalInits do
         if (InitName <> '') and not (InitName in MGlobalInitPresent)
           and ((InitName in MRoutineByKey)
@@ -1082,14 +1082,14 @@ end function;
 public function MaterializeWithIndex(
   var Prog: Program.Module;
   Bundles: array of UnitObject.Bundle
-): result of (PreparedIndex, string);
+): result of [PreparedIndex, string];
 begin
   if (Bundles.Length() = 0) or HasApplicationRuntimeEntry(Prog) then
     return Ok(PreparedIndex());
   end if;
 
   ResetMaterializer();
-  const Out: result of (PreparedIndex, string) := MaterializeBody(var Prog, Bundles);
+  const Out: result of [PreparedIndex, string] := MaterializeBody(var Prog, Bundles);
   ResetMaterializer();
   return Out;
 end function;

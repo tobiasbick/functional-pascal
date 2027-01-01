@@ -12,15 +12,15 @@ uses Std.Units.Vectors as Vec;
 function ConstantAccelDerivative(
   T: float64;
   Y: array of float64
-): result of (array of float64, string);
+): result of [array of float64, string];
 begin
   discard T;
   return Ok([Y[1], 2.0]);
 end function;
 
-procedure ExpectPhysicsError of T(
+procedure ExpectPhysicsError of [T](
   Expected: Mechanics.PhysicsError;
-  Actual: result of (T, Mechanics.PhysicsError)
+  Actual: result of [T, Mechanics.PhysicsError]
 );
 begin
   case Actual of
@@ -31,53 +31,53 @@ begin
   end case;
 end procedure;
 
-procedure ExpectNegativeLength(Actual: result of (Units.Length, Mechanics.PhysicsError));
+procedure ExpectNegativeLength(Actual: result of [Units.Length, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
-procedure ExpectNegativeSpeed(Actual: result of (Units.Speed, Mechanics.PhysicsError));
+procedure ExpectNegativeSpeed(Actual: result of [Units.Speed, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
-procedure ExpectNegativePosition3(Actual: result of (Vec.Position3, Mechanics.PhysicsError));
+procedure ExpectNegativePosition3(Actual: result of [Vec.Position3, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
-procedure ExpectNegativeVelocity3(Actual: result of (Vec.Velocity3, Mechanics.PhysicsError));
+procedure ExpectNegativeVelocity3(Actual: result of [Vec.Velocity3, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
-procedure ExpectNegativeMomentum(Actual: result of (Mechanics.Momentum, Mechanics.PhysicsError));
+procedure ExpectNegativeMomentum(Actual: result of [Mechanics.Momentum, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
-procedure ExpectNegativeMomentum3(Actual: result of (Mechanics.Momentum3, Mechanics.PhysicsError));
+procedure ExpectNegativeMomentum3(Actual: result of [Mechanics.Momentum3, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
-procedure ExpectNonPositivePower(Actual: result of (Units.Power, Mechanics.PhysicsError));
+procedure ExpectNonPositivePower(Actual: result of [Units.Power, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NonPositiveDuration, Actual);
 end procedure;
 
-procedure ExpectNegativeForce(Actual: result of (Units.Force, Mechanics.PhysicsError));
+procedure ExpectNegativeForce(Actual: result of [Units.Force, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
-procedure ExpectNegativeForce3(Actual: result of (Vec.Force3, Mechanics.PhysicsError));
+procedure ExpectNegativeForce3(Actual: result of [Vec.Force3, Mechanics.PhysicsError]);
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);
 end procedure;
 
 procedure ExpectNegativeStaticFriction(
-  Actual: result of (Mechanics.StaticFrictionResult, Mechanics.PhysicsError)
+  Actual: result of [Mechanics.StaticFrictionResult, Mechanics.PhysicsError]
 );
 begin
   ExpectPhysicsError(Mechanics.PhysicsError.NegativeValue, Actual);

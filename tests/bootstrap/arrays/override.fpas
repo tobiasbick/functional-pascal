@@ -27,7 +27,5 @@ end function;
 
 begin
   discard Changed();
-end;
-
 end program;
 

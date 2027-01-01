@@ -36,25 +36,25 @@ public type Lines = record
 end record;
 
 // Open the program's standard input as bytes. Bind the returned handle with using const.
-public function OpenStdin(): result of (File.Reader, Fs.IoError);
+public function OpenStdin(): result of [File.Reader, Fs.IoError];
 begin
   return Bytes.OpenFile('', 6);
 end function;
 
 // Open standard output as a byte writer. Releasing the handle leaves stdout open.
-public function OpenStdout(): result of (File.Writer, Fs.IoError);
+public function OpenStdout(): result of [File.Writer, Fs.IoError];
 begin
   return Bytes.OpenFile('', 16);
 end function;
 
 // Open standard error as a byte writer. Releasing the handle leaves stderr open.
-public function OpenStderr(): result of (File.Writer, Fs.IoError);
+public function OpenStderr(): result of [File.Writer, Fs.IoError];
 begin
   return Bytes.OpenFile('', 17);
 end function;
 
 // Start with an empty line buffer. BlockBytes must be between 1 and 65536.
-public function NewLines(BlockBytes: uint64): result of (Lines, Fs.IoError);
+public function NewLines(BlockBytes: uint64): result of [Lines, Fs.IoError];
 begin
   if (BlockBytes = 0) or (BlockBytes > 65536) then
     return Error(Fs.IoError.Limit);
@@ -68,7 +68,7 @@ function DecodeLine(
   Start: int64;
   Count: int64;
   HasNewline: boolean
-): result of (option of string, Fs.IoError);
+): result of [option of [string], Fs.IoError];
 begin
   var Length: int64 := Count;
   if HasNewline and (Length > 0) and (Data[Start + Length - 1] = CarriageReturn) then
@@ -86,7 +86,7 @@ end function;
 function FinishLine(
   var State: Lines;
   HasNewline: boolean
-): result of (option of string, Fs.IoError);
+): result of [option of [string], Fs.IoError];
 begin
   const Data: array of uint8 := Chunks.Finish(State.Partial, []);
   const Overlong: boolean := State.Overlong;
@@ -105,7 +105,10 @@ begin
 end function;
 
 // Return None when another block is needed. Decode complete lines in the input buffer.
-function ConsumeBlock(var State: Lines; MaxBytes: uint64): result of (option of string, Fs.IoError);
+function ConsumeBlock(
+  var State: Lines;
+  MaxBytes: uint64
+): result of [option of [string], Fs.IoError];
 begin
   const Start: int64 := State.Offset;
   const Data: array of uint8 := State.Data;
@@ -149,10 +152,10 @@ public function ReadLine(
   Input: File.Reader;
   var State: Lines;
   MaxBytes: uint64
-): result of (option of string, Fs.IoError);
+): result of [option of [string], Fs.IoError];
 begin
   while true do
-    const Ready: result of (option of string, Fs.IoError) := ConsumeBlock(var State, MaxBytes);
+    const Ready: result of [option of [string], Fs.IoError] := ConsumeBlock(var State, MaxBytes);
     if not (Ready is Ok(None)) then
       return Ready;
     end if;
@@ -172,12 +175,12 @@ public function ReadPipeLine(
   var State: Lines;
   MaxBytes: uint64;
   TimeoutMs: uint64
-): result of (option of string, Fs.IoError);
+): result of [option of [string], Fs.IoError];
 begin
   var Started: uint64 := 0;
   var HasStart: boolean := false;
   while true do
-    const Ready: result of (option of string, Fs.IoError) := ConsumeBlock(var State, MaxBytes);
+    const Ready: result of [option of [string], Fs.IoError] := ConsumeBlock(var State, MaxBytes);
     if not (Ready is Ok(None)) then
       return Ready;
     end if;

@@ -51,7 +51,7 @@ Use `StartWriter`, `AddDirectory`, `AddFile`, and `Finish` to build a single-vol
 ```pascal fragment=declarations
 uses Std.Archive.Zip as Zip;
 
-function MakeArchive(): result of (array of uint8, Zip.ZipError);
+function MakeArchive(): result of [array of uint8, Zip.ZipError];
 begin
   var W: Zip.Writer := Zip.StartWriter();
   discard try Zip.AddDirectory(var W, 'docs');

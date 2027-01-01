@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Ai as A;
 uses Std.Ui.Gui.Charts.Visualization.Native as V;
 uses Std.Ui.Gui.Cui.Bindings as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI Reason data.
 @C.Layout
@@ -19,7 +21,7 @@ public type Reason = record
   // Seconds field.
   public Seconds: float32 := 0.0;
   // Title field.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI Tool data.
@@ -30,13 +32,13 @@ public type Tool = record
   // Status field.
   public Status: A.Status := A.Status.Pending;
   // Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
   // Input field.
-  public Input: option of cpointer of C.Char := None;
+  public Input: option of [cpointer of C.Char] := None;
   // Output field.
-  public Output: option of cpointer of C.Char := None;
+  public Output: option of [cpointer of C.Char] := None;
   // Seconds field.
   public Seconds: float32 := 0.0;
 end record;
@@ -47,7 +49,7 @@ public type Step = record
   // Title field.
   public Title: cpointer of C.Char;
   // Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
   // Status field.
   public Status: A.Status := A.Status.Pending;
 end record;
@@ -58,7 +60,7 @@ public type Plan = record
   // Reserved field.
   public Reserved: int32 := 0;
   // Title field.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI Agent data.
@@ -71,18 +73,18 @@ public type Agent = record
   // Seconds field.
   public Seconds: float32 := 0.0;
   // Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI Source data.
 @C.Layout
 public type Source = record
   // Title field.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // Url field.
   public Url: cpointer of C.Char;
   // Snippet field.
-  public Snippet: option of cpointer of C.Char := None;
+  public Snippet: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI Context data.
@@ -91,11 +93,11 @@ public type Context = record
   // Reserved field.
   public Reserved: int32 := 0;
   // Parts field.
-  public Parts: option of cpointer of V.Mark := None;
+  public Parts: option of [cpointer of V.Mark] := None;
   // Count field.
   public Count: int32 := 0;
   // Units field.
-  public Units: option of cpointer of C.Char := None;
+  public Units: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI Actions data.
@@ -104,9 +106,9 @@ public type Actions = record
   // Reserved field.
   public Reserved: int32 := 0;
   // CopyText field.
-  public CopyText: option of cpointer of C.Char := None;
+  public CopyText: option of [cpointer of C.Char] := None;
   // Vote field.
-  public Vote: option of cpointer of int32 := None;
+  public Vote: option of [cpointer of int32] := None;
   // NoRegenerate field.
   public NoRegenerate: boolean := false;
   // NoShare field.
@@ -117,11 +119,11 @@ end record;
 @C.Layout
 public type Suggestion = record
   // Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Title field.
   public Title: cpointer of C.Char;
   // Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI Suggestions data.
@@ -139,11 +141,11 @@ public type Model = record
   // Name field.
   public Name: cpointer of C.Char;
   // Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
   // Badge field.
-  public Badge: option of cpointer of C.Char := None;
+  public Badge: option of [cpointer of C.Char] := None;
   // Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
 end record;
 
 // CUI Composer data.
@@ -152,21 +154,21 @@ public type Composer = record
   // Reserved field.
   public Reserved: int32 := 0;
   // Placeholder field.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Busy field.
   public Busy: boolean := false;
   // Attachments field.
-  public Attachments: option of cpointer of cpointer of C.Char := None;
+  public Attachments: option of [cpointer of cpointer of C.Char] := None;
   // AttachmentCount field.
   public AttachmentCount: int32 := 0;
   // Removed field.
-  public Removed: option of cpointer of int32 := None;
+  public Removed: option of [cpointer of int32] := None;
   // Models field.
-  public Models: option of cpointer of Model := None;
+  public Models: option of [cpointer of Model] := None;
   // ModelCount field.
   public ModelCount: int32 := 0;
   // Selected field.
-  public Selected: option of cpointer of int32 := None;
+  public Selected: option of [cpointer of int32] := None;
   // MaxLines field.
   public MaxLines: int32 := 0;
   // Width field.
@@ -176,7 +178,7 @@ public type Composer = record
   // Recording field.
   public Recording: boolean := false;
   // Levels field.
-  public Levels: option of cpointer of float32 := None;
+  public Levels: option of [cpointer of float32] := None;
   // LevelCount field.
   public LevelCount: int32 := 0;
   // Seconds field.

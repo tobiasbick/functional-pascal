@@ -42,8 +42,6 @@ begin
     Console.WriteLn('Stopping');
     Process.SetExitCode(0);
   end if;
-end;
-
 end program;
 
 ```

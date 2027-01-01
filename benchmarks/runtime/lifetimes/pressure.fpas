@@ -5,7 +5,7 @@ unit Benchmarks.Runtime.Lifetimes.Pressure;
 uses Std.Memory as Memory;
 
 // Return true only if Ref promotes to its original token with number Id.
-public function Alive(Ref: Memory.Weak of array of int64; Id: int64): boolean;
+public function Alive(Ref: Memory.Weak of [array of int64]; Id: int64): boolean;
 requires Id > 0;
 begin
   case Memory.Target(Ref) of
@@ -22,7 +22,7 @@ end function;
 
 // Allocate in bounded batches until the witness with number Id expires. Return the number
 // of pressure batches. Check the original identity on every successful promotion.
-public function Expire(Ref: Memory.Weak of array of int64; Id: int64): int64;
+public function Expire(Ref: Memory.Weak of [array of int64]; Id: int64): int64;
 requires Id > 0;
 ensures (Batches: int64): (Batches >= 0) and (Batches <= 64);
 begin

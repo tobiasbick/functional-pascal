@@ -61,7 +61,7 @@ end function;
 // Return the active RandR outputs for Data or the root when output data is unavailable.
 public function Displays(
   Data: Storage.View
-): result of (array of Display.Output, Model.WindowError);
+): result of [array of Display.Output, Model.WindowError];
 begin
   var Items: array of Display.Output := [];
   for State: RandR.OutputState in RandR.Read(Data) do
@@ -97,7 +97,7 @@ begin
     and (State.Rotation = C.Load(Data.X.Rotation)) and (State.Item.Active.Unwrap().Index = Mode);
 end function;
 
-function Owned(Data: Storage.View): option of RandR.OutputState;
+function Owned(Data: Storage.View): option of [RandR.OutputState];
 begin
   if C.Load(Data.X.Applied) <> 0 then
     for Item: RandR.OutputState in RandR.Read(Data) do
@@ -115,7 +115,7 @@ begin
   if C.Load(Data.X.Applied) = 0 then
     return 0;
   end if;
-  const State: option of RandR.OutputState := Owned(Data);
+  const State: option of [RandR.OutputState] := Owned(Data);
   if State is None then
     C.Store(Data.X.Applied, cast 0 as uint32);
     return 0;
@@ -168,7 +168,7 @@ end function;
 public function RequestMode(
   Data: Storage.View;
   Request: Display.Request
-): result of (uint64, Model.WindowError);
+): result of [uint64, Model.WindowError];
 begin
   if C.Load(Data.Screens.Pending) or C.Load(Data.Screens.Completed) then
     return Error(Model.WindowError.Busy);
@@ -322,7 +322,7 @@ begin
 end function;
 
 // Combine property and configure notifications on Data. Check the original deadline.
-public function Reconcile(Data: Storage.View): option of Model.WindowError;
+public function Reconcile(Data: Storage.View): option of [Model.WindowError];
 begin
   if C.Load(Data.Screens.Revert) or ((C.Load(Data.X.Applied) <> 0) and (not C.Load(Data.Focused)
     or (C.Load(Data.Screens.Changed) and (Owned(Data) is None))))

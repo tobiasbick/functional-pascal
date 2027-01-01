@@ -30,7 +30,7 @@ public type Reader = record
   SourcePos: int64 := 0;
   PendingBuf: array of uint8 := [];
   PendingPos: int64 := 0;
-  PendingPax: option of Format.PaxOverrides := None;
+  PendingPax: option of [Format.PaxOverrides] := None;
   RemainingData: uint64 := 0;
   RemainingPad: uint64 := 0;
   EntryCount: uint64 := 0;
@@ -44,7 +44,7 @@ type ReadResult = record
 end record;
 
 // Create a sequential TAR reader configured with Options for streaming from a File.Reader.
-public function OpenReader(Options: Format.ReadOptions): result of (Reader, Format.TarError);
+public function OpenReader(Options: Format.ReadOptions): result of [Reader, Format.TarError];
 begin
   discard try Format.ValidateLimits(Options.Budget);
   return Ok(Reader(Options := Options, Phase := ReaderPhase.ExpectHeader));
@@ -54,7 +54,7 @@ end function;
 public function OpenBytes(
   Data: array of uint8;
   Options: Format.ReadOptions
-): result of (Reader, Format.TarError);
+): result of [Reader, Format.TarError];
 begin
   discard try Format.ValidateLimits(Options.Budget);
   return Ok(
@@ -68,7 +68,7 @@ begin
 end function;
 
 // Transition R into the Failed phase and return Error(Cause).
-function Fail of T(var R: Reader; Cause: Format.TarError): result of (T, Format.TarError);
+function Fail of [T](var R: Reader; Cause: Format.TarError): result of [T, Format.TarError];
 begin
   R.Phase := ReaderPhase.Failed;
   return Error(Cause);
@@ -103,7 +103,7 @@ function TakeFromFile(
   var R: Reader;
   Input: File.Reader;
   Count: int64
-): result of (array of uint8, Format.TarError);
+): result of [array of uint8, Format.TarError];
 begin
   if PendingLength(R) = 0 then
     var Loaded: array of uint8 := [];
@@ -153,7 +153,7 @@ end function;
 function ReadExactBytes(
   var R: Reader;
   ExactCount: int64
-): result of (array of uint8, Format.TarError);
+): result of [array of uint8, Format.TarError];
 begin
   const Loaded: ReadResult := ReadUpToBytes(var R, ExactCount);
   if Loaded.Data.Length() <> ExactCount then
@@ -168,7 +168,7 @@ function ReadUpToFile(
   var R: Reader;
   Input: File.Reader;
   ExactCount: int64
-): result of (ReadResult, Format.TarError);
+): result of [ReadResult, Format.TarError];
 begin
   if ExactCount <= 0 then
     return Ok(ReadResult(Data := [], HitEof := false));
@@ -199,7 +199,7 @@ function ReadExactFile(
   var R: Reader;
   Input: File.Reader;
   ExactCount: int64
-): result of (array of uint8, Format.TarError);
+): result of [array of uint8, Format.TarError];
 begin
   const Loaded: ReadResult := try ReadUpToFile(var R, Input, ExactCount);
   if Loaded.Data.Length() <> ExactCount then
@@ -210,7 +210,7 @@ begin
 end function;
 
 // Validate a padding slice consists entirely of zero bytes.
-function CheckZeroSlice(var R: Reader; Pad: array of uint8): result of (boolean, Format.TarError);
+function CheckZeroSlice(var R: Reader; Pad: array of uint8): result of [boolean, Format.TarError];
 begin
   if not Format.IsAllZero(Pad, 0, Pad.Length()) then
     return Fail(var R, Format.TarError.InvalidHeader);
@@ -223,7 +223,7 @@ end function;
 function ParseNextHeader(
   var R: Reader;
   Block: array of uint8
-): result of (Format.ParsedHeader, Format.TarError);
+): result of [Format.ParsedHeader, Format.TarError];
 begin
   const ActivePax: Format.PaxOverrides := case R.PendingPax of
     when Some(const Overrides: Format.PaxOverrides): Overrides;
@@ -238,7 +238,7 @@ begin
 end function;
 
 // Validate PAX header size before reading its payload.
-function BeginPaxPayload(var R: Reader; Size: uint64): result of (int64, Format.TarError);
+function BeginPaxPayload(var R: Reader; Size: uint64): result of [int64, Format.TarError];
 begin
   if R.PendingPax is Some(_) then
     return Fail(var R, Format.TarError.InvalidPax);
@@ -255,7 +255,7 @@ end function;
 function StorePaxPayload(
   var R: Reader;
   PaxBytes: array of uint8
-): result of (boolean, Format.TarError);
+): result of [boolean, Format.TarError];
 begin
   case Format.ParsePaxRecords(
     PaxBytes,
@@ -274,7 +274,7 @@ end function;
 function AcceptEntry(
   var R: Reader;
   Info: Format.EntryInfo
-): result of (option of Format.EntryInfo, Format.TarError);
+): result of [option of [Format.EntryInfo], Format.TarError];
 begin
   R.PendingPax := None;
   if R.EntryCount >= R.Options.Budget.MaxEntries then
@@ -315,7 +315,7 @@ end function;
 function ConsumeZeroPaddingBytes(
   var R: Reader;
   Count: uint64
-): result of (boolean, Format.TarError);
+): result of [boolean, Format.TarError];
 begin
   var Remaining: uint64 := Count;
   while Remaining > 0 do
@@ -333,7 +333,7 @@ function ConsumeZeroPaddingFile(
   var R: Reader;
   Input: File.Reader;
   Count: uint64
-): result of (boolean, Format.TarError);
+): result of [boolean, Format.TarError];
 begin
   var Remaining: uint64 := Count;
   while Remaining > 0 do
@@ -347,7 +347,7 @@ begin
 end function;
 
 // Validate trailing bytes after the two zero end-of-archive blocks from R.SourceBytes.
-function VerifyEndBytes(var R: Reader): result of (boolean, Format.TarError);
+function VerifyEndBytes(var R: Reader): result of [boolean, Format.TarError];
 begin
   const Second: ReadResult := ReadUpToBytes(var R, Format.BlockSize);
   if Second.Data.Length() <> Format.BlockSize then
@@ -381,7 +381,7 @@ begin
 end function;
 
 // Validate trailing bytes after the two zero end-of-archive blocks from Input.
-function VerifyEndFile(var R: Reader; Input: File.Reader): result of (boolean, Format.TarError);
+function VerifyEndFile(var R: Reader; Input: File.Reader): result of [boolean, Format.TarError];
 begin
   const Second: ReadResult := try ReadUpToFile(var R, Input, Format.BlockSize);
   if Second.Data.Length() <> Format.BlockSize then
@@ -415,7 +415,7 @@ begin
 end function;
 
 // Advance an in-memory Reader to the next TAR entry, returning None at the validated end marker.
-public function NextEntry(var R: Reader): result of (option of Format.EntryInfo, Format.TarError);
+public function NextEntry(var R: Reader): result of [option of [Format.EntryInfo], Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -472,7 +472,7 @@ end function;
 public function ReadChunk(
   var R: Reader;
   MaxBytes: int64
-): result of (array of uint8, Format.TarError);
+): result of [array of uint8, Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -501,7 +501,7 @@ begin
 end function;
 
 // Read all remaining payload bytes of the current entry in an in-memory Reader.
-public function ReadEntryBytes(var R: Reader): result of (array of uint8, Format.TarError);
+public function ReadEntryBytes(var R: Reader): result of [array of uint8, Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -525,7 +525,7 @@ begin
 end function;
 
 // Verify that an in-memory Reader reached a valid end-of-archive marker with no invalid trailer.
-public function Finish(var R: Reader): result of (boolean, Format.TarError);
+public function Finish(var R: Reader): result of [boolean, Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -551,7 +551,7 @@ end function;
 public function NextEntryFile(
   var R: Reader;
   Input: File.Reader
-): result of (option of Format.EntryInfo, Format.TarError);
+): result of [option of [Format.EntryInfo], Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -608,7 +608,7 @@ public function ReadChunkFile(
   var R: Reader;
   Input: File.Reader;
   MaxBytes: int64
-): result of (array of uint8, Format.TarError);
+): result of [array of uint8, Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -640,7 +640,7 @@ end function;
 public function ReadEntryBytesFile(
   var R: Reader;
   Input: File.Reader
-): result of (array of uint8, Format.TarError);
+): result of [array of uint8, Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -668,7 +668,7 @@ begin
 end function;
 
 // Verify that a streaming Reader using Input reached a valid end-of-archive marker.
-public function FinishFile(var R: Reader; Input: File.Reader): result of (boolean, Format.TarError);
+public function FinishFile(var R: Reader; Input: File.Reader): result of [boolean, Format.TarError];
 begin
   if R.Phase = ReaderPhase.Failed then
     return Error(Format.TarError.InvalidState);
@@ -694,10 +694,10 @@ end function;
 public function ReadEntriesBytes(
   Data: array of uint8;
   Options: Format.ReadOptions
-): result of (array of Format.Entry, Format.TarError);
+): result of [array of Format.Entry, Format.TarError];
 begin
   var R: Reader := try OpenBytes(Data, Options);
-  var Entries: ArrayList.Buffer of Format.Entry := ArrayList.Empty();
+  var Entries: ArrayList.Buffer of [Format.Entry] := ArrayList.Empty();
   while true do
     case NextEntry(var R) of
       when Ok(Some(const Info: Format.EntryInfo)):

@@ -24,9 +24,9 @@ begin
   return Transfer.Start(10000, NeverCancelled).Unwrap();
 end function;
 
-type InputState = Readers.Reader of (Memory.Source, Fs.IoError);
+type InputState = Readers.Reader of [Memory.Source, Fs.IoError];
 
-type OutputState = Writers.Writer of (Memory.Sink, Fs.IoError);
+type OutputState = Writers.Writer of [Memory.Sink, Fs.IoError];
 
 @Test.Fact
 procedure InvalidRangesDoNotAllocateOrConsume();
@@ -88,7 +88,7 @@ begin
 end procedure;
 
 // Exercise the same limited and exact read contract with each source.
-procedure CheckSection of (H, E)(
+procedure CheckSection of [H, E](
   Input: H;
   Pull: escaping function(
     Input: H;
@@ -96,12 +96,12 @@ procedure CheckSection of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E)
+  ): result of [Transfer.ReadStep, E]
 );
 where E: Error;
 begin
   const Deadline: Transfer.Deadline := Limit();
-  var State: Readers.Reader of (H, E) := Readers.Create(8, Some(3), Pull).Unwrap();
+  var State: Readers.Reader of [H, E] := Readers.Create(8, Some(3), Pull).Unwrap();
   var Target: array of uint8 := [9, 9, 9, 9, 9];
   Assert.IsTrue(
     Readers.ReadExactly(var State, Input, var Target, 5, 0, Deadline) is Ok(Readers.Exact.Complete)
@@ -200,7 +200,7 @@ function Short(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, Fs.IoError);
+): result of [int64, Fs.IoError];
 begin
   if Atomics.FetchAddI64(Output.Calls, 1) = 1 then
     return Error(Fs.IoError.Busy);
@@ -236,7 +236,7 @@ end procedure;
 procedure FlushRetriesOnlyUnsentBytes();
 begin
   const Output: SlowSink := SlowSink(Data := Memory.Create(5).Unwrap(), Calls := Atomics.NewI64(0));
-  var State: Writers.Writer of (SlowSink, Fs.IoError) := Writers.Create(3, Short).Unwrap();
+  var State: Writers.Writer of [SlowSink, Fs.IoError] := Writers.Create(3, Short).Unwrap();
   Assert.Equal(3, Writers.Write(var State, Output, [9, 1, 2, 3, 4], 1, 4, Limit()).Unwrap());
   Assert.Equal(0, Atomics.LoadI64(Output.Calls));
   Assert.IsTrue(

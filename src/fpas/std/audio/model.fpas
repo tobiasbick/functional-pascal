@@ -103,7 +103,7 @@ public type Playback = record
   // Number of output frames to reach Gain from silence.
   public FadeIn: int64 := 0;
   // Optional loop for clips and seekable file streams.
-  public Repeat: option of Loop := None;
+  public Repeat: option of [Loop] := None;
 
   // Validate Self for a clip of Frames frames or a feed with zero known frames.
   public function IsValid(Self: Playback; Frames: int64): boolean;
@@ -131,7 +131,7 @@ public type Change = enum
   // Move to the absolute source Frame of a clip or file stream.
   Seek(Frame: int64);
   // Use Range for subsequent wraps or None to play to the source end.
-  Repeat(Range: option of Loop);
+  Repeat(Range: option of [Loop]);
 end enum;
 
 // Location of the next sample in the source timeline.

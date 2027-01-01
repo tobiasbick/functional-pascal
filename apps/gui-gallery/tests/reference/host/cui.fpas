@@ -5,7 +5,9 @@ unit Tests.Reference.Host.Cui;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Layout as Layout;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Opaque CUI rendering context.
 public type Context = cpointer of C.Untyped;
@@ -51,7 +53,7 @@ public type TextureCreateFn = cpointer of function(
   Width: int32;
   Height: int32;
   Format: TextureFormat;
-  Pixels: option of cpointer of C.Untyped
+  Pixels: option of [cpointer of C.Untyped]
 ): uint64;
 
 // Renderer callback that uploads a texture sub-rectangle.
@@ -62,7 +64,7 @@ public type TextureUpdateFn = cpointer of procedure(
   Y: int32;
   Width: int32;
   Height: int32;
-  Pixels: option of cpointer of C.Untyped;
+  Pixels: option of [cpointer of C.Untyped];
   Stride: int32
 );
 
@@ -72,38 +74,38 @@ public type TextureDestroyFn = cpointer of procedure(User: cpointer of C.Untyped
 // Optional custom allocator malloc callback for cui_allocator.
 public type AllocFn = cpointer of function(
   Size: C.Size;
-  User: option of cpointer of C.Untyped
-): option of cpointer of C.Untyped;
+  User: option of [cpointer of C.Untyped]
+): option of [cpointer of C.Untyped];
 
 // Optional custom allocator realloc callback for cui_allocator.
 public type ReallocFn = cpointer of function(
-  Pointer: option of cpointer of C.Untyped;
+  Pointer: option of [cpointer of C.Untyped];
   Size: C.Size;
-  User: option of cpointer of C.Untyped
-): option of cpointer of C.Untyped;
+  User: option of [cpointer of C.Untyped]
+): option of [cpointer of C.Untyped];
 
 // Optional custom allocator free callback for cui_allocator.
 public type FreeFn = cpointer of procedure(
-  Pointer: option of cpointer of C.Untyped;
-  User: option of cpointer of C.Untyped
+  Pointer: option of [cpointer of C.Untyped];
+  User: option of [cpointer of C.Untyped]
 );
 
 // ABI of cui_renderer_iface.
 @C.Layout
 public type RendererIface = record
-  public User: option of cpointer of C.Untyped := None;
-  public TextureCreate: option of TextureCreateFn := None;
-  public TextureUpdate: option of TextureUpdateFn := None;
-  public TextureDestroy: option of TextureDestroyFn := None;
+  public User: option of [cpointer of C.Untyped] := None;
+  public TextureCreate: option of [TextureCreateFn] := None;
+  public TextureUpdate: option of [TextureUpdateFn] := None;
+  public TextureDestroy: option of [TextureDestroyFn] := None;
 end record;
 
 // ABI of cui_allocator.
 @C.Layout
 public type Allocator = record
-  public Alloc: option of AllocFn := None;
-  public Realloc: option of ReallocFn := None;
-  public Free: option of FreeFn := None;
-  public User: option of cpointer of C.Untyped := None;
+  public Alloc: option of [AllocFn] := None;
+  public Realloc: option of [ReallocFn] := None;
+  public Free: option of [FreeFn] := None;
+  public User: option of [cpointer of C.Untyped] := None;
 end record;
 
 // ABI of cui_ctx_desc passed to cui_create.
@@ -154,7 +156,7 @@ end record;
 @C.Layout
 public type BoxOptions = record
   public Reserved: int32 := 0;
-  public Id: option of cpointer of C.Char := None;
+  public Id: option of [cpointer of C.Char] := None;
   public Flow: Layout.Flow := Layout.Flow.Column;
   public Width: Extent := Extent();
   public Height: Extent := Extent();
@@ -195,7 +197,7 @@ end record;
 @C.Layout
 public type ScrollOptions = record
   public Reserved: int32 := 0;
-  public Id: option of cpointer of C.Char := None;
+  public Id: option of [cpointer of C.Char] := None;
   public Width: Extent := Extent(Kind := SizeKind.Grow, Value := 1.0);
   public Height: Extent := Extent(Kind := SizeKind.Grow, Value := 1.0);
   public Horizontal: boolean := false;
@@ -211,7 +213,7 @@ public type CardOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Optional native ID in the current scope.
-  public Id: option of cpointer of C.Char := None;
+  public Id: option of [cpointer of C.Char] := None;
   // Horizontal extent.
   public Width: Extent := Extent();
   // Vertical extent.
@@ -289,24 +291,24 @@ end record;
 // ABI of cui_draw_data borrowed from GetDrawData until the next BeginFrame.
 @C.Layout
 public type DrawData = record
-  public Vertices: option of cpointer of DrawVertex := None;
+  public Vertices: option of [cpointer of DrawVertex] := None;
   public VertexCount: int32 := 0;
-  public Indices: option of cpointer of uint32 := None;
+  public Indices: option of [cpointer of uint32] := None;
   public IndexCount: int32 := 0;
-  public Commands: option of cpointer of DrawCmd := None;
+  public Commands: option of [cpointer of DrawCmd] := None;
   public CommandCount: int32 := 0;
   public WidthPx: int32 := 0;
   public HeightPx: int32 := 0;
   public ClearColor: Color := Color();
   public FontAtlas: uint64 := 0;
-  public ScrollBlits: option of cpointer of ScrollBlit := None;
+  public ScrollBlits: option of [cpointer of ScrollBlit] := None;
   public ScrollBlitCount: int32 := 0;
 end record;
 
 // Create a standalone CUI core context from optional Desc.
 public function CreateContext(
-  Desc: option of cpointer of ContextDesc
-): option of Context external Cui name 'cui_create';
+  Desc: option of [cpointer of ContextDesc]
+): option of [Context] external Cui name 'cui_create';
 
 // Destroy a CUI core context and release its font atlas textures.
 public procedure DestroyContext(Ui: Context) external Cui name 'cui_destroy';
@@ -314,7 +316,7 @@ public procedure DestroyContext(Ui: Context) external Cui name 'cui_destroy';
 // Register or detach renderer texture callbacks on Ui.
 public procedure SetRenderer(
   Ui: Context;
-  Renderer: option of cpointer of RendererIface
+  Renderer: option of [cpointer of RendererIface]
 ) external Cui name 'cui_set_renderer';
 
 // Set logical viewport dimensions and DPI scale on Ui.
@@ -334,10 +336,10 @@ public procedure EndFrame(Ui: Context) external Cui name 'cui_end_frame';
 // Borrow the completed frame draw data until the next BeginFrame call.
 public function GetDrawData(
   Ui: Context
-): option of cpointer of DrawData external Cui name 'cui_get_draw_data';
+): option of [cpointer of DrawData] external Cui name 'cui_get_draw_data';
 
 // Create a standalone CUI software rasterizer instance.
-public function SwCreate(): option of SwRenderer external Cui name 'cui_sw_create';
+public function SwCreate(): option of [SwRenderer] external Cui name 'cui_sw_create';
 
 // Destroy a CUI software rasterizer instance and its texture table.
 public procedure SwDestroy(Renderer: SwRenderer) external Cui name 'cui_sw_destroy';
@@ -369,13 +371,13 @@ public function WritePng(
 public function FrameText(
   Ui: Context;
   Text: string
-): option of cpointer of C.Char external Cui name 'cui_frame_strdup';
+): option of [cpointer of C.Char] external Cui name 'cui_frame_strdup';
 
 // Reserve zeroed storage valid until the next frame.
 public function FrameAlloc(
   Ui: Context;
   Size: C.Size
-): option of cpointer of C.Untyped external Cui name 'cui_frame_alloc';
+): option of [cpointer of C.Untyped] external Cui name 'cui_frame_alloc';
 
 // Push a native widget ID scope.
 public procedure PushId(Ui: Context; Id: cpointer of C.Char) external Cui name 'cui_push_id';
@@ -396,7 +398,7 @@ public procedure RequestWakeup(
 public function DroppedPath(
   Ui: Context;
   Index: int32
-): option of cpointer of C.Char external Cui name 'cui_dropped_file';
+): option of [cpointer of C.Char] external Cui name 'cui_dropped_file';
 
 // Begin the container described by Options. Return its native ID.
 public function Box(
@@ -419,7 +421,7 @@ public procedure Separator(Ui: Context) external Cui name 'cui_separator';
 // Begin a card with Options. Return true when the card receives a click.
 public function Card(
   Ui: Context;
-  Options: option of cpointer of CardOptions
+  Options: option of [cpointer of CardOptions]
 ): boolean external Cui name 'cui_card_begin';
 
 // End a card.
@@ -430,7 +432,7 @@ public function Dialog(
   Ui: Context;
   Title: cpointer of C.Char;
   var Open: boolean;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_dialog_begin';
 
 // End a modal after Dialog returns true.
@@ -455,7 +457,7 @@ public procedure Label(Ui: Context; Text: cpointer of C.Char) external Cui name 
 public function Button(
   Ui: Context;
   Text: cpointer of C.Char;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_button_ex';
 
 // Draw a checkbox. Return true and write Value on change.
@@ -463,7 +465,7 @@ public function Checkbox(
   Ui: Context;
   Text: cpointer of C.Char;
   var Value: boolean;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_checkbox_ex';
 
 // Draw a switch. Return true and write Value on change.
@@ -471,7 +473,7 @@ public function Switch(
   Ui: Context;
   Text: cpointer of C.Char;
   var Value: boolean;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_switch_ex';
 
 // Draw a slider. Return true and write Value on change.
@@ -481,7 +483,7 @@ public function Slider(
   var Value: float32;
   Minimum: float32;
   Maximum: float32;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_slider_ex';
 
 // Draw a tab strip. Return true and write Selected on change.
@@ -491,7 +493,7 @@ public function Tabs(
   Labels: cpointer of cpointer of C.Char;
   Count: int32;
   var Selected: int32;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_tabs_ex';
 
 // Edit one line of UTF-8. Return the native change, submit, and focus flags.
@@ -500,7 +502,7 @@ public function Input(
   Id: cpointer of C.Char;
   Buffer: cpointer of C.Char;
   Capacity: C.Size;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): int32 external Cui name 'cui_input_ex';
 
 // Edit multiple lines of UTF-8. Return the native change and focus flags.
@@ -509,7 +511,7 @@ public function TextArea(
   Id: cpointer of C.Char;
   Buffer: cpointer of C.Char;
   Capacity: C.Size;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): int32 external Cui name 'cui_textarea_ex';
 
 // Edit a search string. Return the native change, submit, and focus flags.
@@ -518,7 +520,7 @@ public function Search(
   Id: cpointer of C.Char;
   Buffer: cpointer of C.Char;
   Capacity: C.Size;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): int32 external Cui name 'cui_search_ex';
 
 end unit;

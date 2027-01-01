@@ -20,13 +20,13 @@ end procedure;
 procedure ResolvesAliasesThroughARecursiveRecord();
 begin
   Harness.RunSource(
-    'program Fixture;'#10
-    'type Tree = Node; type Children = array of Tree;'#10
-    'type Node = record Items: Children; end record;'#10
-    'type Other = Tree;'#10
-    'begin const Root: Other := Node(Items := []);'#10
-    '  if Root.Items.Length() <> 0 then panic(''unexpected child''); end if;'#10
-    'end; end program;',
+    'program Fixture;' + #10 +
+    'type Tree = Node; type Children = array of Tree;' + #10 +
+    'type Node = record Items: Children; end record;' + #10 +
+    'type Other = Tree;' + #10 +
+    'begin const Root: Other := Node(Items := []);' + #10 +
+    '  if Root.Items.Length() <> 0 then panic(''unexpected child''); end if;' + #10 +
+    'end program;',
     0, '', []
   );
 end procedure;

@@ -44,9 +44,9 @@ function Prepare(
   Sites: array of Query.Span;
   Snapshot: Inputs.Snapshot;
   Name: string
-): result of (dict of string to Edits.FilePlan, string);
+): result of [dict of string to Edits.FilePlan, string];
 begin
-  var PerFile: Maps.Table of (string, Lists.Buffer of Edits.Edit) := Maps.Empty(Maps.HashText);
+  var PerFile: Maps.Table of [string, Lists.Buffer of [Edits.Edit]] := Maps.Empty(Maps.HashText);
   for Site: Query.Span in Sites do
     const Path: string := Site.FilePath;
     if not (Path in Snapshot.Files) or (Site.Bytes <> Snapshot.Files[Path]) then
@@ -54,8 +54,8 @@ begin
     end if;
     const Expected: string := SourceText.Decode(Site.Bytes, Site.StartByte, Site.EndByte);
     if Expected <> Name then
-      var Items: Lists.Buffer of Edits.Edit := case Maps.TryGet(PerFile, Path) of
-        when Some(const Existing: Lists.Buffer of Edits.Edit): Existing;
+      var Items: Lists.Buffer of [Edits.Edit] := case Maps.TryGet(PerFile, Path) of
+        when Some(const Existing: Lists.Buffer of [Edits.Edit]): Existing;
         when None: Lists.Empty();
       end case;
       const Item: Edits.Edit := Edits.Edit(
@@ -70,7 +70,7 @@ begin
   end for;
 
   var Plans: dict of string to Edits.FilePlan := [:];
-  for Row: Maps.Entry of (string, Lists.Buffer of Edits.Edit) in Maps.Entries(PerFile) do
+  for Row: Maps.Entry of [string, Lists.Buffer of [Edits.Edit]] in Maps.Entries(PerFile) do
     Plans[Row.Key] := try Edits.Prepare(
       Row.Key,
       Snapshot.Files[Row.Key],
@@ -105,7 +105,7 @@ begin
 end function;
 
 // Compare checked bindings after translating their byte offsets through the edit plan.
-type BindingSet = Maps.Table of (string, boolean);
+type BindingSet = Maps.Table of [string, boolean];
 
 function Bindings(
   World: Model.WorkspaceSemantics;
@@ -140,7 +140,7 @@ begin
     return false;
   end if;
 
-  for Row: Maps.Entry of (string, boolean) in Maps.Entries(Expected) do
+  for Row: Maps.Entry of [string, boolean] in Maps.Entries(Expected) do
     if not Maps.Contains(Actual, Row.Key) then
       return false;
     end if;
@@ -182,7 +182,7 @@ procedure Recheck(
   CheckedContext: Analysis.Snapshot;
   Original: Inputs.Snapshot;
   Plans: dict of string to Edits.FilePlan;
-  Expected: option of SavedPlans.Plan;
+  Expected: option of [SavedPlans.Plan];
   DryRun: boolean
 );
 begin
@@ -371,7 +371,7 @@ procedure Analyze(
   Symbol: string;
   SymbolKey: string;
   Offset: int64;
-  Expected: option of SavedPlans.Plan;
+  Expected: option of [SavedPlans.Plan];
   DryRun: boolean
 );
 begin
@@ -422,11 +422,11 @@ begin
         Definition.Bytes,
         Definition.StartByte
       );
-      const Concrete: SavedPlans.Request := Recipe with
-        SourceFile := Definition.FilePath;
-        Line := At.Line;
-        Column := At.Column;
-      end with;
+      const Concrete: SavedPlans.Request := Recipe with (
+        SourceFile := Definition.FilePath,
+        Line := At.Line,
+        Column := At.Column
+      );
       case Prepare(Sites, Snapshot, Concrete.Name) of
         when Ok(const Plans: dict of string to Edits.FilePlan):
           Recheck(Concrete, Hit.Symbol, CheckedContext, Snapshot, Plans, Expected, DryRun);

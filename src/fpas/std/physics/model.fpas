@@ -39,7 +39,7 @@ end function;
 
 // Validate that a float64 Candidate is finite and canonicalize negative zero to 0.0.
 // Return OutOfRange when Candidate is NaN or infinite.
-public function CheckedFloat64(Candidate: float64): result of (float64, PhysicsError);
+public function CheckedFloat64(Candidate: float64): result of [float64, PhysicsError];
 begin
   if not ((Candidate >= -Math.MaxFinite) and (Candidate <= Math.MaxFinite)) then
     return Error(PhysicsError.OutOfRange);

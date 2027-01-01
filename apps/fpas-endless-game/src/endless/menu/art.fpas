@@ -108,9 +108,7 @@ public function Key(Active: boolean): Ui.Icon;
 begin
   const Face: Ui.Icon := Frame(692, 770, 408, 412);
   return if Active then
-    Face with
-      Tint := G.Color(Red := 1.0, Green := 0.63, Blue := 0.015);
-    end with
+    Face with (Tint := G.Color(Red := 1.0, Green := 0.63, Blue := 0.015))
   else
     Face
   end if;
@@ -119,9 +117,7 @@ end function;
 // Return a green key for the active terrain tool.
 public function Leaf(): Ui.Icon;
 begin
-  return Key(false) with
-    Tint := G.Color(Red := 0.37, Green := 0.82, Blue := 0.012);
-  end with;
+  return Key(false) with (Tint := G.Color(Red := 0.37, Green := 0.82, Blue := 0.012));
 end function;
 
 // Return the long wooden dock with its flower and leaf corners.
@@ -175,9 +171,7 @@ begin
   return Label(
     Parent, $'{Parent}-line-{Y}', G.Rect(X := 0, Y := Y, Width := 238, Height := 2),
     Trim.Rule()
-  ) with
-    Horizontal := Ui.Align.Center;
-  end with;
+  ) with (Horizontal := Ui.Align.Center);
 end function;
 
 // Return a framed window with Caption and Role under the resident's PortraitImage.
@@ -205,14 +199,16 @@ begin
       PortraitId,
       G.Rect(X := 5, Y := 0, Width := 186, Height := 170),
       PortraitImage
-    ) with
-      Horizontal := Ui.Align.Center;
-    end with,
+    ) with (Horizontal := Ui.Align.Center),
     Line(WindowId, WindowId + '-name', Caption, 164, 40, 202),
-    Line(WindowId, WindowId + '-role', Role, 203, 31, 113) with
-      Box := G.Rect(X := 5, Y := 203, Width := 160, Height := 31);
-      Backdrop := Some(Trim.Ribbon());
-    end with,
+    Line(WindowId, WindowId + '-role', Role, 203, 31, 113) with (
+      Box := G.Rect(
+        X := 5,
+        Y := 203,
+        Width := 160,
+        Height := 31
+      ), Backdrop := Some(Trim.Ribbon())
+    ),
     Rule(WindowId, 242)
   ];
 end function;

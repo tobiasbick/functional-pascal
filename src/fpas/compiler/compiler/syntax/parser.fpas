@@ -150,7 +150,7 @@ begin
     end if;
 
     if (Heading.Kind = Nodes.FileKind.ProgramFile) and Cursor.At(Input, '.') then
-      const Issue: Diagnostics.Diagnostic := Cursor.Expected(Input, ';', '');
+      const Issue: Diagnostics.Diagnostic := Cursor.Expected(Input, 'program', '');
       const AtEnd: boolean := Tokens.Read(
         Input.Document,
         Cursor.NextPast(Input)
@@ -158,18 +158,19 @@ begin
       Input.Problems := Input.Problems + [Hints.ProgramCloser(Issue, AtEnd)];
       Cursor.Advance(var Input);
     else
-      if Heading.Kind = Nodes.FileKind.ProgramFile then
-        Cursor.Expect(var Input, ';');
+      if Heading.Kind = Nodes.FileKind.UnitFile then
+        Cursor.Expect(var Input, 'end');
+        Cursor.Expect(var Input, 'unit');
+      else
+        if Cursor.At(Input, ';') and (Cursor.PeekWord(Input) = 'end') then
+          Cursor.Problem(var Input, 'Close the main block with end program; only.');
+          Cursor.Advance(var Input);
+          Cursor.Advance(var Input);
+        end if;
+
+        Cursor.Expect(var Input, 'program');
       end if;
 
-      Cursor.Expect(var Input, 'end');
-      Cursor.Expect(
-        var Input, if Heading.Kind = Nodes.FileKind.UnitFile then
-          'unit'
-        else
-          'program'
-        end if
-      );
       Cursor.Expect(var Input, ';');
       if not Cursor.Ended(Input) then
         Cursor.Problem(var Input, 'Unexpected text after the file ending.');

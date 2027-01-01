@@ -91,7 +91,5 @@ begin
   end if;
 
   Console.WriteLn('ok');
-end;
-
 end program;
 

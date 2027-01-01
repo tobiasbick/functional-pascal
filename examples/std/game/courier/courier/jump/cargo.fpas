@@ -166,7 +166,8 @@ begin
 
   const Pixels: Page := Sheet;
   const Bytes: array of uint8 := array.Generate(
-    Pixels.Length() * 4, function(I: int64): uint8 begin
+    Pixels.Length() * 4, function(I: int64): uint8;
+    begin
       return cast ((Pixels[I div 4] shr ((3 - I mod 4) * 8)) and 255) as uint8;
     end function
   );

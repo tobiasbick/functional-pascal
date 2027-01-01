@@ -73,23 +73,22 @@ begin
   const Root: string := Work.Directory;
   Harness.Write(
     Root, 'invalid.fpas',
-    'program InvalidWorker;'#10
-    'uses Std.Interop.C as C;'#10
-    'uses Std.Ui.Mvu as Mvu;'#10
-    ''#10
-    'function Schedule(Pointer: cpointer of C.Untyped): Mvu.Command of (boolean, boolean);'#10
-    '  function Work(): boolean;'#10
-    '  begin'#10
-    '    discard Pointer;'#10
-    '    return true;'#10
-    '  end function;'#10
-    'begin'#10
-    '  return Mvu.Command.Start(''id'', Work);'#10
-    'end function;'#10
-    ''#10
-    'begin'#10
-    'end;'#10
-    'end program;'#10
+    'program InvalidWorker;' + #10 +
+    'uses Std.Interop.C as C;' + #10 +
+    'uses Std.Ui.Mvu as Mvu;' + #10 +
+    '' + #10 +
+    'function Schedule(Pointer: cpointer of C.Untyped): Mvu.Command of [boolean, boolean];' + #10 +
+    '  function Work(): boolean;' + #10 +
+    '  begin' + #10 +
+    '    discard Pointer;' + #10 +
+    '    return true;' + #10 +
+    '  end function;' + #10 +
+    'begin' + #10 +
+    '  return Mvu.Command.Start(''id'', Work);' + #10 +
+    'end function;' + #10 +
+    '' + #10 +
+    'begin' + #10 +
+    'end program;' + #10
   );
   for Command: string in ['check', 'check', 'build'] do
     const Failure: Harness.Execution := Harness.Compiler(
@@ -111,24 +110,23 @@ begin
   const Root: string := Work.Directory;
   Harness.Write(
     Root, 'invalid.fpas',
-    'program InvalidSubscription;'#10
-    'uses Std.Interop.C as C;'#10
-    'uses Std.Ui.Mvu as Mvu;'#10
-    'type Holder = record'#10
-    '  public Address: cpointer of C.Untyped;'#10
-    'end record;'#10
-    'function Schedule(Input: Holder): Mvu.Subscription of boolean;'#10
-    '  function Work(Emit: procedure(Value: boolean)): option of boolean;'#10
-    '  begin'#10
-    '    discard Input;'#10
-    '    return Some(true);'#10
-    '  end function;'#10
-    'begin'#10
-    '  return Mvu.Subscription(Work := Work, Id := ''id'');'#10
-    'end function;'#10
-    'begin'#10
-    'end;'#10
-    'end program;'#10
+    'program InvalidSubscription;' + #10 +
+    'uses Std.Interop.C as C;' + #10 +
+    'uses Std.Ui.Mvu as Mvu;' + #10 +
+    'type Holder = record' + #10 +
+    '  public Address: cpointer of C.Untyped;' + #10 +
+    'end record;' + #10 +
+    'function Schedule(Input: Holder): Mvu.Subscription of [boolean];' + #10 +
+    '  function Work(Emit: procedure(Value: boolean)): option of [boolean];' + #10 +
+    '  begin' + #10 +
+    '    discard Input;' + #10 +
+    '    return Some(true);' + #10 +
+    '  end function;' + #10 +
+    'begin' + #10 +
+    '  return Mvu.Subscription(Work := Work, Id := ''id'');' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    'end program;' + #10
   );
   for Command: string in ['check', 'check', 'build'] do
     const Failure: Harness.Execution := Harness.Compiler(
@@ -148,21 +146,20 @@ begin
   const Root: string := Work.Directory;
   Harness.Write(
     Root, 'invalid.fpas',
-    'program InvalidGenerator;'#10
-    'uses Std.Interop.C as C;'#10
-    'uses Std.Ui.Mvu as Mvu;'#10
-    'function Schedule(Address: cpointer of C.Untyped): Mvu.Command of (int64, boolean);'#10
-    '  function Read(Index: int64): option of int64;'#10
-    '  begin'#10
-    '    discard Address;'#10
-    '    return Some(Index);'#10
-    '  end function;'#10
-    'begin'#10
-    '  return Mvu.Command.StartStream(''id'', Mvu.Generate(Next := Read));'#10
-    'end function;'#10
-    'begin'#10
-    'end;'#10
-    'end program;'#10
+    'program InvalidGenerator;' + #10 +
+    'uses Std.Interop.C as C;' + #10 +
+    'uses Std.Ui.Mvu as Mvu;' + #10 +
+    'function Schedule(Address: cpointer of C.Untyped): Mvu.Command of [int64, boolean];' + #10 +
+    '  function Read(Index: int64): option of [int64];' + #10 +
+    '  begin' + #10 +
+    '    discard Address;' + #10 +
+    '    return Some(Index);' + #10 +
+    '  end function;' + #10 +
+    'begin' + #10 +
+    '  return Mvu.Command.StartStream(''id'', Mvu.Generate(Next := Read));' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    'end program;' + #10
   );
   for Command: string in ['check', 'check', 'build'] do
     const Failure: Harness.Execution := Harness.Compiler(

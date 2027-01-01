@@ -16,7 +16,7 @@ begin
   end if;
 end function;
 
-function Classify(Position: T.Cell; Tile: T.Tile): option of P.Surface;
+function Classify(Position: T.Cell; Tile: T.Tile): option of [P.Surface];
 begin
   if (Tile.Terrain = 1) or (Tile.Object is Some(_)) then
     return Some(P.Surface.Solid);
@@ -164,7 +164,7 @@ begin
   const Removed: T.Region := T.Unload(var Map, Key).Unwrap();
   const Missing: P.World := World(Map);
   const Fast: P.Body := Actor(-31, 1, 60, 0);
-  const Failure: result of (P.Motion, P.PhysicsError) := Error(
+  const Failure: result of [P.Motion, P.PhysicsError] := Error(
     P.PhysicsError.Tile(T.TileError.Missing(Key))
   );
   Assert.Equal(Failure, Missing.Step(Fast));
@@ -176,7 +176,7 @@ begin
   Assert.Equal(Failure, Missing.Step(Fast));
 end procedure;
 
-function Forbidden(Position: T.Cell; Tile: T.Tile): option of P.Surface;
+function Forbidden(Position: T.Cell; Tile: T.Tile): option of [P.Surface];
 begin
   Assert.IsTrue(false);
   return Classify(Position, Tile);
@@ -221,21 +221,11 @@ begin
   const Valid: P.TileLayer := Layer(Board(T.Topology.Square));
   for Bad: P.TileLayer in [
     Layer(Board(T.Topology.Hexagonal)),
-    Valid with
-      Width := -1;
-    end with,
-    Valid with
-      Height := 0;
-    end with,
-    Valid with
-      MaxCells := 0;
-    end with,
-    Valid with
-      OriginX := 9223372036854775807;
-    end with,
-    Valid with
-      OriginY := -9223372036854775807;
-    end with
+    Valid with (Width := -1),
+    Valid with (Height := 0),
+    Valid with (MaxCells := 0),
+    Valid with (OriginX := 9223372036854775807),
+    Valid with (OriginY := -9223372036854775807)
   ] do
     Assert.IsFalse(Bad.IsValid());
     Assert.IsTrue(

@@ -56,7 +56,7 @@ end procedure;
 
 function ExpectSameRoundTrip(Conn: Sqlite.Connection; Input: Sqlite.Value): Property.Verdict;
 begin
-  const MaybeRow: result of (option of Sqlite.Row, Sqlite.SqliteError) := Conn.QueryOne(
+  const MaybeRow: result of [option of [Sqlite.Row], Sqlite.SqliteError] := Conn.QueryOne(
     'SELECT ? AS val',
     [Input]
   );
@@ -190,7 +190,7 @@ begin
   end case;
 
   // Embedded NUL path rejected in every mode.
-  case Sqlite.Open('bad'#0'path.db', Sqlite.OpenMode.CreateOrOpen) of
+  case Sqlite.Open('bad' + #0 + 'path.db', Sqlite.OpenMode.CreateOrOpen) of
     when Error(const Err: Sqlite.SqliteError):
       AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'NUL path');
     when Ok(_):
@@ -279,7 +279,7 @@ end procedure;
 procedure TypedValuesRoundTripAndStayDistinct();
 begin
   using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
-  const TextWithNul: string := 'a'#0'b';
+  const TextWithNul: string := 'a' + #0 + 'b';
   const NonEmptyBlob: array of uint8 := [0, 1, 0, 255];
   const EmptyBlob: array of uint8 := [];
 
@@ -450,9 +450,13 @@ procedure QueryLimitsRejectExcessRowsFieldsAndTotalBytes();
 begin
   // MaxRows limit.
   begin
-    const RowOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-      DefaultLimits := Sqlite.QueryLimits(MaxRows := 2, MaxFieldBytes := 64, MaxTotalBytes := 256);
-    end with;
+    const RowOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with (
+      DefaultLimits := Sqlite.QueryLimits(
+        MaxRows := 2,
+        MaxFieldBytes := 64,
+        MaxTotalBytes := 256
+      )
+    );
     using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
       ':memory:',
       Sqlite.OpenMode.Memory,
@@ -468,9 +472,13 @@ begin
 
   // MaxFieldBytes limit (text and blob).
   begin
-    const FieldOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-      DefaultLimits := Sqlite.QueryLimits(MaxRows := 10, MaxFieldBytes := 4, MaxTotalBytes := 256);
-    end with;
+    const FieldOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with (
+      DefaultLimits := Sqlite.QueryLimits(
+        MaxRows := 10,
+        MaxFieldBytes := 4,
+        MaxTotalBytes := 256
+      )
+    );
     using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
       ':memory:',
       Sqlite.OpenMode.Memory,
@@ -493,9 +501,13 @@ begin
 
   // MaxTotalBytes limit across multiple rows.
   begin
-    const TotalOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with
-      DefaultLimits := Sqlite.QueryLimits(MaxRows := 10, MaxFieldBytes := 8, MaxTotalBytes := 7);
-    end with;
+    const TotalOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with (
+      DefaultLimits := Sqlite.QueryLimits(
+        MaxRows := 10,
+        MaxFieldBytes := 8,
+        MaxTotalBytes := 7
+      )
+    );
     using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
       ':memory:',
       Sqlite.OpenMode.Memory,
@@ -522,7 +534,8 @@ begin
   const Delivered: int64 := Conn.QueryEach(
     'SELECT v FROM seq ORDER BY v',
     [],
-    function(Item: Sqlite.Row): boolean begin
+    function(Item: Sqlite.Row): boolean;
+    begin
       discard Atomics.FetchAddI64(Seen, 1);
       Atomics.StoreI64(FirstValue, Item.GetInt64(0).Unwrap());
       return false;
@@ -543,10 +556,11 @@ begin
   using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
   const Handle: Sqlite.InterruptHandle := Conn.GetInterruptHandle();
   const Seen: Atomics.I64 := Atomics.NewI64(0);
-  const Outcome: result of (int64, Sqlite.SqliteError) := Conn.QueryEach(
+  const Outcome: result of [int64, Sqlite.SqliteError] := Conn.QueryEach(
     'WITH RECURSIVE seq(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM seq WHERE v < 1000) SELECT v FROM seq',
     [],
-    function(Item: Sqlite.Row): boolean begin
+    function(Item: Sqlite.Row): boolean;
+    begin
       if Atomics.FetchAddI64(Seen, 1) = 0 then
         Assert.Equal(1, Item.GetInt64(0).Unwrap());
         Assert.IsTrue(Handle.Interrupt());
@@ -648,7 +662,8 @@ begin
   const NamedOk: int64 := Sqlite.WithStatement(
     Conn,
     'SELECT :a AS a, @b AS b, $c AS c',
-    function(Stmt: Sqlite.Statement): result of (int64, Sqlite.SqliteError) begin
+    function(Stmt: Sqlite.Statement): result of [int64, Sqlite.SqliteError];
+    begin
       Assert.Equal(3, Stmt.ColumnCount());
       const First: Sqlite.Row := Stmt.QueryOneNamed(
         [
@@ -732,7 +747,8 @@ begin
   discard Conn.QueryEach(
     'SELECT n FROM nums ORDER BY n',
     [],
-    function(Item: Sqlite.Row): boolean begin
+    function(Item: Sqlite.Row): boolean;
+    begin
       discard Item;
       case Conn.QueryOne('SELECT 1', []) of
         when Error(const Err: Sqlite.SqliteError):
@@ -835,9 +851,10 @@ begin
   end;
 
   // WithTransaction returning Error rolls back automatically.
-  const RollbackRes: result of (int64, Sqlite.SqliteError) := Sqlite.WithTransaction(
+  const RollbackRes: result of [int64, Sqlite.SqliteError] := Sqlite.WithTransaction(
     Conn,
-    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+    function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+    begin
       discard Tx;
       discard Conn.Execute(
         'INSERT INTO items(id, name) VALUES (?, ?)', [
@@ -854,7 +871,8 @@ begin
   // WithTransaction returning Ok commits automatically.
   const CommitVal: int64 := Sqlite.WithTransaction(
     Conn,
-    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+    function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+    begin
       discard Tx;
       const Res: Sqlite.ExecResult := Conn.Execute(
         'INSERT INTO items(id, name) VALUES (?, ?)', [
@@ -905,9 +923,10 @@ begin
     Assert.Equal(0, Conn.QueryAll('SELECT pid FROM child', []).Unwrap().Rows.Length());
   end for;
 
-  const AutoCommit: result of (int64, Sqlite.SqliteError) := Sqlite.WithTransaction(
+  const AutoCommit: result of [int64, Sqlite.SqliteError] := Sqlite.WithTransaction(
     Conn,
-    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+    function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+    begin
       discard Tx;
       discard try Conn.Execute('INSERT INTO child VALUES (9)', []);
       return Ok(1);
@@ -991,7 +1010,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'sqlite-typed-value-roundtrip',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextChoiceIndex(var Src, 6) of
         when Error(_):
           return Property.Verdict.Reject('choice index exhausted');
@@ -1029,7 +1049,7 @@ begin
                   return Property.Verdict.Reject('quote flag generation failed');
                 when Ok(const AddQuoteAndNul: boolean):
                   const FullText: string := if AddQuoteAndNul then
-                    BaseText + ''''#0 + BaseText
+                    BaseText + '''' + #0 + BaseText
                   else
                     BaseText
                   end if;

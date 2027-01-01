@@ -99,8 +99,8 @@ public type LuFactorization = record
   public function PermuteVector(
     Self: LuFactorization;
     Input: Storage.Vector
-  ): result of (Storage.Vector, Storage.DenseError);
-  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Vector, Storage.DenseError];
+  ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
     or (Output.Unwrap().Length() = Self.Dimension());
   begin
     const Dim: int64 := Self.Size;
@@ -121,8 +121,8 @@ public type LuFactorization = record
   public function PermuteMatrix(
     Self: LuFactorization;
     Input: Storage.Matrix
-  ): result of (Storage.Matrix, Storage.DenseError);
-  ensures (Output: result of (Storage.Matrix, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Matrix, Storage.DenseError];
+  ensures (Output: result of [Storage.Matrix, Storage.DenseError]): not Output.IsOk()
     or ((Output.Unwrap().Rows() = Self.Dimension()) and (Output.Unwrap().Columns() =
     Input.Columns()));
   begin
@@ -153,8 +153,8 @@ public type LuFactorization = record
   public function Solve(
     Self: LuFactorization;
     RightHandSide: Storage.Vector
-  ): result of (Storage.Vector, Storage.DenseError);
-  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Vector, Storage.DenseError];
+  ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
     or (Output.Unwrap().Length() = Self.Dimension());
   begin
     const Dim: int64 := Self.Size;
@@ -196,8 +196,8 @@ public type LuFactorization = record
   public function SolveMatrix(
     Self: LuFactorization;
     RightHandSides: Storage.Matrix
-  ): result of (Storage.Matrix, Storage.DenseError);
-  ensures (Output: result of (Storage.Matrix, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Matrix, Storage.DenseError];
+  ensures (Output: result of [Storage.Matrix, Storage.DenseError]): not Output.IsOk()
     or ((Output.Unwrap().Rows() = Self.Dimension())
     and (Output.Unwrap().Columns() = RightHandSides.Columns()));
   begin
@@ -278,9 +278,9 @@ end function;
 public function FactorLuWithTolerance(
   System: Storage.Matrix;
   RelativePivotTolerance: float64
-): result of (LuFactorization, Storage.DenseError);
+): result of [LuFactorization, Storage.DenseError];
 requires RelativePivotTolerance >= 0.0;
-ensures (Output: result of (LuFactorization, Storage.DenseError)): not Output.IsOk()
+ensures (Output: result of [LuFactorization, Storage.DenseError]): not Output.IsOk()
   or (Output.Unwrap().Dimension() = System.Rows());
 begin
   if not System.IsSquare() then
@@ -393,8 +393,8 @@ begin
 end function;
 
 // Compute a partial-pivoting LU factorization of square `System` with the default pivot tolerance.
-public function FactorLu(System: Storage.Matrix): result of (LuFactorization, Storage.DenseError);
-ensures (Output: result of (LuFactorization, Storage.DenseError)): not Output.IsOk()
+public function FactorLu(System: Storage.Matrix): result of [LuFactorization, Storage.DenseError];
+ensures (Output: result of [LuFactorization, Storage.DenseError]): not Output.IsOk()
   or (Output.Unwrap().Dimension() = System.Rows());
 begin
   if not System.IsSquare() then
@@ -412,8 +412,8 @@ end function;
 public function SolveLu(
   System: Storage.Matrix;
   RightHandSide: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
-ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+): result of [Storage.Vector, Storage.DenseError];
+ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
   or (Output.Unwrap().Length() = System.Rows());
 begin
   if not System.IsSquare() then

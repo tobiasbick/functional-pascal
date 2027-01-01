@@ -59,7 +59,5 @@ begin
       end for;
     end if;
   end for;
-end;
-
 end program;
 

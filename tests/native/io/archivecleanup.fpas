@@ -28,7 +28,7 @@ begin
   end if;
 
   if IsZip then
-    const Outcome: result of (uint64, Zip.ZipError) := ZipFormat.RollbackAndFail(
+    const Outcome: result of [uint64, Zip.ZipError] := ZipFormat.RollbackAndFail(
       var Stage,
       Zip.ZipError.InvalidChecksum
     );
@@ -40,7 +40,7 @@ begin
       Assert.IsTrue(Outcome is Error(Zip.ZipError.InvalidChecksum));
     end if;
   else
-    const Outcome: result of (uint64, Tar.TarError) := TarFormat.RollbackAndFail(
+    const Outcome: result of [uint64, Tar.TarError] := TarFormat.RollbackAndFail(
       var Stage,
       Tar.TarError.Truncated
     );
@@ -71,7 +71,5 @@ begin
   end for;
 
   Console.WriteLn('archive cleanup passed');
-end;
-
 end program;
 

@@ -27,9 +27,9 @@ end record;
 // Canonical unit names and diagnostics from checking the sources in project namespaces.
 public type Index = record
   // Valid sources by canonical unit name, in project order.
-  public Units: Maps.Table of (string, array of Candidate) := Maps.Empty(Maps.HashText);
+  public Units: Maps.Table of [string, array of Candidate] := Maps.Empty(Maps.HashText);
   // Program sources below a namespace. They are not units of the project.
-  public Programs: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  public Programs: Maps.Table of [string, boolean] := Maps.Empty(Maps.HashText);
   // Invalid unit declarations.
   public Problems: array of Diagnostics.Diagnostic := [];
 end record;
@@ -39,7 +39,8 @@ function Misplaced(Project: Model.ProjectSpec; Name: string; Path: string): stri
 begin
   if not Arrays.Any(
     Project.Namespaces,
-    function(Scope: string): boolean begin
+    function(Scope: string): boolean;
+    begin
       return Names.Within(Name, Scope);
     end function
   )
@@ -56,7 +57,7 @@ begin
 end function;
 
 function HasDiagnostic(
-  Problems: ArrayList.Buffer of Diagnostics.Diagnostic;
+  Problems: ArrayList.Buffer of [Diagnostics.Diagnostic];
   Issue: Diagnostics.Diagnostic
 ): boolean;
 begin
@@ -78,8 +79,8 @@ public function Read(
 ): Index;
 begin
   var Catalog: Index := Index();
-  var Problems: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
-  var UnitBuffers: Maps.Table of (string, ArrayList.Buffer of Candidate) := Maps.Empty(
+  var Problems: ArrayList.Buffer of [Diagnostics.Diagnostic] := ArrayList.Empty();
+  var UnitBuffers: Maps.Table of [string, ArrayList.Buffer of [Candidate]] := Maps.Empty(
     Maps.HashText
   );
   for ProjectId: int64 := 0 to Specs.Length() - 1 do
@@ -91,7 +92,7 @@ begin
     end if;
     for FileIndex: int64 := 0 to Paths.Length() - 1 do
       const Path: string := Paths[FileIndex];
-      const Found: option of Files.Entry := Files.HeaderWithUses(var Sources, Path, Capture);
+      const Found: option of [Files.Entry] := Files.HeaderWithUses(var Sources, Path, Capture);
       if Files.IsProgram(Found) then
         Maps.Set(var Catalog.Programs, Path, true);
         continue;
@@ -115,8 +116,8 @@ begin
             );
             continue;
           end if;
-          var Candidates: ArrayList.Buffer of Candidate := case Maps.TryGet(UnitBuffers, Name) of
-            when Some(const FoundList: ArrayList.Buffer of Candidate): FoundList;
+          var Candidates: ArrayList.Buffer of [Candidate] := case Maps.TryGet(UnitBuffers, Name) of
+            when Some(const FoundList: ArrayList.Buffer of [Candidate]): FoundList;
             when None: ArrayList.Empty();
           end case;
           for I: int64 := 0 to ArrayList.Length(Candidates) - 1 do
@@ -147,7 +148,7 @@ begin
   end for;
 
   Catalog.Problems := ArrayList.Finish(Problems);
-  for Row: Maps.Entry of (string, ArrayList.Buffer of Candidate) in UnitBuffers do
+  for Row: Maps.Entry of [string, ArrayList.Buffer of [Candidate]] in UnitBuffers do
     Maps.Set(var Catalog.Units, Row.Key, ArrayList.Finish(Row.Value));
   end for;
 

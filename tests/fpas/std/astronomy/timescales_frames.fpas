@@ -28,7 +28,7 @@ begin
 end function;
 
 function ExpectEpochError(
-  Outcome: result of (Astro.Epoch, Astro.AstronomyError)
+  Outcome: result of [Astro.Epoch, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of
@@ -40,7 +40,7 @@ begin
   end case;
 end function;
 
-function ExpectIntError(Outcome: result of (int64, Astro.AstronomyError)): Astro.AstronomyError;
+function ExpectIntError(Outcome: result of [int64, Astro.AstronomyError]): Astro.AstronomyError;
 begin
   case Outcome of
     when Ok(_):
@@ -51,7 +51,7 @@ begin
   end case;
 end function;
 
-function ExpectFloatError(Outcome: result of (float64, Astro.AstronomyError)): Astro.AstronomyError;
+function ExpectFloatError(Outcome: result of [float64, Astro.AstronomyError]): Astro.AstronomyError;
 begin
   case Outcome of
     when Ok(_):
@@ -63,7 +63,7 @@ begin
 end function;
 
 function ExpectAngleError(
-  Outcome: result of (Units.Angle, Astro.AstronomyError)
+  Outcome: result of [Units.Angle, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of
@@ -76,7 +76,7 @@ begin
 end function;
 
 function ExpectInstantError(
-  Outcome: result of (Time.Instant, Astro.AstronomyError)
+  Outcome: result of [Time.Instant, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of
@@ -89,7 +89,7 @@ begin
 end function;
 
 function ExpectPositionError(
-  Outcome: result of (Vec.Position3, Astro.AstronomyError)
+  Outcome: result of [Vec.Position3, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of
@@ -102,7 +102,7 @@ begin
 end function;
 
 function ExpectStateError(
-  Outcome: result of (Astro.CartesianState, Astro.AstronomyError)
+  Outcome: result of [Astro.CartesianState, Astro.AstronomyError]
 ): Astro.AstronomyError;
 begin
   case Outcome of

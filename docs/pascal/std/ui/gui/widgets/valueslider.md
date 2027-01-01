@@ -15,7 +15,8 @@ Display a number above a slider.
     100.0,
     40.0,
     Selection.SliderStyle(Label := 'Brightness', Step := 10.0, Percent := true),
-    function(Value: float64): string begin
+    function(Value: float64): string;
+    begin
       return 'changed';
     end function
   );

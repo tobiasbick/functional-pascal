@@ -99,7 +99,7 @@ requires LabelText <> '';
 begin
   case Strings.SplitOnce(Markdown, '```' + LabelText + #10) of
     when Some(const Opening: Strings.SplitResult):
-      case Strings.SplitOnce(Opening.After, #10'```') of
+      case Strings.SplitOnce(Opening.After, #10 + '```') of
         when Some(const Closing: Strings.SplitResult):
           return Closing.Before + #10;
         when None:

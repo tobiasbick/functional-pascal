@@ -14,11 +14,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -35,7 +37,7 @@ procedure Size(
 
 function Focused(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -277,7 +279,7 @@ public procedure Run();
 begin
   Marks();
   Crosshair();
-  Reject(Chart(V.Plot.MetricCard(V.Metric(Label := 'A'#0'B', Value := '1'))));
+  Reject(Chart(V.Plot.MetricCard(V.Metric(Label := 'A' + #0 + 'B', Value := '1'))));
   Reject(Chart(V.Plot.Heatmap(V.Matrix(Rows := 1, Columns := 2, Values := [1.0]))));
   Reject(
     Chart(
@@ -286,7 +288,7 @@ begin
       )
     )
   );
-  Reject(Chart(V.Plot.Treemap(V.Tree(Items := [V.Mark(Label := 'a'#0'b', Value := 1.0)]))));
+  Reject(Chart(V.Plot.Treemap(V.Tree(Items := [V.Mark(Label := 'a' + #0 + 'b', Value := 1.0)]))));
   Reject(Chart(V.Plot.Funnel(V.Stages(Items := [V.Mark(Label := 'a', Value := -1.0)]))));
   Reject(
     Chart(

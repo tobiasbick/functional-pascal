@@ -160,9 +160,7 @@ begin
     Color := Mix(Base, Gold, (Y - 34.0) * 0.025);
   end if;
 
-  return Color with
-    Alpha := cast Math.Min(1.0, Depth + 0.5) as float32;
-  end with;
+  return Color with (Alpha := cast Math.Min(1.0, Depth + 0.5) as float32);
 end function;
 
 // Return the honey wood, cream and leaf-green skin atlas for the storybook theme.

@@ -10,7 +10,7 @@ uses Std.Process as Process;
 uses Std.Text.Builder as Text;
 uses Std.Text.Strings as Strings;
 
-type Mapping = Sorted.Table of (int64, array of int64);
+type Mapping = Sorted.Table of [int64, array of int64];
 
 type Span = record
   public Low: int64;
@@ -104,7 +104,8 @@ end function;
 function IndexOf(Items: array of string; Wanted: string): int64;
 begin
   return case Arrays.FindIndex(
-    Items, function(Item: string): boolean begin
+    Items, function(Item: string): boolean;
+    begin
       return Item = Wanted;
     end function
   ) of
@@ -120,7 +121,7 @@ function NamedRanges(
   Parent: string
 ): array of Span;
 begin
-  var Output: ArrayList.Buffer of Span := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Span] := ArrayList.Empty();
   for Line: string in Rows(Path) do
     const Fields: array of string := Columns(Line);
     if (Fields.Length() > Field) and ((Parent = '') or (Fields[1] = Parent)) then
@@ -137,7 +138,8 @@ end function;
 function SpanBytes(Values: array of Span): string;
 begin
   const Ordered: array of Span := Arrays.SortBy(
-    Values, function(Left: Span; Right: Span): boolean begin
+    Values, function(Left: Span; Right: Span): boolean;
+    begin
       return Left.Low < Right.Low;
     end function
   );
@@ -162,11 +164,11 @@ end function;
 
 procedure WriteTable(var Output: Text.Buffer; Name: string; Bytes: string);
 begin
-  Text.Append(var Output, 'public const ' + Name + ': string := ''' + Bytes + ''';'#10#10);
+  Text.Append(var Output, 'public const ' + Name + ': string := ''' + Bytes + ''';' + #10 + #10);
   if Name <> 'CategoryNames' then
     Text.Append(
       var Output, 'public const ' + Name +
-        'Words: array of uint32 := Tables.Unpack(' + Name + ');'#10#10
+        'Words: array of uint32 := Tables.Unpack(' + Name + ');' + #10 + #10
     );
   end if;
 end procedure;
@@ -176,7 +178,7 @@ begin
   var Index: Text.Buffer := Text.Empty();
   var Values: Text.Buffer := Text.Empty();
   var Offset: int64 := 0;
-  for Entry: Sorted.Entry of (int64, array of int64) in Sorted.Entries(Map) do
+  for Entry: Sorted.Entry of [int64, array of int64] in Sorted.Entries(Map) do
     Text.Append(var Index, Pack(Entry.Key) + Pack(Offset) + Pack(Entry.Value.Length()));
     for Point: int64 in Entry.Value do
       Text.Append(var Values, Pack(Point));
@@ -193,17 +195,17 @@ begin
   var Output: Text.Buffer := Text.Empty();
   Text.Append(
     var Output,
-    '// [Documentation](../../../../../../docs/pascal/std/text/unicode.md#source)'#10#10 +
-    'unit Std.Text.Unicode.Data.' + Name + ';'#10#10 +
-    'uses Std.Text.Unicode.Tables as Tables;'#10#10 +
-    '// Generated from Unicode 17.0.0 data. See the Unicode license in bin/LICENSE.'#10#10
+    '// [Documentation](../../../../../../docs/pascal/std/text/unicode.md#source)' + #10 + #10 +
+    'unit Std.Text.Unicode.Data.' + Name + ';' + #10 + #10 +
+    'uses Std.Text.Unicode.Tables as Tables;' + #10 + #10 +
+    '// Generated from Unicode 17.0.0 data. See the Unicode license in bin/LICENSE.' + #10 + #10
   );
   return Output;
 end function;
 
 procedure Save(var Output: Text.Buffer; Directory: string; Name: string);
 begin
-  Text.Append(var Output, 'end unit;'#10#10);
+  Text.Append(var Output, 'end unit;' + #10 + #10);
   discard File.WriteText(Directory + '/' + Name + '.fpas', Text.Finish(Output)).Unwrap();
 end procedure;
 
@@ -223,9 +225,9 @@ begin
   const Excluded: array of Span := NamedRanges(
     Root + '/DerivedNormalizationProps.txt', ['Full_Composition_Exclusion'], 1, ''
   );
-  var Groups: ArrayList.Buffer of Span := ArrayList.Empty();
-  var Classes: ArrayList.Buffer of Span := ArrayList.Empty();
-  var Pairs: ArrayList.Buffer of Composition := ArrayList.Empty();
+  var Groups: ArrayList.Buffer of [Span] := ArrayList.Empty();
+  var Classes: ArrayList.Buffer of [Span] := ArrayList.Empty();
+  var Pairs: ArrayList.Buffer of [Composition] := ArrayList.Empty();
   var Canonical: Mapping := Sorted.Empty();
   var Compatible: Mapping := Sorted.Empty();
   var Upper: Mapping := Sorted.Empty();
@@ -309,7 +311,7 @@ begin
   end for;
 
   var Equivalents: Mapping := Sorted.Empty();
-  for Entry: Sorted.Entry of (int64, array of int64) in Sorted.Entries(Simple) do
+  for Entry: Sorted.Entry of [int64, array of int64] in Sorted.Entries(Simple) do
     const Key: int64 := Entry.Value[0];
     const Existing: array of int64 := case Sorted.TryGet(Equivalents, Key) of
       when Some(const Items: array of int64): Items;
@@ -331,7 +333,8 @@ begin
   WriteMapping(var NormalData, 'Compatible', Compatible);
   WriteTable(var NormalData, 'CombiningClasses', SpanBytes(ArrayList.Finish(Classes)));
   const Compositions: array of Composition := Arrays.SortBy(
-    ArrayList.Finish(Pairs), function(Left: Composition; Right: Composition): boolean begin
+    ArrayList.Finish(Pairs), function(Left: Composition; Right: Composition): boolean;
+    begin
       return (Left.Left < Right.Left) or ((Left.Left = Right.Left) and (Left.Right < Right.Right));
     end function
   );
@@ -420,7 +423,5 @@ begin
   GenerateCore(Args[0], Args[1]);
   GenerateGraphemes(Args[0], Args[1]);
   GenerateCellWidths(Args[0], Args[1]);
-end;
-
 end program;
 

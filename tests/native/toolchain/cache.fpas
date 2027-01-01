@@ -65,7 +65,7 @@ end procedure;
 function Main(Text: string): string;
 begin
   return 'program Main; uses Std.Console as Console; begin Console.Write(''' + Text +
-    '''); end; end program;';
+    '''); end program;';
 end function;
 
 @Test.Fact
@@ -196,7 +196,7 @@ begin
   );
   Harness.Write(
     Folder, 'cases.fpas',
-    'unit Cases; uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
+    'unit Cases; uses Std.Test as Test; uses Std.Test.Assert as Assert;' + #10 +
     '@Test.Fact procedure Bad(); begin Assert.Equal(1, 2); end procedure; end unit;'
   );
   discard Harness.Compiler(Work.Directory, ['test', 'child/suite.fpasproj', '--json'], 1);
@@ -226,9 +226,9 @@ begin
   );
   Harness.Write(
     Work.Directory, 'first.fpas',
-    'program First; uses Lib as Lib; begin if Lib.Value() <> 3 then panic(''first''); end if; end; end program;'
+    'program First; uses Lib as Lib; begin if Lib.Value() <> 3 then panic(''first''); end if; end program;'
   );
-  Harness.Write(Work.Directory, 'second.fpas', 'program Second; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'second.fpas', 'program Second; begin null; end program;');
   Harness.Write(
     Work.Directory, 'suite.fpasproj',
     '{"version":1,"name":"suite","kind":"tests","entries":["first.fpas","second.fpas"],' +

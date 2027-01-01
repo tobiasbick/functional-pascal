@@ -5,7 +5,7 @@ program Mandelbrot;
 uses Std.Console as Console;
 uses Std.Math.Complex as C;
 
-function EscapeTime(Point: C.Value; Limit: int64): option of int64;
+function EscapeTime(Point: C.Value; Limit: int64): option of [int64];
 begin
   var Z: C.Value := C.Create(0.0, 0.0);
   for Step: int64 := 1 to Limit do
@@ -27,7 +27,5 @@ begin
         Console.WriteLn($'{Point:F1} stayed within radius 2 for 100 steps');
     end case;
   end for;
-end;
-
 end program;
 

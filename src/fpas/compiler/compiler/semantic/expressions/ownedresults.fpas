@@ -61,14 +61,10 @@ begin
   const Argument: Model.Expression := Model.ExpressionAt(UnitData, Wrap.LastChild);
   if (Binding.SymbolId >= 0) and (Binding.SymbolId = Argument.SymbolId) then
     Model.SetExpression(
-      var UnitData, Pattern.FirstChild, Binding with
-        BuiltinName := 'TakeOk';
-      end with
+      var UnitData, Pattern.FirstChild, Binding with (BuiltinName := 'TakeOk')
     );
     Model.SetExpression(
-      var UnitData, Wrap.LastChild, Argument with
-        BuiltinName := 'TakeOk';
-      end with
+      var UnitData, Wrap.LastChild, Argument with (BuiltinName := 'TakeOk')
     );
   end if;
 end procedure;
@@ -107,9 +103,7 @@ begin
   ).Tag = Nodes.Kind.Postcondition)
   then
     Model.SetExpression(
-      var UnitData, Id, Base with
-        BuiltinName := 'BorrowOk';
-      end with
+      var UnitData, Id, Base with (BuiltinName := 'BorrowOk')
     );
   end if;
 end procedure;

@@ -22,7 +22,7 @@ public function Open(
   Data: array of uint8;
   Offset: int64;
   Count: int64
-): result of (Source, Fs.IoError);
+): result of [Source, Fs.IoError];
 begin
   if not Ranges.Fits(Data.Length(), Offset, Count) then
     return Error(Fs.IoError.Limit);
@@ -39,7 +39,7 @@ public function Pull(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, Fs.IoError);
+): result of [Transfer.ReadStep, Fs.IoError];
 requires (Count > 0) and Ranges.Fits(Target.Length(), Offset, Count);
 begin
   const Start: int64 := Atomics.LoadI64(Input.Position);
@@ -62,7 +62,7 @@ end record;
 
 // Bounded memory output. Copies share the same accumulated bytes.
 public type Sink = record
-  Slot: Boxes.Mailbox of Accumulator;
+  Slot: Boxes.Mailbox of [Accumulator];
 end record;
 
 procedure Put(Output: Sink; Value: Accumulator);
@@ -72,7 +72,7 @@ begin
   end if;
 end procedure;
 
-function Take(Output: Sink): result of (Accumulator, Fs.IoError);
+function Take(Output: Sink): result of [Accumulator, Fs.IoError];
 begin
   return case Boxes.Receive(Output.Slot, 0) of
     when Boxes.Delivery.Received(const Value: Accumulator): Ok(Value);
@@ -81,7 +81,7 @@ begin
 end function;
 
 // Create an empty sink with a budget of MaxBytes. Return Limit for an unsupported size.
-public function Create(MaxBytes: int64): result of (Sink, Fs.IoError);
+public function Create(MaxBytes: int64): result of [Sink, Fs.IoError];
 begin
   if (MaxBytes < 0) or (MaxBytes > Bytes.MaxLength) then
     return Error(Fs.IoError.Limit);
@@ -99,9 +99,9 @@ public function Push(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, Fs.IoError);
+): result of [int64, Fs.IoError];
 requires Ranges.Fits(Data.Length(), Offset, Count);
-ensures (Sent: result of (int64, Fs.IoError)): not Sent.IsOk() or (Sent.Unwrap() = Count);
+ensures (Sent: result of [int64, Fs.IoError]): not Sent.IsOk() or (Sent.Unwrap() = Count);
 begin
   var State: Accumulator := try Take(Output);
   if Count > State.Left then
@@ -119,7 +119,7 @@ begin
 end function;
 
 // Return a snapshot of Output in write order or Busy for concurrent access.
-public function Snapshot(Output: Sink): result of (array of uint8, Fs.IoError);
+public function Snapshot(Output: Sink): result of [array of uint8, Fs.IoError];
 begin
   const State: Accumulator := try Take(Output);
   Put(Output, State);

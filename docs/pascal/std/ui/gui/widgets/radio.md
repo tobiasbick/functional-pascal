@@ -11,7 +11,8 @@ Select one item from a group of rows.
 ```pascal fragment=gui-view
   const Sample: View := View.Radio(
     'often', 'Every change', 1, 0, 'Save as you type.',
-    function(Value: int32): string begin
+    function(Value: int32): string;
+    begin
       return 'changed';
     end function
   );

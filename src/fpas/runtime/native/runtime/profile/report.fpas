@@ -257,7 +257,7 @@ begin
   const Resident: uint64 := Platform.PeakResident();
   const Out: Mem.Address := Text.New();
   if Out = Mem.NullAddress then
-    const Err: Mem.Address := Mem.Text('fpas-profile: out of memory writing report'#10);
+    const Err: Mem.Address := Mem.Text('fpas-profile: out of memory writing report' + #10);
     discard Output.WriteError(Err, Text.TextLength(Err));
     return;
   end if;
@@ -303,10 +303,10 @@ begin
   Rows(Out, Addressing.At(Profile, Layout.ProfileRoutines), Layout.ProfileRowRoutineSize, Scratch);
   Text.Append(Out, Mem.Text('],"lines":['));
   Rows(Out, Addressing.At(Profile, Layout.ProfileLines), Layout.ProfileRowLineSize, Scratch);
-  Text.Append(Out, Mem.Text(']}'#10));
+  Text.Append(Out, Mem.Text(']}' + #10));
 
   if Text.Failed(Out) then
-    const Err: Mem.Address := Mem.Text('fpas-profile: out of memory serializing report'#10);
+    const Err: Mem.Address := Mem.Text('fpas-profile: out of memory serializing report' + #10);
     discard Output.WriteError(Err, Text.TextLength(Err));
   elsif Atomic then
     const TmpPath: Mem.Address := Platform.AppendSuffix(Destination, Mem.Text('.tmp'));
@@ -319,7 +319,7 @@ begin
       if TmpPath <> Mem.NullAddress then
         Platform.RawFree(TmpPath);
       end if;
-      const Err: Mem.Address := Mem.Text('fpas-profile: failed to write profile snapshot'#10);
+      const Err: Mem.Address := Mem.Text('fpas-profile: failed to write profile snapshot' + #10);
       discard Output.WriteError(Err, Text.TextLength(Err));
     end if;
   elsif not Platform.WriteReport(
@@ -329,7 +329,7 @@ begin
     Scratch
   )
   then
-    const Err: Mem.Address := Mem.Text('fpas-profile: failed to write profile report'#10);
+    const Err: Mem.Address := Mem.Text('fpas-profile: failed to write profile report' + #10);
     discard Output.WriteError(Err, Text.TextLength(Err));
   end if;
 

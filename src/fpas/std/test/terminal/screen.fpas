@@ -41,7 +41,7 @@ public type Model = record
   // Page receiving terminal output.
   public Active: Page;
   // Normal page saved while the alternate screen is active.
-  public Original: option of Page := None;
+  public Original: option of [Page] := None;
   // Column recorded by the last cursor save.
   public SavedColumn: int64 := 0;
   // Row recorded by the last cursor save.
@@ -106,7 +106,7 @@ public procedure Resize(var Screen: Model; Columns: int64; Rows: int64);
 requires ValidSize(Columns, Rows);
 begin
   const Current: Page := Resized(Screen.Active, Screen.Columns, Screen.Rows, Columns, Rows);
-  const Previous: option of Page := case Screen.Original of
+  const Previous: option of [Page] := case Screen.Original of
     when Some(const Normal: Page): Some(
       Resized(Normal, Screen.Columns, Screen.Rows, Columns, Rows)
     );
@@ -139,7 +139,7 @@ begin
 end function;
 
 // Read the cell at Position, or return None for an off-screen position.
-public function CellAt(Screen: Model; Position: Console.Cell): option of Cell;
+public function CellAt(Screen: Model; Position: Console.Cell): option of [Cell];
 begin
   if (Position.Row < 0) or (Position.Row >= Screen.Rows)
     or (Position.Column < 0) or (Position.Column >= Screen.Columns)

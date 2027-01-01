@@ -125,7 +125,7 @@ public procedure Publish(
 );
 begin
   // Aggregate concrete callable targets per dirty unit.
-  var CallablesByUnit: array of Maps.Table of (string, Model.CallableEffect) := array.CreateFilled(
+  var CallablesByUnit: array of Maps.Table of [string, Model.CallableEffect] := array.CreateFilled(
     State.Units.Length(),
     Maps.Empty(Maps.HashText)
   );
@@ -156,7 +156,7 @@ begin
       else
         ''
       end if;
-      var Table: Maps.Table of (string, Model.CallableEffect) := CallablesByUnit[OwnerUnit];
+      var Table: Maps.Table of [string, Model.CallableEffect] := CallablesByUnit[OwnerUnit];
       var Agg: Model.CallableEffect := case Maps.TryGet(Table, SigKey) of
         when Some(const Prev: Model.CallableEffect): Prev;
         when None: Model.CallableEffect(SigKey := SigKey);
@@ -172,7 +172,7 @@ begin
   end for;
 
   // Group implied dispatches by owning unit for indirect export and check summaries.
-  var DispatchesByUnit: array of ArrayList.Buffer of Calls.Dispatch := array.CreateFilled(
+  var DispatchesByUnit: array of ArrayList.Buffer of [Calls.Dispatch] := array.CreateFilled(
     State.Units.Length(),
     ArrayList.Empty()
   );
@@ -181,7 +181,7 @@ begin
     if (Use.UnitId >= 0) and (Use.UnitId < State.Units.Length())
       and not State.Units[Use.UnitId].FlowValidated
     then
-      var Buf: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[Use.UnitId];
+      var Buf: ArrayList.Buffer of [Calls.Dispatch] := DispatchesByUnit[Use.UnitId];
       ArrayList.Append(var Buf, Use);
       DispatchesByUnit[Use.UnitId] := Buf;
     end if;
@@ -206,7 +206,7 @@ begin
       NoReturnSet[NoRetSlot] := true;
     end for;
 
-    var ExportEffectsBuf: ArrayList.Buffer of Model.SymbolEffect := ArrayList.Empty();
+    var ExportEffectsBuf: ArrayList.Buffer of [Model.SymbolEffect] := ArrayList.Empty();
     for Slot: int64 := 0 to InterfaceLimit - 1 do
       const SymId: int64 := Item.Symbols[Slot];
       var Bits: int64 := Graphs.Bits(Known, SymId);
@@ -245,8 +245,8 @@ begin
     Item.ExportEffects := ArrayList.Finish(ExportEffectsBuf);
 
     // Build CallableTargets list sorted by SigKey.
-    var CallableBuf: ArrayList.Buffer of Model.CallableEffect := ArrayList.Empty();
-    for Row: Maps.Entry of (string, Model.CallableEffect) in Maps.Entries(
+    var CallableBuf: ArrayList.Buffer of [Model.CallableEffect] := ArrayList.Empty();
+    for Row: Maps.Entry of [string, Model.CallableEffect] in Maps.Entries(
       CallablesByUnit[UnitId]
     ) do
       ArrayList.Append(var CallableBuf, Row.Value);
@@ -258,10 +258,10 @@ begin
     );
 
     // Build ExportIndirects and IndirectCheckSigs only if this unit has indirect calls.
-    const UnitDispatches: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[UnitId];
+    const UnitDispatches: ArrayList.Buffer of [Calls.Dispatch] := DispatchesByUnit[UnitId];
     var IndirectOwners: Callables.ByKey := [:];
     var CheckSigSet: dict of string to boolean := [:];
-    var SensitiveSeeds: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var SensitiveSeeds: ArrayList.Buffer of [int64] := ArrayList.Empty();
     if (Item.IndirectCalls.Length() > 0) or (ArrayList.Length(UnitDispatches) > 0) then
       for Group: array of int64 in Item.ParallelGroups do
         for Binding: int64 in Group do

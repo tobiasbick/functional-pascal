@@ -36,17 +36,23 @@ The message identifies the invalid field. The help gives a correction and the re
 | --- | --- | --- |
 | `uses Std.Console;` | `uses Std.Console as Console;` | Every import needs an alias. |
 | `Console.WriteLine('ok');` | `Console.WriteLn('ok');` | Names are case-sensitive. Check `fpas doc Std.Console`. |
+| `panic Message;` | `panic(Message);` | Enclose the entire string expression in parentheses. |
 | `const Count: int64 := '3';` | `const Count: int64 := 3;` | A string does not convert to a number implicitly. Parse user text with `Std.Text.Parse`. |
 | `const N: uint64 := Signed;` for an `int64` | Check `Signed >= 0` before `cast Signed as uint64`. | Out-of-range casts fail at runtime. |
 | `const Empty := [];` | `const Empty: array of string := [];` | Supply the element type when there are no elements to infer it from. |
-| `array<string>` | `array of string` | Use `of` for type arguments. For multiple arguments, use `dict of string to int64` or a generic such as `Mvu.Session of (int64, int64, string, string)`. |
+| `array<string>` | `array of string` | Use `of` for type arguments. For multiple arguments, use `dict of string to int64` or a generic such as `Mvu.Session of [int64, int64, string, string]`. |
 | `@Tag()` | `@Tag` | Omit parentheses when an annotation has no arguments. |
 | `@Tag(Name = 'Example')` | `@Tag(Name := 'Example')` | Use the same named argument syntax as a call. |
-| `X with end with` | `X` | A record update requires at least one field assignment. |
-| `of T: Numeric and Printable` | `of T` | Add `where T: Numeric, Printable;` after the routine heading. On a type, put the clause before `=` and omit the semicolon. |
-| `where T: Numeric, operator +;` | `where T: Numeric;` | List each constraint once per parameter, including operator requirements. |
-| `Box of (int64)` | `Box of int64` | Use parentheses only for two or more generic arguments. |
-| `result of (int64)` | `result of (int64, Problem)` | Supply exactly two types for success and failure. |
+| `X with ()` | `X` | A record update requires at least one field assignment. |
+| `of [T: Numeric and Printable]` | `of [T]` | Put `where T: Numeric, Printable;` on its own line after the routine heading or inside the type before its members. |
+| `where T: Numeric, Numeric;` | `where T: Numeric;` | List each constraint once per parameter. |
+| `Box of int64` | `Box of [int64]` | Enclose every generic argument list in square brackets. |
+| `Add(Left := 1, 2)` | `Add(Left := 1, Right := 2)` | After the first named argument, name all remaining arguments. |
+| `Add(Right := 2, Left := 1)` | `Add(1, Right := 2)` | Use declaration order. |
+| `'A'#10'B'` | `'A' + #10 + 'B'` | Join string literals and character codes with `+`. |
+| `end; end program;` | `end program;` | Close the main block and program together. |
+| `repeat Step(); until Done;` | `repeat Step(); end repeat until Done;` | Name the loop before the exit test. |
+| `result of [int64]` | `result of [int64, Problem]` | Supply exactly two types for success and failure. |
 | `[:1: 2]` | `[1: 2]` | Reserve the leading colon for the empty dictionary `[:]`. |
 | `Advance(State);` for a procedure with a writable parameter | `Advance(var State);` | Supply a writable variable and mark the argument with `var`. |
 | `ReadCount();` for a function | `discard ReadCount();` | Consume the result, even if the caller does not need it. |
@@ -56,7 +62,7 @@ The message identifies the invalid field. The help gives a correction and the re
 
 | Diagnostic | Cause and correction |
 | --- | --- |
-| `FP3090` | An `external` binding names an undeclared or invalid library. Declare the `library` in the same program or unit and check its platform file names. |
+| `FP3090` | Declare the library in the same program or unit as the `external` binding. Check the base name or the file names for each operating system. |
 | `FP3093` | A C operation has an invalid form or operand. Call `C.Callback`, `C.Element`, and `C.Available` directly and match each operand type. |
 | `FP3092` (C field address) | Taking `Pointer.Field` requires a field of a `@C.Layout` record pointer. Bit-fields have no address. |
 | `unused-library` (`fpas lint`) | No `external` binding in the same file references the `library` declaration. Remove it. Raw C operations do not need a `library`. |
@@ -75,12 +81,12 @@ fpas doc Std.Test.Gui.Session.Paint
 
 `View.Button` is a variant of the generic `View` type. Include `View` between the unit and the variant in a lookup.
 The short name `Button` alone can refer to the console mouse button type.
-Declare a concrete type such as `type View = Views.View of string;`.
+Declare a concrete type such as `type View = Views.View of [string];`.
 Pass a string message to this version of the button. See `fpas doc gui` for a complete program with boolean messages.
 
 ## Options, results, and ownership
 
-- An `option of T` has `Some` and `None`. A `result of (T, E)` has `Ok` and `Error`.
+- An `option of [T]` has `Some` and `None`. A `result of [T, E]` has `Ok` and `Error`.
 - Cover every variant in `case`. In a payload pattern, specify the binding and type, for example `when Some(const Count: int64):`.
 - Use `try` only inside a routine with a compatible return type. Otherwise handle the error locally.
 - If `Unwrap` reports `FP5103`, inspect the actual error. Use `case` for expected failures.

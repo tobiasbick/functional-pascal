@@ -1,7 +1,7 @@
 # Std.Collections.TreeMap
 
 Import with `uses Std.Collections.TreeMap as TreeMap;`.
-Use `var Items: TreeMap.Table of (int64, string) := TreeMap.Empty();`
+Use `var Items: TreeMap.Table of [int64, string] := TreeMap.Empty();`
 for an empty map. Key types must be `Comparable`.
 
 Use `Set(var Items, Key, Value)` to insert or replace a value.

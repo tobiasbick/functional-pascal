@@ -14,11 +14,13 @@ function MakeCheck(
 ): function(Item: int64): boolean;
 begin
   return Functions.Compose(
-    function(Item: int64): string begin
+    function(Item: int64): string;
+    begin
       Assert.Equal(0, Atomics.FetchAddI64(Calls, 1) mod 2);
       return Prefix + string.FromCodePoint(Item);
     end function,
-    function(Text: string): boolean begin
+    function(Text: string): boolean;
+    begin
       Assert.Equal(1, Atomics.FetchAddI64(Calls, 1) mod 2);
       return Text = Expected;
     end function
@@ -41,11 +43,13 @@ procedure NamedArgumentsKeepCompositionOrder();
 begin
   const Offset: int64 := 3;
   const Compute: function(Item: int64): int64 := Functions.Compose(
-    Second := function(Item: int64): int64 begin
-      return Item * 2;
-    end function,
-    First := function(Item: int64): int64 begin
+    First := function(Item: int64): int64;
+    begin
       return Item + Offset;
+    end function,
+    Second := function(Item: int64): int64;
+    begin
+      return Item * 2;
     end function
   );
   Assert.Equal(14, Compute(4));

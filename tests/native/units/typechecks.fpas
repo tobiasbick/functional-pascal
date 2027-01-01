@@ -12,14 +12,13 @@ uses Tests.Native.Toolchain.SdkFixture as Fixture;
 procedure RejectsMassPassedToLengthAdd();
 begin
   Harness.RejectSource(
-    'program BadLengthAdd;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Distance: Units.Length := Units.Length.FromMeters(5.0);'#10
-    '  const Weight: Units.Mass := Units.Mass.FromKilograms(2.0);'#10
-    '  discard Distance.Add(Weight);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadLengthAdd;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Distance: Units.Length := Units.Length.FromMeters(5.0);' + #10 +
+    '  const Weight: Units.Mass := Units.Mass.FromKilograms(2.0);' + #10 +
+    '  discard Distance.Add(Weight);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -28,13 +27,12 @@ end procedure;
 procedure RejectsMassPassedToTravelSpeed();
 begin
   Harness.RejectSource(
-    'program BadTravelSpeed;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Weight: Units.Mass := Units.Mass.FromKilograms(2.0);'#10
-    '  discard Units.TravelSpeed(Weight, Units.DurationFromSeconds(10));'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadTravelSpeed;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Weight: Units.Mass := Units.Mass.FromKilograms(2.0);' + #10 +
+    '  discard Units.TravelSpeed(Weight, Units.DurationFromSeconds(10));' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -43,14 +41,13 @@ end procedure;
 procedure RejectsPlusOperatorOnLengths();
 begin
   Harness.RejectSource(
-    'program BadLengthPlus;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Left: Units.Length := Units.Length.FromMeters(1.0);'#10
-    '  const Right: Units.Length := Units.Length.FromMeters(2.0);'#10
-    '  discard Left + Right;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadLengthPlus;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Left: Units.Length := Units.Length.FromMeters(1.0);' + #10 +
+    '  const Right: Units.Length := Units.Length.FromMeters(2.0);' + #10 +
+    '  discard Left + Right;' + #10 +
+    'end program;' + #10,
     ['Arithmetic requires numeric operands']
   );
 end procedure;
@@ -59,23 +56,21 @@ end procedure;
 procedure RejectsPrivateMetersValueAccessAndConstruction();
 begin
   Harness.RejectSource(
-    'program BadFieldRead;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Distance: Units.Length := Units.Length.FromMeters(1.0);'#10
-    '  discard Distance.MetersValue;'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadFieldRead;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Distance: Units.Length := Units.Length.FromMeters(1.0);' + #10 +
+    '  discard Distance.MetersValue;' + #10 +
+    'end program;' + #10,
     ['MetersValue']
   );
 
   Harness.RejectSource(
-    'program BadFieldConstruct;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  discard Units.Length(MetersValue := 1.0);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadFieldConstruct;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  discard Units.Length(MetersValue := 1.0);' + #10 +
+    'end program;' + #10,
     ['MetersValue']
   );
 end procedure;
@@ -84,12 +79,11 @@ end procedure;
 procedure RejectsInternalScaleUnitImport();
 begin
   Harness.RejectSource(
-    'program BadInternalImport;'#10
-    'uses Std.Units.Scale as Scale;'#10
-    'begin'#10
-    '  discard Scale.ScaleRational(1.0, 1, 1);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadInternalImport;' + #10 +
+    'uses Std.Units.Scale as Scale;' + #10 +
+    'begin' + #10 +
+    '  discard Scale.ScaleRational(1.0, 1, 1);' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 end procedure;
@@ -101,39 +95,38 @@ begin
   Harness.Write(
     Work.Directory,
     'scale_loop.fpas',
-    'program ScaleLoop;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Process as Process;'#10
-    'uses Std.Text.Format as Format;'#10
-    'uses Std.Text.Parse as Parse;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Args: array of string := Process.Arguments();'#10
-    '  const BadIndex: int64 := Parse.Int64(Args[0], Format.Radix.Decimal).Unwrap();'#10
-    '  var Items: array of Units.Length := ['#10
-    '    Units.Length.FromMeters(1.0),'#10
-    '    Units.Length.FromMeters(2.0),'#10
-    '    Units.Length.FromMeters(3.0),'#10
-    '    Units.Length.FromMeters(4.0),'#10
-    '    Units.Length.FromMeters(5.0)'#10
-    '  ];'#10
-    '  if (BadIndex >= 0) and (BadIndex < Items.Length()) then'#10
-    '    Items[BadIndex] := Units.Length.FromMeters(1.0e308);'#10
-    '  end if;'#10
-    '  var Count: int64 := 0;'#10
-    '  for Index: int64 := 0 to Items.Length() - 1 do'#10
-    '    const Scaled: Units.Length := Items[Index].Scale(2.0);'#10
-    '    if Scaled.ToMeters() > 0.0 then'#10
-    '      Count := Count + 1;'#10
-    '    end if;'#10
-    '  end for;'#10
-    '  Console.WriteLn($''ok={Count}'');'#10
-    'end;'#10
-    'end program;'#10
+    'program ScaleLoop;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Process as Process;' + #10 +
+    'uses Std.Text.Format as Format;' + #10 +
+    'uses Std.Text.Parse as Parse;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Args: array of string := Process.Arguments();' + #10 +
+    '  const BadIndex: int64 := Parse.Int64(Args[0], Format.Radix.Decimal).Unwrap();' + #10 +
+    '  var Items: array of Units.Length := [' + #10 +
+    '    Units.Length.FromMeters(1.0),' + #10 +
+    '    Units.Length.FromMeters(2.0),' + #10 +
+    '    Units.Length.FromMeters(3.0),' + #10 +
+    '    Units.Length.FromMeters(4.0),' + #10 +
+    '    Units.Length.FromMeters(5.0)' + #10 +
+    '  ];' + #10 +
+    '  if (BadIndex >= 0) and (BadIndex < Items.Length()) then' + #10 +
+    '    Items[BadIndex] := Units.Length.FromMeters(1.0e308);' + #10 +
+    '  end if;' + #10 +
+    '  var Count: int64 := 0;' + #10 +
+    '  for Index: int64 := 0 to Items.Length() - 1 do' + #10 +
+    '    const Scaled: Units.Length := Items[Index].Scale(2.0);' + #10 +
+    '    if Scaled.ToMeters() > 0.0 then' + #10 +
+    '      Count := Count + 1;' + #10 +
+    '    end if;' + #10 +
+    '  end for;' + #10 +
+    '  Console.WriteLn($''ok={Count}'');' + #10 +
+    'end program;' + #10
   );
 
   Harness.Compile(Work.Directory, 'scale_loop.fpas', 'scale_loop.exe');
-  Harness.Run(Work.Directory, 'scale_loop.exe', ['-1'], 0, 'ok=5'#10, []);
+  Harness.Run(Work.Directory, 'scale_loop.exe', ['-1'], 0, 'ok=5' + #10, []);
 
   for Position: string in ['0', '2', '4'] do
     Harness.Run(Work.Directory, 'scale_loop.exe', [Position], 1, '', ['FP5101']);
@@ -147,40 +140,39 @@ begin
   Harness.Write(
     Work.Directory,
     'add_loop.fpas',
-    'program AddLoop;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Process as Process;'#10
-    'uses Std.Text.Format as Format;'#10
-    'uses Std.Text.Parse as Parse;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Args: array of string := Process.Arguments();'#10
-    '  const BadIndex: int64 := Parse.Int64(Args[0], Format.Radix.Decimal).Unwrap();'#10
-    '  const Offset: Units.Length := Units.Length.FromMeters(1.0e308);'#10
-    '  var Items: array of Units.Length := ['#10
-    '    Units.Length.FromMeters(1.0),'#10
-    '    Units.Length.FromMeters(2.0),'#10
-    '    Units.Length.FromMeters(3.0),'#10
-    '    Units.Length.FromMeters(4.0),'#10
-    '    Units.Length.FromMeters(5.0)'#10
-    '  ];'#10
-    '  if (BadIndex >= 0) and (BadIndex < Items.Length()) then'#10
-    '    Items[BadIndex] := Units.Length.FromMeters(1.0e308);'#10
-    '  end if;'#10
-    '  var Count: int64 := 0;'#10
-    '  for Index: int64 := 0 to Items.Length() - 1 do'#10
-    '    const Total: Units.Length := Items[Index].Add(Offset);'#10
-    '    if Total.ToMeters() > 0.0 then'#10
-    '      Count := Count + 1;'#10
-    '    end if;'#10
-    '  end for;'#10
-    '  Console.WriteLn($''ok={Count}'');'#10
-    'end;'#10
-    'end program;'#10
+    'program AddLoop;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Process as Process;' + #10 +
+    'uses Std.Text.Format as Format;' + #10 +
+    'uses Std.Text.Parse as Parse;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Args: array of string := Process.Arguments();' + #10 +
+    '  const BadIndex: int64 := Parse.Int64(Args[0], Format.Radix.Decimal).Unwrap();' + #10 +
+    '  const Offset: Units.Length := Units.Length.FromMeters(1.0e308);' + #10 +
+    '  var Items: array of Units.Length := [' + #10 +
+    '    Units.Length.FromMeters(1.0),' + #10 +
+    '    Units.Length.FromMeters(2.0),' + #10 +
+    '    Units.Length.FromMeters(3.0),' + #10 +
+    '    Units.Length.FromMeters(4.0),' + #10 +
+    '    Units.Length.FromMeters(5.0)' + #10 +
+    '  ];' + #10 +
+    '  if (BadIndex >= 0) and (BadIndex < Items.Length()) then' + #10 +
+    '    Items[BadIndex] := Units.Length.FromMeters(1.0e308);' + #10 +
+    '  end if;' + #10 +
+    '  var Count: int64 := 0;' + #10 +
+    '  for Index: int64 := 0 to Items.Length() - 1 do' + #10 +
+    '    const Total: Units.Length := Items[Index].Add(Offset);' + #10 +
+    '    if Total.ToMeters() > 0.0 then' + #10 +
+    '      Count := Count + 1;' + #10 +
+    '    end if;' + #10 +
+    '  end for;' + #10 +
+    '  Console.WriteLn($''ok={Count}'');' + #10 +
+    'end program;' + #10
   );
 
   Harness.Compile(Work.Directory, 'add_loop.fpas', 'add_loop.exe');
-  Harness.Run(Work.Directory, 'add_loop.exe', ['-1'], 0, 'ok=5'#10, []);
+  Harness.Run(Work.Directory, 'add_loop.exe', ['-1'], 0, 'ok=5' + #10, []);
 
   for Position: string in ['0', '2', '4'] do
     Harness.Run(Work.Directory, 'add_loop.exe', [Position], 1, '', ['FP5101']);
@@ -198,28 +190,27 @@ begin
   Harness.Write(
     Project,
     'trip.fpas',
-    'program TripCheck;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Math as Math;'#10
-    'uses Std.Text.Format as Format;'#10
-    'uses Std.Units as Units;'#10
-    'uses Std.Units.Text as UnitsText;'#10
-    'begin'#10
-    '  const Distance: Units.Length := Units.Length.FromKilometers(5.0).Unwrap();'#10
-    '  const Elapsed: Units.Duration := Units.DurationFromSeconds(1200);'#10
-    '  const Rate: Units.Speed := Units.TravelSpeed(Distance, Elapsed).Unwrap();'#10
-    '  const Kmh: float64 := Rate.ToKilometersPerHour().Unwrap();'#10
-    '  if Math.Abs(Kmh - 15.0) > 4.0e-15 then'#10
-    '    panic(''Unexpected speed value'');'#10
-    '  end if;'#10
-    '  const Formatted: string := UnitsText.FormatSpeed('#10
-    '    Rate,'#10
-    '    Units.SpeedUnit.KilometersPerHour,'#10
-    '    Format.RealStyle.Fixed(1)'#10
-    '  ).Unwrap();'#10
-    '  Console.WriteLn(Formatted);'#10
-    'end;'#10
-    'end program;'#10
+    'program TripCheck;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Math as Math;' + #10 +
+    'uses Std.Text.Format as Format;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'uses Std.Units.Text as UnitsText;' + #10 +
+    'begin' + #10 +
+    '  const Distance: Units.Length := Units.Length.FromKilometers(5.0).Unwrap();' + #10 +
+    '  const Elapsed: Units.Duration := Units.DurationFromSeconds(1200);' + #10 +
+    '  const Rate: Units.Speed := Units.TravelSpeed(Distance, Elapsed).Unwrap();' + #10 +
+    '  const Kmh: float64 := Rate.ToKilometersPerHour().Unwrap();' + #10 +
+    '  if Math.Abs(Kmh - 15.0) > 4.0e-15 then' + #10 +
+    '    panic(''Unexpected speed value'');' + #10 +
+    '  end if;' + #10 +
+    '  const Formatted: string := UnitsText.FormatSpeed(' + #10 +
+    '    Rate,' + #10 +
+    '    Units.SpeedUnit.KilometersPerHour,' + #10 +
+    '    Format.RealStyle.Fixed(1)' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  Console.WriteLn(Formatted);' + #10 +
+    'end program;' + #10
   );
 
   discard Fixture.Run(Compiler, Project, ['build', 'trip.fpas', 'trip-debug.exe'], 0);
@@ -229,34 +220,32 @@ begin
     ['build', '--release', 'trip.fpas', 'trip-release.exe'],
     0
   );
-  Harness.Run(Project, 'trip-debug.exe', [], 0, '15.0 km/h'#10, []);
-  Harness.Run(Project, 'trip-release.exe', [], 0, '15.0 km/h'#10, []);
+  Harness.Run(Project, 'trip-debug.exe', [], 0, '15.0 km/h' + #10, []);
+  Harness.Run(Project, 'trip-release.exe', [], 0, '15.0 km/h' + #10, []);
 end procedure;
 
 @Test.Fact
 procedure RejectsEnergyAndTorqueInterchange();
 begin
   Harness.RejectSource(
-    'program BadTorqueArg;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Work: Units.Energy := Units.Energy.FromJoules(10.0);'#10
-    '  const Twist: Units.Torque := Units.Torque.FromNewtonMeters(5.0);'#10
-    '  discard Twist.Add(Work);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadTorqueArg;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Work: Units.Energy := Units.Energy.FromJoules(10.0);' + #10 +
+    '  const Twist: Units.Torque := Units.Torque.FromNewtonMeters(5.0);' + #10 +
+    '  discard Twist.Add(Work);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadEnergyAdd;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Work: Units.Energy := Units.Energy.FromJoules(10.0);'#10
-    '  const Twist: Units.Torque := Units.Torque.FromNewtonMeters(5.0);'#10
-    '  discard Work.Add(Twist);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadEnergyAdd;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Work: Units.Energy := Units.Energy.FromJoules(10.0);' + #10 +
+    '  const Twist: Units.Torque := Units.Torque.FromNewtonMeters(5.0);' + #10 +
+    '  discard Work.Add(Twist);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -265,26 +254,24 @@ end procedure;
 procedure RejectsAddingTwoAbsoluteTemperatures();
 begin
   Harness.RejectSource(
-    'program BadTemperatureAdd;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const T1: Units.Temperature := Units.Temperature.FromKelvin(300.0);'#10
-    '  const T2: Units.Temperature := Units.Temperature.FromKelvin(200.0);'#10
-    '  discard T1.Add(T2);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadTemperatureAdd;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const T1: Units.Temperature := Units.Temperature.FromKelvin(300.0);' + #10 +
+    '  const T2: Units.Temperature := Units.Temperature.FromKelvin(200.0);' + #10 +
+    '  discard T1.Add(T2);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadTemperatureAddDifference;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const T1: Units.Temperature := Units.Temperature.FromKelvin(300.0);'#10
-    '  const T2: Units.Temperature := Units.Temperature.FromKelvin(200.0);'#10
-    '  discard T1.AddDifference(T2);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadTemperatureAddDifference;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const T1: Units.Temperature := Units.Temperature.FromKelvin(300.0);' + #10 +
+    '  const T2: Units.Temperature := Units.Temperature.FromKelvin(200.0);' + #10 +
+    '  discard T1.AddDifference(T2);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -293,23 +280,21 @@ end procedure;
 procedure RejectsAngleAndFloatPassedAsCycles();
 begin
   Harness.RejectSource(
-    'program BadCyclesFromAngle;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Turn: Units.Angle := Units.Angle.FromRadians(6.283185307179586);'#10
-    '  discard Units.FrequencyFromCycles(Turn, Units.DurationFromSeconds(1));'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadCyclesFromAngle;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Turn: Units.Angle := Units.Angle.FromRadians(6.283185307179586);' + #10 +
+    '  discard Units.FrequencyFromCycles(Turn, Units.DurationFromSeconds(1));' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadCyclesFromFloat;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  discard Units.FrequencyFromCycles(60.0, Units.DurationFromSeconds(1));'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadCyclesFromFloat;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  discard Units.FrequencyFromCycles(60.0, Units.DurationFromSeconds(1));' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -318,14 +303,14 @@ end procedure;
 procedure RejectsMassConcentrationPassedAsDensity();
 begin
   Harness.RejectSource(
-    'program BadDensityAdd;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Material: Units.Density := Units.Density.FromKilogramsPerCubicMeter(1000.0);'#10
-    '  const Solute: Units.MassConcentration := Units.MassConcentration.FromKilogramsPerCubicMeter(5.0);'#10
-    '  discard Material.Add(Solute);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadDensityAdd;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Material: Units.Density := Units.Density.FromKilogramsPerCubicMeter(1000.0);' + #10 +
+    '  const Solute: Units.MassConcentration := Units.MassConcentration.FromKilogramsPerCubicMeter(5.0);' +
+    #10 +
+    '  discard Material.Add(Solute);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -334,26 +319,24 @@ end procedure;
 procedure RejectsPositionPassedWhereVelocityIsRequired();
 begin
   Harness.RejectSource(
-    'program BadVelocity2Add;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const Point: Vec.Position2 := Vec.Position2.FromMeters(1.0, 2.0);'#10
-    '  const Rate: Vec.Velocity2 := Vec.Velocity2.FromMetersPerSecond(3.0, 4.0);'#10
-    '  discard Rate.Add(Point);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadVelocity2Add;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const Point: Vec.Position2 := Vec.Position2.FromMeters(1.0, 2.0);' + #10 +
+    '  const Rate: Vec.Velocity2 := Vec.Velocity2.FromMetersPerSecond(3.0, 4.0);' + #10 +
+    '  discard Rate.Add(Point);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadFrameApplyVelocity3;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const Point: Vec.Position3 := Vec.Position3.FromMeters(1.0, 2.0, 3.0);'#10
-    '  const Frame: Vec.FrameTransform3 := Vec.FrameTransform3.Identity();'#10
-    '  discard Frame.ApplyVelocity(Point);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadFrameApplyVelocity3;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const Point: Vec.Position3 := Vec.Position3.FromMeters(1.0, 2.0, 3.0);' + #10 +
+    '  const Frame: Vec.FrameTransform3 := Vec.FrameTransform3.Identity();' + #10 +
+    '  discard Frame.ApplyVelocity(Point);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -362,26 +345,24 @@ end procedure;
 procedure RejectsAddingTwoPositions();
 begin
   Harness.RejectSource(
-    'program BadPosition2Add;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const First: Vec.Position2 := Vec.Position2.FromMeters(1.0, 2.0);'#10
-    '  const Second: Vec.Position2 := Vec.Position2.FromMeters(3.0, 4.0);'#10
-    '  discard First.Add(Second);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadPosition2Add;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const First: Vec.Position2 := Vec.Position2.FromMeters(1.0, 2.0);' + #10 +
+    '  const Second: Vec.Position2 := Vec.Position2.FromMeters(3.0, 4.0);' + #10 +
+    '  discard First.Add(Second);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadPosition3Add;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const First: Vec.Position3 := Vec.Position3.FromMeters(1.0, 2.0, 3.0);'#10
-    '  const Second: Vec.Position3 := Vec.Position3.FromMeters(4.0, 5.0, 6.0);'#10
-    '  discard First.Add(Second);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadPosition3Add;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const First: Vec.Position3 := Vec.Position3.FromMeters(1.0, 2.0, 3.0);' + #10 +
+    '  const Second: Vec.Position3 := Vec.Position3.FromMeters(4.0, 5.0, 6.0);' + #10 +
+    '  discard First.Add(Second);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -390,27 +371,25 @@ end procedure;
 procedure RejectsTorque3WhereEnergyOrForceIsRequired();
 begin
   Harness.RejectSource(
-    'program BadForce3FromTorque3;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const Load: Vec.Force3 := Vec.Force3.FromNewtons(1.0, 2.0, 3.0);'#10
-    '  const Twist: Vec.Torque3 := Vec.Torque3.FromNewtonMeters(4.0, 5.0, 6.0);'#10
-    '  discard Load.Add(Twist);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadForce3FromTorque3;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const Load: Vec.Force3 := Vec.Force3.FromNewtons(1.0, 2.0, 3.0);' + #10 +
+    '  const Twist: Vec.Torque3 := Vec.Torque3.FromNewtonMeters(4.0, 5.0, 6.0);' + #10 +
+    '  discard Load.Add(Twist);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadEnergyFromTorque3;'#10
-    'uses Std.Units as Units;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const Work: Units.Energy := Units.Energy.FromJoules(10.0);'#10
-    '  const Twist: Vec.Torque3 := Vec.Torque3.FromNewtonMeters(4.0, 5.0, 6.0);'#10
-    '  discard Work.Add(Twist);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadEnergyFromTorque3;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const Work: Units.Energy := Units.Energy.FromJoules(10.0);' + #10 +
+    '  const Twist: Vec.Torque3 := Vec.Torque3.FromNewtonMeters(4.0, 5.0, 6.0);' + #10 +
+    '  discard Work.Add(Twist);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -419,22 +398,20 @@ end procedure;
 procedure RejectsInternalVectorUnitImports();
 begin
   Harness.RejectSource(
-    'program BadPlanarImport;'#10
-    'uses Std.Units.Vectors.Planar as Planar;'#10
-    'begin'#10
-    '  discard Planar.Position2.Origin();'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadPlanarImport;' + #10 +
+    'uses Std.Units.Vectors.Planar as Planar;' + #10 +
+    'begin' + #10 +
+    '  discard Planar.Position2.Origin();' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 
   Harness.RejectSource(
-    'program BadSpatialImport;'#10
-    'uses Std.Units.Vectors.Spatial as Spatial;'#10
-    'begin'#10
-    '  discard Spatial.Position3.Origin();'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadSpatialImport;' + #10 +
+    'uses Std.Units.Vectors.Spatial as Spatial;' + #10 +
+    'begin' + #10 +
+    '  discard Spatial.Position3.Origin();' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 end procedure;
@@ -450,58 +427,58 @@ begin
   Harness.Write(
     Project,
     'vectors_check.fpas',
-    'program VectorsCheck;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Math as Math;'#10
-    'uses Std.Units as Units;'#10
-    'uses Std.Units.Vectors as Vec;'#10
-    'begin'#10
-    '  const Disp2: Vec.Displacement2 := Vec.Displacement2.FromMeters(3.0, 4.0);'#10
-    '  const Vel2: Vec.Velocity2 := Vec.VelocityFromDisplacement2('#10
-    '    Disp2,'#10
-    '    Units.DurationFromSeconds(2)'#10
-    '  ).Unwrap();'#10
-    '  const Rot2: Vec.Rotation2 := Vec.Rotation2.FromAngle('#10
-    '    Units.Angle.FromDegrees(90.0).Unwrap()'#10
-    '  );'#10
-    '  const RotVel2: Vec.Velocity2 := Vel2.Rotate(Rot2);'#10
-    '  if (Math.Abs(RotVel2.X().ToMetersPerSecond() + 2.0) > 1.0e-14)'#10
-    '    or (Math.Abs(RotVel2.Y().ToMetersPerSecond() - 1.5) > 1.0e-14)'#10
-    '    or (Math.Abs(RotVel2.Speed().ToMetersPerSecond() - 2.5) > 1.0e-14)'#10
-    '  then'#10
-    '    panic(''Unexpected 2D rotated velocity'');'#10
-    '  end if;'#10
-    '  const Work2Val: Units.Energy := Vec.Work2('#10
-    '    Vec.Force2.FromNewtons(3.0, 4.0),'#10
-    '    Vec.Displacement2.FromMeters(-4.0, 3.0)'#10
-    '  ).Unwrap();'#10
-    '  if Work2Val.ToJoules() <> 0.0 then'#10
-    '    panic(''Unexpected 2D perpendicular work'');'#10
-    '  end if;'#10
-    '  const Vel3: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(3.0, 4.0, 5.0);'#10
-    '  const RotZ: Vec.Rotation3 := Vec.Rotation3.FromAxisZ('#10
-    '    Units.Angle.FromDegrees(90.0).Unwrap()'#10
-    '  );'#10
-    '  const RotVel3: Vec.Velocity3 := Vel3.Rotate(RotZ);'#10
-    '  if (Math.Abs(RotVel3.X().ToMetersPerSecond() + 4.0) > 1.0e-14)'#10
-    '    or (Math.Abs(RotVel3.Y().ToMetersPerSecond() - 3.0) > 1.0e-14)'#10
-    '    or (Math.Abs(RotVel3.Z().ToMetersPerSecond() - 5.0) > 1.0e-14)'#10
-    '  then'#10
-    '    panic(''Unexpected 3D rotated velocity'');'#10
-    '  end if;'#10
-    '  const Work3Val: Units.Energy := Vec.Work3('#10
-    '    Vec.Force3.FromNewtons(2.0, 3.0, 6.0),'#10
-    '    Vec.Displacement3.FromMeters(4.0, 6.0, 12.0)'#10
-    '  ).Unwrap();'#10
-    '  const Torque3Val: Vec.Torque3 := Vec.Torque3FromLeverAndForce('#10
-    '    Vec.Displacement3.FromMeters(1.0, 2.0, 3.0),'#10
-    '    Vec.Force3.FromNewtons(4.0, -5.0, 6.0)'#10
-    '  ).Unwrap();'#10
-    '  Console.WriteLn('#10
-    '    $''ok w3={Work3Val.ToJoules():F1} t3=({Torque3Val.X().ToNewtonMeters():F1},{Torque3Val.Y().ToNewtonMeters():F1},{Torque3Val.Z().ToNewtonMeters():F1})'''#10
-    '  );'#10
-    'end;'#10
-    'end program;'#10
+    'program VectorsCheck;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Math as Math;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'uses Std.Units.Vectors as Vec;' + #10 +
+    'begin' + #10 +
+    '  const Disp2: Vec.Displacement2 := Vec.Displacement2.FromMeters(3.0, 4.0);' + #10 +
+    '  const Vel2: Vec.Velocity2 := Vec.VelocityFromDisplacement2(' + #10 +
+    '    Disp2,' + #10 +
+    '    Units.DurationFromSeconds(2)' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  const Rot2: Vec.Rotation2 := Vec.Rotation2.FromAngle(' + #10 +
+    '    Units.Angle.FromDegrees(90.0).Unwrap()' + #10 +
+    '  );' + #10 +
+    '  const RotVel2: Vec.Velocity2 := Vel2.Rotate(Rot2);' + #10 +
+    '  if (Math.Abs(RotVel2.X().ToMetersPerSecond() + 2.0) > 1.0e-14)' + #10 +
+    '    or (Math.Abs(RotVel2.Y().ToMetersPerSecond() - 1.5) > 1.0e-14)' + #10 +
+    '    or (Math.Abs(RotVel2.Speed().ToMetersPerSecond() - 2.5) > 1.0e-14)' + #10 +
+    '  then' + #10 +
+    '    panic(''Unexpected 2D rotated velocity'');' + #10 +
+    '  end if;' + #10 +
+    '  const Work2Val: Units.Energy := Vec.Work2(' + #10 +
+    '    Vec.Force2.FromNewtons(3.0, 4.0),' + #10 +
+    '    Vec.Displacement2.FromMeters(-4.0, 3.0)' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  if Work2Val.ToJoules() <> 0.0 then' + #10 +
+    '    panic(''Unexpected 2D perpendicular work'');' + #10 +
+    '  end if;' + #10 +
+    '  const Vel3: Vec.Velocity3 := Vec.Velocity3.FromMetersPerSecond(3.0, 4.0, 5.0);' + #10 +
+    '  const RotZ: Vec.Rotation3 := Vec.Rotation3.FromAxisZ(' + #10 +
+    '    Units.Angle.FromDegrees(90.0).Unwrap()' + #10 +
+    '  );' + #10 +
+    '  const RotVel3: Vec.Velocity3 := Vel3.Rotate(RotZ);' + #10 +
+    '  if (Math.Abs(RotVel3.X().ToMetersPerSecond() + 4.0) > 1.0e-14)' + #10 +
+    '    or (Math.Abs(RotVel3.Y().ToMetersPerSecond() - 3.0) > 1.0e-14)' + #10 +
+    '    or (Math.Abs(RotVel3.Z().ToMetersPerSecond() - 5.0) > 1.0e-14)' + #10 +
+    '  then' + #10 +
+    '    panic(''Unexpected 3D rotated velocity'');' + #10 +
+    '  end if;' + #10 +
+    '  const Work3Val: Units.Energy := Vec.Work3(' + #10 +
+    '    Vec.Force3.FromNewtons(2.0, 3.0, 6.0),' + #10 +
+    '    Vec.Displacement3.FromMeters(4.0, 6.0, 12.0)' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  const Torque3Val: Vec.Torque3 := Vec.Torque3FromLeverAndForce(' + #10 +
+    '    Vec.Displacement3.FromMeters(1.0, 2.0, 3.0),' + #10 +
+    '    Vec.Force3.FromNewtons(4.0, -5.0, 6.0)' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  Console.WriteLn(' + #10 +
+    '    $''ok w3={Work3Val.ToJoules():F1} t3=({Torque3Val.X().ToNewtonMeters():F1},{Torque3Val.Y().ToNewtonMeters():F1},{Torque3Val.Z().ToNewtonMeters():F1})''' +
+    #10 +
+    '  );' + #10 +
+    'end program;' + #10
   );
 
   discard Fixture.Run(Compiler, Project, ['build', 'vectors_check.fpas', 'vectors-debug.exe'], 0);
@@ -511,8 +488,8 @@ begin
     ['build', '--release', 'vectors_check.fpas', 'vectors-release.exe'],
     0
   );
-  Harness.Run(Project, 'vectors-debug.exe', [], 0, 'ok w3=98.0 t3=(27.0,6.0,-13.0)'#10, []);
-  Harness.Run(Project, 'vectors-release.exe', [], 0, 'ok w3=98.0 t3=(27.0,6.0,-13.0)'#10, []);
+  Harness.Run(Project, 'vectors-debug.exe', [], 0, 'ok w3=98.0 t3=(27.0,6.0,-13.0)' + #10, []);
+  Harness.Run(Project, 'vectors-release.exe', [], 0, 'ok w3=98.0 t3=(27.0,6.0,-13.0)' + #10, []);
 end procedure;
 
 end unit;

@@ -99,8 +99,6 @@ begin
     const Tile: T.Tile := Board.Read(West).Unwrap();
     Console.WriteLn($'Terrain {Tile.Terrain} overlay {Tile.Overlay.Unwrap()}');
   end if;
-end;
-
 end program;
 
 ```

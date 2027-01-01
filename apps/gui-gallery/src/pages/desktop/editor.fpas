@@ -10,14 +10,15 @@ uses Std.Ui.Gui.Views as Gui;
 
 uses Pages.Desktop.State as S;
 
-type Node = Gui.View of S.Message;
+type Node = Gui.View of [S.Message];
 
 // Bind the editor or panel strip Content to the page update with a stable Id.
 public function Strip(Id: string; Content: D.Item): Node;
 begin
   return Node.Desktop(
     D.Scene(
-      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message begin
+      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message;
+      begin
         return S.Message.Edit(Value);
       end function
     )

@@ -21,15 +21,17 @@ end error;
 procedure MapAndMapErrorPreserveTheOppositeBranch();
 begin
   const Calls: Atomics.I64 := Atomics.NewI64(0);
-  const Good: result of (int64, InputError) := Ok(65);
-  const Bad: result of (int64, InputError) := Error(InputError.Invalid(7));
-  const Letter: function(Item: int64): string := function(Item: int64): string begin
+  const Good: result of [int64, InputError] := Ok(65);
+  const Bad: result of [int64, InputError] := Error(InputError.Invalid(7));
+  const Letter: function(Item: int64): string := function(Item: int64): string;
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     return string.FromCodePoint(Item);
   end function;
   const Convert: function(
     Cause: InputError
-  ): OutputError := function(Cause: InputError): OutputError begin
+  ): OutputError := function(Cause: InputError): OutputError;
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     return OutputError.Rejected(Cause);
   end function;
@@ -48,19 +50,19 @@ end procedure;
 procedure AndThenAndOrElsePassTheSelectedPayloadOnce();
 begin
   const Calls: Atomics.I64 := Atomics.NewI64(0);
-  const Good: result of (int64, InputError) := Ok(65);
-  const Bad: result of (int64, InputError) := Error(InputError.Invalid(3));
+  const Good: result of [int64, InputError] := Ok(65);
+  const Bad: result of [int64, InputError] := Error(InputError.Invalid(3));
   const Step: function(
     Item: int64
-  ): result of (string, InputError) := function(Item: int64): result of (string, InputError) begin
+  ): result of [string, InputError] := function(Item: int64): result of [string, InputError];
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     return Error(InputError.Invalid(Item));
   end function;
   const Recover: function(
     Cause: InputError
-  ): result of (int64, OutputError) := function(
-    Cause: InputError
-  ): result of (int64, OutputError) begin
+  ): result of [int64, OutputError] := function(Cause: InputError): result of [int64, OutputError];
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     if Cause is InputError.Invalid(3) then
       return Ok(42);
@@ -74,7 +76,7 @@ begin
   Assert.Equal(0, Atomics.LoadI64(Calls));
   Assert.IsTrue(Results.AndThen(Good, Step) is Error(InputError.Invalid(65)));
   Assert.IsTrue(Results.OrElse(Bad, Recover) is Ok(42));
-  const Other: result of (int64, InputError) := Error(InputError.Invalid(8));
+  const Other: result of [int64, InputError] := Error(InputError.Invalid(8));
   Assert.IsTrue(
     Results.OrElse(Other, Recover) is Error(OutputError.Rejected(InputError.Invalid(8)))
   );
@@ -85,16 +87,17 @@ end procedure;
 procedure ZipEvaluatesBothArgumentsAndPrefersTheLeftFailure();
 begin
   const Calls: Atomics.I64 := Atomics.NewI64(0);
-  const Left: result of (int64, InputError) := Ok(7);
-  const Right: result of (string, InputError) := Ok('seven');
-  const BadLeft: result of (int64, InputError) := Error(InputError.Invalid(1));
-  const BadRight: result of (string, InputError) := Error(InputError.Invalid(2));
-  const ReadRight: function(): result of (string, InputError) := function(): result of (string, InputError) begin
+  const Left: result of [int64, InputError] := Ok(7);
+  const Right: result of [string, InputError] := Ok('seven');
+  const BadLeft: result of [int64, InputError] := Error(InputError.Invalid(1));
+  const BadRight: result of [string, InputError] := Error(InputError.Invalid(2));
+  const ReadRight: function(): result of [string, InputError] := function(): result of [string, InputError];
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     return BadRight;
   end function;
 
-  const Pair: Sequences.Pair of (int64, string) := Results.Zip(Left, Right).Unwrap();
+  const Pair: Sequences.Pair of [int64, string] := Results.Zip(Left, Right).Unwrap();
   Assert.Equal(7, Pair.Left);
   Assert.Equal('seven', Pair.Right);
   Assert.IsTrue(Results.Zip(Left, BadRight) is Error(InputError.Invalid(2)));
@@ -103,7 +106,7 @@ begin
   Assert.Equal(1, Atomics.LoadI64(Calls));
 end procedure;
 
-function AsLetter(Item: int64): result of (string, InputError);
+function AsLetter(Item: int64): result of [string, InputError];
 begin
   if Item < 65 then
     return Error(InputError.Invalid(Item));
@@ -116,16 +119,16 @@ end function;
 procedure CollectAndTraverseReturnOrderedSnapshotsIncludingEmptyInput();
 begin
   const Empty: array of int64 := [];
-  const NoValues: array of result of (int64, InputError) := [];
+  const NoValues: array of result of [int64, InputError] := [];
   Assert.Equal(0, Results.Collect(Iterators.FromArray(NoValues)).Unwrap().Length());
   Assert.Equal(0, Results.Traverse(Iterators.FromArray(Empty), AsLetter).Unwrap().Length());
-  const Data: array of result of (int64, InputError) := [
+  const Data: array of result of [int64, InputError] := [
     Error(InputError.Invalid(0)),
     Ok(5),
     Ok(3),
     Ok(5)
   ];
-  var Source: Iterators.Cursor of result of (int64, InputError) := Iterators.FromArray(Data);
+  var Source: Iterators.Cursor of [result of [int64, InputError]] := Iterators.FromArray(Data);
   discard Iterators.Cursor.Next(var Source);
   Assert.Equal([5, 3, 5], Results.Collect(Source).Unwrap());
   Assert.IsTrue(Iterators.Cursor.Next(var Source).Unwrap() is Ok(5));
@@ -137,15 +140,17 @@ procedure FirstErrorStopsReadingAndTransforming();
 begin
   const Reads: Atomics.I64 := Atomics.NewI64(0);
   const Calls: Atomics.I64 := Atomics.NewI64(0);
-  const Input: Iterators.Cursor of int64 := Iterators.Indexed(
-    1000, function(Index: int64): int64 begin
+  const Input: Iterators.Cursor of [int64] := Iterators.Indexed(
+    1000, function(Index: int64): int64;
+    begin
       discard Atomics.FetchAddI64(Reads, 1);
       return 66 - Index;
     end function
   );
   const Step: function(
     Item: int64
-  ): result of (string, InputError) := function(Item: int64): result of (string, InputError) begin
+  ): result of [string, InputError] := function(Item: int64): result of [string, InputError];
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     return AsLetter(Item);
   end function;

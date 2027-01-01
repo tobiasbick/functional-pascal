@@ -51,7 +51,7 @@ begin
   return not Secure or HasName;
 end function;
 
-function FromUri(Value: Uri.Reference): result of (Destination, Model.HttpError);
+function FromUri(Value: Uri.Reference): result of [Destination, Model.HttpError];
 begin
   const Scheme: string := case Value.Scheme of
     when Some(const Name: string): Strings.LowerAscii(Name);
@@ -116,9 +116,7 @@ begin
       else
         ':' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal)
       end if;
-      const Reference: Uri.Reference := Value with
-        Fragment := None;
-      end with;
+      const Reference: Uri.Reference := Value with (Fragment := None);
       return Ok(
         Destination(
           Reference := Reference, Url := Uri.Format(Reference), Host := Host,
@@ -132,7 +130,7 @@ begin
 end function;
 
 // Parse the initial URL. Discard its fragment before talking to the server.
-public function Prepare(Url: string): result of (Destination, Model.HttpError);
+public function Prepare(Url: string): result of [Destination, Model.HttpError];
 begin
   case Uri.Parse(Url) of
     when Ok(const Value: Uri.Reference):
@@ -146,7 +144,7 @@ end function;
 public function Redirect(
   Base: Destination;
   Location: string
-): result of (Destination, Model.HttpError);
+): result of [Destination, Model.HttpError];
 begin
   case Uri.Parse(Location) of
     when Ok(const Relative: Uri.Reference):
@@ -180,7 +178,7 @@ end function;
 public function Addresses(
   At: Destination;
   Budget: Transport.Window
-): result of (array of string, Model.HttpError);
+): result of [array of string, Model.HttpError];
 requires Budget.Milliseconds > 0;
 begin
   if At.Literal or Syntax.Ipv4(At.Host) then

@@ -9,14 +9,14 @@ uses Std.Text.Unicode as Unicode;
 @Test.Fact('Canonical and compatibility normalization')
 procedure NormalForms();
 begin
-  Assert.Equal('Å', Unicode.Normalize('A'#778, Unicode.Form.NFC));
-  Assert.Equal('A'#778, Unicode.Normalize('Å', Unicode.Form.NFD));
+  Assert.Equal('Å', Unicode.Normalize('A' + #778, Unicode.Form.NFC));
+  Assert.Equal('A' + #778, Unicode.Normalize('Å', Unicode.Form.NFD));
   Assert.Equal('ffi1', Unicode.Normalize('ﬃ①', Unicode.Form.NFKC));
   Assert.Equal('ffi1', Unicode.Normalize('ﬃ①', Unicode.Form.NFKD));
   Assert.Equal('ﬃ①', Unicode.Normalize('ﬃ①', Unicode.Form.NFC));
-  Assert.Equal('a'#807#769, Unicode.Normalize('a'#769#807, Unicode.Form.NFD));
-  Assert.Equal(#44033, Unicode.Normalize(#4352#4449#4520, Unicode.Form.NFC));
-  Assert.Equal(#4352#4449#4520, Unicode.Normalize(#44033, Unicode.Form.NFD));
+  Assert.Equal('a' + #807 + #769, Unicode.Normalize('a' + #769 + #807, Unicode.Form.NFD));
+  Assert.Equal(#44033, Unicode.Normalize(#4352 + #4449 + #4520, Unicode.Form.NFC));
+  Assert.Equal(#4352 + #4449 + #4520, Unicode.Normalize(#44033, Unicode.Form.NFD));
 end procedure;
 
 @Test.Fact('Full case conversions and Unicode character properties')
@@ -26,7 +26,7 @@ begin
   Assert.Equal('STRASSE', Unicode.Upper('Straße'));
   Assert.Equal('strasse', Unicode.CaseFold('Straße'));
   Assert.IsTrue(Unicode.EqualsIgnoreCase('Straße', 'STRASSE'));
-  Assert.Equal('i'#775, Unicode.Lower('İ'));
+  Assert.Equal('i' + #775, Unicode.Lower('İ'));
   Assert.Equal('ος οσα', Unicode.Lower('ΟΣ ΟΣΑ'));
   Assert.Equal('σ', Unicode.CaseFold('ς'));
   Assert.IsTrue(Unicode.IsWhiteSpace(8239));
@@ -39,25 +39,25 @@ end procedure;
 @Test.Fact('Extended grapheme boundaries cover marks, emoji, flags, and Indic conjuncts')
 procedure ExtendedClusters();
 begin
-  const Person: string := #128105#127997#8205#128187;
-  const Flag: string := #127465#127466;
-  const Indic: string := #2325#2381#2325;
+  const Person: string := #128105 + #127997 + #8205 + #128187;
+  const Flag: string := #127465 + #127466;
+  const Indic: string := #2325 + #2381 + #2325;
   Assert.Equal(
     [0, 2, 6, 8, 11, 13],
-    Unicode.GraphemeBoundaries('a'#769 + Person + Flag + Indic + #13#10)
+    Unicode.GraphemeBoundaries('a' + #769 + Person + Flag + Indic + #13 + #10)
   );
   Assert.Equal([Person, Flag, 'b'], Unicode.Graphemes(Person + Flag + 'b'));
   Assert.Equal(2, Unicode.GraphemeCount(Flag + #127465));
   Assert.Equal(0, Unicode.GraphemeCount(''));
   Assert.Equal([0], Unicode.GraphemeBoundaries(''));
-  Assert.Equal(3, Unicode.GraphemeCount('a'#0'b'));
+  Assert.Equal(3, Unicode.GraphemeCount('a' + #0 + 'b'));
   for Text: string in [
     '',
-    #13#10,
-    #13#10#10,
-    #127#769,
-    'a'#769,
-    #1536'X',
+    #13 + #10,
+    #13 + #10 + #10,
+    #127 + #769,
+    'a' + #769,
+    #1536 + 'X',
     'Aß界🙂',
     Person + Flag + Indic
   ] do
@@ -82,8 +82,8 @@ begin
   const Nfkc: Unicode.Normalizer := Unicode.PrepareNormalizer(Unicode.Form.NFKC);
   const Nfkd: Unicode.Normalizer := Unicode.PrepareNormalizer(Unicode.Form.NFKD);
 
-  Assert.Equal('Å', Unicode.NormalizeWith('A'#778, Nfc));
-  Assert.Equal('A'#778, Unicode.NormalizeWith('Å', Nfd));
+  Assert.Equal('Å', Unicode.NormalizeWith('A' + #778, Nfc));
+  Assert.Equal('A' + #778, Unicode.NormalizeWith('Å', Nfd));
   Assert.Equal('ffi1', Unicode.NormalizeWith('ﬃ①', Nfkc));
   Assert.Equal('ffi1', Unicode.NormalizeWith('ﬃ①', Nfkd));
   Assert.Equal('ﬃ①', Unicode.NormalizeWith('ﬃ①', Nfc));

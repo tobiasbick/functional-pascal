@@ -41,7 +41,7 @@ end function;
 procedure ReadDigits(
   Bytes: array of uint8;
   var Offset: int64;
-  var Output: ArrayList.Buffer of uint8
+  var Output: ArrayList.Buffer of [uint8]
 );
 begin
   while Digit(Bytes, Offset) >= 0 do
@@ -54,7 +54,7 @@ begin
 end procedure;
 
 // Read an optionally signed decimal with a fraction or scientific exponent.
-public function Real(Text: string): result of (Spelling, ParseError);
+public function Real(Text: string): result of [Spelling, ParseError];
 begin
   const Bytes: array of uint8 := Text.ToUtf8Bytes();
   const Length: int64 := Bytes.Length();
@@ -66,7 +66,7 @@ begin
   end if;
 
   const Start: int64 := At;
-  var Digits: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Digits: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   ReadDigits(Bytes, var At, var Digits);
   const WholeDigits: int64 := At - Start;
   var Fraction: int64 := 0;
@@ -157,7 +157,7 @@ public function Whole(
   Base: uint128;
   PositiveLimit: uint128;
   NegativeLimit: uint128
-): result of (WholeNumber, ParseError);
+): result of [WholeNumber, ParseError];
 begin
   const Bytes: array of uint8 := Text.ToUtf8Bytes();
   const Length: int64 := Bytes.Length();

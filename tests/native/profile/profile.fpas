@@ -108,7 +108,7 @@ begin
   );
   discard Harness.RunWithEnv(
     Work.Directory, 'objects.exe', [],
-    ['FPAS_PROFILE_OUTPUT': 'objects.json', 'FPAS_NATIVE_ARC_STRESS': '1'], [], 0, 'ok'#10
+    ['FPAS_PROFILE_OUTPUT': 'objects.json', 'FPAS_NATIVE_ARC_STRESS': '1'], [], 0, 'ok' + #10
   );
 
   const Report: Json.JsonDocument := Json.Parse(
@@ -222,22 +222,23 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Source: string := 'Profil-Grüße.fpas';
   const Report: string := 'Ausgabe-Grüße.json';
-  var Code: string := 'program ProfileGrowth;'#10'uses Std.Process as Process;'#10;
-  Code := Code + 'function Shared(): int64; begin var V: int64 := 0;'#10 +
-    'for I: int64 := 1 to 5 do V := V + I; end for; return V; end function;'#10;
+  var Code: string := 'program ProfileGrowth;' + #10 + 'uses Std.Process as Process;' + #10;
+  Code := Code + 'function Shared(): int64; begin var V: int64 := 0;' + #10 +
+    'for I: int64 := 1 to 5 do V := V + I; end for; return V; end function;' + #10;
   var Calls: string := '';
   for Index: int64 := 1 to 200 do
     const Name: string := 'Visit' + string.FromCodePoint(48 + Index div 100) +
       string.FromCodePoint(48 + (Index div 10) mod 10) + string.FromCodePoint(48 + Index mod 10);
-    Code := Code + 'function ' + Name + '(): int64;'#10 +
-      'begin return Shared() - 14; end function;'#10;
-    Calls := Calls + '  Total := Total + ' + Name + '();'#10;
+    Code := Code + 'function ' + Name + '(): int64;' + #10 +
+      'begin return Shared() - 14; end function;' + #10;
+    Calls := Calls + '  Total := Total + ' + Name + '();' + #10;
   end for;
 
-  Code := Code + 'begin'#10'  if Process.Environment(''FPAS_PROFILE_OUTPUT'').IsOk() then'#10 +
-    '    panic(''Profile output leaked into the program environment'');'#10'  end if;'#10 +
-    '  var Total: int64 := 0;'#10 + Calls +
-    '  if Total <> 200 then panic(''Unexpected total''); end if;'#10'end;'#10'end program;'#10;
+  Code := Code + 'begin' + #10 + '  if Process.Environment(''FPAS_PROFILE_OUTPUT'').IsOk() then' +
+    #10 +
+    '    panic(''Profile output leaked into the program environment'');' + #10 + '  end if;' + #10 +
+    '  var Total: int64 := 0;' + #10 + Calls +
+    '  if Total <> 200 then panic(''Unexpected total''); end if;' + #10 + 'end program;' + #10;
 
   Harness.Write(Work.Directory, Source, Code);
   Harness.Compile(Work.Directory, Source, 'profile-growth.exe');
@@ -388,8 +389,8 @@ begin
       'profile_fixture.fpasproj', '--', 'ok'
     ], 0
   );
-  Assert.Equal('profile-stderr'#10, First.Diagnostic);
-  Assert.Equal('profile-stdout'#10, First.Output);
+  Assert.Equal('profile-stderr' + #10, First.Diagnostic);
+  Assert.Equal('profile-stdout' + #10, First.Output);
   const Saved: array of uint8 := Fs.ReadBytes(
     Harness.Join(Work.Directory, 'out/profile.json')
   ).Unwrap();
@@ -403,7 +404,7 @@ begin
       'profile_fixture.fpasproj', '--', 'ok'
     ], 0
   );
-  Assert.Equal('profile-stdout'#10, Second.Output);
+  Assert.Equal('profile-stdout' + #10, Second.Output);
   Harness.ExpectText(Second.Diagnostic, ['profile-stderr', '"event":"profile.finished"']);
 end procedure;
 
@@ -592,7 +593,7 @@ end procedure;
 procedure ProfileReportCannotReplaceBuildInputs();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const App: string := 'program App; uses Helper as Helper; begin discard Helper.Value(); end; end program;';
+  const App: string := 'program App; uses Helper as Helper; begin discard Helper.Value(); end program;';
   const Helper: string := 'unit Helper; public function Value(): int64; begin return 3; end function; end unit;';
   Harness.Write(Work.Directory, 'app.fpas', App);
   Harness.Write(Work.Directory, 'helper.fpas', Helper);
@@ -630,7 +631,7 @@ begin
   Harness.Write(Home, 'profilefixture.fpas', 'unit Std.ProfileFixture; end unit;');
   Harness.Write(
     Home, 'app.fpas',
-    'program App; uses Std.ProfileFixture as Fixture; begin null; end; end program;'
+    'program App; uses Std.ProfileFixture as Fixture; begin null; end program;'
   );
 
   const Run: Harness.Execution := Harness.Compiler(
@@ -777,7 +778,7 @@ begin
     ['profile', 'run', '--output', 'base.json', 'profile_fixture.fpasproj', '--', 'ok'],
     0
   );
-  Assert.Equal('profile-stdout'#10, Base.Output);
+  Assert.Equal('profile-stdout' + #10, Base.Output);
 
   const Baseline: string := Harness.Join(Work.Directory, 'base.json');
   const Original: array of uint8 := Fs.ReadBytes(Baseline).Unwrap();
@@ -898,14 +899,13 @@ begin
   Harness.Write(
     Work.Directory,
     Source,
-    'program EnvCheck;'#10 +
-    'uses Std.Process as Process;'#10 +
-    'begin'#10 +
-    '  if Process.Environment(''FPAS_PROFILE_PHASES'').IsOk() then'#10 +
-    '    panic(''FPAS_PROFILE_PHASES leaked into program environment'');'#10 +
-    '  end if;'#10 +
-    'end;'#10 +
-    'end program;'#10
+    'program EnvCheck;' + #10 +
+    'uses Std.Process as Process;' + #10 +
+    'begin' + #10 +
+    '  if Process.Environment(''FPAS_PROFILE_PHASES'').IsOk() then' + #10 +
+    '    panic(''FPAS_PROFILE_PHASES leaked into program environment'');' + #10 +
+    '  end if;' + #10 +
+    'end program;' + #10
   );
   const Run: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -935,25 +935,24 @@ begin
   Harness.Write(
     Work.Directory,
     Source,
-    'program TightLoop;'#10 +
-    'uses Std.Process.Native as Clock;'#10 +
-    'function HotLoop(LimitMs: uint64): int64;'#10 +
-    'begin'#10 +
-    '  const Started: uint64 := Clock.Clock().Unwrap();'#10 +
-    '  var Acc: int64 := 0;'#10 +
-    '  while Clock.Clock().Unwrap() - Started < LimitMs do'#10 +
-    '    for I: int64 := 1 to 200000 do'#10 +
-    '      Acc := Acc + (I xor (I div 3));'#10 +
-    '    end for;'#10 +
-    '  end while;'#10 +
-    '  return Acc;'#10 +
-    'end function;'#10 +
-    'begin'#10 +
-    '  if HotLoop(120) = 0 then'#10 +
-    '    panic(''unexpected zero'');'#10 +
-    '  end if;'#10 +
-    'end;'#10 +
-    'end program;'#10
+    'program TightLoop;' + #10 +
+    'uses Std.Process.Native as Clock;' + #10 +
+    'function HotLoop(LimitMs: uint64): int64;' + #10 +
+    'begin' + #10 +
+    '  const Started: uint64 := Clock.Clock().Unwrap();' + #10 +
+    '  var Acc: int64 := 0;' + #10 +
+    '  while Clock.Clock().Unwrap() - Started < LimitMs do' + #10 +
+    '    for I: int64 := 1 to 200000 do' + #10 +
+    '      Acc := Acc + (I xor (I div 3));' + #10 +
+    '    end for;' + #10 +
+    '  end while;' + #10 +
+    '  return Acc;' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  if HotLoop(120) = 0 then' + #10 +
+    '    panic(''unexpected zero'');' + #10 +
+    '  end if;' + #10 +
+    'end program;' + #10
   );
   const Run: Harness.Execution := Harness.Compiler(
     Work.Directory,

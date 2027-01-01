@@ -189,7 +189,7 @@ begin
 end procedure;
 
 procedure CheckPage(
-  Bind: Ui.Binding of (M.Model, M.Action);
+  Bind: Ui.Binding of [M.Model, M.Action];
   Model: M.Model;
   Local: Ui.State;
   View: G.Viewport
@@ -213,9 +213,9 @@ begin
   end if;
 end procedure;
 
-procedure CheckScreens(Choice: option of Ui.FontAsset);
+procedure CheckScreens(Choice: option of [Ui.FontAsset]);
 begin
-  const Bind: Ui.Binding of (M.Model, M.Action) := MenuState.Binding(Theme.Cozy(Choice));
+  const Bind: Ui.Binding of [M.Model, M.Action] := MenuState.Binding(Theme.Cozy(Choice));
   const Grid: G.Grid := G.Grid(Width := Assets.GridWidth, Height := Assets.GridHeight);
   const Views: array of G.Viewport := [
     G.Cover(Grid, 1280, 720, G.Camera()).Unwrap(),
@@ -279,14 +279,11 @@ begin
     Id := 0, Source := G.Rect(X := 0, Y := 0, Width := 0, Height := 0), Width := 0, Height := 0,
     Advance := 5.0, Bearing := 0.0, OffsetX := 0, OffsetY := 0
   );
-  const Pixel: T.Glyph := Empty with
-    Id := 1;
-    Source := G.Rect(X := 0, Y := 0, Width := 1, Height := 1);
-    Width := 1;
-    Height := 1;
-    Advance := 8.5;
-    OffsetY := -10;
-  end with;
+  const Pixel: T.Glyph := Empty with (
+    Id := 1,
+    Source := G.Rect(X := 0, Y := 0, Width := 1, Height := 1),
+    Width := 1, Height := 1, Advance := 8.5, OffsetY := -10
+  );
   var Mapping: dict of int64 to int64 := [32: 2, $2013: 1];
   for Code: int64 := 33 to 255 do
     Mapping[Code] := 1;
@@ -295,9 +292,7 @@ begin
     PixelsPerEm := 18.0,
     Image := G.Image(Width := 1, Height := 1, Pixels := array.CreateFilled(4, cast 255 as uint8)),
     Scalars := Mapping, Glyphs := [
-      0: Empty, 1: Pixel, 2: Empty with
-        Id := 2;
-      end with
+      0: Empty, 1: Pixel, 2: Empty with (Id := 2)
     ],
     Pairs := [:], Baseline := 18.0, Descent := -5.0, LineGap := 0.0, LineHeight := 23
   );
@@ -316,9 +311,9 @@ end procedure;
 procedure InstalledFacesFitBothDrawablesAndTheFirstUsableFamilyWins();
 begin
   const Names: array of string := Font.Families();
-  var First: option of Ui.Typeface := None;
+  var First: option of [Ui.Typeface] := None;
   for Name: string in Names do
-    const Candidate: option of Ui.FontAsset := Font.Load([Name]);
+    const Candidate: option of [Ui.FontAsset] := Font.Load([Name]);
     if Candidate is Some(_) then
       const Face: Ui.Typeface := Candidate.Unwrap().Typeface;
       if First is None then
@@ -332,7 +327,7 @@ begin
   end for;
 
   // Skip the invalid request and try the same families in order.
-  const Choice: option of Ui.FontAsset := Font.Load([''] + Names);
+  const Choice: option of [Ui.FontAsset] := Font.Load([''] + Names);
   Assert.Equal(First, Theme.Cozy(Choice).Typeface);
   if Choice is None then
     return;

@@ -9,7 +9,9 @@ uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Feedback as F;
 uses Std.Ui.Gui.Inputs as I;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Mark settings and values.
 @C.Layout
@@ -30,7 +32,7 @@ public type Cloud = record
   // Points field.
   public Points: cpointer of V.Point;
   // Sizes field.
-  public Sizes: option of cpointer of float32 := None;
+  public Sizes: option of [cpointer of float32] := None;
   // Count field.
   public Count: int32;
   // Color field.
@@ -45,7 +47,7 @@ public type Band = record
   // Tone field.
   public Tone: F.Tone;
   // Name field.
-  public Name: option of cpointer of C.Char := None;
+  public Name: option of [cpointer of C.Char] := None;
 end record;
 
 // Matrix settings and values.
@@ -54,9 +56,9 @@ public type Matrix = record
   // Reserved field.
   public Reserved: int32 := 0;
   // RowLabels field.
-  public RowLabels: option of cpointer of cpointer of C.Char := None;
+  public RowLabels: option of [cpointer of cpointer of C.Char] := None;
   // ColumnLabels field.
-  public ColumnLabels: option of cpointer of cpointer of C.Char := None;
+  public ColumnLabels: option of [cpointer of cpointer of C.Char] := None;
   // Cell field.
   public Cell: float32 := 0.0;
   // Minimum field.
@@ -66,7 +68,7 @@ public type Matrix = record
   // Color field.
   public Color: Raw.Color := Raw.Color();
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Width field.
   public Width: Raw.Extent := Raw.Extent();
 end record;
@@ -81,9 +83,9 @@ public type Calendar = record
   // Color field.
   public Color: Raw.Color := Raw.Color();
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Units field.
-  public Units: option of cpointer of C.Char := None;
+  public Units: option of [cpointer of C.Char] := None;
 end record;
 
 // Tree settings and values.
@@ -96,9 +98,9 @@ public type Tree = record
   // Height field.
   public Height: float32 := 0.0;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Selected field.
-  public Selected: option of cpointer of int32 := None;
+  public Selected: option of [cpointer of int32] := None;
 end record;
 
 // Web settings and values.
@@ -111,7 +113,7 @@ public type Web = record
   // Maximum field.
   public Maximum: float32 := 0.0;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // NoLegend field.
   public NoLegend: boolean := false;
 end record;
@@ -126,7 +128,7 @@ public type Stages = record
   // Height field.
   public Height: float32 := 0.0;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Color field.
   public Color: Raw.Color := Raw.Color();
 end record;
@@ -141,11 +143,11 @@ public type Flow = record
   // Height field.
   public Height: float32 := 0.0;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // NodeWidth field.
   public NodeWidth: float32 := 0.0;
   // Colors field.
-  public Colors: option of cpointer of Raw.Color := None;
+  public Colors: option of [cpointer of Raw.Color] := None;
 end record;
 
 // Squares settings and values.
@@ -160,7 +162,7 @@ public type Squares = record
   // Rows field.
   public Rows: int32 := 0;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
 end record;
 
 // Split settings and values.
@@ -173,7 +175,7 @@ public type Split = record
   // Height field.
   public Height: float32 := 0.0;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // NoLegend field.
   public NoLegend: boolean := false;
 end record;
@@ -186,7 +188,7 @@ public type Ranking = record
   // Width field.
   public Width: Raw.Extent := Raw.Extent();
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // MaxRows field.
   public MaxRows: int32 := 0;
   // KeepOrder field.
@@ -205,9 +207,9 @@ public type Rings = record
   // Thickness field.
   public Thickness: float32 := 0.0;
   // Center field.
-  public Center: option of cpointer of C.Char := None;
+  public Center: option of [cpointer of C.Char] := None;
   // Caption field.
-  public Caption: option of cpointer of C.Char := None;
+  public Caption: option of [cpointer of C.Char] := None;
   // Legend field.
   public Legend: boolean := false;
 end record;
@@ -222,13 +224,13 @@ public type ScatterPlot = record
   // Height field.
   public Height: float32 := 0.0;
   // XLabel field.
-  public XLabel: option of cpointer of C.Char := None;
+  public XLabel: option of [cpointer of C.Char] := None;
   // YLabel field.
-  public YLabel: option of cpointer of C.Char := None;
+  public YLabel: option of [cpointer of C.Char] := None;
   // XFormat field.
-  public XFormat: option of cpointer of C.Char := None;
+  public XFormat: option of [cpointer of C.Char] := None;
   // YFormat field.
-  public YFormat: option of cpointer of C.Char := None;
+  public YFormat: option of [cpointer of C.Char] := None;
   // NoLegend field.
   public NoLegend: boolean := false;
 end record;
@@ -239,17 +241,17 @@ public type Dial = record
   // Reserved field.
   public Reserved: int32 := 0;
   // Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Units field.
-  public Units: option of cpointer of C.Char := None;
+  public Units: option of [cpointer of C.Char] := None;
   // Size field.
   public Size: float32 := 0.0;
   // Sweep field.
   public Sweep: float32 := 0.0;
   // Bands field.
-  public Bands: option of cpointer of Band := None;
+  public Bands: option of [cpointer of Band] := None;
   // BandCount field.
   public BandCount: int32 := 0;
   // Ticks field.
@@ -263,7 +265,7 @@ public type Dial = record
   // Style field.
   public Style: V.DialStyle := V.DialStyle.Auto;
   // Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
   // Color field.
   public Color: Raw.Color := Raw.Color();
 end record;
@@ -278,11 +280,11 @@ public type Prices = record
   // Height field.
   public Height: float32 := 0.0;
   // Labels field.
-  public Labels: option of cpointer of cpointer of C.Char := None;
+  public Labels: option of [cpointer of cpointer of C.Char] := None;
   // Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Overlays field.
-  public Overlays: option of cpointer of Api.Series := None;
+  public Overlays: option of [cpointer of Api.Series] := None;
   // OverlayCount field.
   public OverlayCount: int32 := 0;
   // NoVolume field.
@@ -427,13 +429,13 @@ public type MetricOptions = record
   // Signed percentage.
   public Delta: float32 := 0.0;
   // Optional trend caption.
-  public DeltaLabel: option of cpointer of C.Char := None;
+  public DeltaLabel: option of [cpointer of C.Char] := None;
   // Borrowed sparkline samples.
-  public Spark: option of cpointer of float32 := None;
+  public Spark: option of [cpointer of float32] := None;
   // Number of samples.
   public Count: int32 := 0;
   // Optional icon.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Card width.
   public Width: Raw.Extent := Raw.Extent();
   // Reverse the trend colors.

@@ -38,7 +38,8 @@ begin
   const Input: int64 := 2 + 3;
   return [
     Test.MakeCase(
-      'add zero', procedure() begin
+      'add zero', procedure();
+      begin
         Assert.Equal(Input, Input + 0);
       end procedure
     )

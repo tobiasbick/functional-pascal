@@ -13,8 +13,8 @@ uses Std.Ui.Gui.Disclosure.Widgets as Disclosure;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // Display an image in Frame under Scope. Call Load once per scoped Id.
-public procedure Image of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Image of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -28,7 +28,7 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of N.Picture := C.Allocate(1);
+  using const Options: C.Block of [N.Picture] := C.Allocate(1);
   Options.Store(
     0,
     N.Picture(
@@ -50,8 +50,8 @@ end procedure;
 
 // Return the scoped texture for Id in Buffers or zero on failure. Refresh on a new Revision.
 // Check nonzero Width and Height against the loaded image before creating it in Frame.
-public function Texture of M(
-  var Frame: Widgets.FrameState of M;
+public function Texture of [M](
+  var Frame: Widgets.FrameState of [M];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -99,7 +99,7 @@ begin
     Result := 0;
   end if;
 
-  using const Bytes: C.Block of uint8 := C.Allocate(P.Data.Length());
+  using const Bytes: C.Block of [uint8] := C.Allocate(P.Data.Length());
   var Index: int64 := 0;
   for ByteValue: uint8 in P.Data do
     Bytes.Store(Index, ByteValue);

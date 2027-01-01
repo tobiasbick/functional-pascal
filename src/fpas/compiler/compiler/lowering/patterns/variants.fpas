@@ -121,12 +121,10 @@ begin
     if (Item.Tag = Nodes.Kind.NamePattern) and (Item.FirstChild >= 0) then
       Origin.FailAt(Item.StartByte, 'A fieldless variant takes no payload pattern');
     end if;
+  elsif not ImageTypes.IsNamedEnum(Described) then
+    Fields := [Lower(Tree, Item.FirstChild, FieldTypes[0], var Tests)];
   else
-    var Names: array of string := ['Value'];
-    if ImageTypes.IsNamedEnum(Described) then
-      Names := TypeSymbols.EnumOf(Described).FieldNames[Tag];
-    end if;
-
+    const Names: array of string := TypeSymbols.EnumOf(Described).FieldNames[Tag];
     Fields := array.CreateFilled(Names.Length(), -1);
     var Count: int64 := 0;
     var Named: boolean := false;
@@ -136,7 +134,7 @@ begin
         const Payload: Nodes.Node := Syntax.Read(Tree, Id);
         const Position: int64 := Payload.StartByte;
         const NamedField: boolean := Payload.Tag = Nodes.Kind.FieldPattern;
-        const FieldLabel: option of string := if NamedField then
+        const FieldLabel: option of [string] := if NamedField then
           Some(Payload.Name)
         else
           None

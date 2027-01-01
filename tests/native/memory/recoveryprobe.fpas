@@ -79,7 +79,5 @@ begin
     LeaveDuringTransfer(Args, Mem.AddressFromBits(Raw.ViewBits));
     Host.Release(Raw.ViewBits, Raw.MappedBytes, Raw.Handle);
   end if;
-end;
-
 end program;
 

@@ -51,9 +51,9 @@ public type Logger = record
   // Serialized destination that receives encoded events.
   public Output: Destination;
   // Optional trace context attached by Emit and EmitLazy.
-  public Trace: option of TraceRef := None;
+  public Trace: option of [TraceRef] := None;
   // Clock callback used by Emit and EmitLazy only when an event passes severity filtering.
-  public Clock: function(): result of (Time.Instant, Time.IoError);
+  public Clock: function(): result of [Time.Instant, Time.IoError];
 end record;
 
 // Construct a string-valued structured field.
@@ -103,16 +103,16 @@ public function EncodeEvent(
   Item: Event;
   Style: FormatKind;
   MaxEventBytes: int64
-): result of (array of uint8, LogError);
-ensures (Outcome: result of (array of uint8, LogError)): not Outcome.IsOk()
+): result of [array of uint8, LogError];
+ensures (Outcome: result of [array of uint8, LogError]): not Outcome.IsOk()
   or (Outcome.Unwrap().Length() <= MaxEventBytes);
 begin
   return LogFormat.EncodeEvent(Item, Style, MaxEventBytes);
 end function;
 
 // Create a bounded in-memory log destination.
-public function OpenMemory(Options: MemoryOptions): result of (Destination, LogError);
-ensures (Outcome: result of (Destination, LogError)): not Outcome.IsOk()
+public function OpenMemory(Options: MemoryOptions): result of [Destination, LogError];
+ensures (Outcome: result of [Destination, LogError]): not Outcome.IsOk()
   or (Outcome.Unwrap().MaxEventBytes = Options.MaxEventBytes);
 begin
   return LogSink.OpenMemory(Options);
@@ -138,8 +138,8 @@ begin
 end function;
 
 // Create a serialized text destination that writes complete events to stderr.
-public function OpenStderr(Options: StderrOptions): result of (Destination, LogError);
-ensures (Outcome: result of (Destination, LogError)): not Outcome.IsOk()
+public function OpenStderr(Options: StderrOptions): result of [Destination, LogError];
+ensures (Outcome: result of [Destination, LogError]): not Outcome.IsOk()
   or ((Outcome.Unwrap().Style = FormatKind.Text)
   and (Outcome.Unwrap().MaxEventBytes = Options.MaxEventBytes));
 begin
@@ -147,7 +147,7 @@ begin
 end function;
 
 // Open a scoped JSON Lines file session at Path. Rejects final symbolic links.
-public function OpenFile(Path: string; Options: FileOptions): result of (FileSession, LogError);
+public function OpenFile(Path: string; Options: FileOptions): result of [FileSession, LogError];
 begin
   return LogSink.OpenFile(Path, Options, File.OpenWrite);
 end function;
@@ -160,7 +160,7 @@ begin
 end function;
 
 // Synchronize Session's open file to storage while holding the destination lock.
-public function FlushFile(Session: FileSession): result of (boolean, LogError);
+public function FlushFile(Session: FileSession): result of [boolean, LogError];
 begin
   return LogSink.FlushFile(Session);
 end function;
@@ -170,29 +170,29 @@ public function OpenCustom(
   Style: FormatKind;
   MaxEventBytes: int64;
   AutoFlush: boolean;
-  WriteFn: escaping function(Data: array of uint8): result of (uint64, Fs.IoError);
-  FlushFn: escaping function(): result of (boolean, Fs.IoError)
-): result of (Destination, LogError);
-ensures (Outcome: result of (Destination, LogError)): not Outcome.IsOk()
+  WriteFn: escaping function(Data: array of uint8): result of [uint64, Fs.IoError];
+  FlushFn: escaping function(): result of [boolean, Fs.IoError]
+): result of [Destination, LogError];
+ensures (Outcome: result of [Destination, LogError]): not Outcome.IsOk()
   or ((Outcome.Unwrap().Style = Style) and (Outcome.Unwrap().MaxEventBytes = MaxEventBytes));
 begin
   return LogSink.OpenCustom(Style, MaxEventBytes, AutoFlush, WriteFn, FlushFn);
 end function;
 
 // Write an already-encoded event payload through Dest under its serialized lock.
-public function WriteRaw(Dest: Destination; Payload: array of uint8): result of (boolean, LogError);
+public function WriteRaw(Dest: Destination; Payload: array of uint8): result of [boolean, LogError];
 begin
   return LogSink.WriteRaw(Dest, Payload);
 end function;
 
 // Encode Item completely for Dest and write it atomically under Dest's serialized lock.
-public function WriteEvent(Dest: Destination; Item: Event): result of (boolean, LogError);
+public function WriteEvent(Dest: Destination; Item: Event): result of [boolean, LogError];
 begin
   return LogSink.WriteEvent(Dest, Item);
 end function;
 
 // Flush buffered output for Dest. Use FlushFile for a FileSession destination.
-public function Flush(Dest: Destination): result of (boolean, LogError);
+public function Flush(Dest: Destination): result of [boolean, LogError];
 begin
   return LogSink.Flush(Dest);
 end function;
@@ -214,7 +214,7 @@ end function;
 public function NewLoggerWithClock(
   Minimum: Severity;
   Output: Destination;
-  Clock: escaping function(): result of (Time.Instant, Time.IoError)
+  Clock: escaping function(): result of [Time.Instant, Time.IoError]
 ): Logger;
 ensures (Created: Logger): (Created.Minimum = Minimum) and (Created.Trace = None);
 begin
@@ -254,8 +254,8 @@ begin
 end function;
 
 function ReadClock(
-  Clock: function(): result of (Time.Instant, Time.IoError)
-): result of (Time.Instant, LogError);
+  Clock: function(): result of [Time.Instant, Time.IoError]
+): result of [Time.Instant, LogError];
 begin
   case Clock() of
     when Ok(const Stamp: Time.Instant):
@@ -272,7 +272,7 @@ function Deliver(
   Category: string;
   Message: string;
   Fields: array of Field
-): result of (boolean, LogError);
+): result of [boolean, LogError];
 begin
   return LogSink.WriteEvent(
     Log.Output, Event(
@@ -290,7 +290,7 @@ public function Emit(
   Category: string;
   Message: string;
   Fields: array of Field
-): result of (boolean, LogError);
+): result of [boolean, LogError];
 begin
   if not IsEnabled(Log, Level) then
     return Ok(false);
@@ -308,7 +308,7 @@ public function EmitLazy(
   Category: string;
   Message: string;
   BuildFields: function(): array of Field
-): result of (boolean, LogError);
+): result of [boolean, LogError];
 begin
   if not IsEnabled(Log, Level) then
     return Ok(false);
@@ -320,7 +320,7 @@ begin
 end function;
 
 // Emit a fully constructed Event. Returns Ok(false) when Item.Level is below Log.Minimum.
-public function EmitEvent(Log: Logger; Item: Event): result of (boolean, LogError);
+public function EmitEvent(Log: Logger; Item: Event): result of [boolean, LogError];
 begin
   if not IsEnabled(Log, Item.Level) then
     return Ok(false);

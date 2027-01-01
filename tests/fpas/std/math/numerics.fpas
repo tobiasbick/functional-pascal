@@ -8,55 +8,55 @@ uses Std.Math.Numerics as Numerics;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function SquareMinusTwo(X: float64): result of (float64, string);
+function SquareMinusTwo(X: float64): result of [float64, string];
 begin
   return Ok(X * X - 2.0);
 end function;
 
-function LinearShiftOne(X: float64): result of (float64, string);
+function LinearShiftOne(X: float64): result of [float64, string];
 begin
   return Ok(X - 1.0);
 end function;
 
-function LinearShiftTwo(X: float64): result of (float64, string);
+function LinearShiftTwo(X: float64): result of [float64, string];
 begin
   return Ok(X - 2.0);
 end function;
 
-function PositiveQuadratic(X: float64): result of (float64, string);
+function PositiveQuadratic(X: float64): result of [float64, string];
 begin
   return Ok(X * X + 1.0);
 end function;
 
-function FailingScalar(X: float64): result of (float64, string);
+function FailingScalar(X: float64): result of [float64, string];
 begin
   discard X;
   return Error('scalar domain error');
 end function;
 
-function CubicPoly(X: float64): result of (float64, string);
+function CubicPoly(X: float64): result of [float64, string];
 begin
   return Ok(X * X * X - 2.0 * X + 5.0);
 end function;
 
-function PanicScalar(X: float64): result of (float64, string);
+function PanicScalar(X: float64): result of [float64, string];
 begin
   discard X;
   panic('callback must not be invoked');
 end function;
 
-function SquareFn(X: float64): result of (float64, string);
+function SquareFn(X: float64): result of [float64, string];
 begin
   return Ok(X * X);
 end function;
 
-function QuarticFn(X: float64): result of (float64, string);
+function QuarticFn(X: float64): result of [float64, string];
 begin
   const Sq: float64 := X * X;
   return Ok(Sq * Sq);
 end function;
 
-function QuarticGuardFirstFive(X: float64): result of (float64, string);
+function QuarticGuardFirstFive(X: float64): result of [float64, string];
 begin
   if (X <> 0.0) and (X <> 0.25) and (X <> 0.5) and (X <> 0.75) and (X <> 1.0) then
     panic('adaptive Simpson invoked callback past the initial five sample points');
@@ -66,61 +66,61 @@ begin
   return Ok(Sq * Sq);
 end function;
 
-function ExpFn(X: float64): result of (float64, string);
+function ExpFn(X: float64): result of [float64, string];
 begin
   return Ok(Math.Exp(X));
 end function;
 
-function ShiftedParabola(X: float64): result of (float64, string);
+function ShiftedParabola(X: float64): result of [float64, string];
 begin
   const D: float64 := X - 2.0;
   return Ok(D * D);
 end function;
 
-function IdentityScalar(X: float64): result of (float64, string);
+function IdentityScalar(X: float64): result of [float64, string];
 begin
   return Ok(X);
 end function;
 
-function NegIdentityScalar(X: float64): result of (float64, string);
+function NegIdentityScalar(X: float64): result of [float64, string];
 begin
   return Ok(-X);
 end function;
 
-function FlatSeven(X: float64): result of (float64, string);
+function FlatSeven(X: float64): result of [float64, string];
 begin
   discard X;
   return Ok(7.0);
 end function;
 
-function CircleLineResidual(X: Dense.Vector): result of (Dense.Vector, string);
+function CircleLineResidual(X: Dense.Vector): result of [Dense.Vector, string];
 begin
   const A: float64 := X.Get(0);
   const B: float64 := X.Get(1);
   return Ok(Dense.Vector.FromArray([A * A + B * B - 5.0, A - B - 1.0]).Unwrap());
 end function;
 
-function CircleLineJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+function CircleLineJacobian(X: Dense.Vector): result of [Dense.Matrix, string];
 begin
   const A: float64 := X.Get(0);
   const B: float64 := X.Get(1);
   return Ok(Dense.Matrix.FromRows([[2.0 * A, 2.0 * B], [1.0, -1.0]]).Unwrap());
 end function;
 
-function SingularSystemResidual(X: Dense.Vector): result of (Dense.Vector, string);
+function SingularSystemResidual(X: Dense.Vector): result of [Dense.Vector, string];
 begin
   const A: float64 := X.Get(0);
   const B: float64 := X.Get(1);
   return Ok(Dense.Vector.FromArray([A + B - 1.0, 2.0 * A + 2.0 * B - 3.0]).Unwrap());
 end function;
 
-function SingularSystemJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+function SingularSystemJacobian(X: Dense.Vector): result of [Dense.Matrix, string];
 begin
   discard X;
   return Ok(Dense.Matrix.FromRows([[1.0, 1.0], [2.0, 2.0]]).Unwrap());
 end function;
 
-function LogResidual(X: Dense.Vector): result of (Dense.Vector, string);
+function LogResidual(X: Dense.Vector): result of [Dense.Vector, string];
 begin
   const V: float64 := X.Get(0);
   if V <= 0.0 then
@@ -130,7 +130,7 @@ begin
   return Ok(Dense.Vector.FromArray([Math.Log(V)]).Unwrap());
 end function;
 
-function LogJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+function LogJacobian(X: Dense.Vector): result of [Dense.Matrix, string];
 begin
   const V: float64 := X.Get(0);
   if V <= 0.0 then
@@ -140,24 +140,24 @@ begin
   return Ok(Dense.Matrix.FromRows([[1.0 / V]]).Unwrap());
 end function;
 
-function NoRootResidual(X: Dense.Vector): result of (Dense.Vector, string);
+function NoRootResidual(X: Dense.Vector): result of [Dense.Vector, string];
 begin
   const V: float64 := X.Get(0);
   return Ok(Dense.Vector.FromArray([V * V + 1.0]).Unwrap());
 end function;
 
-function NoRootJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+function NoRootJacobian(X: Dense.Vector): result of [Dense.Matrix, string];
 begin
   const V: float64 := X.Get(0);
   return Ok(Dense.Matrix.FromRows([[2.0 * V]]).Unwrap());
 end function;
 
-function ScaledLinearResidual(X: Dense.Vector): result of (Dense.Vector, string);
+function ScaledLinearResidual(X: Dense.Vector): result of [Dense.Vector, string];
 begin
   return Ok(Dense.Vector.FromArray([1.0e-6 * X.Get(0) - 1.0, 1.0e6 * X.Get(1) - 1.0]).Unwrap());
 end function;
 
-function ScaledLinearJacobian(X: Dense.Vector): result of (Dense.Matrix, string);
+function ScaledLinearJacobian(X: Dense.Vector): result of [Dense.Matrix, string];
 begin
   discard X;
   return Ok(Dense.Matrix.FromRows([[1.0e-6, 0.0], [0.0, 1.0e6]]).Unwrap());

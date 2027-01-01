@@ -8,7 +8,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Audio.Flac.Signal as F;
 
-function Decode(Data: array of uint8): result of (A.Clip, A.AudioError);
+function Decode(Data: array of uint8): result of [A.Clip, A.AudioError];
 begin
   return A.Clip.Decode(Data, A.Limits());
 end function;

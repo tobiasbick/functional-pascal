@@ -34,7 +34,7 @@ uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 
 type EnsuresClause = record
-  public Name: option of string;
+  public Name: option of [string];
   public NameStart: int64;
   public ExprId: int64;
 end record;
@@ -56,7 +56,7 @@ procedure EmitEnsuresEpilogue(
 );
 begin
   Compound.PatchJumps(Contracts.TakeEnsuresJumps());
-  var DropOnFail: option of int64 := None;
+  var DropOnFail: option of [int64] := None;
   if IsFunction and ImageTypes.TypeOwns(ResultType) then
     DropOnFail := Some(PendingReturn);
   end if;
@@ -127,9 +127,7 @@ begin
         IsFunction
       );
       const Index: int64 := 0 - Slot - 1;
-      Generics.GenericRoutines[Index] := Generics.GenericRoutines[Index] with
-        IsNested := true;
-      end with;
+      Generics.GenericRoutines[Index] := Generics.GenericRoutines[Index] with (IsNested := true);
       Bindings.DeclareLocalRoutine(Item.Name, Item.NameStart, Slot);
       GenericSlots := GenericSlots + [Index];
       GenericNodes := GenericNodes + [NodeId];
@@ -209,10 +207,9 @@ begin
       GenericNodes[At],
       GenericStarts[At]
     );
-    Generics.GenericRoutines[Index] := Template with
-      Captures := Captures;
-      LocalRoutines := LocalRoutines;
-    end with;
+    Generics.GenericRoutines[
+      Index
+    ] := Template with (Captures := Captures, LocalRoutines := LocalRoutines);
   end for;
 
   for Decl: NestedRoutineDecl in Decls do
@@ -338,7 +335,7 @@ begin
       Val.ExpectType(ImageWire.BooleanType, 'requires clause needs a boolean');
       Contracts.EmitContractCheck(Val.ResultRegister, 'Precondition failed', None);
     else
-      var ResultName: option of string := None;
+      var ResultName: option of [string] := None;
       if Clause.NameStart >= 0 then
         ResultName := Some(Clause.Name);
       end if;

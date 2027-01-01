@@ -23,7 +23,7 @@ end record;
 
 // Saved host imports registered after the three built-ins.
 type Snapshot = record
-  public ExtraImports: ArrayList.Buffer of Entry := ArrayList.Empty();
+  public ExtraImports: ArrayList.Buffer of [Entry] := ArrayList.Empty();
   public Index: dict of string to int64 := [:];
 end record;
 

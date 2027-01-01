@@ -29,7 +29,7 @@ begin
   end if;
 end function;
 
-function FindWorkspaceFrom(StartDir: string): option of string;
+function FindWorkspaceFrom(StartDir: string): option of [string];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   var Current: string := StartDir;
@@ -51,7 +51,7 @@ begin
 end function;
 
 // Locate the repository root containing `fpas.workspace`.
-public function ResolveRepository(): result of (string, Model.BenchError);
+public function ResolveRepository(): result of [string, Model.BenchError];
 begin
   case Paths.Absolute('.') of
     when Ok(const WorkingDir: string):
@@ -95,7 +95,7 @@ function BuildProject(
   CacheDir: string;
   ProfilePath: string;
   Label: string
-): result of (Commands.CommandResult, Model.BenchError);
+): result of [Commands.CommandResult, Model.BenchError];
 begin
   const ProjectPath: string := NativeJoin(Settings.Repository, ProjectRelative);
   const Args: array of string := [
@@ -150,7 +150,7 @@ function Prepare(
   Name: string;
   Compiler: string;
   Directory: string
-): result of (Target, Model.BenchError);
+): result of [Target, Model.BenchError];
 begin
   if (Name = 'self-build') or (Name = BuildInputs.Group) then
     return Ok(Target(Compiler := Compiler, Directory := Directory));
@@ -178,7 +178,7 @@ function MeasureOne(
   Profile: boolean;
   var Data: Samples;
   var Checksum: string
-): result of (boolean, Model.BenchError);
+): result of [boolean, Model.BenchError];
 begin
   const Path: string := if Profile then
     ProfileFile(Tool.Directory, Name)
@@ -264,7 +264,7 @@ function MeasureCase(
   Name: string;
   Args: array of string;
   var Results: Rows
-): result of (boolean, Model.BenchError);
+): result of [boolean, Model.BenchError];
 begin
   const SelfBuild: boolean := Name = 'self-build';
   const CompareInputs: boolean := Name = BuildInputs.Group;
@@ -339,7 +339,7 @@ function MeasureSelected(
   BaselineDir: string;
   Name: string;
   var Results: Rows
-): result of (boolean, Model.BenchError);
+): result of [boolean, Model.BenchError];
 begin
   if (Name <> BuildInputs.Group) and not (Name in Model.Groups) then
     return Error(Model.BenchError.Usage('Unknown benchmark "' + Name + '"'));
@@ -372,7 +372,7 @@ function SaveProfileCopy(
   SaveDir: string;
   Prefix: string;
   Name: string
-): result of (boolean, Model.BenchError);
+): result of [boolean, Model.BenchError];
 begin
   var Bytes: array of uint8 := [];
   case Fs.ReadBytes(SourcePath) of
@@ -402,7 +402,7 @@ function LoadProfiles(
   SaveDir: string;
   Prefix: string;
   var Items: array of Model.BenchmarkResult
-): result of (boolean, Model.BenchError);
+): result of [boolean, Model.BenchError];
 begin
   for I: int64 := 0 to Items.Length() - 1 do
     if Items[I].Name in BuildInputs.Names then
@@ -423,7 +423,7 @@ function MeasureSuite(
   Settings: Model.Config;
   CurrentDir: string;
   BaselineDir: string
-): result of (Model.SuiteReport, Model.BenchError);
+): result of [Model.SuiteReport, Model.BenchError];
 begin
   var Results: Rows := Rows();
   for Name: string in Settings.Benchmarks do
@@ -471,7 +471,7 @@ end function;
 function RunBenchmarksInScratch(
   Settings: Model.Config;
   ScratchRoot: string
-): result of (result of (Model.SuiteReport, Model.BenchError), Fs.IoError);
+): result of [result of [Model.SuiteReport, Model.BenchError], Fs.IoError];
 begin
   discard try Dir.CreateAll(ScratchRoot);
   using const Scratch: FsNative.Temporary := try Temp.CreateDirectory(ScratchRoot, 'run-');
@@ -488,7 +488,7 @@ begin
 end function;
 
 // Execute every benchmark selected in `Settings` and return the completed `SuiteReport`.
-public function RunSuite(Settings: Model.Config): result of (Model.SuiteReport, Model.BenchError);
+public function RunSuite(Settings: Model.Config): result of [Model.SuiteReport, Model.BenchError];
 requires (Settings.Repository <> '') and (Settings.Compiler <> '');
 requires (Settings.Benchmarks.Length() > 0) and (Settings.Iterations > 0);
 requires (Settings.Warmup >= 0) and (Settings.SelfBuildIterations > 0);
@@ -496,13 +496,13 @@ begin
   const ScratchRoot: string := NativeJoin(Settings.Repository, '.temp-data/benchmark-runs');
 
   discard try Cpu.Start(Settings.Cpu);
-  const Measured: result of (result of (Model.SuiteReport, Model.BenchError), Fs.IoError) := RunBenchmarksInScratch(
+  const Measured: result of [result of [Model.SuiteReport, Model.BenchError], Fs.IoError] := RunBenchmarksInScratch(
     Settings,
     ScratchRoot
   );
   Cpu.Finish();
   case Measured of
-    when Ok(const Outcome: result of (Model.SuiteReport, Model.BenchError)):
+    when Ok(const Outcome: result of [Model.SuiteReport, Model.BenchError]):
       return Outcome;
     when Error(_):
       return Error(

@@ -29,7 +29,7 @@ See [constructor reuse](../compiler/native-ownership.md#constructor-reuse) and [
 `fpn_string_hash` computes the FNV-1a UTF-8 hash directly from a string's bytes without allocation.
 `fpn_value_text` converts a printable value to a managed string for console output.
 It takes the value bits, the type ID and a layout selector. The selector is null for primitive types.
-`fpn_string_from_utf8` validates a UTF-8 byte-array slice and copies it into one `string` or `option of string`.
+`fpn_string_from_utf8` validates a UTF-8 byte-array slice and copies it into one `string` or `option of [string]`.
 It counts scalars during validation and stores the count in the string for subsequent length and index operations.
 When `Optional` is nonzero and validation fails, it returns the interned empty variant (`None`).
 `fpn_number_convert` validates the scalar range when the target type is `char`.

@@ -73,7 +73,8 @@ begin
   end if;
 
   return array.Generate(
-    Len, function(I: int64): int64 begin
+    Len, function(I: int64): int64;
+    begin
       return Scratch.GetIdx(Map, Ids[I]);
     end function
   );
@@ -106,7 +107,8 @@ begin
     const SrcOps: array of Ssa.Instruction := Body.Operations;
     Body.Operations := array.Generate(
       SrcOps.Length(),
-      function(J: int64): Ssa.Instruction begin
+      function(J: int64): Ssa.Instruction;
+      begin
         var Step: Ssa.Instruction := SrcOps[J];
         if CompactIds and (Step.Destination >= 0) then
           Step.Destination := Scratch.GetIdx(Values, Step.Destination);
@@ -126,7 +128,8 @@ begin
     const SrcEdges: array of Ssa.Edge := Body.Edges;
     Body.Edges := array.Generate(
       SrcEdges.Length(),
-      function(E: int64): Ssa.Edge begin
+      function(E: int64): Ssa.Edge;
+      begin
         return Ssa.Edge(
           Target := if CompactIds then
             Scratch.GetIdx(Blocks, SrcEdges[E].Target)
@@ -154,7 +157,8 @@ begin
   const Original: array of Ssa.Block := Graph.Blocks;
   Graph.Blocks := array.Generate(
     Original.Length(),
-    function(B: int64): Ssa.Block begin
+    function(B: int64): Ssa.Block;
+    begin
       return RemapBlock(Original[B], Alias, Mem.NullAddress);
     end function
   );
@@ -224,25 +228,29 @@ begin
   var Output: Ssa.Graph := Graph;
   Output.ValueTypes := array.Generate(
     KeptVCount,
-    function(I: int64): uint64 begin
+    function(I: int64): uint64;
+    begin
       return Graph.ValueTypes[Scratch.GetIdx(KeepVals, I)];
     end function
   );
   Output.ValueRoles := array.Generate(
     KeptVCount,
-    function(I: int64): uint64 begin
+    function(I: int64): uint64;
+    begin
       return Graph.ValueRoles[Scratch.GetIdx(KeepVals, I)];
     end function
   );
   Output.ValueTraced := array.Generate(
     KeptVCount,
-    function(I: int64): boolean begin
+    function(I: int64): boolean;
+    begin
       return Graph.ValueTraced[Scratch.GetIdx(KeepVals, I)];
     end function
   );
   Output.Blocks := array.Generate(
     KeptBCount,
-    function(I: int64): Ssa.Block begin
+    function(I: int64): Ssa.Block;
+    begin
       return RemapBlock(Graph.Blocks[Scratch.GetIdx(KeepBlocks, I)], Values, Blocks);
     end function
   );
@@ -418,7 +426,7 @@ begin
       continue;
     end if;
 
-    var HostOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+    var HostOps: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
     var MergedAny: boolean := false;
     while (Output.Blocks[B].Terminator = Op.TermJump) and not Output.Blocks[B].Backward do
       const T: int64 := Output.Blocks[B].Edges[0].Target;

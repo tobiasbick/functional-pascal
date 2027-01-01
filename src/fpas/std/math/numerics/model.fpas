@@ -94,8 +94,8 @@ end record;
 
 // Validate that `Tol` has nonnegative absolute and relative components with at least one positive.
 // Return `Ok(true)` when valid, or `NumericsError.InvalidTolerance` otherwise.
-public function CheckTolerances(Tol: Tolerances): result of (boolean, NumericsError);
-ensures (Checked: result of (boolean, NumericsError)): not Checked.IsOk() or Checked.Unwrap();
+public function CheckTolerances(Tol: Tolerances): result of [boolean, NumericsError];
+ensures (Checked: result of [boolean, NumericsError]): not Checked.IsOk() or Checked.Unwrap();
 begin
   if (Tol.Absolute < 0.0) or (Tol.Relative < 0.0)
     or ((Tol.Absolute = 0.0) and (Tol.Relative = 0.0))

@@ -182,7 +182,7 @@ end function;
 function ReadInputs(
   Doc: Json.JsonDocument;
   Node: int64
-): result of (dict of string to Revision, string);
+): result of [dict of string to Revision, string];
 begin
   if Node >= 0 then
     case Doc.GetNode(Node).Value of
@@ -209,7 +209,7 @@ begin
   return Error('The plan is missing its checked inputs.');
 end function;
 
-function ReadEdits(Doc: Json.JsonDocument): result of (array of Change, string);
+function ReadEdits(Doc: Json.JsonDocument): result of [array of Change, string];
 begin
   const Node: int64 := Fields.Field(Doc, Doc.Root, 'edits');
   if Node >= 0 then
@@ -249,7 +249,7 @@ end function;
 
 // Read and validate the plan envelope at Path. Return its recipe, revisions, and edits, or an
 // error message for an unusable file.
-public function Load(Path: string): result of (Plan, string);
+public function Load(Path: string): result of [Plan, string];
 begin
   case Fs.ReadBytes(Path) of
     when Ok(const Data: array of uint8):
@@ -264,7 +264,7 @@ begin
   end case;
 end function;
 
-function ReadPlan(Doc: Json.JsonDocument): result of (Plan, string);
+function ReadPlan(Doc: Json.JsonDocument): result of [Plan, string];
 begin
   const Node: int64 := Fields.Field(Doc, Doc.Root, 'plan');
   if (NumberMember(

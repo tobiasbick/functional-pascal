@@ -64,8 +64,6 @@ begin
   );
   const Answer: OpenAi.Completion := OpenAi.Chat(Endpoint, Input).Unwrap();
   Console.WriteLn(Answer.Content);
-end;
-
 end program;
 
 ```
@@ -145,7 +143,7 @@ begin
     OpenAi.Message.Assistant(Reply.Content, Reply.ToolCalls)
   ];
   for Call: OpenAi.ToolCall in Reply.ToolCalls do
-    const Validation: result of (Schema.ValidationReport, Schema.SchemaError) := Schema.ValidateBytes(
+    const Validation: result of [Schema.ValidationReport, Schema.SchemaError] := Schema.ValidateBytes(
       Check, Call.Arguments.ToUtf8Bytes()
     );
     if (Call.Name <> Tool.Name) or not Validation.IsOk() or not Validation.Unwrap().Valid then
@@ -161,8 +159,6 @@ begin
   else
     Console.WriteLn(Reply.Content);
   end if;
-end;
-
 end program;
 
 ```
@@ -198,8 +194,6 @@ begin
   );
   const Answer: OpenAi.Completion := OpenAi.Chat(Endpoint, Input).Unwrap();
   Console.WriteLn(Json.Serialize(Answer.Structured.Unwrap()));
-end;
-
 end program;
 
 ```
@@ -225,8 +219,6 @@ begin
     Endpoint, 'encoder', ['blue', 'green']
   ).Unwrap();
   Console.WriteLn(Vectors[0].Length());
-end;
-
 end program;
 
 ```

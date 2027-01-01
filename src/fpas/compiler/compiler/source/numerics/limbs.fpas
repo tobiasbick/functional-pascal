@@ -87,7 +87,7 @@ end function;
 
 // Convert validated Digits in Base 10 or 16 to four little-endian limbs. Return None if the
 // unsigned magnitude exceeds 128 bits.
-public function ParseLimbs4(Digits: string; Base: int64): option of array of int64;
+public function ParseLimbs4(Digits: string; Base: int64): option of [array of int64];
 begin
   var Limbs: array of int64 := [0, 0, 0, 0];
   for I: int64 := 0 to Digits.Length() - 1 do

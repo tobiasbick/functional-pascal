@@ -58,7 +58,7 @@ begin
   if Parent in EnsuredDirs then
     return true;
   end if;
-  var Status: result of (Fs.EntryInfo, Fs.IoError) := Fs.Stat(Parent);
+  var Status: result of [Fs.EntryInfo, Fs.IoError] := Fs.Stat(Parent);
   if Status is Error(Fs.IoError.NotFound) then
     discard Directory.CreateAll(Parent);
     Status := Fs.Stat(Parent);
@@ -86,7 +86,7 @@ begin
   end if;
 
   const Style: Paths.Style := Paths.NativeStyle();
-  var Status: result of (Fs.EntryInfo, Fs.IoError) := Fs.Stat(DirPath);
+  var Status: result of [Fs.EntryInfo, Fs.IoError] := Fs.Stat(DirPath);
   if Status is Error(Fs.IoError.NotFound) then
     discard Directory.CreateAll(DirPath);
     Status := Fs.Stat(DirPath);
@@ -143,9 +143,9 @@ end function;
 
 // Return the unit producer identity for Exe. Only a checked SDK record for
 // this exact executable can select a shared identity. Build receipts use ToolDigest.
-public function UnitDigest(Exe: string): result of (array of uint8, Fs.IoError);
+public function UnitDigest(Exe: string): result of [array of uint8, Fs.IoError];
 requires Exe <> '';
-ensures (Out: result of (array of uint8, Fs.IoError)): case Out of
+ensures (Out: result of [array of uint8, Fs.IoError]): case Out of
   when Ok(const Digest: array of uint8): Digest.Length() = 40;
   when Error(_): true;
 end case;
@@ -204,7 +204,7 @@ end function;
 public function Publish(
   Location: string;
   Contents: array of uint8
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   discard try File.PublishBytesDurable(Location, Contents);
   return Ok(true);
@@ -215,7 +215,7 @@ end function;
 public function PublishCache(
   Location: string;
   Contents: array of uint8
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   discard try File.WriteBytes(Location, Contents);
   return Ok(true);
@@ -225,7 +225,7 @@ end function;
 public function SaveBytes(
   Location: string;
   Contents: array of uint8
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   if Policy.Current().MaxMb = 0 then
     return Ok(true);
@@ -243,7 +243,7 @@ public function SaveBuild(
   Location: string;
   Saved: Entry;
   Staged: string
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 requires (Staged = '') or (Saved.Target <> '');
 begin
   const Budget: int64 := Policy.Current().BudgetBytes;
@@ -278,13 +278,13 @@ begin
 end function;
 
 // Publish Saved at Location when persistent caching is enabled.
-public function Save(Location: string; Saved: Entry): result of (boolean, Fs.IoError);
+public function Save(Location: string; Saved: Entry): result of [boolean, Fs.IoError];
 begin
   return SaveBuild(Location, Saved, '');
 end function;
 
 // Read the persistent entry at Location when caching is enabled. Touch it for LRU on hit.
-public function Load(Location: string): option of Entry;
+public function Load(Location: string): option of [Entry];
 begin
   if Policy.Current().MaxMb = 0 then
     return None;
@@ -303,7 +303,7 @@ begin
   case Fs.Stat(Location) of
     when Ok(const FileInfo: Fs.EntryInfo) if (FileInfo.Kind = Fs.EntryKind.RegularFile)
       and (FileInfo.Size <= cast Entries.Limit as uint64):
-      const Saved: option of Entry := Entries.Read(
+      const Saved: option of [Entry] := Entries.Read(
         Location,
         cast FileInfo.Size as int64,
         Entries.Limit

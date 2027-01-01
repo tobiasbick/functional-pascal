@@ -16,7 +16,7 @@ begin
   end if;
 end procedure;
 
-function Acquire(Path: string): result of (boolean, Fs.IoError);
+function Acquire(Path: string): result of [boolean, Fs.IoError];
 begin
   using const Held: Native.FileLock := try File.TryLock(Path);
   return Ok(true);
@@ -92,7 +92,5 @@ begin
     Check((Arguments.Length() = 2) and (Arguments[0] = 'probe'), 'Expected a lock probe and path');
     Probe(Arguments[1]);
   end if;
-end;
-
 end program;
 

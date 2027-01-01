@@ -49,7 +49,5 @@ begin
       discard Fs.SetAttribute(Target, Fs.Attribute.Executable, true, false).Unwrap();
     end if;
   end if;
-end;
-
 end program;
 

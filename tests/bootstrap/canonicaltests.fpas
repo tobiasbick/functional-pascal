@@ -1,0 +1,174 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.CanonicalTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+
+const Pair: string := 'type Pair = record X: int64; Y: int64; end record;' + #10;
+const Call: string := 'function Subtract(Left: int64; Right: int64): int64; begin return Left - Right; end function;' +
+  #10;
+const Packet: string := 'type Packet = enum Data(X: int64; Y: int64); end enum;' + #10;
+const Tag: string := 'type Tag = annotation Name: string; Enabled: boolean := true; Count: int64 := 1; end annotation;' +
+  #10;
+
+@Test.Theory
+@Test.InlineData('P with X := 3; end with', 'Expected (')
+@Test.InlineData('P with ()', 'A record update needs a field assignment')
+@Test.InlineData('P with (X := 3; Y := 4)', 'Expected )')
+@Test.InlineData('P with (X := 3,)', 'Expected identifier')
+procedure RejectsInvalidUpdates(Update: string; Reason: string);
+begin
+  Bootstrap.RejectBoth(
+    Pair,
+    'const P: Pair := Pair(X := 1, Y := 2); discard ' + Update + ';',
+    Reason
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('''a'' ''b''')
+@Test.InlineData('''a''#10')
+@Test.InlineData('#13#10')
+@Test.InlineData('#13''text''')
+@Test.InlineData('''a'' // a separator is missing' + #10 + '''b''')
+procedure RequiresExplicitConcatenation(Value: string);
+begin
+  Bootstrap.RejectBoth(
+    '',
+    'const S: string := ' + Value + ';',
+    'Join string literals and character codes with +'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('type Old of T = record end record;')
+@Test.InlineData('type Old of (T, U) = record end record;')
+@Test.InlineData('function Echo of T(X: T): T; begin return X; end function;')
+@Test.InlineData('type Box of [T] = record end record; type Old = Box of int64;')
+@Test.InlineData('type Old = option of string;')
+@Test.InlineData('type Old = result of (string, string);')
+procedure RequiresTypeBrackets(Decl: string);
+begin
+  Bootstrap.RejectBoth(Decl, 'null;', 'FP1300: Expected [');
+end procedure;
+
+@Test.Theory
+@Test.InlineData('type Bad = option of [];', 'An option needs exactly one type argument')
+@Test.InlineData(
+  'type Bad = option of [int64, string];',
+  'An option needs exactly one type argument'
+)
+@Test.InlineData('type Bad = result of [int64];', 'A result needs exactly two type arguments')
+@Test.InlineData('type Empty of [] = record end record;', 'Expected identifier')
+@Test.InlineData('type Bad = dict of [int64, string];', 'Expected identifier')
+procedure ChecksArity(Decl: string; Reason: string);
+begin
+  Bootstrap.RejectBoth(Decl, 'null;', Reason);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('null; end;', 'Close the main block with end program; only.')
+@Test.InlineData('repeat null; until true;', 'Close the loop with end repeat until')
+@Test.InlineData('repeat null; end repeat; until true;', 'Expected until')
+procedure ChecksClosers(Body: string; Reason: string);
+begin
+  Bootstrap.RejectBoth('', Body, Reason);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('discard Subtract(Left := 8, 3);')
+@Test.InlineData('discard Subtract(Right := 3, Left := 8);')
+@Test.InlineData(
+  'const F: function(A: int64; B: int64): int64 := Subtract; discard F(B := 3, A := 8);'
+)
+@Test.InlineData('discard Packet.Data(Y := 2, X := 1);')
+@Test.InlineData('discard Packet.Data(X := 1, 2);')
+@Test.InlineData('discard array.CreateFilled(Value := 5, Count := 2);')
+@Test.InlineData('discard array.CreateFilled(Count := 2, 5);')
+procedure RequiresDeclaredOrder(Body: string);
+begin
+  Bootstrap.RejectBoth(Call + Packet, Body, 'FP3105:');
+end procedure;
+
+@Test.Fact
+procedure ChecksTheExplicitParametersOfAnInstanceMethod();
+begin
+  const Shape: string := 'type Offset = record Base: int64; ' +
+    'public function Shift(Self: Offset; Start: int64; Amount: int64): int64; ' +
+    'begin return Self.Base + Start - Amount; end function; end record;' + #10;
+  const Create: string := 'const Item: Offset := Offset(Base := 1); ';
+  Bootstrap.RejectBoth(
+    Shape, Create + 'discard Item.Shift(Amount := 2, Start := 5);', 'FP3105:'
+  );
+  Bootstrap.RunBoth(
+    'program Methods;' + #10 + Shape + 'begin ' + Create +
+    'if Item.Shift(5, Amount := 2) <> 4 then panic(''receiver''); end if; end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure RequiresDeclaredPatternOrder();
+begin
+  Bootstrap.RejectBoth(
+    Packet,
+    'const P: Packet := Packet.Data(1, 2); if P is Packet.Data(Y := 2, X := 1) then null; end if;',
+    'List payload fields in declaration order'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(
+  '@Tag(Count := 5, Name := ''row'')',
+  'List annotation arguments in declaration order'
+)
+@Test.InlineData('@Tag(Name := ''row'', true)', 'Put positional arguments before named arguments')
+@Test.InlineData('@Tag(''row'', Name := ''other'')', 'Duplicate annotation argument Name')
+procedure ChecksAnnotationOrder(Application: string; Reason: string);
+begin
+  Bootstrap.RejectBoth(
+    Tag + Application + #10 + 'procedure Show(); begin null; end procedure;',
+    'null;',
+    Reason
+  );
+end procedure;
+
+@Test.Fact
+procedure UpdatesCopiesAndExitsAtTheCondition();
+begin
+  Bootstrap.RunBoth(
+    'program Copies;' + #10 + Pair + Call +
+    'begin const P: Pair := Pair(X := 1, Y := 2); var Q: Pair := P;' + #10 +
+    'repeat Q := Q with (X := Q.X + 1, Y := Q.X); end repeat until Q.X = 4;' + #10 +
+    'if (Q.Y <> 3) or (P.X <> 1) then panic(''copy''); end if;' + #10 +
+    'if (Subtract(8, 3) <> 5) or (Subtract(8, Right := 3) <> 5) or (Subtract(Left := 8, Right := 3) <> 5) then panic(''order''); end if;' +
+    #10 +
+    'end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure UsesNestedTypesAndTextConstants();
+begin
+  Bootstrap.RunBoth(
+    'program Explicit; uses Std.Reflection as Reflect;' + #10 +
+    '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)' + #10 + Tag +
+    'type Box of [T] = record public Value: T; end record;' + #10 +
+    '@Tag(''x'' + #10 + ''y'', Count := 3)' + #10 +
+    'type Mark = record Value: int64; end record;' + #10 +
+    'function Keep of [T](Value: T): T; begin return Value; end function;' + #10 +
+    'begin const Boxed: Box of [option of [array of int64]] := Box(Value := Some([2, 4]));' + #10 +
+    'const Info: Tag := Mark.typeinfo.GetAnnotation(Tag.typeinfo).Unwrap();' + #10 +
+    'if (Info.Name <> ''x'' + #10 + ''y'') or not Info.Enabled or (Info.Count <> 3) then panic(''metadata''); end if;' +
+    #10 +
+    'const Reply: result of [string, string] := Ok(''a'' + #13 + #10 + ''b'');' + #10 +
+    'if (Keep(Boxed.Value).Unwrap()[1] <> 4) or (Reply.Unwrap().Length() <> 4) then panic(''type''); end if;' +
+    #10 +
+    'if (''a'' + cast ''bc''[0] as string) <> ''ab'' then panic(''precedence''); end if;' + #10 +
+    'end program;'
+  );
+end procedure;
+
+end unit;
+

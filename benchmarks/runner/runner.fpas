@@ -203,7 +203,7 @@ begin
   return Names;
 end function;
 
-function CompilerPath(Path: string): result of (string, Model.BenchError);
+function CompilerPath(Path: string): result of [string, Model.BenchError];
 begin
   case Paths.Absolute(Path) of
     when Ok(const Resolved: string):
@@ -217,7 +217,7 @@ begin
   end case;
 end function;
 
-function BuildConfig(Call: Cli.Invocation): result of (Model.Config, Model.BenchError);
+function BuildConfig(Call: Cli.Invocation): result of [Model.Config, Model.BenchError];
 begin
   const Iterations: int64 := IntOption(Call, '--iterations');
   if (Iterations < 1) or (Iterations > 50) then
@@ -284,7 +284,7 @@ begin
   );
 end function;
 
-function Execute(Call: Cli.Invocation): result of (boolean, Model.BenchError);
+function Execute(Call: Cli.Invocation): result of [boolean, Model.BenchError];
 begin
   const Settings: Model.Config := try BuildConfig(Call);
   const Suite: Model.SuiteReport := try Measure.RunSuite(Settings);
@@ -326,7 +326,5 @@ begin
           Process.SetExitCode(1);
       end case;
   end case;
-end;
-
 end program;
 

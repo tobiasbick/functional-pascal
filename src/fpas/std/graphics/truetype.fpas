@@ -61,8 +61,8 @@ public type Font = record
   end function;
 
   // Decode glyph Id from Self. Return an error for an invalid ID or a malformed outline.
-  public function ReadGlyph(Self: Font; Id: int64): result of (Outline, FontError);
-  ensures (Result: result of (Outline, FontError)): not Result.IsOk() or (Result.Unwrap().Advance >=
+  public function ReadGlyph(Self: Font; Id: int64): result of [Outline, FontError];
+  ensures (Result: result of [Outline, FontError]): not Result.IsOk() or (Result.Unwrap().Advance >=
     0);
   begin
     var Used: Raw.Usage := Raw.Usage();
@@ -87,8 +87,8 @@ public type Font = record
 end record;
 
 // Load one immutable face from Data under Bounds without file access.
-public function LoadBytes(Data: array of uint8; Bounds: Limits): result of (Font, FontError);
-ensures (Result: result of (Font, FontError)): not Result.IsOk() or (Data.Length() <=
+public function LoadBytes(Data: array of uint8; Bounds: Limits): result of [Font, FontError];
+ensures (Result: result of [Font, FontError]): not Result.IsOk() or (Data.Length() <=
   Bounds.MaxInputBytes);
 begin
   const Face: Model.Face := try Parser.Parse(Data, Bounds);
@@ -96,8 +96,8 @@ begin
 end function;
 
 // Load the regular file at Path, checking Bounds before and during the read.
-public function LoadFile(Path: string; Bounds: Limits): result of (Font, FontError);
-ensures (Result: result of (Font, FontError)): not Result.IsOk()
+public function LoadFile(Path: string; Bounds: Limits): result of [Font, FontError];
+ensures (Result: result of [Font, FontError]): not Result.IsOk()
   or (Result.Unwrap().Source.Data.Length() <= Bounds.MaxInputBytes);
 begin
   if not Bounds.IsValid() then
@@ -108,8 +108,8 @@ begin
 end function;
 
 // Find an upright regular face of Family in local font directories, respecting Bounds.
-public function LoadSystem(Family: string; Bounds: Limits): result of (Font, FontError);
-ensures (Result: result of (Font, FontError)): not Result.IsOk()
+public function LoadSystem(Family: string; Bounds: Limits): result of [Font, FontError];
+ensures (Result: result of [Font, FontError]): not Result.IsOk()
   or (Result.Unwrap().Source.Data.Length() <= Bounds.MaxInputBytes);
 begin
   if not Bounds.IsValid() then
@@ -126,8 +126,8 @@ public function Bake(
   Scalars: array of int64;
   PixelsPerEm: float64;
   Bounds: Limits
-): result of (Atlas, FontError);
-ensures (Result: result of (Atlas, FontError)): not Result.IsOk()
+): result of [Atlas, FontError];
+ensures (Result: result of [Atlas, FontError]): not Result.IsOk()
   or (Result.Unwrap().Image.IsValid() and (Result.Unwrap().Sdf is None)
   and (Result.Unwrap().PixelsPerEm = PixelsPerEm)
   and (Result.Unwrap().Image.Pixels.Length() <= Bounds.MaxBytes) and (Result.Unwrap().LineHeight >
@@ -145,8 +145,8 @@ public function BakeSdf(
   PixelsPerEm: float64;
   Settings: SdfOptions;
   Bounds: Limits
-): result of (Atlas, FontError);
-ensures (Page: result of (Atlas, FontError)): not Page.IsOk()
+): result of [Atlas, FontError];
+ensures (Page: result of [Atlas, FontError]): not Page.IsOk()
   or (Page.Unwrap().Image.IsValid() and (Page.Unwrap().Sdf = Some(Settings))
   and (Page.Unwrap().PixelsPerEm = PixelsPerEm)
   and (Page.Unwrap().Image.Pixels.Length() <= Bounds.MaxBytes) and (Page.Unwrap().LineHeight > 0));

@@ -35,7 +35,7 @@ end error;
 // Limits for incremental and one-shot RFC 1950 zlib decoding.
 public type DecoderOptions = record
   // Maximum cumulative decoded output bytes. None disables the limit.
-  public MaxOutputBytes: option of uint64 := Some(16777216);
+  public MaxOutputBytes: option of [uint64] := Some(16777216);
   // Maximum plaintext bytes returned by a single DecodeStep call (>= 1).
   public MaxStepOutputBytes: int64 := 65536;
   // Maximum working memory in bytes for the DEFLATE window and Huffman tables (>= 0).
@@ -47,7 +47,7 @@ public type EncoderOptions = record
   // Block encoding mode for the inner DEFLATE payload.
   public Mode: Deflate.CompressionMode := Deflate.CompressionMode.Default;
   // Maximum cumulative compressed output bytes including header and trailer. None disables the limit.
-  public MaxOutputBytes: option of uint64 := None;
+  public MaxOutputBytes: option of [uint64] := None;
 end record;
 
 type ZlibPhase = enum
@@ -145,7 +145,7 @@ end function;
 function FailDecoder(
   var State: Decoder;
   Cause: ZlibError
-): result of (Deflate.StepResult, ZlibError);
+): result of [Deflate.StepResult, ZlibError];
 begin
   State.Phase := ZlibPhase.Failed;
   return Error(Cause);
@@ -167,7 +167,7 @@ begin
 end function;
 
 // Create a fresh incremental zlib decoder validated against Options.
-public function StartDecoder(Options: DecoderOptions): result of (Decoder, ZlibError);
+public function StartDecoder(Options: DecoderOptions): result of [Decoder, ZlibError];
 begin
   if (Options.MaxStepOutputBytes < 1) or (Options.MaxWorkingBytes < 0) then
     return Error(ZlibError.InvalidOption);
@@ -192,7 +192,7 @@ end function;
 public function DecodeStep(
   var State: Decoder;
   Input: array of uint8
-): result of (Deflate.StepResult, ZlibError);
+): result of [Deflate.StepResult, ZlibError];
 begin
   if (State.Phase = ZlibPhase.Completed) or (State.Phase = ZlibPhase.Closed)
     or (State.Phase = ZlibPhase.Failed)
@@ -357,7 +357,7 @@ begin
 end function;
 
 // Confirm that the zlib stream and Adler-32 trailer completed, then close the decoder.
-public function FinishDecoder(var State: Decoder): result of (array of uint8, ZlibError);
+public function FinishDecoder(var State: Decoder): result of [array of uint8, ZlibError];
 begin
   case State.Phase of
     when ZlibPhase.Completed:
@@ -405,7 +405,7 @@ end procedure;
 public function EncodeChunk(
   var State: Encoder;
   Input: array of uint8
-): result of (array of uint8, ZlibError);
+): result of [array of uint8, ZlibError];
 begin
   if State.Closed then
     return Error(ZlibError.InvalidState);
@@ -444,7 +444,7 @@ begin
 end function;
 
 // Finish the zlib stream, emit the final DEFLATE block and Adler-32 trailer, and close State.
-public function FinishEncoder(var State: Encoder): result of (array of uint8, ZlibError);
+public function FinishEncoder(var State: Encoder): result of [array of uint8, ZlibError];
 begin
   if State.Closed then
     return Error(ZlibError.InvalidState);
@@ -481,7 +481,7 @@ end function;
 public function CompressWith(
   Data: array of uint8;
   Options: EncoderOptions
-): result of (array of uint8, ZlibError);
+): result of [array of uint8, ZlibError];
 begin
   var Enc: Encoder := StartEncoder(Options);
   const Head: array of uint8 := try EncodeChunk(var Enc, Data);
@@ -490,7 +490,7 @@ begin
 end function;
 
 // Compress Data into a single RFC 1950 zlib stream using default settings.
-public function Compress(Data: array of uint8): result of (array of uint8, ZlibError);
+public function Compress(Data: array of uint8): result of [array of uint8, ZlibError];
 begin
   return CompressWith(Data, EncoderOptions());
 end function;
@@ -500,7 +500,7 @@ end function;
 public function DecompressWith(
   Data: array of uint8;
   Options: DecoderOptions
-): result of (array of uint8, ZlibError);
+): result of [array of uint8, ZlibError];
 begin
   var Dec: Decoder := try StartDecoder(Options);
   var Out: ByteBuf.Buffer := ByteBuf.Empty();
@@ -554,8 +554,8 @@ end function;
 public function Decompress(
   Data: array of uint8;
   MaxOutputBytes: uint64
-): result of (array of uint8, ZlibError);
-ensures (Result: result of (array of uint8, ZlibError)): not Result.IsOk()
+): result of [array of uint8, ZlibError];
+ensures (Result: result of [array of uint8, ZlibError]): not Result.IsOk()
   or (cast Result.Unwrap().Length() as uint64 <= MaxOutputBytes);
 begin
   return DecompressWith(Data, DecoderOptions(MaxOutputBytes := Some(MaxOutputBytes)));
@@ -565,9 +565,9 @@ end function;
 public function DecompressExact(
   Data: array of uint8;
   ExpectedSize: int64
-): result of (array of uint8, ZlibError);
+): result of [array of uint8, ZlibError];
 requires ExpectedSize >= 0;
-ensures (Result: result of (array of uint8, ZlibError)): not Result.IsOk()
+ensures (Result: result of [array of uint8, ZlibError]): not Result.IsOk()
   or (Result.Unwrap().Length() = ExpectedSize);
 begin
   if Data.Length() < 6 then

@@ -103,7 +103,7 @@ procedure Operands(var Input: Cursor.State; Past: int64; Parent: int64; Argument
 begin
   repeat
     Operand(var Input, Past, Parent, Argument);
-  until not Accept(var Input, Past, ',');
+  end repeat until not Accept(var Input, Past, ',');
 end procedure;
 
 procedure Edge(var Input: Cursor.State; Past: int64; Parent: int64);
@@ -177,7 +177,7 @@ begin
   if Accept(var Input, Past, '(') then
     repeat
       Definition(var Input, Past, Id);
-    until not Accept(var Input, Past, ',');
+    end repeat until not Accept(var Input, Past, ',');
 
     Require(var Input, Past, ')');
   end if;

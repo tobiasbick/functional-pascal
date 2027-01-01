@@ -25,36 +25,36 @@ begin
 end function;
 
 // Draw Content in F and Scope. Use B for editor storage and Draw for cards.
-public procedure Paint of M(
-  var F: W.FrameState of M;
+public procedure Paint of [M](
+  var F: W.FrameState of [M];
   var B: Editors.Table;
   Scope: string;
-  Content: P.Item of (M, Views.View of M);
+  Content: P.Item of [M, Views.View of [M]];
   Draw: procedure(
-    var State: W.FrameState of M;
+    var State: W.FrameState of [M];
     var Table: Editors.Table;
     Path: string;
-    Node: Views.View of M
+    Node: Views.View of [M]
   )
 );
 begin
   case Content of
     when P.Item.Kanban(const Style: P.Board, const Build: function(
       Id: int32
-    ): Views.View of M, const Change: function(
+    ): Views.View of [M], const Change: function(
       Value: P.BoardAction
     ): M):
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       if Key is None then
         return;
       end if;
 
-      using const Opt: C.Block of N.Lane := C.Allocate(1);
-      using const Drop: C.Block of P.Move := C.Allocate(1);
+      using const Opt: C.Block of [N.Lane] := C.Allocate(1);
+      using const Drop: C.Block of [P.Move] := C.Allocate(1);
       N.BeginBoard(F.Ui, Key.Unwrap());
       for J: int64 := 0 to Style.Columns.Length() - 1 do
         const Lane: P.Column := Style.Columns[J];
-        const Label: option of cpointer of C.Char := W.Text(var F, Lane.Title);
+        const Label: option of [cpointer of C.Char] := W.Text(var F, Lane.Title);
         if (Label is None) or (Lane.Limit < 0) or (Lane.Width < 0.0) or (Lane.Cards.Length() >
           2147483647)
         then
@@ -95,7 +95,7 @@ begin
         F.Messages := F.Messages + [Change(P.BoardAction.Moved(Drop.Load(0)))];
       end if;
     when P.Item.WeekCalendar(const Style: P.Week, const Change: function(Value: P.WeekChange): M):
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       const Count: int64 := Style.Events.Length();
       if (Key is None) or (Count > 2147483647) or not Valid(
         Style.First
@@ -105,7 +105,7 @@ begin
         return;
       end if;
 
-      using const List: C.Block of N.Event := C.Allocate(
+      using const List: C.Block of [N.Event] := C.Allocate(
         if Count = 0 then
           1
         else
@@ -114,7 +114,7 @@ begin
       );
       for J: int64 := 0 to Count - 1 do
         const V: P.Event := Style.Events[J];
-        const Title: option of cpointer of C.Char := W.Text(var F, V.Title);
+        const Title: option of [cpointer of C.Char] := W.Text(var F, V.Title);
         if (Title is None) or (V.Day < 0) or (V.Day > 6) or (V.Starts < 0.0) or (V.Ends > 24.0)
           or (V.Ends <= V.Starts)
         then
@@ -139,7 +139,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Week := C.Allocate(1);
+      using const Opt: C.Block of [N.Week] := C.Allocate(1);
       Opt.Store(
         0,
         N.Week(
@@ -182,14 +182,14 @@ begin
         end for;
       end if;
     when P.Item.Gantt(const Style: P.Schedule, const Change: function(Value: P.TaskChange): M):
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       const Count: int64 := Style.Tasks.Length();
       if (Key is None) or (Count > 2147483647) or not Valid(Style.Origin) or (Style.Days <= 0) then
         F.Failure := Some('Invalid Gantt settings.');
         return;
       end if;
 
-      using const List: C.Block of N.Task := C.Allocate(
+      using const List: C.Block of [N.Task] := C.Allocate(
         if Count = 0 then
           1
         else
@@ -198,7 +198,7 @@ begin
       );
       for J: int64 := 0 to Count - 1 do
         const V: P.Task := Style.Tasks[J];
-        const Title: option of cpointer of C.Char := W.Text(var F, V.Name);
+        const Title: option of [cpointer of C.Char] := W.Text(var F, V.Name);
         if (Title is None) or (V.DependsOn < -1) or ((cast V.DependsOn as int64) >= Count)
           or (V.Progress < 0.0) or (V.Progress > 1.0) or (V.Ends < V.Starts)
         then
@@ -226,7 +226,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Schedule := C.Allocate(1);
+      using const Opt: C.Block of [N.Schedule] := C.Allocate(1);
       Opt.Store(
         0,
         N.Schedule(
@@ -272,7 +272,7 @@ begin
     when P.Item.MonthCalendar(const Style: P.Month, const Change: function(
       Value: P.MonthChange
     ): M):
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       const Count: int64 := Style.Events.Length();
       if (Key is None) or (Count > 2147483647) or (Style.FirstWeekday < 0) or (Style.FirstWeekday >
         6) or (Style.CellHeight < 0.0) or ((Style.Visible <> I.Date()) and not Valid(
@@ -285,7 +285,7 @@ begin
         return;
       end if;
 
-      using const Events: C.Block of N.Appointment := C.Allocate(
+      using const Events: C.Block of [N.Appointment] := C.Allocate(
         if Count = 0 then
           1
         else
@@ -294,7 +294,7 @@ begin
       );
       for J: int64 := 0 to Count - 1 do
         const V: P.MonthEvent := Style.Events[J];
-        const Title: option of cpointer of C.Char := W.Text(var F, V.Title);
+        const Title: option of [cpointer of C.Char] := W.Text(var F, V.Title);
         if (Title is None) or not Valid(
           V.First
         ) or ((V.Last <> I.Date()) and not Valid(V.Last))
@@ -316,11 +316,11 @@ begin
         );
       end for;
 
-      using const Days: C.Block of I.Date := C.Allocate(1);
-      using const Selected: C.Block of I.Date := C.Allocate(1);
+      using const Days: C.Block of [I.Date] := C.Allocate(1);
+      using const Selected: C.Block of [I.Date] := C.Allocate(1);
       Days.Store(0, Style.Visible);
       Selected.Store(0, Style.Selected);
-      using const Opt: C.Block of N.Month := C.Allocate(1);
+      using const Opt: C.Block of [N.Month] := C.Allocate(1);
       Opt.Store(
         0,
         N.Month(

@@ -77,7 +77,5 @@ begin
     using const Outer: Resource := Resource(Id := 2);
     using const Nested: Pair := Pair(First := Resource(Id := 3), Second := Resource(Id := 4));
   end if;
-end;
-
 end program;
 

@@ -7,7 +7,9 @@ uses Std.Interop.C as C;
 uses Tests.Reference.Grid.Native as Grid;
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI Browser layout.
 @C.Layout
@@ -19,7 +21,7 @@ public type Browser = record
   // CUI Height field.
   public Height: Raw.Extent := Raw.Extent();
   // CUI Filter field.
-  public Filter: option of cpointer of C.Char := None;
+  public Filter: option of [cpointer of C.Char] := None;
   // CUI Folders field.
   public Folders: boolean := false;
   // CUI Hidden field.
@@ -27,13 +29,13 @@ public type Browser = record
   // CUI NoPlaces field.
   public NoPlaces: boolean := false;
   // CUI Places field.
-  public Places: option of cpointer of C.Untyped := None;
+  public Places: option of [cpointer of C.Untyped] := None;
   // CUI Count field.
   public Count: int32 := 0;
   // CUI List field.
-  public List: option of cpointer of C.Untyped := None;
+  public List: option of [cpointer of C.Untyped] := None;
   // CUI User field.
-  public User: option of cpointer of C.Untyped := None;
+  public User: option of [cpointer of C.Untyped] := None;
   // CUI Maximum field.
   public Maximum: int32 := 0;
 end record;
@@ -42,9 +44,9 @@ end record;
 @C.Layout
 public type Selection = record
   // CUI Picked field.
-  public Picked: option of cpointer of C.Char := None;
+  public Picked: option of [cpointer of C.Char] := None;
   // CUI Selected field.
-  public Selected: option of cpointer of C.Char := None;
+  public Selected: option of [cpointer of C.Char] := None;
   // CUI Navigated field.
   public Navigated: boolean := false;
   // CUI Failed field.
@@ -57,23 +59,23 @@ public type Picker = record
   // CUI Reserved field.
   public Reserved: int32 := 0;
   // CUI Title field.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // CUI Save field.
   public Save: boolean := false;
   // CUI Folders field.
   public Folders: boolean := false;
   // CUI Start field.
-  public Start: option of cpointer of C.Char := None;
+  public Start: option of [cpointer of C.Char] := None;
   // CUI Name field.
-  public Name: option of cpointer of C.Char := None;
+  public Name: option of [cpointer of C.Char] := None;
   // CUI Filter field.
-  public Filter: option of cpointer of C.Char := None;
+  public Filter: option of [cpointer of C.Char] := None;
   // CUI Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // CUI List field.
-  public List: option of cpointer of C.Untyped := None;
+  public List: option of [cpointer of C.Untyped] := None;
   // CUI User field.
-  public User: option of cpointer of C.Untyped := None;
+  public User: option of [cpointer of C.Untyped] := None;
 end record;
 
 // CUI Node layout.
@@ -109,7 +111,7 @@ public type Table = record
   // CUI Root field.
   public Root: int32;
   // CUI Sort field.
-  public Sort: option of cpointer of C.Untyped := None;
+  public Sort: option of [cpointer of C.Untyped] := None;
   // CUI Cursor field.
   public Cursor: cpointer of int32;
   // CUI Guides field.
@@ -121,7 +123,7 @@ public type Table = record
   // CUI Draggable field.
   public Draggable: boolean := false;
   // CUI CanDrop field.
-  public CanDrop: option of cpointer of C.Untyped := None;
+  public CanDrop: option of [cpointer of C.Untyped] := None;
 end record;
 
 // CUI Events layout.
@@ -134,7 +136,7 @@ public type Events = record
   // CUI Collapsed field.
   public Collapsed: int32;
   // CUI Load field.
-  public Load: option of cpointer of C.Untyped := None;
+  public Load: option of [cpointer of C.Untyped] := None;
   // CUI LoadCount field.
   public LoadCount: int32;
   // CUI SelectionChanged field.
@@ -142,7 +144,7 @@ public type Events = record
   // CUI SortChanged field.
   public SortChanged: boolean;
   // CUI Dropped field.
-  public Dropped: option of cpointer of int32;
+  public Dropped: option of [cpointer of int32];
   // CUI Count field.
   public Count: int32;
   // CUI Target field.
@@ -163,7 +165,7 @@ public type Console = record
   // CUI Size field.
   public Size: float32 := 0.0;
   // CUI Prompt field.
-  public Prompt: option of cpointer of C.Char := None;
+  public Prompt: option of [cpointer of C.Char] := None;
   // CUI NoInput field.
   public NoInput: boolean := false;
 end record;
@@ -172,7 +174,7 @@ end record;
 @C.Layout
 public type Result = record
   // CUI Command field.
-  public Command: option of cpointer of C.Char := None;
+  public Command: option of [cpointer of C.Char] := None;
   // CUI Interrupt field.
   public Interrupt: boolean := false;
 end record;

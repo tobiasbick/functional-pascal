@@ -19,7 +19,8 @@ Adjust a number by dragging.
       Tenths := true,
       Suffix := ' px'
     ),
-    function(Value: float32): string begin
+    function(Value: float32): string;
+    begin
       return 'changed';
     end function
   );

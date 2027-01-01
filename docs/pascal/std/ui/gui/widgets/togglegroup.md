@@ -15,7 +15,8 @@ Toggle text styles or select alignment.
     [true, false],
     false,
     true,
-    function(Value: array of boolean): string begin
+    function(Value: array of boolean): string;
+    begin
       return 'format';
     end function
   );

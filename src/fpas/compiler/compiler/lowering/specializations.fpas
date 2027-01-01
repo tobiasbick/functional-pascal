@@ -101,11 +101,11 @@ type PendingRoutine = record
   public Origin: Generics.GenericOrigin := Generics.GenericOrigin(Key := '', Arguments := []);
 end record;
 
-var GenericFunctions: ArrayList.Buffer of PendingRoutine := ArrayList.Empty();
+var GenericFunctions: ArrayList.Buffer of [PendingRoutine] := ArrayList.Empty();
 var SpecializedFunctions: dict of string to int64 := [:];
 var NextGenericFunction: int64 := 0;
 
-var GenericRecords: ArrayList.Buffer of PendingRecord := ArrayList.Empty();
+var GenericRecords: ArrayList.Buffer of [PendingRecord] := ArrayList.Empty();
 var NextGenericRecord: int64 := 0;
 
 function TypeInstanceKey(Key: string; Arguments: array of int64): string;
@@ -144,9 +144,7 @@ begin
     Position
   );
   Generics.RestoreGenericSource(
-    Template.Definition with
-      Bindings := Bound;
-    end with
+    Template.Definition with (Bindings := Bound)
   );
 
   const World: Model.WorkspaceSemantics := Context.Workspace();
@@ -239,16 +237,15 @@ begin
     Arguments,
     Position
   );
-  const Definition: Generics.GenericSource := Template.Definition with
-    Bindings := Bound;
-  end with;
+  const Definition: Generics.GenericSource := Template.Definition with (Bindings := Bound);
   const Name: string := TypeInstanceKey(Template.Name, Arguments);
   Generics.RestoreGenericSource(Definition);
   const ScopedTemplate: string := UnitSymbols.ScopedName(Template.Name);
   if Template.RecordKey <> '' then
     const Owner: Generics.GenericData := Generics.GenericTypes[Template.RecordKey];
     const RecordArguments: array of int64 := array.Generate(
-      Owner.Parameters.Length(), function(At: int64): int64 begin
+      Owner.Parameters.Length(), function(At: int64): int64;
+      begin
         return Arguments[At];
       end function
     );

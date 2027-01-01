@@ -10,7 +10,9 @@ uses Tests.Reference.Capture.Native as Native;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Nav;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -21,7 +23,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Options);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -61,7 +63,7 @@ procedure Muted(Ui: Raw.Context; Value: cpointer of C.Char) external Cui name 'c
 procedure Targets(Ui: Raw.Context; var S: State);
 begin
   Section(Ui, 'Dropzone', 'Drop files from your desktop, or click to browse.');
-  using const Opt: C.Block of Native.DropOptions := C.Allocate(1);
+  using const Opt: C.Block of [Native.DropOptions] := C.Allocate(1);
   Opt.Store(
     0,
     Native.DropOptions(
@@ -80,7 +82,7 @@ begin
       C.Store(C.Offset(S.Last, I), C.Load(C.Offset(Path, I)));
     end for;
 
-    using const Empty: C.Block of C.Char := C.TextBlock('');
+    using const Empty: C.Block of [C.Char] := C.TextBlock('');
     C.Store(C.Offset(S.Last, S.Length), Empty.Load(0));
   end if;
 
@@ -133,7 +135,7 @@ begin
 
   Section(Ui, 'Signature', 'Draw with the mouse or a pen. Faster strokes are thinner, like ink.');
   Box(Ui, Raw.BoxOptions(Width := Px(520.0)));
-  using const Pad: C.Block of Native.PadOptions := C.Allocate(1);
+  using const Pad: C.Block of [Native.PadOptions] := C.Allocate(1);
   Pad.Store(0, Native.PadOptions(Height := 180.0));
   discard Native.Pad(Ui, Text(Ui, 'signature'), Pad.Address());
   Raw.EndBox(Ui);

@@ -94,7 +94,7 @@ begin
   return 16;
 end function;
 
-function NormalizeDigits(Lit: NumLiteral.LiteralSpec): option of string;
+function NormalizeDigits(Lit: NumLiteral.LiteralSpec): option of [string];
 begin
   var Digits: string := Lit.Digits;
   var Exp: int64 := Lit.Exponent;
@@ -125,7 +125,7 @@ public function EncodeInteger(
   Lit: NumLiteral.LiteralSpec;
   Target: int64;
   AllowFraction: boolean
-): option of array of uint8;
+): option of [array of uint8];
 begin
   const IsSigned: boolean := IsSignedInteger(Target);
   if Lit.Negative and not IsSigned then
@@ -168,7 +168,7 @@ end function;
 
 // Return the signed value of integral token Lit when it fits in int64, or None when its
 // spelling or magnitude is outside that domain.
-public function TryInt64(Lit: NumLiteral.LiteralSpec): option of int64;
+public function TryInt64(Lit: NumLiteral.LiteralSpec): option of [int64];
 begin
   if Lit.IsFraction then
     return None;

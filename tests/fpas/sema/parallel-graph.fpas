@@ -10,7 +10,7 @@ begin
   return Local;
 end function;
 
-function Missing(): result of (int64, string);
+function Missing(): result of [int64, string];
 begin
   return Error('unavailable');
 end function;
@@ -20,7 +20,7 @@ begin
     const Total: int64 := Double(Second) + First;
     const First: int64 := 20;
     const Second: int64 := 11;
-    const MaybeValue: result of (int64, string) := Missing();
+    const MaybeValue: result of [int64, string] := Missing();
     const Available: boolean := MaybeValue is Ok(_);
   end parallel;
 
@@ -31,7 +31,5 @@ begin
   if Available then
     panic('expected error result');
   end if;
-end;
-
 end program;
 

@@ -93,7 +93,7 @@ end procedure;
 function Check(Kind: string; Original: string; Rendered: string): string;
 begin
   return 'if cast (' + Original + ') as ' + Kind + ' <> cast (' + Rendered + ') as ' + Kind +
-    ' then panic(''' + Kind + ' round trip''); end if;'#10;
+    ' then panic(''' + Kind + ' round trip''); end if;' + #10;
 end function;
 
 @Test.Fact
@@ -103,7 +103,7 @@ begin
   const Style: Format.RealStyle := Format.RealStyle.RoundTrip;
   var Source: Builder.Buffer := Builder.Empty();
 
-  Builder.Append(var Source, 'program RoundTripNumbers;'#10'begin'#10);
+  Builder.Append(var Source, 'program RoundTripNumbers;' + #10 + 'begin' + #10);
   Builder.Append(var Source, Check('float16', '65504.0', Format.Float16(65504.0, Style)));
   Builder.Append(
     var Source,
@@ -154,7 +154,7 @@ begin
     )
   );
   Builder.Append(var Source, Check('decimal', '1.0e-6176', Format.Decimal(1.0e-6176, Style)));
-  Builder.Append(var Source, 'end; end program;');
+  Builder.Append(var Source, 'end program;');
 
   Harness.Write(Work.Directory, 'roundtrip.fpas', Builder.Finish(Source));
   Harness.Compile(Work.Directory, 'roundtrip.fpas', 'roundtrip.exe');

@@ -63,25 +63,25 @@ public type BoxOptions = record
   // Internal empty cells. The available size bounds each edge.
   public Padding: Insets := Insets();
   // Requested width including padding. None uses the child's measured width.
-  public Columns: option of int64 := None;
+  public Columns: option of [int64] := None;
   // Requested height including padding. None uses the child's measured height.
-  public Rows: option of int64 := None;
+  public Rows: option of [int64] := None;
   // Share of extra cells on the parent stack axis. Zero keeps the measured size.
   public Grow: int64 := 0;
   // Appearance of the box's blank cells. None keeps the underlying cells.
-  public Fill: option of Tui.Style := None;
+  public Fill: option of [Tui.Style] := None;
 end record;
 
 // An immutable terminal view. TMsg is the application's message type.
-public type View of TMsg = enum
+public type View of [TMsg] = enum
   // Draw one or more lines of styled text.
   Text(Content: string; Appearance: Tui.Style);
   // Place children from left to right.
-  Row(Children: array of View of TMsg; Options: Flow);
+  Row(Children: array of View of [TMsg]; Options: Flow);
   // Place children from top to bottom.
-  Column(Children: array of View of TMsg; Options: Flow);
+  Column(Children: array of View of [TMsg]; Options: Flow);
   // Allocate and optionally fill an area around a child.
-  Box(Child: View of TMsg; Options: BoxOptions);
+  Box(Child: View of [TMsg]; Options: BoxOptions);
   // Draw an action with a stable ID and a message to send on activation.
   Button(Id: string; Caption: string; Message: TMsg; Enabled: boolean);
   // Draw styled action text without padding. Focus inverts its colors.
@@ -115,21 +115,21 @@ end function;
 
 // Frame Body with Label in style Ink. Width includes both sides. Height counts content rows.
 // M is the message type of the enclosed view.
-public function Panel of M(
-  Body: View of M;
+public function Panel of [M](
+  Body: View of [M];
   Label: string;
   Width: int64;
   Height: int64;
   Ink: Tui.Style
-): View of M;
+): View of [M];
 begin
   return ScrollPanel(Body, Label, Width, Height, Ink, 0, 0, 0);
 end function;
 
 // Frame Body of message type M with Label in style Ink. Width includes both sides.
 // Show Visible items of Count at Offset on the right edge of the Height content rows.
-public function ScrollPanel of M(
-  Body: View of M;
+public function ScrollPanel of [M](
+  Body: View of [M];
   Label: string;
   Width: int64;
   Height: int64;
@@ -137,15 +137,15 @@ public function ScrollPanel of M(
   Count: int64;
   Visible: int64;
   Offset: int64
-): View of M;
+): View of [M];
 begin
   const Inside: int64 := Int.Max(2, Width) - 2;
   const Title: string := Tui.Clip(Label, Inside);
   const Line: string := RepeatText('─', Inside);
-  const Top: View of M := View.Text(
+  const Top: View of [M] := View.Text(
     '╭' + Title + Tui.Clip(Line, Inside - Tui.Width(Title)) + '╮', Ink
   );
-  const Bottom: View of M := View.Text('╰' + Line + '╯', Ink);
+  const Bottom: View of [M] := View.Text('╰' + Line + '╯', Ink);
   if Height <= 0 then
     return View.Column([Top, Bottom], Flow());
   end if;
@@ -158,13 +158,13 @@ begin
 
     Builder.Append(var SideBuf, '│');
   end for;
-  const Side: View of M := View.Text(Builder.Finish(SideBuf), Ink);
+  const Side: View of [M] := View.Text(Builder.Finish(SideBuf), Ink);
   const Rail: string := Scrollbar(Count, Visible, Offset, Height);
-  const Center: View of M := View.Box(
+  const Center: View of [M] := View.Box(
     Body,
     BoxOptions(Columns := Some(Inside), Rows := Some(Height))
   );
-  const Right: View of M := if Rail = '' then
+  const Right: View of [M] := if Rail = '' then
     Side
   else
     View.Text(Rail, Ink)
@@ -218,7 +218,7 @@ public function Matches(Labels: array of string; Query: string): array of int64;
 ensures (Indices: array of int64): Indices.Length() <= Labels.Length();
 begin
   const Needle: string := Strings.LowerAscii(Query);
-  var Found: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Found: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for I: int64 := 0 to Labels.Length() - 1 do
     if Strings.IndexOf(Strings.LowerAscii(Labels[I]), Needle) <> None then
       ArrayList.Append(var Found, I);
@@ -230,14 +230,14 @@ end function;
 
 // Return a link with Id, Label and Width in cells. Active adds a marker and Ink.
 // Activation sends Action of type M. The host highlights keyboard focus separately.
-public function MenuItem of M(
+public function MenuItem of [M](
   Id: string;
   Label: string;
   Width: int64;
   Active: boolean;
   Action: M;
   Ink: Tui.Style
-): View of M;
+): View of [M];
 begin
   const Caption: string := (if Active then
     '› '
@@ -402,16 +402,16 @@ end record;
 
 // Return Body with a status row of complete Items that fit Width cells.
 // Surface styles the row and KeyStyle styles shortcuts. M is the message type.
-public function WithStatus of M(
-  Body: View of M;
+public function WithStatus of [M](
+  Body: View of [M];
   Width: int64;
   Items: array of StatusItem;
   Surface: Tui.Style;
   KeyStyle: Tui.Style
-): View of M;
+): View of [M];
 begin
-  var Left: ArrayList.Buffer of View of M := ArrayList.Empty();
-  var Right: ArrayList.Buffer of View of M := ArrayList.Empty();
+  var Left: ArrayList.Buffer of [View of [M]] := ArrayList.Empty();
+  var Right: ArrayList.Buffer of [View of [M]] := ArrayList.Empty();
   var Room: int64 := Width;
   for Item: StatusItem in Items do
     const Key: string := if Item.Key = '' then
@@ -428,7 +428,7 @@ begin
     if (Size = 0) or (Size > Room) then
       continue;
     end if;
-    const Entry: View of M := View.Row(
+    const Entry: View of [M] := View.Row(
       [View.Text(Key, KeyStyle), View.Text(Label, Surface)], Flow()
     );
     if Item.Right then
@@ -440,7 +440,7 @@ begin
     Room := Room - Size - 1;
   end for;
   const Gap: Flow := Flow(Gap := 1);
-  const BarView: View of M := View.Row(
+  const BarView: View of [M] := View.Row(
     [
       View.Row(ArrayList.Finish(Left), Gap),
       View.Box(View.Text('', Surface), BoxOptions(Columns := Some(0), Grow := 1)),
@@ -459,19 +459,17 @@ begin
 end function;
 
 // Mark the active tab independently of keyboard focus.
-public function Tab of M(
+public function Tab of [M](
   Id: string;
   Caption: string;
   Action: M;
   Active: boolean;
   Ink: Tui.Style
-): View of M;
+): View of [M];
 begin
   if Active then
     return View.Link(
-      Id, '● ' + Caption, Action, Ink with
-        Underlined := true;
-      end with
+      Id, '● ' + Caption, Action, Ink with (Underlined := true)
     );
   end if;
 

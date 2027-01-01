@@ -34,21 +34,22 @@ begin
   return DocumentedAt;
 end function;
 
-function RepeatValue of T(Quantity: int64; Item: T): array of T;
+function RepeatValue of [T](Quantity: int64; Item: T): array of T;
 begin
   return array.CreateFilled(Quantity, Item);
 end function;
 
-function RepeatWithCallback of T(Quantity: int64; Item: T): array of T;
+function RepeatWithCallback of [T](Quantity: int64; Item: T): array of T;
 begin
   return array.Generate(
-    Quantity, function(Index: int64): T begin
+    Quantity, function(Index: int64): T;
+    begin
       return Item;
     end function
   );
 end function;
 
-function Identity of T(Item: T): T;
+function Identity of [T](Item: T): T;
 begin
   return Item;
 end function;
@@ -59,7 +60,7 @@ begin
   const Repeated: array of int64 := array.CreateFilled(7, -1);
   const FixedCount: SmallCount := 3;
   const Bytes: array of uint8 := array.CreateFilled(16, 0);
-  const Options: array of option of string := array.CreateFilled(FixedCount, None);
+  const Options: array of option of [string] := array.CreateFilled(FixedCount, None);
   const EmptyLists: array of array of int64 := array.CreateFilled(2, []);
   const EmptyDicts: array of dict of string to int64 := array.CreateFilled(2, [:]);
   const Fill: function(N: int64; Item: int64): array of int64 := array.CreateFilled;
@@ -81,24 +82,25 @@ begin
   end if;
 
   if (array.CreateFilled(Count := Mark(2), Value := Mark(8)) <> [8, 8])
-    or (array.CreateFilled(Value := Mark(7), Count := Mark(3)) <> [7, 7, 7])
-    or (Order <> [2, 8, 7, 3])
+    or (array.CreateFilled(Mark(3), Value := Mark(7)) <> [7, 7, 7])
+    or (Order <> [2, 8, 3, 7])
   then
     panic('Filled argument order');
   end if;
 
   Order := [];
-  if (array.Generate(Item := SupplyItem(), Count := Mark(4)) <> [0, 1, 2, 3])
-    or (Order <> [9, 4, 0, 1, 2, 3])
+  if (array.Generate(Count := Mark(4), Item := SupplyItem()) <> [0, 1, 2, 3])
+    or (Order <> [4, 9, 0, 1, 2, 3])
   then
     panic('Generate evaluation order');
   end if;
   const Squares: array of int64 := array.Generate(
-    5, function(Index: int64): int64 begin
+    5, function(Index: int64): int64;
+    begin
       return Index * Index;
     end function
   );
-  const GeneratedOptions: array of option of int64 := array.Generate(3, Some);
+  const GeneratedOptions: array of option of [int64] := array.Generate(3, Some);
   const FromGeneric: array of int64 := array.Generate(3, Identity);
   if (array.Generate(0, Uncalled).Length() <> 0) or (Squares <> [0, 1, 4, 9, 16])
     or not (GeneratedOptions[2] is Some(2)) or (FromGeneric <> [0, 1, 2])
@@ -108,13 +110,15 @@ begin
   end if;
 
   const CapturedCount: int64 := 3;
-  const Build: function(): array of int64 := function(): array of int64 begin
+  const Build: function(): array of int64 := function(): array of int64;
+  begin
     return array.CreateFilled(CapturedCount, 4) + array.Generate(CapturedCount, DoubleAt);
   end function;
   parallel
     const Filled: array of int64 := array.CreateFilled(4, 3);
     const Generated: array of int64 := array.Generate(
-      4, function(Index: int64): int64 begin
+      4, function(Index: int64): int64;
+      begin
         return Index + 1;
       end function
     );
@@ -126,7 +130,5 @@ begin
   then
     panic('closure capture or parallel factories');
   end if;
-end;
-
 end program;
 

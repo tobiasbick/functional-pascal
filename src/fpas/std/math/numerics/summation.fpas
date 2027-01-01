@@ -63,7 +63,7 @@ end function;
 
 // Compute the natural logarithm of the gamma function for strictly positive `Value`.
 // Return `NumericsError.DomainError(Value)` when `Value <= 0.0`.
-public function CheckedLogGamma(Value: float64): result of (float64, Model.NumericsError);
+public function CheckedLogGamma(Value: float64): result of [float64, Model.NumericsError];
 begin
   if Value <= 0.0 then
     return Error(Model.NumericsError.DomainError(Value));

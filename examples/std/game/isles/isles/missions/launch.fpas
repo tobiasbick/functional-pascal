@@ -69,7 +69,7 @@ begin
   return Call.GetValues(Key) = [Cli.Value.Flag(true)];
 end function;
 
-function Path(Call: Cli.Invocation; Key: string): option of string;
+function Path(Call: Cli.Invocation; Key: string): option of [string];
 begin
   for Value: Cli.Value in Call.GetValues(Key) do
     case Value of
@@ -83,7 +83,7 @@ begin
   return None;
 end function;
 
-function Finish(Initial: Rules.Session; Save: option of string): boolean;
+function Finish(Initial: Rules.Session; Save: option of [string]): boolean;
 begin
   var State: Rules.Session := Initial;
   G.SetPaused(var State, false);
@@ -96,7 +96,7 @@ begin
     if (State.Pending() = 0) and not Moving then
       break;
     end if;
-    const Pass: result of (array of G.Effect of Orders.Bell, G.GameError) := G.Step(var State);
+    const Pass: result of [array of G.Effect of [Orders.Bell], G.GameError] := G.Step(var State);
     if not Pass.IsOk() then
       return false;
     end if;
@@ -118,8 +118,8 @@ function Execute(Turns: boolean; Call: Cli.Invocation): boolean;
 begin
   const Headless: boolean := Flag(Call, '--headless');
   const Once: boolean := Flag(Call, '--once');
-  const Load: option of string := Path(Call, '--load');
-  const Save: option of string := Path(Call, '--save');
+  const Load: option of [string] := Path(Call, '--load');
+  const Save: option of [string] := Path(Call, '--save');
   if (Headless and Once) or (Flag(Call, '--wayland') and Flag(Call, '--x11'))
     or (Load is Some('')) or (Save is Some(''))
   then
@@ -144,7 +144,7 @@ begin
 
   var Initial: Rules.Session := Rules.Open(Land);
   if Load is Some(_) then
-    const Saved: option of Rules.Session := Storage.Load(Load.Unwrap(), Land);
+    const Saved: option of [Rules.Session] := Storage.Load(Load.Unwrap(), Land);
     if Saved is None then
       Console.WriteErrorLn('Cannot load this mission. Check the file, version and island.');
       return false;
@@ -171,7 +171,7 @@ begin
     Save := Save
   );
   case Play.Run(Land, Initial, Config) of
-    when Ok(const Answer: D.Report of Rules.Model):
+    when Ok(const Answer: D.Report of [Rules.Model]):
       const Visible: boolean := Play.Report(Answer);
       return not Once or (Visible and ((Load is Some(_)) or Checks.Finished(Answer.Model)));
     when Error(const Problem: D.DesktopError):

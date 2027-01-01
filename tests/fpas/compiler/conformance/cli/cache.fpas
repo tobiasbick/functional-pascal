@@ -11,8 +11,8 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const HelloProgram: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi''); end; end program;';
-const HelloProgramV2: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi2''); end; end program;';
+const HelloProgram: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi''); end program;';
+const HelloProgramV2: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi2''); end program;';
 
 @Test.Fact
 procedure CacheHelpListsSubcommandsAndExamples();
@@ -422,17 +422,20 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'probe.fpas',
-    'program Probe;'#10 +
-    'uses Std.Console as Console; uses Std.Io.Fs as Fs; uses Std.Process as Process; uses Std.Time as Time;'#10 +
-    'begin'#10 +
-    '  const Value: string := Process.Environment(''FPAS_PROBE_VALUE'').Unwrap();'#10 +
-    '  const Missing: boolean := Process.Environment(''FPAS_PROBE_MISSING'') is Error(Fs.IoError.NotFound);'#10 +
-    '  const Now: uint64 := Time.UnixSeconds().Unwrap();'#10 +
-    '  const Mono: uint64 := Time.MonotonicMilliseconds().Unwrap();'#10 +
-    '  if Missing and (Now > 1700000000) and (Time.MonotonicMilliseconds().Unwrap() >= Mono) then'#10 +
-    '    Console.WriteLn(Value);'#10 +
-    '  end if;'#10 +
-    'end; end program;'#10
+    'program Probe;' + #10 +
+    'uses Std.Console as Console; uses Std.Io.Fs as Fs; uses Std.Process as Process; uses Std.Time as Time;' +
+    #10 +
+    'begin' + #10 +
+    '  const Value: string := Process.Environment(''FPAS_PROBE_VALUE'').Unwrap();' + #10 +
+    '  const Missing: boolean := Process.Environment(''FPAS_PROBE_MISSING'') is Error(Fs.IoError.NotFound);' +
+    #10 +
+    '  const Now: uint64 := Time.UnixSeconds().Unwrap();' + #10 +
+    '  const Mono: uint64 := Time.MonotonicMilliseconds().Unwrap();' + #10 +
+    '  if Missing and (Now > 1700000000) and (Time.MonotonicMilliseconds().Unwrap() >= Mono) then' +
+    #10 +
+    '    Console.WriteLn(Value);' + #10 +
+    '  end if;' + #10 +
+    'end program;' + #10
   );
 
   const Target: string := 'probe.out';
@@ -452,13 +455,13 @@ begin
   );
   Harness.ExpectText(
     EnvDoc.Output,
-    ['Std.Process.Environment', 'result of (string, Std.Io.Fs.IoError)']
+    ['Std.Process.Environment', 'result of [string, Std.Io.Fs.IoError]']
   );
 
   // Execute the compiled program using public Std.Process.Environment and Std.Time.
   const ProgramRun: Harness.Execution := Harness.RunWithEnv(
     Work.Directory, Target, [], ['FPAS_PROBE_VALUE': 'ok-env'],
-    ['FPAS_PROBE_MISSING'], 0, 'ok-env'#10
+    ['FPAS_PROBE_MISSING'], 0, 'ok-env' + #10
   );
   discard ProgramRun;
 

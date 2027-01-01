@@ -41,9 +41,9 @@ end procedure;
 procedure Abi();
 begin
 #if target.os = 'windows'
-  using const Mode: C.Block of Layout.Configuration := C.Allocate(1);
-  using const Monitor: C.Block of Layout.Monitor := C.Allocate(1);
-  using const Placement: C.Block of Layout.Placement := C.Allocate(1);
+  using const Mode: C.Block of [Layout.Configuration] := C.Allocate(1);
+  using const Monitor: C.Block of [Layout.Monitor] := C.Allocate(1);
+  using const Placement: C.Block of [Layout.Placement] := C.Allocate(1);
   const Settings: cpointer of Layout.Configuration := Mode.Address();
   const Bytes: cpointer of uint8 := C.Assume(C.Erase(Settings));
   Require(
@@ -55,9 +55,9 @@ begin
     and (C.Erase(Settings.Frequency) = C.Erase(C.Offset(Bytes, 184))), 'DEVMODEW offsets'
   );
 #else
-  using const Message: C.Block of Protocol.Message := C.Allocate(1);
-  using const Api: C.Block of Protocol.Interface := C.Allocate(1);
-  using const Argument: C.Block of Protocol.Argument := C.Allocate(1);
+  using const Message: C.Block of [Protocol.Message] := C.Allocate(1);
+  using const Api: C.Block of [Protocol.Interface] := C.Allocate(1);
+  using const Argument: C.Block of [Protocol.Argument] := C.Allocate(1);
   Require(
     (Message.ElementSize() = 24) and (Api.ElementSize() = 40) and (Argument.ElementSize() = 8),
     'Wayland ABI'
@@ -184,7 +184,7 @@ procedure AppendBytes(
 );
 begin
   const Count: int64 := Bytes.Length();
-  using const Scratch: C.Block of uint8 := C.Allocate(
+  using const Scratch: C.Block of [uint8] := C.Allocate(
     if Count > 0 then
       Count
     else
@@ -200,10 +200,11 @@ end procedure;
 
 procedure DroppedUris();
 begin
-  const Text: string := '# comment'#13#10'file:///tmp/a%20b'#13#10'file://remote/not-local'#10 +
-    'file:///bad%00path'#10'file:///bad%ff'#10'https://example.invalid/'#10 +
+  const Text: string := '# comment' + #13 + #10 + 'file:///tmp/a%20b' + #13 + #10 +
+    'file://remote/not-local' + #10 +
+    'file:///bad%00path' + #10 + 'file:///bad%ff' + #10 + 'https://example.invalid/' + #10 +
     'FILE://LOCALHOST/tmp/caf%C3%A9';
-  using const Block: C.Block of C.Char := C.TextBlock(Text);
+  using const Block: C.Block of [C.Char] := C.TextBlock(Text);
   const Bytes: cpointer of uint8 := C.Assume(C.Erase(Block.Address()));
   Require(UriList.Parse(Bytes, 0).Length() = 0, 'Empty URI list');
   Require(
@@ -214,7 +215,7 @@ end procedure;
 
 procedure NativeInput();
 begin
-  using const Block: C.Block of Storage.State := C.Allocate(1);
+  using const Block: C.Block of [Storage.State] := C.Allocate(1);
   const Data: Storage.View := Block.Address();
   Storage.Pinch(Data, 20, 10, 2.0, true, false);
   Storage.Pinch(Data, 20, 10, 3.0, false, false);
@@ -242,7 +243,7 @@ begin
   Require((C.Load(Data.Anchor) = 7) and (C.Load(Data.CursorByte) = 6), 'UTF-8 offsets');
 #if target.os = 'windows'
   Require(Ime.DocumentFeed(Data, None) = 44, 'document byte count');
-  using const Feed: C.Block of uint32 := C.Allocate(11);
+  using const Feed: C.Block of [uint32] := C.Allocate(11);
   Feed.Store(0, 40);
   Require(Ime.DocumentFeed(Data, Some(Feed.Address())) = 0, 'short IME buffer');
   Feed.Store(0, 44);
@@ -261,7 +262,7 @@ begin
   Require(Storage.Next(Data).Unwrap().Phase = Events.ScrollSource.Momentum, 'pan inertia');
   Require(Storage.Next(Data).Unwrap().DeltaY = 20, 'pan delta');
 #else
-  using const Args: C.Block of Protocol.Argument := C.Allocate(3);
+  using const Args: C.Block of [Protocol.Argument] := C.Allocate(3);
   C.Store(Data.Wayland.Framed, true);
   Args.Store(1, Protocol.Argument(Number := 0));
   Args.Store(2, Protocol.Argument(Signed := 2560));
@@ -275,7 +276,7 @@ begin
   Require(Storage.Next(Data).Unwrap().DeltaY = -120, 'axis units');
   Require(Storage.Next(Data).Unwrap().Phase = Events.ScrollSource.Momentum, 'finger lift');
   C.Store(Data.Wayland.Enabled, true);
-  using const Commit: C.Block of C.Char := C.TextBlock('猫');
+  using const Commit: C.Block of [C.Char] := C.TextBlock('猫');
   Args.Store(0, Protocol.Argument(Text := Some(Commit.Address())));
   Ime.Receive(Data, 3, Args.Address());
   Args.Store(0, Protocol.Argument(Number := 2));
@@ -313,7 +314,7 @@ begin
   Args.Store(1, Protocol.Argument(Text := Some(Commit.Address())));
   Ime.Receive(Data, 7, Args.Address());
   Require(Storage.Next(Data) is None, 'stale serial');
-  using const Packet: C.Block of uint32 := C.Allocate(26);
+  using const Packet: C.Block of [uint32] := C.Allocate(26);
   C.Store(Data.X.InputOpcode, cast 131 as uint8);
   Packet.Store(0, 35 + 131 * 256);
   Packet.Store(1, 17);
@@ -342,7 +343,7 @@ end procedure;
 
 procedure TextAndFileDrop();
 begin
-  using const Block: C.Block of Storage.State := C.Allocate(1);
+  using const Block: C.Block of [Storage.State] := C.Allocate(1);
   const Data: Storage.View := Block.Address();
   C.Store(Data.WindowId, cast 77 as uint64);
   Storage.Resize(Data, 800, 600, 144, true);
@@ -350,10 +351,14 @@ begin
   Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := 'café'));
   Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := '🚀'));
   Storage.Push(
-    Data, Events.Event(Kind := Events.Kind.Text, Text := 'a'#9'b'#13'c'#27'd'#127'e')
+    Data,
+    Events.Event(
+      Kind := Events.Kind.Text,
+      Text := 'a' + #9 + 'b' + #13 + 'c' + #27 + 'd' + #127 + 'e'
+    )
   );
-  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := #9#13#27#127));
-  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := #0#1#31));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := #9 + #13 + #27 + #127));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := #0 + #1 + #31));
   Storage.Push(
     Data, Events.Event(
       Kind := Events.Kind.FileDrop,
@@ -455,7 +460,7 @@ end procedure;
 
 procedure OverflowPayloads();
 begin
-  using const Block: C.Block of Storage.State := C.Allocate(1);
+  using const Block: C.Block of [Storage.State] := C.Allocate(1);
   const Data: Storage.View := Block.Address();
   C.Store(Data.WindowId, cast 88 as uint64);
   C.Store(Data.Dpi, cast 96 as int32);
@@ -512,7 +517,7 @@ end procedure;
 
 procedure ClipboardMachine();
 begin
-  using const Block: C.Block of Clipboard.State := C.Allocate(1);
+  using const Block: C.Block of [Clipboard.State] := C.Allocate(1);
   const Box: cpointer of Clipboard.State := Block.Address();
   const Initial: Clipboard.Snapshot := Clipboard.Read(Box);
   Require(
@@ -577,7 +582,7 @@ begin
   );
   Require(not Clipboard.Complete(Box, Gen4, 'late'), 'timed-out transfer still completed');
 
-  using const StorageBlock: C.Block of Storage.State := C.Allocate(1);
+  using const StorageBlock: C.Block of [Storage.State] := C.Allocate(1);
   const View: Storage.View := StorageBlock.Address();
   C.Store(View.WindowId, cast 99 as uint64);
   C.Store(View.Dpi, cast 96 as int32);
@@ -643,7 +648,7 @@ end procedure;
 
 procedure SynchronousHooks();
 begin
-  using const Block: C.Block of Hooks.State := C.Allocate(1);
+  using const Block: C.Block of [Hooks.State] := C.Allocate(1);
   const BoxState: cpointer of Hooks.State := Block.Address();
 
   // Unset hooks return Client and no-op redraw safely.
@@ -653,14 +658,15 @@ begin
   );
   Hooks.InvokeRedraw(BoxState, 640, 480, 96);
 
-  const RedrawLog: Mailboxes.Mailbox of RedrawSample := Mailboxes.Open(4);
+  const RedrawLog: Mailboxes.Mailbox of [RedrawSample] := Mailboxes.Open(4);
   using const Pin: Hooks.Pin := Hooks.CreatePin();
 
   Hooks.SetCaption(
     BoxState,
     Pin.Handle(),
     Some(
-      function(X: float32; Y: float32): Model.CaptionHit begin
+      function(X: float32; Y: float32): Model.CaptionHit;
+      begin
         if (Y < 32.0) and (X >= 200.0) then
           return Model.CaptionHit.Maximize;
         elsif Y < 32.0 then
@@ -675,7 +681,8 @@ begin
     BoxState,
     Pin.Handle(),
     Some(
-      procedure(Width: int32; Height: int32; Dpi: int32) begin
+      procedure(Width: int32; Height: int32; Dpi: int32);
+      begin
         discard Mailboxes.Offer(
           RedrawLog,
           RedrawSample(Width := Width, Height := Height, Dpi := Dpi)
@@ -737,7 +744,7 @@ begin
 end procedure;
 
 begin
-  using const Block: C.Block of Storage.State := C.Allocate(1);
+  using const Block: C.Block of [Storage.State] := C.Allocate(1);
   Abi();
   Order(Block.Address());
   Overflow(Block.Address());
@@ -758,7 +765,5 @@ begin
   Configure(Block.Address());
 #endif
   Console.WriteLn('window contracts passed');
-end;
-
 end program;
 

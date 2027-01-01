@@ -165,7 +165,8 @@ begin
   discard Sim.AddAction(
     var Sched,
     'client',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       discard MonotonicNs;
       discard WallNs;
       if StepCount = 0 then
@@ -185,7 +186,8 @@ begin
   discard Sim.AddAction(
     var Sched,
     'server',
-    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult;
+    begin
       discard MonotonicNs;
       discard WallNs;
       if StepCount = 0 then
@@ -202,7 +204,8 @@ begin
 
   const SimRes: Sim.SimResult := Sim.Run(
     var Sched,
-    function(Candidates: array of int64; Step: int64): int64 begin
+    function(Candidates: array of int64; Step: int64): int64;
+    begin
       discard Step;
       return Candidates[0];
     end function

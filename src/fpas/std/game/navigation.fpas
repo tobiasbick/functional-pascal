@@ -60,8 +60,8 @@ public type Route = record
   end function;
 
   // Return the total cost of Self, or None if no route exists.
-  public function Cost(Self: Route): option of int64;
-  ensures (Value: option of int64): (Value is Some(_)) = (Self.Status() = Status.Found);
+  public function Cost(Self: Route): option of [int64];
+  ensures (Value: option of [int64]): (Value is Some(_)) = (Self.Status() = Status.Found);
   begin
     const Steps: array of Visit := Self.Data.Visits;
     return if Steps.Length() > 0 then
@@ -118,8 +118,9 @@ public type Area = record
   end function;
 
   // Return the minimum cost to Position in Self, or None outside the range.
-  public function Cost(Self: Area; Position: T.Cell): option of int64;
-  ensures (Value: option of int64): (Value is None) or ((Value.Unwrap() >= 0) and (Value.Unwrap() <=
+  public function Cost(Self: Area; Position: T.Cell): option of [int64];
+  ensures (Value: option of [int64]): (Value is None) or ((Value.Unwrap() >= 0)
+    and (Value.Unwrap() <=
     Self.Limit));
   begin
     return if Position.Id() in Self.Data.Costs then
@@ -150,8 +151,8 @@ public function StepCost(
   Origin: T.Cell;
   Destination: T.Cell;
   Policy: Rules
-): result of (option of int32, NavigationError);
-ensures (Value: result of (option of int32, NavigationError)): not Value.IsOk()
+): result of [option of [int32], NavigationError];
+ensures (Value: result of [option of [int32], NavigationError]): not Value.IsOk()
   or (Value.Unwrap() is None) or (Value.Unwrap().Unwrap() > 0);
 begin
   var Reader: Access.Reader := try Access.Open(Board, Policy);
@@ -178,8 +179,8 @@ public function FindPath(
   Start: T.Cell;
   Goal: T.Cell;
   Policy: Rules
-): result of (Route, NavigationError);
-ensures (Value: result of (Route, NavigationError)): not Value.IsOk()
+): result of [Route, NavigationError];
+ensures (Value: result of [Route, NavigationError]): not Value.IsOk()
   or ((Value.Unwrap().Start() = Start) and (Value.Unwrap().Goal() = Goal));
 begin
   const Data: Search.Report := try Search.Explore(
@@ -198,8 +199,8 @@ public function Reachable(
   Start: T.Cell;
   Budget: int64;
   Policy: Rules
-): result of (Area, NavigationError);
-ensures (Value: result of (Area, NavigationError)): not Value.IsOk()
+): result of [Area, NavigationError];
+ensures (Value: result of [Area, NavigationError]): not Value.IsOk()
   or ((Value.Unwrap().Start() = Start) and (Value.Unwrap().Budget() = Budget));
 begin
   if Budget < 0 then

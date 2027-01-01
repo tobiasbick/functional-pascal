@@ -24,7 +24,7 @@ begin
   if Cell = Selected.UnitCell then
     return (Bells.Length() = 0) and (UnitState = Watch.State());
   end if;
-  const Price: option of int64 := Trip.Area.Cost(Cell);
+  const Price: option of [int64] := Trip.Area.Cost(Cell);
   if Price is None then
     return (Bells.Length() = 0) and (UnitState = Selected);
   end if;
@@ -36,9 +36,7 @@ begin
   end if;
 
   if Cell = Selected.City() then
-    const Arrived: Watch.State := UnitState with
-      Selected := true;
-    end with;
+    const Arrived: Watch.State := UnitState with (Selected := true);
     UnitState := Arrived;
     const Refused: array of O.Bell := Watch.Apply(
       Board,

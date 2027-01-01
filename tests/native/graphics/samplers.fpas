@@ -87,7 +87,7 @@ begin
   Features := Abi.FormatProperties(Linear := $1001, Optimal := 1);
 end procedure;
 
-function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+function Resolve(Object: uint64; Name: string): option of [cpointer of C.Untyped];
 begin
   case Name of
     when 'vkCreateSampler':
@@ -109,7 +109,7 @@ begin
   Calls := 0;
   FailAt := Failure;
   Released := [];
-  const Opened: result of (boolean, V.VulkanError) := Descriptors.Open(Context);
+  const Opened: result of [boolean, V.VulkanError] := Descriptors.Open(Context);
   if Failure = 0 then
     if not (Opened is Error(V.VulkanError.MissingCommand('vkDestroyDescriptorSetLayout'))) then
       panic('Missing layout destructor ignored');
@@ -166,7 +166,7 @@ begin
     Pixels := [cast 255 as uint8, 255, 255, 0],
     Space := Space, Shader := Shader
   );
-  const Upload: result of (G.Texture, G.GraphicsError) := Textures.Upload(
+  const Upload: result of [G.Texture, G.GraphicsError] := Textures.Upload(
     Context,
     Image,
     G.Filter.Linear
@@ -181,9 +181,9 @@ begin
 end procedure;
 
 begin
-  using const Block: C.Block of Driver.State := C.Allocate(1);
-  using const Owner: C.Block of Storage.State := C.Allocate(1);
-  using const Renderer: C.Block of Canvas.State := C.Allocate(1);
+  using const Block: C.Block of [Driver.State] := C.Allocate(1);
+  using const Owner: C.Block of [Storage.State] := C.Allocate(1);
+  using const Renderer: C.Block of [Canvas.State] := C.Allocate(1);
   const Lookup: Driver.Resolver := C.Callback(Resolve);
   const Session: Driver.Context := Driver.Context(
     Root := Lookup, Data := Block.Address(), Window := Owner.Address()
@@ -201,7 +201,5 @@ begin
   Unsupported(Context, G.Encoding.Linear, G.Shader.Sprite, 37);
   Unsupported(Context, G.Encoding.Linear, G.Shader.Sdf, 37);
   Console.WriteLn('texture sampler checks passed');
-end;
-
 end program;
 

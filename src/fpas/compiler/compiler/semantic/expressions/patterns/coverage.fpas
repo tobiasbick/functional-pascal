@@ -17,7 +17,7 @@ uses Compiler.Syntax.Nodes as Nodes;
 // One constructor of a closed domain. Fields hold the constructor's ordered payload types.
 type Constructor = record
   public Tag: string;
-  public Backing: option of int64 := None;
+  public Backing: option of [int64] := None;
   public Fields: array of int64 := [];
   public Labels: array of string := [];
 end record;
@@ -37,19 +37,19 @@ begin
   if (Shape.Tag = Types.Kind.OptionValue) and (Shape.Parts.Length() = 1) then
     return [
       Constructor(Tag := 'None'),
-      Constructor(Tag := 'Some', Fields := [Shape.Parts[0]], Labels := ['Value'])
+      Constructor(Tag := 'Some', Fields := [Shape.Parts[0]])
     ];
   end if;
 
   if (Shape.Tag = Types.Kind.ResultValue) and (Shape.Parts.Length() = 2) then
     return [
-      Constructor(Tag := 'Ok', Fields := [Shape.Parts[0]], Labels := ['Value']),
-      Constructor(Tag := 'Error', Fields := [Shape.Parts[1]], Labels := ['Value'])
+      Constructor(Tag := 'Ok', Fields := [Shape.Parts[0]]),
+      Constructor(Tag := 'Error', Fields := [Shape.Parts[1]])
     ];
   end if;
 
   if Shape.Declaration < 0 then
-    var Variants: ArrayList.Buffer of Constructor := ArrayList.Empty();
+    var Variants: ArrayList.Buffer of [Constructor] := ArrayList.Empty();
     for Name: string in BuiltinValues.HostVariants(State, Id) do
       ArrayList.Append(var Variants, Constructor(Tag := Name));
     end for;
@@ -58,7 +58,7 @@ begin
   end if;
   const Head: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
   const Bound: Generics.Arguments := Generics.Receiver(State, Id);
-  var Cases: ArrayList.Buffer of Constructor := ArrayList.Empty();
+  var Cases: ArrayList.Buffer of [Constructor] := ArrayList.Empty();
   for Name: string in Head.Members do
     const Entry: Model.Symbol := Model.SymbolAt(State, Head.Members[Name]);
     if Entry.Kind <> Model.SymbolKind.EnumVariant then
@@ -167,7 +167,7 @@ begin
   return Fields;
 end function;
 
-function Backing(Cases: array of Constructor; Tag: string): option of int64;
+function Backing(Cases: array of Constructor; Tag: string): option of [int64];
 begin
   for Form: Constructor in Cases do
     if Form.Tag = Tag then
@@ -195,8 +195,8 @@ begin
   end if;
   const Left: Column := Column(Id := Node.FirstChild, TypeId := Pattern.TypeId);
   const Right: Column := Column(Id := Node.LastChild, TypeId := Pattern.TypeId);
-  const Low: option of int64 := Backing(Cases, TagName(State, UnitData, Left));
-  const High: option of int64 := Backing(Cases, TagName(State, UnitData, Right));
+  const Low: option of [int64] := Backing(Cases, TagName(State, UnitData, Left));
+  const High: option of [int64] := Backing(Cases, TagName(State, UnitData, Right));
   case Form.Backing of
     when Some(const Value: int64):
       case Low of
@@ -223,7 +223,7 @@ function Specialize(
   Cases: array of Constructor
 ): array of array of Column;
 begin
-  var Filtered: ArrayList.Buffer of array of Column := ArrayList.Empty();
+  var Filtered: ArrayList.Buffer of [array of Column] := ArrayList.Empty();
   for Row: array of Column in Rows do
     const First: Column := Row[0];
     if Matches(State, UnitData, First, Form, Cases) then
@@ -239,7 +239,7 @@ function Defaults(
   Rows: array of array of Column
 ): array of array of Column;
 begin
-  var Filtered: ArrayList.Buffer of array of Column := ArrayList.Empty();
+  var Filtered: ArrayList.Buffer of [array of Column] := ArrayList.Empty();
   for Row: array of Column in Rows do
     if Wildcard(UnitData, Row[0]) then
       ArrayList.Append(var Filtered, Tail(Row));

@@ -26,8 +26,8 @@ public type EntryRecord = record
   // Last modification time as Unix epoch seconds.
   public ModifiedSeconds: int64 := 0;
   // Full modification timestamp and identity used to recheck a build receipt under its lock.
-  public ModifiedAt: option of Fs.FileTime := None;
-  public Identity: option of Fs.FileIdentity := None;
+  public ModifiedAt: option of [Fs.FileTime] := None;
+  public Identity: option of [Fs.FileIdentity] := None;
   // Elapsed seconds since ModifiedSeconds relative to the scan time.
   public AgeSeconds: int64 := 0;
   // Whether a lock file has no companion artifact, or a temp directory is stale.
@@ -76,7 +76,7 @@ begin
   ];
 end function;
 
-function ModifiedTimeEpoch(Stamp: option of Fs.FileTime): int64;
+function ModifiedTimeEpoch(Stamp: option of [Fs.FileTime]): int64;
 begin
   case Stamp of
     when Some(const Value: Fs.FileTime):
@@ -92,7 +92,7 @@ begin
   return ModifiedTimeEpoch(Info.ModifiedAt);
 end function;
 
-function SumTreeBytes(Path: string): result of (int64, Fs.IoError);
+function SumTreeBytes(Path: string): result of [int64, Fs.IoError];
 begin
   using const Cursor: Native.DirectoryCursor := try Directory.OpenTree(Path);
   var Total: int64 := 0;
@@ -133,14 +133,14 @@ function ScanDirectory(
   DirPath: string;
   Now: int64;
   var Report: DirectoryReport
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   using const Cursor: Native.DirectoryCursor := try Directory.Open(DirPath);
   Report.Exists := true;
 
-  var EntriesBuf: ArrayList.Buffer of EntryRecord := ArrayList.Empty();
-  var LockIndices: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var EntriesBuf: ArrayList.Buffer of [EntryRecord] := ArrayList.Empty();
+  var LockIndices: ArrayList.Buffer of [int64] := ArrayList.Empty();
   while true do
     case try Directory.Next(Cursor) of
       when None:
@@ -155,8 +155,8 @@ begin
           Report.UntouchedCount := Report.UntouchedCount + 1;
         else
           var Bytes: int64 := cast Item.Size as int64;
-          var ModifiedAt: option of Fs.FileTime := Item.ModifiedAt;
-          var Identity: option of Fs.FileIdentity := None;
+          var ModifiedAt: option of [Fs.FileTime] := Item.ModifiedAt;
+          var Identity: option of [Fs.FileIdentity] := None;
           if Kind = Policy.ArtifactKind.Build then
             case Fs.Stat(Item.Path) of
               when Ok(const Info: Fs.EntryInfo):

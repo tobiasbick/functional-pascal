@@ -23,7 +23,7 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure RejectsInvalidSelectionInCheckAndBuild(Body: string; Message: string);
 begin
   Harness.RejectSource(
-    'program Fixture; begin ' + Body + ' end; end program;',
+    'program Fixture; begin ' + Body + ' end program;',
     [Message]
   );
 end procedure;
@@ -47,8 +47,8 @@ end procedure;
 procedure BindsMixedArrayFactoryArguments();
 begin
   Harness.RunSource(
-    'program Fixture; begin if array.CreateFilled(Value := 3, 2) <> [3, 3] then ' +
-    'panic(''wrong array''); end if; end; end program;',
+    'program Fixture; begin if array.CreateFilled(2, Value := 3) <> [3, 3] then ' +
+    'panic(''wrong array''); end if; end program;',
     0, '', []
   );
 end procedure;
@@ -141,7 +141,7 @@ end procedure;
 procedure NegativeFilledArrayCount();
 begin
   Harness.RunSource(
-    'program NegativeCount; function Square(Index: int64): int64; begin return Index * Index; end function; begin discard array.CreateFilled(-1, 0); end; end program;',
+    'program NegativeCount; function Square(Index: int64): int64; begin return Index * Index; end function; begin discard array.CreateFilled(-1, 0); end program;',
     1,
     '',
     ['FP5101']
@@ -152,7 +152,7 @@ end procedure;
 procedure NegativeGeneratedArrayCount();
 begin
   Harness.RunSource(
-    'program NegativeCount; function Square(Index: int64): int64; begin return Index * Index; end function; begin discard array.Generate(-1, Square); end; end program;',
+    'program NegativeCount; function Square(Index: int64): int64; begin return Index * Index; end function; begin discard array.Generate(-1, Square); end program;',
     1,
     '',
     ['FP5101']
@@ -201,7 +201,7 @@ begin
     'program Invalid;' + Declarations +
     ' function Read(Index: int64): int64; begin ' + Body + ' end function;' +
     ' function Item(Index: int64): int64; begin return Read(Index); end function;' +
-    ' begin discard array.GenerateParallel(0, Item); end; end program;', [Reason]
+    ' begin discard array.GenerateParallel(0, Item); end program;', [Reason]
   );
 end procedure;
 
@@ -220,7 +220,7 @@ procedure GenerateParallelChecksSignature(Declaration: string; Args: string; Rea
 begin
   Harness.RejectSource(
     'program Invalid; ' + Declaration + ' begin discard array.GenerateParallel(' + Args +
-    '); end; end program;', [Reason]
+    '); end program;', [Reason]
   );
 end procedure;
 
@@ -245,7 +245,7 @@ begin
     'program Invalid;' +
     ' type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;' +
     ' function Open(Index: int64): Handle; begin return Handle(); end function;' +
-    ' begin using const Handles: array of Handle := array.GenerateParallel(1, Open); end; end program;',
+    ' begin using const Handles: array of Handle := array.GenerateParallel(1, Open); end program;',
     ['non-owning']
   );
 end procedure;
@@ -255,7 +255,7 @@ procedure FixedArraySliceHasDynamicLength();
 begin
   Harness.RunSource(
     'program Demo; begin const A: array of int64 length 3 := [10, 20, 30]; ' +
-    'const Part: array of int64 := A[1..2]; if Part <> [20, 30] then panic(''slice''); end if; end; end program;',
+    'const Part: array of int64 := A[1..2]; if Part <> [20, 30] then panic(''slice''); end if; end program;',
     0, '', []
   );
 end procedure;

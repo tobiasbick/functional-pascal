@@ -13,7 +13,8 @@ Search and select an emoji.
     'emoji',
     Inputs.EmojiState(),
     Inputs.EmojiStyle(Height := 260.0),
-    function(Value: Inputs.EmojiChange): string begin
+    function(Value: Inputs.EmojiChange): string;
+    begin
       return 'changed';
     end function
   );

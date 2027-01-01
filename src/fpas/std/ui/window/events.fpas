@@ -14,7 +14,7 @@ library Memory
   freebsd 'libc.so.7';
 end library;
 
-function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+function RawAlloc(Bytes: uint64): option of [cpointer of uint8] external Memory name 'malloc';
 
 procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
 
@@ -155,11 +155,11 @@ public type Slot = record
   // Selection generation for Clipboard events.
   public Generation: uint64;
   // Owned heap buffer holding UTF-8 text bytes for Text events.
-  public TextPtr: option of cpointer of uint8;
+  public TextPtr: option of [cpointer of uint8];
   // Byte length of TextPtr.
   public TextLen: int32;
   // Owned heap buffer holding NUL-separated UTF-8 paths for FileDrop events.
-  public PathsPtr: option of cpointer of uint8;
+  public PathsPtr: option of [cpointer of uint8];
   // Total byte length of PathsPtr including NUL terminators.
   public PathsLen: int32;
   // Number of paths encoded in PathsPtr.
@@ -266,7 +266,7 @@ begin
     return Raw;
   end if;
 
-  var Clean: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Clean: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   ArrayList.Reserve(var Clean, Bytes.Length());
   for B: uint8 in Bytes do
     if (B >= 32) and (B <> 127) then
@@ -286,14 +286,14 @@ end function;
 // Release any heap-allocated UTF-8 text or path buffers owned by SlotPtr.
 public procedure ReleaseSlot(SlotPtr: cpointer of Slot);
 begin
-  const TextPtr: option of cpointer of uint8 := C.Load(SlotPtr.TextPtr);
+  const TextPtr: option of [cpointer of uint8] := C.Load(SlotPtr.TextPtr);
   if TextPtr is Some(_) then
     RawFree(TextPtr.Unwrap());
     C.Store(SlotPtr.TextPtr, None);
     C.Store(SlotPtr.TextLen, cast 0 as int32);
   end if;
 
-  const PathsPtr: option of cpointer of uint8 := C.Load(SlotPtr.PathsPtr);
+  const PathsPtr: option of [cpointer of uint8] := C.Load(SlotPtr.PathsPtr);
   if PathsPtr is Some(_) then
     RawFree(PathsPtr.Unwrap());
     C.Store(SlotPtr.PathsPtr, None);
@@ -331,7 +331,7 @@ end function;
 
 function PackText(
   Text: string;
-  var OutPtr: option of cpointer of uint8;
+  var OutPtr: option of [cpointer of uint8];
   var OutLen: int32
 ): boolean;
 begin
@@ -347,7 +347,7 @@ begin
     return false;
   end if;
 
-  const Found: option of cpointer of uint8 := RawAlloc(cast Count as uint64);
+  const Found: option of [cpointer of uint8] := RawAlloc(cast Count as uint64);
   if Found is None then
     return false;
   end if;
@@ -364,7 +364,7 @@ end function;
 
 function PackPaths(
   Paths: array of string;
-  var OutPtr: option of cpointer of uint8;
+  var OutPtr: option of [cpointer of uint8];
   var OutLen: int32;
   var OutCount: int32
 ): boolean;
@@ -391,7 +391,7 @@ begin
     Total := Total + Size + 1;
   end for;
 
-  const Found: option of cpointer of uint8 := RawAlloc(cast Total as uint64);
+  const Found: option of [cpointer of uint8] := RawAlloc(cast Total as uint64);
   if Found is None then
     return false;
   end if;
@@ -416,7 +416,7 @@ end function;
 
 function UnpackPaths(Ptr: cpointer of uint8; TotalLen: int32; PathCount: int32): array of string;
 begin
-  var Items: ArrayList.Buffer of string := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [string] := ArrayList.Empty();
   ArrayList.Reserve(var Items, cast PathCount as int64);
   var Start: int64 := 0;
   const Limit: int64 := cast TotalLen as int64;
@@ -520,7 +520,7 @@ begin
 
   var Item: Slot := MakeSlot(Value);
   if Value.Kind in [Kind.Text, Kind.Edit] then
-    var TextPtr: option of cpointer of uint8 := None;
+    var TextPtr: option of [cpointer of uint8] := None;
     var TextLen: int32 := 0;
     if not PackText(FilteredText, var TextPtr, var TextLen) then
       Clear(Pending);
@@ -531,7 +531,7 @@ begin
     Item.TextPtr := TextPtr;
     Item.TextLen := TextLen;
   elsif Value.Kind = Kind.FileDrop then
-    var PathsPtr: option of cpointer of uint8 := None;
+    var PathsPtr: option of [cpointer of uint8] := None;
     var PathsLen: int32 := 0;
     var PathCount: int32 := 0;
     if not PackPaths(Value.Paths, var PathsPtr, var PathsLen, var PathCount) then

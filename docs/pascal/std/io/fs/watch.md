@@ -6,7 +6,7 @@ during that scan.
 
 | Function | Result |
 | --- | --- |
-| `Watch.Open(Path)` | `result of (Handle, Fs.IoError)` |
+| `Watch.Open(Path)` | `result of [Handle, Fs.IoError]` |
 | `Watch.Wait(Handle, TimeoutMs)` | `Ok(true)` for a change, `Ok(false)` for timeout, or `Error(IoError)` |
 
 Bind the handle with `using const`. The runtime stops the watch at scope exit.

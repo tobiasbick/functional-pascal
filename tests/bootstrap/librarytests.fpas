@@ -1,0 +1,90 @@
+// [Documentation](../../docs/pascal/program-structure/build/bootstrap-source.md#tests)
+
+unit Tests.Bootstrap.LibraryTests;
+
+uses Std.Test as Test;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+
+@Test.Theory
+@Test.InlineData('library Lib ''demo'';', 'Use a library block.')
+@Test.InlineData('library Lib base ''demo''; end;', 'Expected library.')
+@Test.InlineData('library Lib base ''one'', ''two''; end library;', 'base takes one library name.')
+@Test.InlineData('library Lib base; end library;', 'Expected a string literal')
+@Test.InlineData('library Lib base 42; end library;', 'Expected a string literal')
+@Test.InlineData('library Lib linux 42; end library;', 'Expected a string literal')
+procedure RejectsInvalidLibrarySyntax(Declaration: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth(Declaration, 'null;', 'FP1300: ' + Diagnostic);
+end procedure;
+
+@Test.Theory
+@Test.InlineData('base ''one''; base ''two'';')
+@Test.InlineData('base ''one''; windows ''two.dll'';')
+@Test.InlineData('linux ''one.so''; base ''two'';')
+procedure RejectsConflictingLibraryEntries(Entries: string);
+begin
+  Bootstrap.RejectBoth(
+    'library Lib' + #10 + Entries + #10 + 'end library;', 'null;',
+    'FP1300: Use one base entry or a list of operating systems.'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('', 'A C library lists at least one file')
+@Test.InlineData('base '''';', 'A C library name must be nonempty and contain no NUL')
+@Test.InlineData('base ''one.dll'';', 'A C library base name accepts ASCII letters')
+@Test.InlineData('base #0;', 'A C library name must be nonempty and contain no NUL')
+@Test.InlineData(
+  'freebsd ''a''; freebsd ''b'';',
+  'The C library already lists this operating system'
+)
+@Test.InlineData('posix ''one.so'';', 'Expected base, windows, linux, macos or freebsd')
+procedure RejectsInvalidLibraryNames(Entries: string; Diagnostic: string);
+begin
+  Bootstrap.RejectBoth(
+    'library Lib ' + #10 + Entries + #10 + 'end library;',
+    'null;',
+    'FP3090: ' + Diagnostic
+  );
+end procedure;
+
+@Test.Fact
+procedure UsesBaseNamesAndKeepsBaseContextual();
+begin
+  Bootstrap.RunBoth(
+    'program LibraryBase;' + #10 +
+    'uses Std.Interop.C as C;' + #10 +
+    'library Missing' + #10 +
+    '  base ''fpas-missing_library_42'';' + #10 +
+    'end library;' + #10 +
+    'procedure Ping() external Missing name ''ping'';' + #10 +
+    'begin' + #10 +
+    '  const base: int64 := 42;' + #10 +
+    '  if (base <> 42) or C.Available(Ping) then panic(''base''); end if;' + #10 +
+    'end program;'
+  );
+end procedure;
+
+@Test.Fact
+procedure TriesPlatformFilesInOrder();
+begin
+  Bootstrap.RunBoth(
+    'program LibraryFiles;' + #10 +
+    'library Host' + #10 +
+    '  windows ''fpas-missing.dll'', ''kernel32.dll'';' + #10 +
+    '  linux ''libfpas-missing.so'', ''libc.so.6'';' + #10 +
+    '  freebsd ''libfpas-missing.so'', ''libc.so.7'';' + #10 +
+    '  macos ''libfpas-missing.dylib'', ''libSystem.dylib'';' + #10 +
+    'end library;' + #10 +
+    '#if target.os = ''windows''' + #10 +
+    'function HostId(): uint32 external Host name ''GetCurrentProcessId'';' + #10 +
+    '#else' + #10 +
+    'function HostId(): int32 external Host name ''getpid'';' + #10 +
+    '#endif' + #10 +
+    'begin if HostId() = 0 then panic(''platform file''); end if; end program;'
+  );
+end procedure;
+
+end unit;
+

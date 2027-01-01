@@ -15,8 +15,8 @@ uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Mvu.Composition as Composition;
 
-procedure Notify of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+procedure Notify of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Result: int32;
   Change: function(E: Cap.Event): TMsg
 );
@@ -36,8 +36,8 @@ begin
 end procedure;
 
 // Render Id under Scope in Frame with Style. Send accepted files and clicks to Change.
-public procedure Dropzone of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Dropzone of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Style: Cap.Drop;
@@ -48,8 +48,8 @@ begin
     Frame.Failure := Some('Invalid dropzone height.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  using const Options: C.Block of Native.DropOptions := C.Allocate(1);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  using const Options: C.Block of [Native.DropOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.DropOptions(
@@ -72,8 +72,8 @@ begin
 end procedure;
 
 // Draw Style for Id in Frame under Scope. Keep the texture in Buffers and report file actions to Change.
-public procedure AvatarUpload of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure AvatarUpload of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -85,8 +85,8 @@ begin
     Frame.Failure := Some('Invalid photo size.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Style.Name);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Name: option of [cpointer of C.Char] := Widgets.Text(var Frame, Style.Name);
   if Frame.Failure is Some(_) then
     return;
   end if;
@@ -125,8 +125,8 @@ end procedure;
 
 function Snapshot(Ui: Raw.Context; Key: cpointer of C.Char): Cap.Ink;
 begin
-  using const Points: C.Block of option of cpointer of Cap.Point := C.Allocate(1);
-  using const Ends: C.Block of option of cpointer of int32 := C.Allocate(1);
+  using const Points: C.Block of [option of [cpointer of Cap.Point]] := C.Allocate(1);
+  using const Ends: C.Block of [option of [cpointer of int32]] := C.Allocate(1);
   var Strokes: int32 := 0;
   const Count: int64 := cast Native.Samples(
     Ui,
@@ -139,8 +139,8 @@ begin
     return Cap.Ink();
   end if;
 
-  const RawPoints: option of cpointer of Cap.Point := Points.Load(0);
-  const RawEnds: option of cpointer of int32 := Ends.Load(0);
+  const RawPoints: option of [cpointer of Cap.Point] := Points.Load(0);
+  const RawEnds: option of [cpointer of int32] := Ends.Load(0);
   if (RawPoints is None) or (RawEnds is None) then
     return Cap.Ink();
   end if;
@@ -161,8 +161,8 @@ begin
 end function;
 
 // Draw pad Id under Scope in Frame with Style. Send stroke snapshots to Change.
-public procedure SignaturePad of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure SignaturePad of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Style: Cap.Pad;
@@ -173,8 +173,8 @@ begin
     Frame.Failure := Some('Invalid signature height.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  using const Options: C.Block of Native.PadOptions := C.Allocate(1);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  using const Options: C.Block of [Native.PadOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.PadOptions(

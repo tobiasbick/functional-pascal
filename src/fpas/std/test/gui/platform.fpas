@@ -59,7 +59,7 @@ end function;
 
 type Display = cpointer of C.Untyped;
 
-function Connect(Name: string): option of Display external X name 'XOpenDisplay';
+function Connect(Name: string): option of [Display] external X name 'XOpenDisplay';
 
 function Disconnect(D: Display): int32 external X name 'XCloseDisplay';
 
@@ -70,14 +70,14 @@ function Query(
   Parent: uint64;
   var Top: uint64;
   var Above: uint64;
-  Children: cpointer of option of cpointer of uint64;
+  Children: cpointer of option of [cpointer of uint64];
   var Count: uint32
 ): int32 external X name 'XQueryTree';
 
 function Title(
   D: Display;
   Id: uint64;
-  Name: cpointer of option of cpointer of C.Char
+  Name: cpointer of option of [cpointer of C.Char]
 ): int32 external X name 'XFetchName';
 
 function Free(Data: cpointer of C.Untyped): int32 external X name 'XFree';
@@ -173,14 +173,14 @@ begin
   var Top: uint64 := 0;
   var Above: uint64 := 0;
   var Count: uint32 := 0;
-  using const Children: C.Block of option of cpointer of uint64 := C.Allocate(1);
+  using const Children: C.Block of [option of [cpointer of uint64]] := C.Allocate(1);
   if (Query(D, Root(D), var Top, var Above, Children.Address(), var Count) = 0)
     or (Children.Load(0) is None)
   then
     return 0;
   end if;
   const List: cpointer of uint64 := Children.Load(0).Unwrap();
-  using const Name: C.Block of option of cpointer of C.Char := C.Allocate(1);
+  using const Name: C.Block of [option of [cpointer of C.Char]] := C.Allocate(1);
   var Match: uint64 := 0;
   for I: int64 := 0 to (cast Count as int64) - 1 do
     const Id: uint64 := C.Load(C.Offset(List, I));
@@ -202,7 +202,7 @@ end function;
 public function Attach(Server: string; Caption: string; ProcessId: uint32): Session;
 requires (Server <> '') and (Caption <> '') and (ProcessId > 0);
 begin
-  using const Available: result of (C.Library, C.LoadError) := C.Open('libXtst.so.6');
+  using const Available: result of [C.Library, C.LoadError] := C.Open('libXtst.so.6');
   if Available is Error(_) then
     panic('BLOCKED: install the XTest client library');
   end if;
@@ -256,7 +256,7 @@ begin
     discard Resize(D, Id, Left, Top);
   elsif Op = Action.Close then
     // XClientMessageEvent in an XEvent on LP64, format 32, timestamp CurrentTime.
-    using const Data: C.Block of uint64 := C.Allocate(24);
+    using const Data: C.Block of [uint64] := C.Allocate(24);
     Data.Store(0, 33);
     Data.Store(4, Id);
     Data.Store(5, Atom(D, 'WM_PROTOCOLS', 1));
@@ -469,7 +469,7 @@ end function;
 procedure CheckFocus(Device: Session);
 begin
   const Thread: uint32 := VerifiedThread(Device.Window, Device.Title, Device.ProcessId);
-  using const Data: C.Block of ThreadInfo := C.Allocate(1);
+  using const Data: C.Block of [ThreadInfo] := C.Allocate(1);
   Data.Store(0, ThreadInfo(Size := cast Data.ElementSize() as uint32));
   if (Inspect(Thread, Data.Address()) = 0) or (Data.Load(0).Focus <> Device.Window) then
     panic('Lost keyboard focus in the test window');
@@ -495,8 +495,8 @@ begin
     end if;
   elsif Op is Action.Resize(_, _) then
     CheckFocus(Device);
-    using const Outer: C.Block of int32 := C.Allocate(4);
-    using const Inner: C.Block of int32 := C.Allocate(4);
+    using const Outer: C.Block of [int32] := C.Allocate(4);
+    using const Inner: C.Block of [int32] := C.Allocate(4);
     if (Bounds(Id, Outer.Address()) = 0) or (Client(Id, Inner.Address()) = 0) then
       panic('Cannot measure client area');
     end if;

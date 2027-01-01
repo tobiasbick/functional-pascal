@@ -35,7 +35,7 @@ end record;
 // Options controlling schema compilation and validation behavior.
 public type CompileOptions = record
   // Optional base URI for the root schema when it does not declare an absolute $id.
-  public BaseUri: option of string := None;
+  public BaseUri: option of [string] := None;
   // Local reference documents available to $ref and $dynamicRef without network access.
   public ExternalDocuments: array of ExternalDocument := [];
   // Bounds on reference hops, depth, diagnostics, and numeric division.
@@ -81,7 +81,7 @@ public type ValidationReport = record
   // True when additional issues were omitted because MaxDiagnostics was reached.
   public Truncated: boolean := false;
   // Present when validation aborted early due to a recursion, reference, cycle, or numeric limit.
-  public LimitReached: option of string := None;
+  public LimitReached: option of [string] := None;
   // Collected validation issues in evaluation order.
   public Issues: array of ValidationIssue := [];
 end record;
@@ -93,7 +93,7 @@ public type SchemaDocument = record
   // Identified JSON Schema dialect.
   public Dialect: Dialect;
   // Explicit $schema URI when present in the root object.
-  public SchemaUri: option of string;
+  public SchemaUri: option of [string];
 end record;
 
 public type PropertyEntry = record
@@ -182,43 +182,43 @@ public type CompiledNode = record
   public ResourceIndex: int64 := 0;
 
   // Core references.
-  public RefUri: option of string := None;
-  public ResolvedRef: option of int64 := None;
-  public DynamicRefUri: option of string := None;
-  public DynamicRefFragment: option of string := None;
+  public RefUri: option of [string] := None;
+  public ResolvedRef: option of [int64] := None;
+  public DynamicRefUri: option of [string] := None;
+  public DynamicRefFragment: option of [string] := None;
 
   // Validation: generic.
   public HasTypeMask: boolean := false;
   public TypeMask: int64 := 0;
-  public ConstJsonNode: option of int64 := None;
+  public ConstJsonNode: option of [int64] := None;
   public HasEnum: boolean := false;
   public EnumJsonNodes: array of int64 := [];
 
   // Validation: numbers.
-  public MultipleOf: option of Decimal.Number := None;
-  public Minimum: option of Decimal.Number := None;
-  public Maximum: option of Decimal.Number := None;
-  public ExclusiveMinimum: option of Decimal.Number := None;
-  public ExclusiveMaximum: option of Decimal.Number := None;
+  public MultipleOf: option of [Decimal.Number] := None;
+  public Minimum: option of [Decimal.Number] := None;
+  public Maximum: option of [Decimal.Number] := None;
+  public ExclusiveMinimum: option of [Decimal.Number] := None;
+  public ExclusiveMaximum: option of [Decimal.Number] := None;
 
   // Validation: strings.
-  public MinLength: option of int64 := None;
-  public MaxLength: option of int64 := None;
+  public MinLength: option of [int64] := None;
+  public MaxLength: option of [int64] := None;
   public HasPattern: boolean := false;
   public PatternSource: string := '';
-  public PatternCompiled: option of Regex.Pattern := None;
-  public FormatName: option of string := None;
+  public PatternCompiled: option of [Regex.Pattern] := None;
+  public FormatName: option of [string] := None;
 
   // Validation: arrays.
-  public MinItems: option of int64 := None;
-  public MaxItems: option of int64 := None;
+  public MinItems: option of [int64] := None;
+  public MaxItems: option of [int64] := None;
   public UniqueItems: boolean := false;
-  public MinContains: option of int64 := None;
-  public MaxContains: option of int64 := None;
+  public MinContains: option of [int64] := None;
+  public MaxContains: option of [int64] := None;
 
   // Validation: objects.
-  public MinProperties: option of int64 := None;
-  public MaxProperties: option of int64 := None;
+  public MinProperties: option of [int64] := None;
+  public MaxProperties: option of [int64] := None;
   public Required: array of string := [];
   public DependentRequired: array of DependentRequiredEntry := [];
 
@@ -226,26 +226,26 @@ public type CompiledNode = record
   public AllOf: array of int64 := [];
   public AnyOf: array of int64 := [];
   public OneOf: array of int64 := [];
-  public NotSchema: option of int64 := None;
-  public IfSchema: option of int64 := None;
-  public ThenSchema: option of int64 := None;
-  public ElseSchema: option of int64 := None;
+  public NotSchema: option of [int64] := None;
+  public IfSchema: option of [int64] := None;
+  public ThenSchema: option of [int64] := None;
+  public ElseSchema: option of [int64] := None;
 
   // Applicator: arrays.
   public PrefixItems: array of int64 := [];
-  public ItemsSchema: option of int64 := None;
-  public ContainsSchema: option of int64 := None;
+  public ItemsSchema: option of [int64] := None;
+  public ContainsSchema: option of [int64] := None;
 
   // Applicator: objects.
   public Properties: array of PropertyEntry := [];
   public PatternProperties: array of PatternEntry := [];
-  public AdditionalProperties: option of int64 := None;
-  public PropertyNames: option of int64 := None;
+  public AdditionalProperties: option of [int64] := None;
+  public PropertyNames: option of [int64] := None;
   public DependentSchemas: array of DependentSchemaEntry := [];
 
   // Unevaluated vocabulary.
-  public UnevaluatedProperties: option of int64 := None;
-  public UnevaluatedItems: option of int64 := None;
+  public UnevaluatedProperties: option of [int64] := None;
+  public UnevaluatedItems: option of [int64] := None;
 end record;
 
 // A compiled, reusable JSON Schema validator.

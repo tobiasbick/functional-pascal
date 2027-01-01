@@ -12,7 +12,8 @@ uses Std.Text.Json.Lines as Lines;
 procedure ReadsEveryValueKind();
 begin
   var S: Lines.Reader := Lines.Reader();
-  const Input: string := 'null'#13#10'true'#10'12'#10'"ä\n"'#10'[1]'#10'{ "a" : [false] }';
+  const Input: string := 'null' + #13 + #10 + 'true' + #10 + '12' + #10 + '"ä\n"' + #10 + '[1]' +
+    #10 + '{ "a" : [false] }';
   var Count: int64 := 0;
   for Item: uint8 in Input.ToUtf8Bytes() do
     var Cursor: int64 := 0;
@@ -23,7 +24,7 @@ begin
 
   Assert.Equal(5, Count);
   Assert.Equal(
-    '{"a":[false]}'#10.ToUtf8Bytes(),
+    ('{"a":[false]}' + #10).ToUtf8Bytes(),
     Lines.Write(Lines.Finish(var S).Unwrap().Unwrap())
   );
   Assert.IsTrue(Lines.Finish(var S) is Error(_));
@@ -32,7 +33,7 @@ end procedure;
 @Test.Fact
 procedure RejectsInvalidRecords();
 begin
-  for Text: string in [#10, ' '#10, '1 2'#10, '1234'#10] do
+  for Text: string in [#10, ' ' + #10, '1 2' + #10, '1234' + #10] do
     var Reader: Lines.Reader := Lines.Reader(Limit := 3);
     var I: int64 := 0;
     Assert.IsTrue(Lines.Feed(var Reader, Text.ToUtf8Bytes(), var I) is Error(_));
@@ -44,7 +45,7 @@ begin
   Assert.IsTrue(Lines.Feed(var S, Data, var Cursor) is Error(Lines.LineError.Invalid(2, 2, _)));
   // After an invalid record, the reader clears pending bytes and accepts the next chunk.
   var NextCursor: int64 := 0;
-  Assert.IsTrue(Lines.Feed(var S, '2'#10.ToUtf8Bytes(), var NextCursor).Unwrap() is Some(_));
+  Assert.IsTrue(Lines.Feed(var S, ('2' + #10).ToUtf8Bytes(), var NextCursor).Unwrap() is Some(_));
   Assert.IsTrue(Lines.Finish(var S).Unwrap() is None);
   S := Lines.Reader();
   Cursor := 0;
@@ -58,7 +59,7 @@ end procedure;
 @Test.Fact
 procedure ChecksTheByteLimitAtEveryDelimiterBoundary();
 begin
-  const Wire: array of uint8 := '12'#13#10'3'#13' '#10.ToUtf8Bytes();
+  const Wire: array of uint8 := ('12' + #13 + #10 + '3' + #13 + ' ' + #10).ToUtf8Bytes();
   for Split: int64 := 1 to Wire.Length() - 1 do
     var Reader: Lines.Reader := Lines.Reader(Limit := 3);
     var Count: int64 := 0;
@@ -77,7 +78,7 @@ begin
 
   var Reader: Lines.Reader := Lines.Reader(Limit := 2);
   var Cursor: int64 := 0;
-  const Chunk: array of uint8 := '12'#13#10'34'#13.ToUtf8Bytes();
+  const Chunk: array of uint8 := ('12' + #13 + #10 + '34' + #13).ToUtf8Bytes();
   Assert.IsTrue(Lines.Feed(var Reader, Chunk, var Cursor).Unwrap() is Some(_));
   Assert.Equal(4, Cursor);
   Assert.IsTrue(Lines.Feed(var Reader, Chunk, var Cursor).Unwrap() is None);
@@ -107,14 +108,14 @@ begin
     Assert.IsTrue(Lines.Feed(var Reader, Tail, var Cursor).Unwrap() is None);
     Assert.Equal(Tail.Length(), Cursor);
     Cursor := 0;
-    const Next: array of uint8 := #10'42'#10.ToUtf8Bytes();
+    const Next: array of uint8 := (#10 + '42' + #10).ToUtf8Bytes();
     Assert.Equal(
       (Value + #10).ToUtf8Bytes(),
       Lines.Write(Lines.Feed(var Reader, Next, var Cursor).Unwrap().Unwrap())
     );
     Assert.Equal(1, Cursor);
     Assert.Equal(
-      '42'#10.ToUtf8Bytes(),
+      ('42' + #10).ToUtf8Bytes(),
       Lines.Write(Lines.Feed(var Reader, Next, var Cursor).Unwrap().Unwrap())
     );
     Assert.Equal(Next.Length(), Cursor);
@@ -135,7 +136,7 @@ begin
 
   Reader := Lines.Reader(Limit := 2);
   Cursor := 0;
-  Assert.IsTrue(Lines.Feed(var Reader, '12'#13.ToUtf8Bytes(), var Cursor).Unwrap() is None);
+  Assert.IsTrue(Lines.Feed(var Reader, ('12' + #13).ToUtf8Bytes(), var Cursor).Unwrap() is None);
   Assert.IsTrue(Lines.Finish(var Reader) is Error(Lines.LineError.TooLong(1, 2)));
 end procedure;
 
@@ -144,7 +145,7 @@ procedure StreamsFileBeyondRecordBudget();
 begin
   using const Folder: Temp.Entry := Temp.CreateDirectory('', 'lines-').Unwrap();
   const Path: string := Temp.Path(Folder).Unwrap() + '/data';
-  var Block: string := '123'#13#10;
+  var Block: string := '123' + #13 + #10;
   for I: int64 := 1 to 14 do
     Block := Block + Block;
   end for;

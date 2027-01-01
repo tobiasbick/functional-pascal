@@ -35,7 +35,7 @@ begin
 end procedure;
 
 // The child waits for a reply from another admitted effect.
-function WaitForReply(Directory: string): result of (int64, Failure);
+function WaitForReply(Directory: string): result of [int64, Failure];
 begin
   const Completed: Child.RunOutput := Child.RunWithOptions(
     Process.ExecutablePath(), ['--child'],
@@ -48,7 +48,7 @@ begin
   return Ok(11);
 end function;
 
-function BlockOnWatch(Directory: string): result of (int64, Failure);
+function BlockOnWatch(Directory: string): result of [int64, Failure];
 begin
   using const Scratch: Native.Temporary := Temp.CreateDirectory(
     Directory,
@@ -62,7 +62,7 @@ begin
   panic('The cancelled watch resumed');
 end function;
 
-function StopAfterReady(Directory: string): result of (int64, Failure);
+function StopAfterReady(Directory: string): result of [int64, Failure];
 begin
   const Name: string := Directory + '/ready';
   const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + cast 5000 as uint64;
@@ -80,7 +80,7 @@ begin
   return Error(Failure.Stopped);
 end function;
 
-function ReadMarker(Directory: string): result of (int64, Failure);
+function ReadMarker(Directory: string): result of [int64, Failure];
 begin
   using const Reader: Native.Reader := File.OpenRead(Directory + '/ready').Unwrap();
   return Ok(File.ReadChunk(Reader, 16).Unwrap().Length());
@@ -92,15 +92,17 @@ begin
   const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
   const Cancelled: function(
     Environment: string
-  ): result of (array of int64, Failure) := function(
+  ): result of [array of int64, Failure] := function(
     BatchInput: string
-  ): result of (array of int64, Failure) begin
+  ): result of [array of int64, Failure];
+  begin
     return Tasks.MapBounded(
       [BlockOnWatch, StopAfterReady],
       2,
       function(
-        TaskBody: function(Input: string): result of (int64, Failure)
-      ): result of (int64, Failure) begin
+        TaskBody: function(Input: string): result of [int64, Failure]
+      ): result of [int64, Failure];
+      begin
         return TaskBody(BatchInput);
       end function
     );
@@ -119,18 +121,20 @@ begin
   end if;
 
   using const Reopened: Native.FileLock := File.TryLock(Directory + '/cancel.lock').Unwrap();
-  const Read: function(Environment: string): result of (int64, Failure) := ReadMarker;
+  const Read: function(Environment: string): result of [int64, Failure] := ReadMarker;
   const Reads: function(
     Environment: string
-  ): result of (array of int64, Failure) := function(
+  ): result of [array of int64, Failure] := function(
     BatchInput: string
-  ): result of (array of int64, Failure) begin
+  ): result of [array of int64, Failure];
+  begin
     return Tasks.MapBounded(
       [Read, Read, Read, Read, Read, Read],
       6,
       function(
-        TaskBody: function(Input: string): result of (int64, Failure)
-      ): result of (int64, Failure) begin
+        TaskBody: function(Input: string): result of [int64, Failure]
+      ): result of [int64, Failure];
+      begin
         return TaskBody(BatchInput);
       end function
     );
@@ -150,7 +154,7 @@ begin
   end if;
 end function;
 
-function BlockOnAccept(Directory: string): result of (int64, Failure);
+function BlockOnAccept(Directory: string): result of [int64, Failure];
 begin
   using const Listener: Pipes.Listener := Pipes.ListenMany(ListenAddress(Directory)).Unwrap();
   discard Fs.WriteBytes(Directory + '/ready', []).Unwrap();
@@ -165,15 +169,17 @@ begin
   const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
   const Group: function(
     Environment: string
-  ): result of (array of int64, Failure) := function(
+  ): result of [array of int64, Failure] := function(
     BatchInput: string
-  ): result of (array of int64, Failure) begin
+  ): result of [array of int64, Failure];
+  begin
     return Tasks.MapBounded(
       [BlockOnAccept, StopAfterReady],
       2,
       function(
-        TaskBody: function(Input: string): result of (int64, Failure)
-      ): result of (int64, Failure) begin
+        TaskBody: function(Input: string): result of [int64, Failure]
+      ): result of [int64, Failure];
+      begin
         return TaskBody(BatchInput);
       end function
     );
@@ -190,7 +196,7 @@ begin
 end procedure;
 
 // Reply after the child has published its request.
-function SendReply(Directory: string): result of (int64, Failure);
+function SendReply(Directory: string): result of [int64, Failure];
 begin
   for Attempt: int64 := 1 to 200000 do
     if Fs.Stat(Directory + '/request').IsOk() then
@@ -212,15 +218,17 @@ begin
   const DirectoryName: string := Temp.Path(Work).Unwrap();
   const Group: function(
     Environment: string
-  ): result of (array of int64, Failure) := function(
+  ): result of [array of int64, Failure] := function(
     BatchInput: string
-  ): result of (array of int64, Failure) begin
+  ): result of [array of int64, Failure];
+  begin
     return Tasks.MapBounded(
       [WaitForReply, SendReply],
       2,
       function(
-        TaskBody: function(Input: string): result of (int64, Failure)
-      ): result of (int64, Failure) begin
+        TaskBody: function(Input: string): result of [int64, Failure]
+      ): result of [int64, Failure];
+      begin
         return TaskBody(BatchInput);
       end function
     );
@@ -232,7 +240,5 @@ begin
 
   CheckCancellation(DirectoryName);
   CheckAcceptCancellation();
-end;
-
 end program;
 

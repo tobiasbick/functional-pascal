@@ -19,7 +19,7 @@ type Input = Gui.Input;
 // Advance only the simulated frame clock. A passive surface cannot send a command.
 function Wait(var D: Gui.Driver; Before: Frame; Seconds: float32): Frame;
 begin
-  const Shot: Gui.Snapshot of Model.Message := Gui.Step(
+  const Shot: Gui.Snapshot of [Model.Message] := Gui.Step(
     var D,
     Scene.Describe(Before.After),
     [],

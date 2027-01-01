@@ -141,7 +141,7 @@ begin
           Sum := Sum + N;
         end for;
       when 'view-get':
-        const Window: Views.View of int64 := Views.View.Slice(Items, First, 128);
+        const Window: Views.View of [int64] := Views.View.Slice(Items, First, 128);
         for I: int64 := 0 to 127 do
           Sum := Sum + Window.Get(I);
         end for;
@@ -160,7 +160,8 @@ end function;
 function Run(Mode: string; Rounds: int64): int64;
 begin
   const Source: array of int64 := array.Generate(
-    Size, function(I: int64): int64 begin
+    Size, function(I: int64): int64;
+    begin
       return I;
     end function
   );
@@ -189,7 +190,5 @@ begin
     4096
   end if;
   Console.WriteLn($'checksum={Run(Args[0], Rounds)}');
-end;
-
 end program;
 

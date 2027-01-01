@@ -9,7 +9,9 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Nav;
 uses Tests.Reference.Selection.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -20,7 +22,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Options);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -38,15 +40,15 @@ end procedure;
 
 procedure Card(Ui: Raw.Context; Gap: float32);
 begin
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Raw.CardOptions(Gap := Gap));
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
 
 procedure Toggles(Ui: Raw.Context);
 begin
-  using const Check: C.Block of Native.CheckOptions := C.Allocate(1);
-  const Options: option of cpointer of C.Untyped := Some(C.Erase(Check.Address()));
+  using const Check: C.Block of [Native.CheckOptions] := C.Allocate(1);
+  const Options: option of [cpointer of C.Untyped] := Some(C.Erase(Check.Address()));
   var OnValue: boolean := true;
   var OffValue: boolean := false;
   Box(
@@ -82,7 +84,7 @@ end procedure;
 procedure Radios(Ui: Raw.Context);
 begin
   var Plan: int32 := 1;
-  using const Options: C.Block of Native.CheckOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.CheckOptions] := C.Allocate(1);
   Section(Ui, 'Radio group', '');
   Card(Ui, 12.0);
   Options.Store(
@@ -103,7 +105,7 @@ begin
   Raw.EndCard(Ui);
 
   Section(Ui, 'Radio cards', 'For choices that need a sentence of explanation.');
-  using const Places: C.Block of Native.Choice := C.Allocate(3);
+  using const Places: C.Block of [Native.Choice] := C.Allocate(3);
   Places.Store(
     0,
     Native.Choice(
@@ -141,8 +143,8 @@ begin
   var Brightness: float32 := 40.0;
   var Low: float32 := 20.0;
   var High: float32 := 75.0;
-  using const Slider: C.Block of Native.SliderOptions := C.Allocate(1);
-  const Options: option of cpointer of C.Untyped := Some(C.Erase(Slider.Address()));
+  using const Slider: C.Block of [Native.SliderOptions] := C.Allocate(1);
+  const Options: option of [cpointer of C.Untyped] := Some(C.Erase(Slider.Address()));
   Slider.Store(0, Native.SliderOptions(ShowValue := true));
   discard Raw.Slider(Ui, Text(Ui, 'Volume'), var Volume, 0.0, 100.0, Options);
   Slider.Store(

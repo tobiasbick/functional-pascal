@@ -6,7 +6,9 @@ uses Native.Runtime.Wasi.Values as Values;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 
-library Preview 'wasi_snapshot_preview1';
+library Preview
+  base 'wasi_snapshot_preview1';
+end library;
 
 @Rt.Routine
 function Info(Fd: uint32; Output: Mem.Address): uint32 external Preview name 'fd_filestat_get';

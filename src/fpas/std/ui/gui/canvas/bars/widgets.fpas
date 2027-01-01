@@ -23,7 +23,7 @@ begin
 end function;
 
 // Return no address for an empty Value.
-public function Optional(Ui: R.Context; Value: string): option of N.Text;
+public function Optional(Ui: R.Context; Value: string): option of [N.Text];
 begin
   if Value = '' then
     return None;
@@ -35,7 +35,7 @@ end function;
 // Open a container with Style.
 public procedure Box(Ui: R.Context; Style: R.BoxOptions);
 begin
-  using const O: C.Block of R.BoxOptions := C.Allocate(1);
+  using const O: C.Block of [R.BoxOptions] := C.Allocate(1);
   O.Store(0, Style);
   discard R.Box(Ui, O.Address());
 end procedure;
@@ -46,10 +46,10 @@ begin
   return Layout.Color(L.Color.Theme(Role));
 end function;
 
-function Activate(Ui: R.Context; Key: string; Item: D.Tool): option of int32;
+function Activate(Ui: R.Context; Key: string; Item: D.Tool): option of [int32];
 begin
   case Item of
-    when D.Tool.Button(const Icon: string, const Caption: string, const Hint: string, const Keys: string, const Pressed: option of boolean, const Tone: F.Tone):
+    when D.Tool.Button(const Icon: string, const Caption: string, const Hint: string, const Keys: string, const Pressed: option of [boolean], const Tone: F.Tone):
       var Style: N.Tool := N.Tool(
         Label := Optional(Ui, Caption),
         Hint := Optional(Ui, Hint),
@@ -136,7 +136,7 @@ begin
     end if;
 
     for J: int64 := 0 to Groups[K].Length() - 1 do
-      const Hit: option of int32 := Activate(
+      const Hit: option of [int32] := Activate(
         Ui,
         Numbers.Int64(K, Numbers.Radix.Decimal) + '-' + Numbers.Int64(J, Numbers.Radix.Decimal),
         Groups[K][J]
@@ -175,7 +175,7 @@ begin
       Radius := 14.0
     )
   );
-  using const Style: C.Block of Nav.TextOptions := C.Allocate(1);
+  using const Style: C.Block of [Nav.TextOptions] := C.Allocate(1);
   const Muted: R.Color := Color(L.ColorRole.TextMuted);
   Style.Store(0, Nav.TextOptions(Points := 12.0, Color := Muted, Tabular := true));
   for K: int64 := 0 to Items.Length() - 1 do
@@ -213,7 +213,7 @@ begin
   end for;
 
   R.EndBox(Ui);
-  using const Actions: C.Block of N.Action := C.Allocate(3);
+  using const Actions: C.Block of [N.Action] := C.Allocate(3);
   Actions.Store(0, N.Action(Icon := Text(Ui, Icons.Move), Label := Text(Ui, 'Move')));
   Actions.Store(1, N.Action(Icon := Text(Ui, Icons.Copy), Label := Text(Ui, 'Copy')));
   Actions.Store(

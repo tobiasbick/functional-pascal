@@ -8,7 +8,7 @@ uses Std.Text.Format as Format;
 uses Std.Text.Parse as Parse;
 uses Std.Text.Strings as Strings;
 
-function Decimal(Text: string): option of int64;
+function Decimal(Text: string): option of [int64];
 begin
   case Parse.Int64(Text, Format.Radix.Decimal) of
     when Ok(const Number: int64):
@@ -18,7 +18,7 @@ begin
   end case;
 end function;
 
-function CountRanges(List: string): option of int64;
+function CountRanges(List: string): option of [int64];
 begin
   var Count: int64 := 0;
   for Part: string in Strings.Split(Strings.Trim(List), ',') do
@@ -44,7 +44,7 @@ begin
   return Some(Count);
 end function;
 
-function LinuxCpus(): option of int64;
+function LinuxCpus(): option of [int64];
 begin
   case Files.ReadText('/proc/self/status') of
     when Ok(const Status: string):
@@ -67,7 +67,7 @@ end function;
 public function AvailableCpus(): int64;
 ensures (Count: int64): Count >= 1;
 begin
-  const Available: option of int64 := if Process.Platform() = 'windows' then
+  const Available: option of [int64] := if Process.Platform() = 'windows' then
     case Process.Environment('NUMBER_OF_PROCESSORS') of
       when Ok(const Value: string): Decimal(Value);
       when Error(_): None;
@@ -82,7 +82,7 @@ begin
 end function;
 
 // Resolve an explicit worker count or choose a bounded automatic count from the platform CPU hint.
-public function Resolve(Choice: string): option of int64;
+public function Resolve(Choice: string): option of [int64];
 begin
   if Choice <> 'auto' then
     return Decimal(Choice);

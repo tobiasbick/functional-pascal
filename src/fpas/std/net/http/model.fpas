@@ -51,7 +51,7 @@ public type ProxyConfig = record
   // Absolute http:// URL of the proxy server without userinfo.
   public Url: string;
   // Optional Proxy-Authorization header value sent only to the proxy.
-  public Authorization: option of string := None;
+  public Authorization: option of [string] := None;
   // Hostnames, .suffixes, host:port entries, or '*' that bypass the proxy.
   public Bypass: array of string := [];
 end record;
@@ -91,19 +91,19 @@ public type Options = record
   // Positive milliseconds between successful transfers after connection setup.
   public IdleTimeoutMs: uint64 := 30000;
   // Positive total milliseconds. Only Exchange accepts None.
-  public TotalTimeoutMs: option of uint64 := Some(30000);
+  public TotalTimeoutMs: option of [uint64] := Some(30000);
   // Maximum incoming status and field bytes, or outgoing request head bytes, per hop.
   public MaxHeaderBytes: uint64 := 65536;
   // Maximum final response payload bytes (decoded when Decompress is true). Only Exchange accepts None.
-  public MaxBodyBytes: option of uint64 := Some(16777216);
+  public MaxBodyBytes: option of [uint64] := Some(16777216);
   // Optional separate limit on payload bytes before content decoding.
-  public MaxWireBytes: option of uint64 := None;
+  public MaxWireBytes: option of [uint64] := None;
   // Maximum redirects to follow. Zero returns the first response.
   public MaxRedirects: uint64 := 5;
   // Advertise Accept-Encoding: gzip when absent and decode gzip response bodies incrementally.
   public Decompress: boolean := false;
   // Optional explicit HTTP proxy configuration.
-  public Proxy: option of ProxyConfig := None;
+  public Proxy: option of [ProxyConfig] := None;
   // Opt-in retry policy. MaxAttempts = 1 performs a single attempt.
   public Retry: RetryPolicy := RetryPolicy();
 end record;
@@ -170,19 +170,19 @@ public type HttpError = error
 end error;
 
 // Producer and optional consumer for the borrowed upload context A and download context B.
-public type Callbacks of (A, B) = record
+public type Callbacks of [A, B] = record
   // Supply up to Limit bytes at Offset. Empty bytes mark end of input.
   public Produce: function(
     Context: A;
     Offset: uint64;
     Limit: uint64
-  ): result of (array of uint8, HttpError);
+  ): result of [array of uint8, HttpError];
   // Accept one nonempty chunk of the final response, or let the caller buffer it.
-  public Consume: option of function(
+  public Consume: option of [function(
     Context: B;
     Info: ResponseHead;
     Data: array of uint8
-  ): result of (boolean, HttpError);
+  ): result of [boolean, HttpError]];
 end record;
 
 end unit;

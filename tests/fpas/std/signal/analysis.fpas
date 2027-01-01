@@ -11,7 +11,7 @@ uses Std.Test.Assert as Assert;
 uses Std.Time as Time;
 uses Std.Units as Units;
 
-function ExpectSignalError of T(Outcome: result of (T, Signal.SignalError)): Signal.SignalError;
+function ExpectSignalError of [T](Outcome: result of [T, Signal.SignalError]): Signal.SignalError;
 begin
   case Outcome of
     when Ok(_):

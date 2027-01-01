@@ -44,7 +44,7 @@ begin
   end if;
 end procedure;
 
-// Check the visibility and platform file names of the library Entry in UnitData.
+// Check the visibility and the base name or platform files of the library Entry in UnitData.
 public procedure CheckLibrary(var UnitData: Model.UnitSemantics; Entry: Model.Symbol);
 begin
   if Entry.Access = Model.Visibility.PublicName then
@@ -60,16 +60,19 @@ begin
   var Id: int64 := Node.FirstChild;
   while Id >= 0 do
     const Group: Nodes.Node := Model.NodeAt(UnitData, Id);
-    if Group.Tag = Nodes.Kind.Literal then
-      CheckText(var UnitData, Group, 'A C library name');
-      return;
-    elsif Group.Tag = Nodes.Kind.LibraryFiles then
+    if Group.Tag = Nodes.Kind.LibraryFiles then
+      if Group.Name = 'base' then
+        const Base: Nodes.Node := Model.NodeAt(UnitData, Group.FirstChild);
+        CheckText(var UnitData, Base, 'A C library name');
+        return;
+      end if;
+
       if not (Group.Name in ['windows', 'linux', 'macos', 'freebsd']) then
         Model.TokenProblem(
           Codes.Library,
           var UnitData,
           Group.NameStart,
-          'Expected windows, linux, macos or freebsd'
+          'Expected base, windows, linux, macos or freebsd'
         );
       elsif Group.Name in Seen then
         Model.TokenProblem(

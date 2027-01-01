@@ -17,7 +17,7 @@ function Compile(
   Name: string;
   Library: boolean;
   Options: array of string
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   const Step: string := 'Compile ' + Name;
 #if target.os = 'windows'
@@ -59,7 +59,7 @@ begin
 end function;
 
 // Build the native CUI library. Return true after installing the finished shared library.
-public function BuildCui(): result of (boolean, string);
+public function BuildCui(): result of [boolean, string];
 begin
   discard try Storage.Clear(Work);
   discard try Core.Generate(Work + '/cui_core.c', false);
@@ -82,7 +82,7 @@ end function;
 
 // Build the C test executable and foreign libraries. Run the scalar, vector and version checks.
 // Return true if all tools are ready for the workspace tests.
-public function TestTools(): result of (boolean, string);
+public function TestTools(): result of [boolean, string];
 begin
   discard try Storage.Clear(Work);
   discard try Storage.Prepare(Work + '/.check');

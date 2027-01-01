@@ -10,12 +10,14 @@ Expand a folder in a table.
 
 ```pascal fragment=gui-view
   const Sample: View := View.Table(
-    'files', [D.Column(Title := 'Name')], D.Sort(), function(Value: D.Sort): string begin
+    'files', [D.Column(Title := 'Name')], D.Sort(), function(Value: D.Sort): string;
+    begin
       return 'sort';
     end function, [
       [
         View.TreeCell(
-          G.Node(Label := 'src', Open := Some(true)), function(Open: boolean): string begin
+          G.Node(Label := 'src', Open := Some(true)), function(Open: boolean): string;
+          begin
             return if Open then
               'open'
             else

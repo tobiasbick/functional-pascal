@@ -90,7 +90,7 @@ end procedure;
 function KeplerDerivative(
   TimeVal: float64;
   State: array of float64
-): result of (array of float64, string);
+): result of [array of float64, string];
 begin
   discard TimeVal;
   const Origin: Vec.Position3 := Vec.Position3.Origin();
@@ -132,7 +132,8 @@ begin
   end if;
 
   const Positions: array of Vec.Position3 := array.Generate(
-    ItemCount, function(Index: int64): Vec.Position3 begin
+    ItemCount, function(Index: int64): Vec.Position3;
+    begin
       const F: float64 := cast (Index + 1) as float64;
       return Vec.Position3.FromMeters(
         10.0 + F * 0.75,
@@ -142,7 +143,8 @@ begin
     end function
   );
   const Velocities: array of Vec.Velocity3 := array.Generate(
-    ItemCount, function(Index: int64): Vec.Velocity3 begin
+    ItemCount, function(Index: int64): Vec.Velocity3;
+    begin
       const F: float64 := cast ((Index mod 37) + 1) as float64;
       return Vec.Velocity3.FromMetersPerSecond(
         1.5 + F * 0.2,
@@ -152,7 +154,8 @@ begin
     end function
   );
   const Accels: array of Vec.Acceleration3 := array.Generate(
-    ItemCount, function(Index: int64): Vec.Acceleration3 begin
+    ItemCount, function(Index: int64): Vec.Acceleration3;
+    begin
       const F: float64 := cast ((Index mod 19) + 1) as float64;
       return Vec.Acceleration3.FromMetersPerSecondSquared(
         0.25 * F,
@@ -162,7 +165,8 @@ begin
     end function
   );
   const AppliedForces: array of Vec.Force3 := array.Generate(
-    ItemCount, function(Index: int64): Vec.Force3 begin
+    ItemCount, function(Index: int64): Vec.Force3;
+    begin
       const F: float64 := cast ((Index mod 41) + 1) as float64;
       return Vec.Force3.FromNewtons(
         8.0 + F * 2.5,
@@ -172,7 +176,8 @@ begin
     end function
   );
   const BodyPositions: array of Vec.Position3 := array.Generate(
-    BodyCount, function(Index: int64): Vec.Position3 begin
+    BodyCount, function(Index: int64): Vec.Position3;
+    begin
       const Angle: float64 := Math.Tau * (cast Index as float64) / (cast BodyCount as float64);
       const Radius: float64 := 1.0e5 + (cast (Index mod 7) as float64) * 2.5e4;
       return Vec.Position3.FromMeters(
@@ -183,7 +188,8 @@ begin
     end function
   );
   const BodyMasses: array of Units.Mass := array.Generate(
-    BodyCount, function(Index: int64): Units.Mass begin
+    BodyCount, function(Index: int64): Units.Mass;
+    begin
       return Units.Mass.FromKilograms(1.0e15 + (cast ((Index * 11) mod 23) as float64) * 5.0e14);
     end function
   );
@@ -444,59 +450,70 @@ begin
 
   // Thermodynamics inputs.
   const Amounts: array of Units.AmountOfSubstance := array.Generate(
-    ItemCount, function(Index: int64): Units.AmountOfSubstance begin
+    ItemCount, function(Index: int64): Units.AmountOfSubstance;
+    begin
       return Units.AmountOfSubstance.FromMoles(1.0 + (cast (Index mod 25) as float64) * 0.2);
     end function
   );
   const Temps: array of Units.Temperature := array.Generate(
-    ItemCount, function(Index: int64): Units.Temperature begin
+    ItemCount, function(Index: int64): Units.Temperature;
+    begin
       return Units.Temperature.FromKelvin(273.15 + (cast (Index mod 80) as float64) * 1.5);
     end function
   );
   const Volumes: array of Units.Volume := array.Generate(
-    ItemCount, function(Index: int64): Units.Volume begin
+    ItemCount, function(Index: int64): Units.Volume;
+    begin
       return Units.Volume.FromCubicMeters(0.02 + (cast (Index mod 19) as float64) * 0.005);
     end function
   );
   const Areas: array of Units.Area := array.Generate(
-    ItemCount, function(Index: int64): Units.Area begin
+    ItemCount, function(Index: int64): Units.Area;
+    begin
       return Units.Area.FromSquareMeters(0.5 + (cast (Index mod 17) as float64) * 0.125);
     end function
   );
   const TempDrops: array of Units.TemperatureDifference := array.Generate(
-    ItemCount, function(Index: int64): Units.TemperatureDifference begin
+    ItemCount, function(Index: int64): Units.TemperatureDifference;
+    begin
       return Units.TemperatureDifference.FromKelvin(5.0 + (cast (Index mod 30) as float64) * 1.0);
     end function
   );
   const Thicknesses: array of Units.Length := array.Generate(
-    ItemCount, function(Index: int64): Units.Length begin
+    ItemCount, function(Index: int64): Units.Length;
+    begin
       return Units.Length.FromMeters(0.02 + (cast (Index mod 11) as float64) * 0.01);
     end function
   );
 
   // Electricity inputs.
   const Currents: array of Units.ElectricCurrent := array.Generate(
-    ItemCount, function(Index: int64): Units.ElectricCurrent begin
+    ItemCount, function(Index: int64): Units.ElectricCurrent;
+    begin
       return Units.ElectricCurrent.FromAmperes(0.25 + (cast (Index mod 15) as float64) * 0.1);
     end function
   );
   const Voltages: array of Units.Voltage := array.Generate(
-    ItemCount, function(Index: int64): Units.Voltage begin
+    ItemCount, function(Index: int64): Units.Voltage;
+    begin
       return Units.Voltage.FromVolts(5.0 + (cast (Index mod 24) as float64) * 0.5);
     end function
   );
   const ResistorsA: array of Units.Resistance := array.Generate(
-    ItemCount, function(Index: int64): Units.Resistance begin
+    ItemCount, function(Index: int64): Units.Resistance;
+    begin
       return Units.Resistance.FromOhms(100.0 + (cast (Index mod 20) as float64) * 25.0);
     end function
   );
   const ResistorsB: array of Units.Resistance := array.Generate(
-    ItemCount, function(Index: int64): Units.Resistance begin
+    ItemCount, function(Index: int64): Units.Resistance;
+    begin
       return Units.Resistance.FromOhms(220.0 + (cast (Index mod 15) as float64) * 30.0);
     end function
   );
   const ResistorsC: array of Units.Resistance := array.Generate(
-    ItemCount, function(Index: int64): Units.Resistance begin
+    ItemCount, function(Index: int64): Units.Resistance;
+    begin
       return Units.Resistance.FromOhms(330.0 + (cast (Index mod 13) as float64) * 40.0);
     end function
   );
@@ -506,29 +523,34 @@ begin
   const WaterDensity: Units.Density := Units.Density.FromKilogramsPerCubicMeter(1025.0);
   const EarthGravity: Units.Acceleration := Units.Acceleration.FromMetersPerSecondSquared(9.80665);
   const Depths: array of Units.Length := array.Generate(
-    ItemCount, function(Index: int64): Units.Length begin
+    ItemCount, function(Index: int64): Units.Length;
+    begin
       return Units.Length.FromMeters(1.0 + (cast (Index mod 50) as float64) * 2.0);
     end function
   );
   const FlowSpeeds: array of Units.Speed := array.Generate(
-    ItemCount, function(Index: int64): Units.Speed begin
+    ItemCount, function(Index: int64): Units.Speed;
+    begin
       return Units.Speed.FromMetersPerSecond(0.5 + (cast (Index mod 12) as float64) * 0.25);
     end function
   );
 
   // Optics inputs.
   const IncidentAngles: array of Units.Angle := array.Generate(
-    ItemCount, function(Index: int64): Units.Angle begin
+    ItemCount, function(Index: int64): Units.Angle;
+    begin
       return Units.Angle.FromDegrees(5.0 + (cast (Index mod 55) as float64) * 1.25).Unwrap();
     end function
   );
   const FocalLengths: array of Units.Length := array.Generate(
-    ItemCount, function(Index: int64): Units.Length begin
+    ItemCount, function(Index: int64): Units.Length;
+    begin
       return Units.Length.FromMeters(0.05 + (cast (Index mod 10) as float64) * 0.01);
     end function
   );
   const ObjectDistances: array of Units.Length := array.Generate(
-    ItemCount, function(Index: int64): Units.Length begin
+    ItemCount, function(Index: int64): Units.Length;
+    begin
       return Units.Length.FromMeters(0.35 + (cast (Index mod 16) as float64) * 0.05);
     end function
   );
@@ -537,12 +559,14 @@ begin
   const AirMolarMass: Units.MolarMass := Units.MolarMass.FromKilogramsPerMole(0.0289652);
   const EmittedFreq: Units.Frequency := Units.Frequency.FromHertz(440.0);
   const ObserverSpeeds: array of Units.Speed := array.Generate(
-    ItemCount, function(Index: int64): Units.Speed begin
+    ItemCount, function(Index: int64): Units.Speed;
+    begin
       return Units.Speed.FromMetersPerSecond((cast ((Index mod 21) - 10) as float64) * 1.5);
     end function
   );
   const SourceSpeeds: array of Units.Speed := array.Generate(
-    ItemCount, function(Index: int64): Units.Speed begin
+    ItemCount, function(Index: int64): Units.Speed;
+    begin
       return Units.Speed.FromMetersPerSecond((cast ((Index mod 25) - 12) as float64) * 2.0);
     end function
   );
@@ -677,7 +701,5 @@ begin
     Console.WriteLn($'orbit_rk4_steps={OrbitRes.Rk4Steps} orbit_rk4_evals={OrbitRes.Rk4Evals}');
     Console.WriteLn($'orbit_rk45_steps={OrbitRes.Rk45Steps} orbit_rk45_evals={OrbitRes.Rk45Evals}');
   end if;
-end;
-
 end program;
 

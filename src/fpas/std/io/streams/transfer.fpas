@@ -26,7 +26,9 @@ public type Stop = error
 end error;
 
 // Failure of a transfer with adapter error E. Confirmed counts bytes accepted by earlier calls.
-public type Failure of E where E: Error = error
+public type Failure of [E] = error
+  where E: Error;
+
   // The requested range is outside the buffer or the read length is zero.
   InvalidRange;
   // The adapter reported a count outside its allowed range.
@@ -51,15 +53,15 @@ end record;
 public function Start(
   TimeoutMs: uint64;
   Cancelled: escaping function(): boolean
-): result of (Deadline, Fs.IoError);
+): result of [Deadline, Fs.IoError];
 begin
   const Now: uint64 := try Time.MonotonicMilliseconds();
   return Ok(Deadline(Started := Now, TimeoutMs := TimeoutMs, Cancelled := Cancelled));
 end function;
 
 // Check Limit before a transfer or wait. Return the positive remaining milliseconds or the reason to stop.
-public function Remaining(Limit: Deadline): result of (uint64, Stop);
-ensures (Left: result of (uint64, Stop)): not Left.IsOk() or (Left.Unwrap() > 0);
+public function Remaining(Limit: Deadline): result of [uint64, Stop];
+ensures (Left: result of [uint64, Stop]): not Left.IsOk() or (Left.Unwrap() > 0);
 begin
   if Limit.Cancelled() then
     return Error(Stop.Cancelled);
@@ -85,7 +87,7 @@ end function;
 
 // Borrow Input of type H for one Pull within Limit. Fill up to Count bytes of Buffer at Offset.
 // Return progress, end of stream, temporary unavailability or a failure preserving the adapter error E.
-public function Read of (H, E)(
+public function Read of [H, E](
   Input: H;
   var Buffer: array of uint8;
   Offset: int64;
@@ -97,8 +99,8 @@ public function Read of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (ReadStep, E)
-): result of (ReadStep, Failure of E);
+  ): result of [ReadStep, E]
+): result of [ReadStep, Failure of [E]];
 where E: Error;
 begin
   if (Count = 0) or not InBounds(Buffer.Length(), Offset, Count) then
@@ -127,7 +129,7 @@ begin
   end case;
 end function;
 
-function Send of (H, E)(
+function Send of [H, E](
   Output: H;
   Buffer: array of uint8;
   Offset: int64;
@@ -139,9 +141,9 @@ function Send of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, E);
+  ): result of [int64, E];
   Complete: boolean
-): result of (int64, Failure of E);
+): result of [int64, Failure of [E]];
 where E: Error;
 begin
   if not InBounds(Buffer.Length(), Offset, Count) then
@@ -179,7 +181,7 @@ end function;
 
 // Borrow Output of type H for at most one Push within Limit. Offer Count bytes of Buffer at Offset.
 // Return the accepted count or a failure preserving the adapter error E.
-public function Write of (H, E)(
+public function Write of [H, E](
   Output: H;
   Buffer: array of uint8;
   Offset: int64;
@@ -191,10 +193,10 @@ public function Write of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, E)
-): result of (int64, Failure of E);
+  ): result of [int64, E]
+): result of [int64, Failure of [E]];
 where E: Error;
-ensures (Sent: result of (int64, Failure of E)): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
+ensures (Sent: result of [int64, Failure of [E]]): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
   and (Sent.Unwrap() <= Count));
 begin
   return Send(Output, Buffer, Offset, Count, Limit, Push, false);
@@ -202,7 +204,7 @@ end function;
 
 // Borrow Output of type H and Push the remaining suffix of Count bytes of Buffer at Offset within Limit.
 // Return Count or a failure with the confirmed prefix length and any adapter error E.
-public function WriteAll of (H, E)(
+public function WriteAll of [H, E](
   Output: H;
   Buffer: array of uint8;
   Offset: int64;
@@ -214,21 +216,21 @@ public function WriteAll of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, E)
-): result of (int64, Failure of E);
+  ): result of [int64, E]
+): result of [int64, Failure of [E]];
 where E: Error;
-ensures (Sent: result of (int64, Failure of E)): not Sent.IsOk() or (Sent.Unwrap() = Count);
+ensures (Sent: result of [int64, Failure of [E]]): not Sent.IsOk() or (Sent.Unwrap() = Count);
 begin
   return Send(Output, Buffer, Offset, Count, Limit, Push, true);
 end function;
 
 // Borrow Output of type H for one Drain within Limit. Keep the handle open.
 // Return whether Drain flushed pending output or a failure preserving the adapter error E.
-public function Flush of (H, E)(
+public function Flush of [H, E](
   Output: H;
   Limit: Deadline;
-  Drain: function(Output: H; WaitMs: uint64): result of (boolean, E)
-): result of (boolean, Failure of E);
+  Drain: function(Output: H; WaitMs: uint64): result of [boolean, E]
+): result of [boolean, Failure of [E]];
 where E: Error;
 begin
   case Remaining(Limit) of

@@ -4,29 +4,27 @@ program Text;
 
 begin
   const _cache: string := 'a''b';
-  const Joined: string := 'ä' #10 // continue the literal
-                          'z';
+  const Joined: string := 'ä' + #10 + // Continue the expression on the next line.
+    'z';
 
-  if _cache <> 'a' #39 'b' then
+  if _cache <> 'a' + #39 + 'b' then
     panic('apostrophe');
   end if;
 
-  if Joined <> 'ä'#10'z' then
+  if Joined <> 'ä' + #10 + 'z' then
     panic('joined text');
   end if;
 
-  if 'one' 'two' <> 'onetwo' then
-    panic('adjacent quoted elements');
+  if 'one' + 'two' <> 'onetwo' then
+    panic('explicit text concatenation');
   end if;
 
-  if #228#8_364#128512 <> 'ä€😀' then
+  if #228 + #8_364 + #128512 <> 'ä€😀' then
     panic('encoded scalars');
   end if;
 
-  if #0#1114111 <> string.FromCodePoint(0) + string.FromCodePoint(1114111) then
+  if #0 + #1114111 <> string.FromCodePoint(0) + string.FromCodePoint(1114111) then
     panic('scalar bounds');
   end if;
-end;
-
 end program;
 

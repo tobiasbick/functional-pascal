@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Audio as A;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI Knob layout.
 @C.Layout
@@ -15,11 +17,11 @@ public type Knob = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Native Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Native Suffix field.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
   // Native Size field.
   public Size: float32 := 0.0;
   // Native Step field.
@@ -44,11 +46,11 @@ public type Fader = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Native Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Native Suffix field.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
   // Native Length field.
   public Length: float32 := 0.0;
   // Native Horizontal field.
@@ -58,11 +60,11 @@ public type Fader = record
   // Native Reset field.
   public Reset: float32 := 0.0;
   // Native Ticks field.
-  public Ticks: option of cpointer of float32 := None;
+  public Ticks: option of [cpointer of float32] := None;
   // Native Count field.
   public Count: int32 := 0;
   // Native Levels field.
-  public Levels: option of cpointer of float32 := None;
+  public Levels: option of [cpointer of float32] := None;
   // Native Channels field.
   public Channels: int32 := 0;
   // Native HideValue field.
@@ -102,9 +104,9 @@ public type Step = record
   // Native Target field.
   public Target: uint32 := 0;
   // Native Title field.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // Native Body field.
-  public Body: option of cpointer of C.Char := None;
+  public Body: option of [cpointer of C.Char] := None;
   // Native Side field.
   public Side: A.Placement := A.Placement.BottomStart;
 end record;
@@ -121,13 +123,13 @@ public type Guide = record
   // Native BlockTarget field.
   public BlockTarget: boolean := false;
   // Native NextLabel field.
-  public NextLabel: option of cpointer of C.Char := None;
+  public NextLabel: option of [cpointer of C.Char] := None;
   // Native BackLabel field.
-  public BackLabel: option of cpointer of C.Char := None;
+  public BackLabel: option of [cpointer of C.Char] := None;
   // Native DoneLabel field.
-  public DoneLabel: option of cpointer of C.Char := None;
+  public DoneLabel: option of [cpointer of C.Char] := None;
   // Native CountFormat field.
-  public CountFormat: option of cpointer of C.Char := None;
+  public CountFormat: option of [cpointer of C.Char] := None;
 end record;
 
 // Draw the Knob in Ui at Id with Options. Update Value within Minimum and Maximum.
@@ -179,9 +181,9 @@ public type Wave = record
   // Fit the entire recording.
   public Clip: boolean := false;
   // Optional writable playhead fraction.
-  public Progress: option of cpointer of float32 := None;
+  public Progress: option of [cpointer of float32] := None;
   // Optional speaker byte per sample.
-  public Owners: option of cpointer of uint8 := None;
+  public Owners: option of [cpointer of uint8] := None;
   // Speaker for a single-color strip.
   public Owner: A.Speaker := A.Speaker.You;
   // Override the default speaker color.
@@ -228,21 +230,21 @@ public type Session = record
   // Reserved by CUI.
   public Reserved: int32 := 0;
   // Optional speaker byte per sample.
-  public Owners: option of cpointer of uint8 := None;
+  public Owners: option of [cpointer of uint8] := None;
   // Override the activity caption.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Words already spoken.
-  public Transcript: option of cpointer of C.Char := None;
+  public Transcript: option of [cpointer of C.Char] := None;
   // Remaining words to dim.
-  public Upcoming: option of cpointer of C.Char := None;
+  public Upcoming: option of [cpointer of C.Char] := None;
   // Participant speaking the transcript.
   public Speaker: A.Speaker := A.Speaker.You;
   // Local participant name.
-  public You: option of cpointer of C.Char := None;
+  public You: option of [cpointer of C.Char] := None;
   // Remote participant name.
-  public Assistant: option of cpointer of C.Char := None;
+  public Assistant: option of [cpointer of C.Char] := None;
   // Optional writable mute toggle.
-  public Muted: option of cpointer of boolean := None;
+  public Muted: option of [cpointer of boolean] := None;
   // Hide the End button.
   public NoEnd: boolean := false;
   // Horizontal extent.

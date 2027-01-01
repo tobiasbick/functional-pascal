@@ -37,7 +37,7 @@ end function;
 procedure Clear(var Data: State);
 begin
   if Data.Painted > 0 then
-    Console.WriteError(#27'[' + Number(Data.Painted) + 'A'#13#27'[J');
+    Console.WriteError(#27 + '[' + Number(Data.Painted) + 'A' + #13 + #27 + '[J');
     Data.Painted := 0;
   end if;
 end procedure;
@@ -79,7 +79,7 @@ begin
       Running := Running + 1;
       const Elapsed: uint64 := Now - Data.StartedAt[Slot];
       if Elapsed >= SummaryInterval then
-        Details := Details + #10'    ' + Progress.Display(Data.Cases[Data.Active[Slot]].Name) +
+        Details := Details + #10 + '    ' + Progress.Display(Data.Cases[Data.Active[Slot]].Name) +
           '  ' + Duration(Elapsed);
       end if;
     end if;
@@ -147,7 +147,7 @@ begin
         Cells := Cells + Cost;
       end while;
 
-      Lines := Lines + #27'[33m' + Line + #27'[0m'#10;
+      Lines := Lines + #27 + '[33m' + Line + #27 + '[0m' + #10;
       Data.Painted := Data.Painted + 1;
     end if;
   end for;

@@ -50,7 +50,7 @@ end function;
 
 // Decode the feature list of Note in File. Return a mask or a diagnostic for the checker.
 // Documentation reads the same spelling without running the native CPU probe.
-public function Read(File: Pool.SyntaxFile; Note: Nodes.Node): result of (uint64, string);
+public function Read(File: Pool.SyntaxFile; Note: Nodes.Node): result of [uint64, string];
 begin
   const Value: string := Argument(File, Note);
   if Value = '' then

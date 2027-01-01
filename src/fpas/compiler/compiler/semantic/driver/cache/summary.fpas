@@ -78,7 +78,7 @@ end function;
 
 // Decode the flow summary in Data for a unit with InterfaceLimit interface symbols.
 // Return None for missing, malformed, or out-of-range summaries.
-public function Decode(Data: array of uint8; InterfaceLimit: int64): option of Model.FlowSummary;
+public function Decode(Data: array of uint8; InterfaceLimit: int64): option of [Model.FlowSummary];
 begin
   var Header: Wire.Reader := Wire.Reader(Data := Data);
   if (InterfaceLimit < 0) or (Wire.ReadNumber(var Header) <> FormatVersion) then
@@ -249,7 +249,7 @@ begin
   if Item.InterfaceSymbols > Item.Symbols.Length() then
     return false;
   end if;
-  const Decoded: option of Model.FlowSummary := Decode(Bytes, Item.InterfaceSymbols);
+  const Decoded: option of [Model.FlowSummary] := Decode(Bytes, Item.InterfaceSymbols);
   if Decoded is None then
     return false;
   end if;

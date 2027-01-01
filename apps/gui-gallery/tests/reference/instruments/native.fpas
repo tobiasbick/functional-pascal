@@ -6,7 +6,9 @@ uses Std.Interop.C as C;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI Series layout.
 @C.Layout
@@ -14,7 +16,7 @@ public type Series = record
   // Native Values field.
   public Values: cpointer of float32;
   // Native Name field.
-  public Name: option of cpointer of C.Char := None;
+  public Name: option of [cpointer of C.Char] := None;
   // Native Accent field.
   public Accent: boolean := false;
 end record;
@@ -29,9 +31,9 @@ public type Note = record
   // Native Y field.
   public Y: float64 := 0.0;
   // Native Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Native Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
   // Native Accent field.
   public Accent: boolean := false;
   // Native Color field.
@@ -54,7 +56,7 @@ public type ChartOptions = record
   // Native Hours field.
   public Hours: int32 := 0;
   // Native XFormat field.
-  public XFormat: option of cpointer of C.Char := None;
+  public XFormat: option of [cpointer of C.Char] := None;
   // Native Spacing field.
   public Spacing: float64 := 0.0;
   // Native Low field.
@@ -62,9 +64,9 @@ public type ChartOptions = record
   // Native High field.
   public High: float32 := 0.0;
   // Native Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Native Suffix field.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
   // Native Pitch field.
   public Pitch: float32 := 0.0;
   // Native NoGrid field.
@@ -74,17 +76,17 @@ public type ChartOptions = record
   // Native NoReadout field.
   public NoReadout: boolean := false;
   // Native Notes field.
-  public Notes: option of cpointer of Note := None;
+  public Notes: option of [cpointer of Note] := None;
   // Native Count field.
   public Count: int32 := 0;
   // Native XLabel field.
-  public XLabel: option of cpointer of C.Untyped := None;
+  public XLabel: option of [cpointer of C.Untyped] := None;
   // Native XUser field.
-  public XUser: option of cpointer of C.Untyped := None;
+  public XUser: option of [cpointer of C.Untyped] := None;
   // Native ValueLabel field.
-  public ValueLabel: option of cpointer of C.Untyped := None;
+  public ValueLabel: option of [cpointer of C.Untyped] := None;
   // Native ValueUser field.
-  public ValueUser: option of cpointer of C.Untyped := None;
+  public ValueUser: option of [cpointer of C.Untyped] := None;
 end record;
 
 // CUI Hit layout.
@@ -112,7 +114,7 @@ public type TrackOptions = record
   // Native Hours field.
   public Hours: int32 := 0;
   // Native Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Native LabelStep field.
   public LabelStep: float64 := 0.0;
   // Native Selected field.
@@ -124,9 +126,9 @@ public type TrackOptions = record
   // Native NoAxis field.
   public NoAxis: boolean := false;
   // Native Label field.
-  public Label: option of cpointer of C.Untyped := None;
+  public Label: option of [cpointer of C.Untyped] := None;
   // Native User field.
-  public User: option of cpointer of C.Untyped := None;
+  public User: option of [cpointer of C.Untyped] := None;
 end record;
 
 // CUI Edit layout.
@@ -150,9 +152,9 @@ public type Reading = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Suffix field.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
   // Native Detail field.
-  public Detail: option of cpointer of C.Char := None;
+  public Detail: option of [cpointer of C.Char] := None;
   // Native Size field.
   public Size: int32 := 0;
   // Native Tone field.

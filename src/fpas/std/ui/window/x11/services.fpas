@@ -53,7 +53,7 @@ end record;
 @C.Layout
 type RawPointer = union
   Address: uint64;
-  Pointer: option of cpointer of C.Untyped;
+  Pointer: option of [cpointer of C.Untyped];
 end union;
 
 function AllocateId(Connection: uint64): uint32 external Xcb name 'xcb_generate_id';
@@ -87,7 +87,7 @@ function GetGeometryReply(
   Connection: uint64;
   Request: Properties.Cookie;
   ErrorOut: uint64
-): option of cpointer of GeometryReply external Xcb name 'xcb_get_geometry_reply';
+): option of [cpointer of GeometryReply] external Xcb name 'xcb_get_geometry_reply';
 
 function Translate(
   Connection: uint64;
@@ -101,7 +101,7 @@ function TranslateResult(
   Connection: uint64;
   Request: Properties.Cookie;
   ErrorOut: uint64
-): option of cpointer of TranslateReply external Xcb name 'xcb_translate_coordinates_reply';
+): option of [cpointer of TranslateReply] external Xcb name 'xcb_translate_coordinates_reply';
 
 function OpenFont(
   Connection: uint64;
@@ -201,7 +201,7 @@ begin
   end case;
 end function;
 
-function PointerFromUint64(Value: uint64): option of cpointer of C.Untyped;
+function PointerFromUint64(Value: uint64): option of [cpointer of C.Untyped];
 begin
   if Value = 0 then
     return None;
@@ -212,7 +212,7 @@ begin
 end function;
 
 // Minimize the X11 window in Data via WM_CHANGE_STATE (IconicState).
-public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Minimize(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const ChangeAtom: uint32 := C.Load(Data.X.WmChangeState);
   if ChangeAtom = 0 then
@@ -229,7 +229,7 @@ begin
 end function;
 
 // Maximize the X11 window in Data via _NET_WM_STATE.
-public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Maximize(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const StateAtom: uint32 := C.Load(Data.X.WindowState);
   const HorzAtom: uint32 := C.Load(Data.X.MaximizedHorz);
@@ -248,7 +248,7 @@ begin
 end function;
 
 // Restore the X11 window in Data from minimized, maximized, or fullscreen state.
-public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Restore(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
@@ -290,11 +290,11 @@ public function SetPosition(
   Data: Storage.View;
   X: int32;
   Y: int32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
-  using const Coords: C.Block of int32 := C.Allocate(2);
+  using const Coords: C.Block of [int32] := C.Allocate(2);
   Coords.Store(0, X);
   Coords.Store(1, Y);
   const Code: int64 := Properties.Status(
@@ -314,7 +314,7 @@ public function SetSize(
   Data: Storage.View;
   Width: int32;
   Height: int32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
     return Error(Model.WindowError.InvalidOptions);
@@ -330,7 +330,7 @@ begin
   end if;
   const PixelW: int32 := cast ((cast Width as int64 * cast Dpi as int64 + 48) div 96) as int32;
   const PixelH: int32 := cast ((cast Height as int64 * cast Dpi as int64 + 48) div 96) as int32;
-  using const Dims: C.Block of uint32 := C.Allocate(2);
+  using const Dims: C.Block of [uint32] := C.Allocate(2);
   Dims.Store(0, cast PixelW as uint32);
   Dims.Store(1, cast PixelH as uint32);
   const Code: int64 := Properties.Status(
@@ -348,13 +348,13 @@ begin
 end function;
 
 // Read the current X11 placement and desktop state for Data.
-public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
+public function PlacementOf(Data: Storage.View): result of [Model.Placement, Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
   const Root: uint32 := C.Load(Data.X.Root);
 
-  const GeomFound: option of cpointer of GeometryReply := GetGeometryReply(
+  const GeomFound: option of [cpointer of GeometryReply] := GetGeometryReply(
     Connection,
     GetGeometry(Connection, Id),
     0
@@ -368,7 +368,7 @@ begin
   const Height: int32 := cast C.Load(Geom.Height) as int32;
   Properties.Free(C.Erase(Geom));
 
-  const PosFound: option of cpointer of TranslateReply := TranslateResult(
+  const PosFound: option of [cpointer of TranslateReply] := TranslateResult(
     Connection,
     Translate(Connection, Id, Root, 0, 0),
     0
@@ -398,7 +398,7 @@ end function;
 public function SetCursor(
   Data: Storage.View;
   Shape: Model.Cursor
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
@@ -487,7 +487,7 @@ end procedure;
 public function SetTextInputRect(
   Data: Storage.View;
   Area: Model.CaretRect
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   discard Data;
   discard Area;
@@ -498,7 +498,7 @@ end function;
 public function BeginMove(
   Data: Storage.View;
   Serial: uint32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   const MoveAtom: uint32 := C.Load(Data.X.MoveResize);
   if MoveAtom = 0 then
@@ -526,7 +526,7 @@ begin
   else
     cast PointerY as int16
   end if;
-  const PosFound: option of cpointer of TranslateReply := TranslateResult(
+  const PosFound: option of [cpointer of TranslateReply] := TranslateResult(
     Connection,
     Translate(Connection, Id, Root, ClampedX, ClampedY),
     0
@@ -562,7 +562,7 @@ end function;
 // Return the borrowed native XCB connection handle for Data.
 public function NativeHandle(
   Data: Storage.View
-): result of (Model.NativeDisplay, Model.WindowError);
+): result of [Model.NativeDisplay, Model.WindowError];
 begin
   return Ok(
     Model.NativeDisplay(

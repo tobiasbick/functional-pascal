@@ -48,7 +48,5 @@ begin
   then
     panic('Mixed math ABI result');
   end if;
-end;
-
 end program;
 

@@ -139,7 +139,5 @@ begin
     );
     CheckKernel(File.ReadBytes(Root + 'de440s.bsp').Unwrap());
   end if;
-end;
-
 end program;
 

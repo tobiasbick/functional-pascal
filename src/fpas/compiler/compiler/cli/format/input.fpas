@@ -18,10 +18,10 @@ uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Source.Text as Text;
 
 // A formatted document or the diagnostics that prevented safe formatting.
-public type Formatted = result of (string, array of Diagnostics.Diagnostic);
+public type Formatted = result of [string, array of Diagnostics.Diagnostic];
 
 // Read the byte stream through EOF, including its original line endings and any BOM.
-public function Read(): result of (array of uint8, Fs.IoError);
+public function Read(): result of [array of uint8, Fs.IoError];
 begin
   return Options.ReadStdin();
 end function;
@@ -97,7 +97,7 @@ begin
     'unit FormatInput;' + Ending + Ending
   end if);
   const Suffix: string := (if Body then
-    'end;' + Ending + Ending + 'end program;'
+    'end program;'
   else
     'end unit;'
   end if) + Ending + Ending;

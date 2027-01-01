@@ -77,8 +77,8 @@ begin
 end function;
 
 // Validate that all fields of Budget are non-negative.
-public pure function Validate(Budget: Limits): result of (boolean, BigIntError);
-ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+public pure function Validate(Budget: Limits): result of [boolean, BigIntError];
+ensures (Outcome: result of [boolean, BigIntError]): not Outcome.IsOk()
   or ((Budget.MaxWords >= 0) and (Budget.MaxDecimalDigits >= 0)
   and (Budget.MaxScratchWords >= 0));
 begin
@@ -90,9 +90,9 @@ begin
 end function;
 
 // Add two non-negative counts without signed 64-bit overflow.
-public pure function CheckedAddNonNeg(Left: int64; Right: int64): result of (int64, BigIntError);
+public pure function CheckedAddNonNeg(Left: int64; Right: int64): result of [int64, BigIntError];
 requires (Left >= 0) and (Right >= 0);
-ensures (Outcome: result of (int64, BigIntError)): not Outcome.IsOk()
+ensures (Outcome: result of [int64, BigIntError]): not Outcome.IsOk()
   or (Outcome.Unwrap() >= Left);
 begin
   if not CanAddNonNeg(Left, Right) then
@@ -103,9 +103,9 @@ begin
 end function;
 
 // Multiply two non-negative counts without signed 64-bit overflow.
-public pure function CheckedMulNonNeg(Left: int64; Right: int64): result of (int64, BigIntError);
+public pure function CheckedMulNonNeg(Left: int64; Right: int64): result of [int64, BigIntError];
 requires (Left >= 0) and (Right >= 0);
-ensures (Outcome: result of (int64, BigIntError)): not Outcome.IsOk()
+ensures (Outcome: result of [int64, BigIntError]): not Outcome.IsOk()
   or (Outcome.Unwrap() >= 0);
 begin
   if not CanMulNonNeg(Left, Right) then
@@ -116,9 +116,9 @@ begin
 end function;
 
 // Check that a result word count fits within Budget after validating Budget.
-public pure function CheckWords(Count: int64; Budget: Limits): result of (boolean, BigIntError);
+public pure function CheckWords(Count: int64; Budget: Limits): result of [boolean, BigIntError];
 requires Count >= 0;
-ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+ensures (Outcome: result of [boolean, BigIntError]): not Outcome.IsOk()
   or (Count <= Budget.MaxWords);
 begin
   if not IsValid(Budget) then
@@ -133,9 +133,9 @@ begin
 end function;
 
 // Check that an intermediate buffer word count fits within Budget after validating Budget.
-public pure function CheckScratch(Count: int64; Budget: Limits): result of (boolean, BigIntError);
+public pure function CheckScratch(Count: int64; Budget: Limits): result of [boolean, BigIntError];
 requires Count >= 0;
-ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+ensures (Outcome: result of [boolean, BigIntError]): not Outcome.IsOk()
   or (Count <= Budget.MaxScratchWords);
 begin
   if not IsValid(Budget) then
@@ -150,9 +150,9 @@ begin
 end function;
 
 // Check that a decimal digit count fits within Budget after validating Budget.
-public pure function CheckDigits(Count: int64; Budget: Limits): result of (boolean, BigIntError);
+public pure function CheckDigits(Count: int64; Budget: Limits): result of [boolean, BigIntError];
 requires Count >= 0;
-ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+ensures (Outcome: result of [boolean, BigIntError]): not Outcome.IsOk()
   or (Count <= Budget.MaxDecimalDigits);
 begin
   if not IsValid(Budget) then

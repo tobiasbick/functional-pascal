@@ -18,7 +18,7 @@ public type RunError = error
   Render(Cause: Frames.RenderError) = 'Terminal view rendering failed';
 end error;
 
-function TerminalResult of T(Value: result of (T, Console.IoError)): result of (T, RunError);
+function TerminalResult of [T](Value: result of [T, Console.IoError]): result of [T, RunError];
 begin
   case Value of
     when Ok(const Item: T):
@@ -28,7 +28,7 @@ begin
   end case;
 end function;
 
-function RenderResult of T(Value: result of (T, Frames.RenderError)): result of (T, RunError);
+function RenderResult of [T](Value: result of [T, Frames.RenderError]): result of [T, RunError];
 begin
   case Value of
     when Ok(const Item: T):
@@ -38,12 +38,12 @@ begin
   end case;
 end function;
 
-function Receive of (TModel, TMsg, THost)(
+function Receive of [TModel, TMsg, THost](
   Device: Console.Terminal;
-  var State: Headless.Session of (TModel, TMsg, THost);
-  var PendingEvent: option of Console.Event;
+  var State: Headless.Session of [TModel, TMsg, THost];
+  var PendingEvent: option of [Console.Event];
   WaitMs: uint64
-): result of (boolean, RunError);
+): result of [boolean, RunError];
 begin
   case PendingEvent of
     when Some(const Held: Console.Event):
@@ -57,7 +57,7 @@ begin
       null;
   end case;
 
-  const Pending: option of Console.Event := try TerminalResult(Console.ReadEvent(Device, WaitMs));
+  const Pending: option of [Console.Event] := try TerminalResult(Console.ReadEvent(Device, WaitMs));
   case Pending of
     when Some(const Input: Console.Event):
       if Headless.Send(var State, Input) = Mvu.Admission.Full then
@@ -71,14 +71,14 @@ begin
   end case;
 end function;
 
-function Drive of (TModel, TMsg, THost)(
+function Drive of [TModel, TMsg, THost](
   Device: Console.Terminal;
-  var State: Headless.Session of (TModel, TMsg, THost);
-  var Work: Runner.Runner of TMsg
-): result of (boolean, RunError);
+  var State: Headless.Session of [TModel, TMsg, THost];
+  var Work: Runner.Runner of [TMsg]
+): result of [boolean, RunError];
 begin
   var Front: Frames.Buffer := Frames.Buffer();
-  var PendingEvent: option of Console.Event := None;
+  var PendingEvent: option of [Console.Event] := None;
   discard try TerminalResult(Frames.Present(Device, var Front, State.Display.Picture));
 
   while true do
@@ -107,9 +107,9 @@ begin
   end while;
 end function;
 
-function WithTerminal of T(
+function WithTerminal of [T](
   Operate: function(Device: Console.Terminal): T
-): result of (T, Console.IoError);
+): result of [T, Console.IoError];
 begin
   using const Device: Console.Terminal := try Console.OpenTerminal();
   return Ok(Operate(Device));
@@ -120,25 +120,25 @@ end function;
 // the current TModel at the terminal size. Settings configures queue admission,
 // the optional q shortcut, and the host request observer. The terminal is restored
 // before Run returns. The MVU runner executes deferred jobs as scoped tasks.
-public function RunWithInput of (TModel, TMsg, THost)(
+public function RunWithInput of [TModel, TMsg, THost](
   InitialModel: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  View: escaping function(Model: TModel; Size: Console.Dimensions): Views.View of TMsg;
-  Settings: Headless.Options of (TModel, THost);
-  OnKey: option of Headless.KeyHandler of (TModel, TMsg)
-): result of (boolean, RunError);
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  View: escaping function(Model: TModel; Size: Console.Dimensions): Views.View of [TMsg];
+  Settings: Headless.Options of [TModel, THost];
+  OnKey: option of [Headless.KeyHandler of [TModel, TMsg]]
+): result of [boolean, RunError];
 requires Settings.Capacity > 0;
-ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
-  function InScope(Within: Tasks.Scope): result of (boolean, RunError);
-    function Serve(Device: Console.Terminal): result of (boolean, RunError);
+ensures (Outcome: result of [boolean, RunError]): not (Outcome is Ok(false));
+  function InScope(Within: Tasks.Scope): result of [boolean, RunError];
+    function Serve(Device: Console.Terminal): result of [boolean, RunError];
     begin
       const Viewport: Console.Dimensions := try TerminalResult(Console.Size(Device));
-      var State: Headless.Session of (TModel, TMsg, THost) := try RenderResult(
+      var State: Headless.Session of [TModel, TMsg, THost] := try RenderResult(
         Headless.Start(InitialModel, Update, View, Viewport, Settings)
       );
       State.OnKey := OnKey;
-      var Work: Runner.Runner of TMsg := Runner.Open(Within, Settings.Capacity, None);
-      const Outcome: result of (boolean, RunError) := Drive(Device, var State, var Work);
+      var Work: Runner.Runner of [TMsg] := Runner.Open(Within, Settings.Capacity, None);
+      const Outcome: result of [boolean, RunError] := Drive(Device, var State, var Work);
       Runner.Close(var Work, var State.Runtime);
       return Outcome;
     end function;
@@ -153,14 +153,14 @@ end function;
 
 // Run InitialModel with Update, View and Settings using the default key bindings.
 // Return Ok(true) on normal exit or the terminal or rendering error.
-public function Run of (TModel, TMsg, THost)(
+public function Run of [TModel, TMsg, THost](
   InitialModel: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  View: escaping function(Model: TModel; Size: Console.Dimensions): Views.View of TMsg;
-  Settings: Headless.Options of (TModel, THost)
-): result of (boolean, RunError);
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  View: escaping function(Model: TModel; Size: Console.Dimensions): Views.View of [TMsg];
+  Settings: Headless.Options of [TModel, THost]
+): result of [boolean, RunError];
 requires Settings.Capacity > 0;
-ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, RunError]): not (Outcome is Ok(false));
 begin
   return RunWithInput(InitialModel, Update, View, Settings, None);
 end function;

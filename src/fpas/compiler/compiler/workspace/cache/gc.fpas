@@ -66,7 +66,7 @@ begin
   end case;
 end procedure;
 
-function RemoveBuild(Item: Inventory.EntryRecord): result of (boolean, Fs.IoError);
+function RemoveBuild(Item: Inventory.EntryRecord): result of [boolean, Fs.IoError];
 begin
   // Keep the lock file and hold its handle until the receipt is removed.
   using const Held: Native.FileLock := try File.TryLock(Item.Path + '.lock');
@@ -91,7 +91,7 @@ begin
   if DryRun then
     return true;
   end if;
-  const Outcome: result of (boolean, Native.IoError) := if Item.Kind =
+  const Outcome: result of [boolean, Native.IoError] := if Item.Kind =
     Policy.ArtifactKind.Build
   then
     RemoveBuild(Item)
@@ -161,7 +161,7 @@ begin
   const Budget: int64 := Config.BudgetBytes;
   const LowWater: int64 := Config.LowWaterBytes;
 
-  var SurvivorsBuf: ArrayList.Buffer of Inventory.EntryRecord := ArrayList.Empty();
+  var SurvivorsBuf: ArrayList.Buffer of [Inventory.EntryRecord] := ArrayList.Empty();
   var LiveBytes: int64 := 0;
 
   for Item: Inventory.EntryRecord in Report.Entries do
@@ -238,7 +238,7 @@ function RunLockedSweep(
   DirPath: string;
   Now: int64;
   ProtectName: string
-): result of (ClearResult, Fs.IoError);
+): result of [ClearResult, Fs.IoError];
 begin
   const LockPath: string := Paths.Join(DirPath, LockFile, Paths.NativeStyle());
   using const Held: Native.FileLock := try File.TryLock(LockPath);

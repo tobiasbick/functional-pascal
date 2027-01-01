@@ -63,7 +63,8 @@ end function;
 
 function Scene(Settings: Options; First: G.Texture; Second: G.Texture): G.Frame;
 begin
-  const Texture: function(I: int64): G.Texture := function(I: int64): G.Texture begin
+  const Texture: function(I: int64): G.Texture := function(I: int64): G.Texture;
+  begin
     return if Settings.Alternate and (I mod 2 = 1) then
       Second
     else
@@ -73,7 +74,8 @@ begin
 
   if Settings.Mesh then
     const Faces: array of G.Triangle := array.Generate(
-      Settings.Count, function(I: int64): G.Triangle begin
+      Settings.Count, function(I: int64): G.Triangle;
+      begin
         const X: float32 := cast (4 * (I mod 100)) as float32;
         const Y: float32 := cast (4 * (I div 100)) as float32;
         return G.Triangle(
@@ -88,7 +90,8 @@ begin
   end if;
 
   const Items: array of G.Quad := array.Generate(
-    Settings.Count, function(I: int64): G.Quad begin
+    Settings.Count, function(I: int64): G.Quad;
+    begin
       return G.Quad(
         Texture := Texture(I),
         Source := G.Rect(X := cast ((I div 2) mod 2) as int32, Width := 1, Height := 1),
@@ -108,12 +111,12 @@ function Present(
   Picture: G.Frame;
   var Elapsed: uint64;
   var Wait: uint64
-): result of (G.Report, G.GraphicsError);
+): result of [G.Report, G.GraphicsError];
 begin
   const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 10000;
   while Time.MonotonicMilliseconds().Unwrap() < Deadline do
     for I: int64 := 1 to 64 do
-      const Event: option of Window.Event := Window.Poll(Owner).Unwrap();
+      const Event: option of [Window.Event] := Window.Poll(Owner).Unwrap();
       if Event is None then
         break;
       end if;
@@ -123,9 +126,7 @@ begin
       end if;
     end for;
     const State: Window.Snapshot := Window.Inspect(Owner).Unwrap();
-    const Frame: G.Frame := Picture with
-      Revision := State.Revision;
-    end with;
+    const Frame: G.Frame := Picture with (Revision := State.Revision);
     const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
     const Report: G.Report := try G.Draw(Renderer, Frame);
     Elapsed := Elapsed + (Time.MonotonicNanoseconds().Unwrap() - Start);
@@ -142,7 +143,7 @@ begin
   panic('Presentation timed out');
 end function;
 
-function Run(Owner: Window.Handle; Renderer: G.Renderer): result of (boolean, G.GraphicsError);
+function Run(Owner: Window.Handle; Renderer: G.Renderer): result of [boolean, G.GraphicsError];
 begin
   const Settings: Options := Parse();
   const First: G.Texture := try G.Upload(
@@ -240,7 +241,5 @@ begin
     end if
   );
   discard G.WithRenderer(Owner, Limits, Run).Unwrap();
-end;
-
 end program;
 

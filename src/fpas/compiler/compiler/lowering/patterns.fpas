@@ -188,9 +188,7 @@ begin
         for NameBinding: PatternBinding in CollectBindings(Label) do
           const Slot: int64 := ImageRoutines.AddRegister(NameBinding.SubjectType);
           Bindings := Bindings + [
-            NameBinding with
-              Register := Slot;
-            end with
+            NameBinding with (Register := Slot)
           ];
         end for;
       end if;

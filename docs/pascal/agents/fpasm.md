@@ -127,8 +127,6 @@ begin
   end for;
 
   Console.WriteLn($'first={Found} empty={Missing}');
-end;
-
 end program;
 
 ```
@@ -220,8 +218,6 @@ begin
   const First: uint64 := Tickets.Next(Counter);
   const Next: uint64 := Cells.LoadU64(Counter);
   Console.WriteLn($'{First} {Next}');
-end;
-
 end program;
 
 ```

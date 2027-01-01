@@ -74,26 +74,27 @@ end procedure;
 procedure CapturesOnlyLiveBindingsAfterSiblingSlotsAreReused();
 begin
   Harness.RunSource(
-    'program Scopes;'#10
-    'function Read(Seed: int64): int64;'#10
-    '  function Twice(Value: int64): int64; begin return Value * 2; end function;'#10
-    'begin'#10
-    '  const Outer: int64 := Twice(Seed);'#10
-    '  if Seed > 0 then const First: int64 := 100; discard First; end if;'#10
-    '  if Seed > 0 then'#10
-    '    const Second: int64 := Outer + 1;'#10
-    '    const First: int64 := Outer + 2;'#10
-    '    parallel const Sum: int64 := First + Second; end parallel;'#10
-    '    return Sum;'#10
-    '  end if;'#10
-    '  return Outer;'#10
-    'end function;'#10
-    'function Next(): int64;'#10
-    '  function Twice(Value: int64): int64; begin return Value + Value; end function;'#10
-    'begin return Twice(6); end function;'#10
-    'begin'#10
-    '  if (Read(2) <> 11) or (Read(0) <> 0) or (Next() <> 12) then panic(''Wrong binding''); end if;'#10
-    'end; end program;',
+    'program Scopes;' + #10 +
+    'function Read(Seed: int64): int64;' + #10 +
+    '  function Twice(Value: int64): int64; begin return Value * 2; end function;' + #10 +
+    'begin' + #10 +
+    '  const Outer: int64 := Twice(Seed);' + #10 +
+    '  if Seed > 0 then const First: int64 := 100; discard First; end if;' + #10 +
+    '  if Seed > 0 then' + #10 +
+    '    const Second: int64 := Outer + 1;' + #10 +
+    '    const First: int64 := Outer + 2;' + #10 +
+    '    parallel const Sum: int64 := First + Second; end parallel;' + #10 +
+    '    return Sum;' + #10 +
+    '  end if;' + #10 +
+    '  return Outer;' + #10 +
+    'end function;' + #10 +
+    'function Next(): int64;' + #10 +
+    '  function Twice(Value: int64): int64; begin return Value + Value; end function;' + #10 +
+    'begin return Twice(6); end function;' + #10 +
+    'begin' + #10 +
+    '  if (Read(2) <> 11) or (Read(0) <> 0) or (Next() <> 12) then panic(''Wrong binding''); end if;' +
+    #10 +
+    'end program;',
     0, '', []
   );
 end procedure;
@@ -129,8 +130,8 @@ end procedure;
 procedure RejectsParallelInitializerWrittenHasAForbiddenEffectFsWrite();
 begin
   Harness.RejectStatements(
-    '  parallel'#10
-    '    const Written: result of (uint64, Fs.IoError) := Fs.WriteBytes(''x'', []);'#10
+    '  parallel' + #10 +
+    '    const Written: result of [uint64, Fs.IoError] := Fs.WriteBytes(''x'', []);' + #10 +
     '  end parallel;', ['FP3070: Parallel initializer Written has a forbidden effect', 'fs.write']
   );
 end procedure;
@@ -139,8 +140,9 @@ end procedure;
 procedure RejectsParallelInitializerItemsHasAForbiddenEffectConsoleWrite();
 begin
   Harness.RejectDeclarations(
-    'uses Std.Console as Console;'#10
-    'function Impure(Index: int64): int64; begin Console.WriteLn(''called''); return Index; end function;'#10
+    'uses Std.Console as Console;' + #10 +
+    'function Impure(Index: int64): int64; begin Console.WriteLn(''called''); return Index; end function;' +
+    #10 +
     'procedure Bad(); begin parallel const Items: array of int64 := array.Generate(3, Impure); end parallel; end procedure;',
     ['Parallel initializer Items has a forbidden effect', 'console.write']
   );
@@ -150,7 +152,8 @@ end procedure;
 procedure RejectsParallelInitializerAHasAForbiddenEffectConsoleWrite();
 begin
   Harness.RejectDeclarations(
-    'uses Std.Console as Console; function Touch(): int64; begin Console.WriteLn(''forbidden''); return 1; end function;'#10
+    'uses Std.Console as Console; function Touch(): int64; begin Console.WriteLn(''forbidden''); return 1; end function;' +
+    #10 +
     'procedure Bad(); begin parallel const A: int64 := Touch(); end parallel; end procedure;',
     ['Parallel initializer A has a forbidden effect', 'console.write']
   );
@@ -160,7 +163,8 @@ end procedure;
 procedure RejectsParallelInitializerAHasAForbiddenEffectFsWrite();
 begin
   Harness.RejectDeclarations(
-    'uses Std.Io.Fs as Fs; function Touch(): int64; begin discard Fs.WriteBytes(''file'', []); return 1; end function;'#10
+    'uses Std.Io.Fs as Fs; function Touch(): int64; begin discard Fs.WriteBytes(''file'', []); return 1; end function;' +
+    #10 +
     'procedure Bad(); begin parallel const A: int64 := Touch(); end parallel; end procedure;',
     ['Parallel initializer A has a forbidden effect', 'fs.write']
   );
@@ -170,7 +174,7 @@ end procedure;
 procedure RejectsParallelInitializerAHasAForbiddenEffectReadOf();
 begin
   Harness.RejectDeclarations(
-    'var Shared: int64 := 0;'#10
+    'var Shared: int64 := 0;' + #10 +
     'procedure Bad(); begin parallel const A: int64 := Shared; end parallel; end procedure;',
     ['Parallel initializer A has a forbidden effect', 'read of a mutable global']
   );
@@ -189,9 +193,11 @@ end procedure;
 procedure RejectsEffectFromRecordCleanup();
 begin
   Harness.RejectDeclarations(
-    'var Shared: int64 := 0;'#10
-    'type Owner = record public Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;'#10
-    'function Obtain(): int64; begin using const R: Owner := Owner(); return R.Code; end function;'#10
+    'var Shared: int64 := 0;' + #10 +
+    'type Owner = record public Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;' +
+    #10 +
+    'function Obtain(): int64; begin using const R: Owner := Owner(); return R.Code; end function;' +
+    #10 +
     'procedure Bad(); begin parallel const A: int64 := Obtain(); end parallel; end procedure;',
     ['Parallel initializer A has a forbidden effect', 'write to a mutable global']
   );
@@ -201,9 +207,11 @@ end procedure;
 procedure RejectsEffectFromArrayCleanup();
 begin
   Harness.RejectDeclarations(
-    'var Shared: int64 := 0;'#10
-    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;'#10
-    'function Obtain(): int64; begin using const List: array of Owner := [Owner()]; return List.Length(); end function;'#10
+    'var Shared: int64 := 0;' + #10 +
+    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;' +
+    #10 +
+    'function Obtain(): int64; begin using const List: array of Owner := [Owner()]; return List.Length(); end function;' +
+    #10 +
     'procedure Bad(); begin parallel const A: int64 := Obtain(); end parallel; end procedure;',
     ['Parallel initializer A has a forbidden effect', 'write to a mutable global']
   );
@@ -213,9 +221,11 @@ end procedure;
 procedure RejectsEffectFromDictionaryCleanup();
 begin
   Harness.RejectDeclarations(
-    'var Shared: int64 := 0;'#10
-    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;'#10
-    'function Obtain(): int64; begin using const Map: dict of string to Owner := [''k'': Owner()]; return Map.Length(); end function;'#10
+    'var Shared: int64 := 0;' + #10 +
+    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin Shared := Self.Code; end procedure; end record;' +
+    #10 +
+    'function Obtain(): int64; begin using const Map: dict of string to Owner := [''k'': Owner()]; return Map.Length(); end function;' +
+    #10 +
     'procedure Bad(); begin parallel const A: int64 := Obtain(); end parallel; end procedure;',
     ['Parallel initializer A has a forbidden effect', 'write to a mutable global']
   );
@@ -225,7 +235,8 @@ end procedure;
 procedure RejectsParallelBindingsCannotHoldResourceValues();
 begin
   Harness.RejectDeclarations(
-    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;'#10
+    'type Owner = record Code: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;' +
+    #10 +
     'procedure Bad(); begin parallel const A: Owner := Owner(); end parallel; end procedure;',
     ['Parallel bindings cannot hold resource values']
   );
@@ -235,7 +246,8 @@ end procedure;
 procedure RejectsParallelCaptureOfResource();
 begin
   Harness.RejectDeclarations(
-    'type Owner = record public Code: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;'#10
+    'type Owner = record public Code: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;' +
+    #10 +
     'procedure Bad(); begin using const R: Owner := Owner(); parallel const A: int64 := R.Code; end parallel; end procedure;',
     ['cannot capture a mutable or resource']
   );
@@ -245,8 +257,8 @@ end procedure;
 procedure RejectsUnresolvedIndirectCall();
 begin
   Harness.RejectDeclarations(
-    'function Pure(): int64; begin return 1; end function;'#10
-    'const Known: function(): int64 := Pure;'#10
+    'function Pure(): int64; begin return 1; end function;' + #10 +
+    'const Known: function(): int64 := Pure;' + #10 +
     'procedure Bad(Callback: function(): int64); begin parallel const A: int64 := Callback(); end parallel; end procedure;',
     ['unresolved indirect call']
   );
@@ -265,8 +277,8 @@ end procedure;
 procedure RejectsParallelCycleThroughACapturedBinding();
 begin
   Harness.RejectStatements(
-    'parallel const X: int64 := ReadX();'#10
-    'const ReadX: function(): int64 := function(): int64 begin return X; end function;'#10
+    'parallel const X: int64 := ReadX();' + #10 +
+    'const ReadX: function(): int64 := function(): int64; begin return X; end function;' + #10 +
     'end parallel;',
     ['FP3072: Parallel dependency cycle', '-> ReadX', '-> X']
   );

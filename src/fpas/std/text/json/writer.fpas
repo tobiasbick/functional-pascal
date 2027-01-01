@@ -117,7 +117,7 @@ begin
 end function;
 
 // Create a JSON array containing Items in order.
-public function Array(Items: array of Value): result of (Value, WriteError);
+public function Array(Items: array of Value): result of [Value, WriteError];
 begin
   var Output: Builder.Buffer := Builder.Empty();
   var Depth: int64 := 1;
@@ -144,9 +144,9 @@ begin
 end function;
 
 // Create a JSON object with Fields in order. Require unique property names.
-public function Object(Fields: array of Field): result of (Value, WriteError);
+public function Object(Fields: array of Field): result of [Value, WriteError];
 begin
-  var Names: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+  var Names: Maps.Table of [string, boolean] := Maps.Empty(Maps.HashText);
   var Output: Builder.Buffer := Builder.Empty();
   var Depth: int64 := 1;
   Builder.Append(var Output, '{');

@@ -36,13 +36,13 @@ end record;
 type QueryDevices = cpointer of function(
   Instance: uint64;
   var Count: uint32;
-  Items: option of cpointer of uint64
+  Items: option of [cpointer of uint64]
 ): int32;
 
 type QueryQueues = cpointer of procedure(
   Physical: uint64;
   var Count: uint32;
-  Items: option of cpointer of QueueInfo
+  Items: option of [cpointer of QueueInfo]
 );
 
 type Supports = cpointer of function(
@@ -65,13 +65,13 @@ public type Choice = record
 end record;
 
 // Return device identity and current presentation statistics for Session.
-public function Inspect(Session: Driver.Context): result of (Model.Info, Model.VulkanError);
+public function Inspect(Session: Driver.Context): result of [Model.Info, Model.VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   const Read: ReadProperties := C.Assume(
     try Driver.Instance(Session, 'vkGetPhysicalDeviceProperties')
   );
-  using const Block: C.Block of Properties := C.Allocate(1);
+  using const Block: C.Block of [Properties] := C.Allocate(1);
   const Details: cpointer of Properties := Block.Address();
   Read(C.Load(Data.Physical), Details);
   return Ok(
@@ -101,7 +101,7 @@ end function;
 function Families(
   Session: Driver.Context;
   Physical: uint64
-): result of (option of Policy.Queues, Model.VulkanError);
+): result of [option of [Policy.Queues], Model.VulkanError];
 begin
   const Query: QueryQueues := C.Assume(
     try Driver.Instance(Session, 'vkGetPhysicalDeviceQueueFamilyProperties')
@@ -115,7 +115,7 @@ begin
     return Ok(None);
   end if;
 
-  using const Values: C.Block of QueueInfo := C.Allocate(cast Count as int64);
+  using const Values: C.Block of [QueueInfo] := C.Allocate(cast Count as int64);
   Query(Physical, var Count, Some(Values.Address()));
   if cast Count as int64 > Values.Count() then
     return Error(Model.VulkanError.InvalidReply('vkGetPhysicalDeviceQueueFamilyProperties'));
@@ -143,13 +143,13 @@ function Candidate(
   Session: Driver.Context;
   Physical: uint64;
   VSync: boolean
-): result of (Choice, Model.VulkanError);
+): result of [Choice, Model.VulkanError];
 begin
   const Names: array of string := try Extensions.Read(Session, Physical);
   if not ('VK_KHR_swapchain' in Names) then
     return Error(Model.VulkanError.Unsupported('missing VK_KHR_swapchain'));
   end if;
-  const Pair: option of Policy.Queues := try Families(Session, Physical);
+  const Pair: option of [Policy.Queues] := try Families(Session, Physical);
   if Pair is None then
     return Error(Model.VulkanError.Unsupported('missing graphics or surface presentation queue'));
   end if;
@@ -178,7 +178,7 @@ end function;
 public function Select(
   Session: Driver.Context;
   VSync: boolean
-): result of (Choice, Model.VulkanError);
+): result of [Choice, Model.VulkanError];
 begin
   const Name: string := 'vkEnumeratePhysicalDevices';
   const Read: QueryDevices := C.Assume(try Driver.Instance(Session, Name));
@@ -194,7 +194,7 @@ begin
       break;
     end if;
 
-    using const Values: C.Block of uint64 := C.Allocate(cast Count as int64);
+    using const Values: C.Block of [uint64] := C.Allocate(cast Count as int64);
     const Status: int32 := Read(Instance, var Count, Some(Values.Address()));
     if Status = 5 then
       continue;
@@ -206,7 +206,7 @@ begin
     end if;
 
     var Reasons: string := '';
-    var Fallback: option of Choice := None;
+    var Fallback: option of [Choice] := None;
     for I: int64 := 0 to (cast Count as int64) - 1 do
       case Candidate(Session, Values.Load(I), VSync) of
         when Ok(const Item: Choice):

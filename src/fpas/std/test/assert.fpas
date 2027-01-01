@@ -5,7 +5,7 @@ unit Std.Test.Assert;
 uses Std.Test.Native as Native;
 uses Std.Text.Strings as Strings;
 
-type Failure of (E, A) = record
+type Failure of [E, A] = record
   public Message: string;
   public Expected: E;
   public Actual: A;
@@ -17,9 +17,9 @@ begin
   Native.Fail(Message);
 end procedure;
 
-procedure FailWith of (E, A)(Message: string; Expected: E; Actual: A);
+procedure FailWith of [E, A](Message: string; Expected: E; Actual: A);
 begin
-  const Details: Failure of (E, A) := Failure(
+  const Details: Failure of [E, A] := Failure(
     Message := Message,
     Expected := Expected,
     Actual := Actual
@@ -44,7 +44,7 @@ begin
 end procedure;
 
 // Require `Actual` and `Expected` to be structurally equal for the equatable type `T`.
-public procedure Equal of T(Expected: T; Actual: T);
+public procedure Equal of [T](Expected: T; Actual: T);
 where T: Equatable;
 begin
   if Actual <> Expected then
@@ -53,7 +53,7 @@ begin
 end procedure;
 
 // Require `Actual` and `Unexpected` to differ for the equatable type `T`.
-public procedure NotEqual of T(Unexpected: T; Actual: T);
+public procedure NotEqual of [T](Unexpected: T; Actual: T);
 where T: Equatable;
 begin
   if Actual = Unexpected then
@@ -63,7 +63,7 @@ end procedure;
 
 // Require the comparable value `Actual` of type `T` to lie in a valid inclusive range from `Low` to
 // `High`.
-public procedure InRange of T(Actual: T; Low: T; High: T);
+public procedure InRange of [T](Actual: T; Low: T; High: T);
 where T: Comparable;
 begin
   if not ((Low <= High) and (Actual >= Low) and (Actual <= High)) then
@@ -73,7 +73,7 @@ end procedure;
 
 // Require the comparable value `Actual` of type `T` to lie outside a valid inclusive range from
 // `Low` to `High`.
-public procedure NotInRange of T(Actual: T; Low: T; High: T);
+public procedure NotInRange of [T](Actual: T; Low: T; High: T);
 where T: Comparable;
 begin
   if not ((Low <= High) and ((Actual < Low) or (Actual > High))) then
@@ -100,7 +100,7 @@ begin
 end procedure;
 
 // Require `Actual`, an array of `T` elements, to contain no elements.
-public procedure Empty of T(Actual: array of T);
+public procedure Empty of [T](Actual: array of T);
 begin
   if Actual.Length() <> 0 then
     FailWith('Expected an empty array', 0, Actual.Length());
@@ -108,7 +108,7 @@ begin
 end procedure;
 
 // Require `Actual`, an array of `T` elements, to contain at least one element.
-public procedure NotEmpty of T(Actual: array of T);
+public procedure NotEmpty of [T](Actual: array of T);
 begin
   if Actual.Length() = 0 then
     FailWith('Expected at least one array element', 1, Actual.Length());
@@ -116,7 +116,7 @@ begin
 end procedure;
 
 // Require `Actual`, an array of `T` elements, to contain exactly one element.
-public procedure Single of T(Actual: array of T);
+public procedure Single of [T](Actual: array of T);
 begin
   if Actual.Length() <> 1 then
     FailWith('Expected a single array element', 1, Actual.Length());
@@ -124,7 +124,7 @@ begin
 end procedure;
 
 // Require the array `Actual` to contain `Expected` by equality on the element type `T`.
-public procedure Contains of T(Expected: T; Actual: array of T);
+public procedure Contains of [T](Expected: T; Actual: array of T);
 where T: Equatable;
 begin
   if not (Expected in Actual) then
@@ -133,7 +133,7 @@ begin
 end procedure;
 
 // Require the array `Actual` to contain no element equal to `Expected` for the element type `T`.
-public procedure DoesNotContain of T(Expected: T; Actual: array of T);
+public procedure DoesNotContain of [T](Expected: T; Actual: array of T);
 where T: Equatable;
 begin
   if Expected in Actual then
@@ -142,7 +142,7 @@ begin
 end procedure;
 
 // Require `Actual`, a dictionary from equatable keys `K` to values `V`, to contain key `Expected`.
-public procedure ContainsKey of (K, V)(Expected: K; Actual: dict of K to V);
+public procedure ContainsKey of [K, V](Expected: K; Actual: dict of K to V);
 where K: Equatable;
 begin
   if not (Expected in Actual) then
@@ -183,7 +183,7 @@ begin
 end procedure;
 
 // Require option `Actual` to hold a value of type `T`.
-public procedure IsSome of T(Actual: option of T);
+public procedure IsSome of [T](Actual: option of [T]);
 begin
   if Actual is None then
     FailWith('Expected Some', 'Some', Actual);
@@ -191,7 +191,7 @@ begin
 end procedure;
 
 // Require option `Actual` to be absent for its element type `T`.
-public procedure IsNone of T(Actual: option of T);
+public procedure IsNone of [T](Actual: option of [T]);
 begin
   if Actual is Some(_) then
     FailWith('Expected None', 'None', Actual);
@@ -199,7 +199,7 @@ begin
 end procedure;
 
 // Require result `Actual` to be a success of type `T` for error family `E`.
-public procedure IsOk of (T, E)(Actual: result of (T, E));
+public procedure IsOk of [T, E](Actual: result of [T, E]);
 where E: Error;
 begin
   if Actual is Error(_) then
@@ -208,7 +208,7 @@ begin
 end procedure;
 
 // Require result `Actual` to be a failure from error family `E` for success type `T`.
-public procedure IsError of (T, E)(Actual: result of (T, E));
+public procedure IsError of [T, E](Actual: result of [T, E]);
 where E: Error;
 begin
   if Actual is Ok(_) then
@@ -218,7 +218,7 @@ end procedure;
 
 // Require `Predicate` to return true for every element of type `T` in `Actual`. An empty array
 // satisfies this assertion.
-public procedure All of T(Actual: array of T; Predicate: function(Item: T): boolean);
+public procedure All of [T](Actual: array of T; Predicate: function(Item: T): boolean);
 begin
   for Item: T in Actual do
     if not Predicate(Item) then
@@ -232,7 +232,7 @@ begin
 end procedure;
 
 // Require `Actual` to be strictly greater than `Bound` for the comparable type `T`.
-public procedure GreaterThan of T(Actual: T; Bound: T);
+public procedure GreaterThan of [T](Actual: T; Bound: T);
 where T: Comparable;
 begin
   if not (Actual > Bound) then
@@ -241,7 +241,7 @@ begin
 end procedure;
 
 // Require `Actual` to be strictly less than `Bound` for the comparable type `T`.
-public procedure LessThan of T(Actual: T; Bound: T);
+public procedure LessThan of [T](Actual: T; Bound: T);
 where T: Comparable;
 begin
   if not (Actual < Bound) then
@@ -250,7 +250,7 @@ begin
 end procedure;
 
 // Require the array `Actual` of elements `T` to contain `Expected` elements.
-public procedure Count of T(Expected: int64; Actual: array of T);
+public procedure Count of [T](Expected: int64; Actual: array of T);
 begin
   if Actual.Length() <> Expected then
     FailWith('Array length differs', Expected, Actual.Length());
@@ -258,7 +258,7 @@ begin
 end procedure;
 
 // Require `Actual`, a dictionary from equatable keys `K` to values `V`, to omit key `Unexpected`.
-public procedure DoesNotContainKey of (K, V)(Unexpected: K; Actual: dict of K to V);
+public procedure DoesNotContainKey of [K, V](Unexpected: K; Actual: dict of K to V);
 where K: Equatable;
 begin
   if Unexpected in Actual then
@@ -283,7 +283,7 @@ begin
 end procedure;
 
 // Require `Actual`, a dictionary from equatable keys `K` to values `V`, to have no entries.
-public procedure EmptyDictionary of (K, V)(Actual: dict of K to V);
+public procedure EmptyDictionary of [K, V](Actual: dict of K to V);
 where K: Equatable;
 begin
   if Actual.Length() <> 0 then
@@ -292,7 +292,7 @@ begin
 end procedure;
 
 // Require `Actual`, a dictionary from equatable keys `K` to values `V`, to have at least one entry.
-public procedure NotEmptyDictionary of (K, V)(Actual: dict of K to V);
+public procedure NotEmptyDictionary of [K, V](Actual: dict of K to V);
 where K: Equatable;
 begin
   if Actual.Length() = 0 then
@@ -301,7 +301,7 @@ begin
 end procedure;
 
 // Require `Predicate` to return true for `Actual`, a value of type `T`.
-public procedure Satisfies of T(Actual: T; Predicate: function(Value: T): boolean);
+public procedure Satisfies of [T](Actual: T; Predicate: function(Value: T): boolean);
 begin
   if not Predicate(Actual) then
     FailWith(
@@ -313,7 +313,7 @@ begin
 end procedure;
 
 // Require `Predicate` to return true for at least one element of type `T` in `Actual`.
-public procedure Any of T(Actual: array of T; Predicate: function(Item: T): boolean);
+public procedure Any of [T](Actual: array of T; Predicate: function(Item: T): boolean);
 begin
   for Item: T in Actual do
     if Predicate(Item) then

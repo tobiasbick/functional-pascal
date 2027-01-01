@@ -159,7 +159,7 @@ begin
   // Row N connects indirect calls to every closure target.
   const Words: int64 := (Data.Count + 63) div 64;
   const Rows: Mem.Address := Data.Rows;
-  var Edges: ArrayList.Buffer of Link := ArrayList.Empty();
+  var Edges: ArrayList.Buffer of [Link] := ArrayList.Empty();
   for I: int64 := 0 to N - 1 do
     for Body: Ssa.Block in Graphs[I].Blocks do
       for Step: Ssa.Instruction in Body.Operations do
@@ -213,7 +213,8 @@ begin
   end while;
 
   const Result: array of Ssa.Graph := array.Generate(
-    N, function(I: int64): Ssa.Graph begin
+    N, function(I: int64): Ssa.Graph;
+    begin
       return Restore(Graphs[I], Data, I);
     end function
   );

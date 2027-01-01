@@ -111,7 +111,7 @@ begin
   if not C.Load(Data.Saved.Switched) then
     return false;
   end if;
-  const Current: option of Layout.Configuration := Monitors.Read(Data.Saved.Monitor, $ffffffff);
+  const Current: option of [Layout.Configuration] := Monitors.Read(Data.Saved.Monitor, $ffffffff);
   return (Current is Some(_)) and Monitors.Same(Current.Unwrap(), C.Load(Data.Saved.Applied));
 end function;
 
@@ -131,7 +131,7 @@ begin
   if Status <> 0 then
     return cast Status as int64;
   end if;
-  const Current: option of Layout.Configuration := Monitors.Read(Data.Saved.Monitor, $ffffffff);
+  const Current: option of [Layout.Configuration] := Monitors.Read(Data.Saved.Monitor, $ffffffff);
   if (Current is None) or not Monitors.Same(Current.Unwrap(), C.Load(Data.Saved.Original)) then
     return -1;
   end if;
@@ -179,7 +179,7 @@ end function;
 function Switch(Data: Storage.View; Value: Layout.Configuration): int64;
 begin
   const Monitor: cpointer of Layout.Monitor := Data.Saved.Monitor;
-  const Active: option of Layout.Configuration := Monitors.Read(Monitor, $ffffffff);
+  const Active: option of [Layout.Configuration] := Monitors.Read(Monitor, $ffffffff);
   if Active is None then
     return -1;
   end if;
@@ -198,7 +198,7 @@ begin
 
   C.Store(Data.Saved.Switched, true);
   C.Store(Data.Saved.Applied, Selected);
-  const Actual: option of Layout.Configuration := Monitors.Read(Monitor, $ffffffff);
+  const Actual: option of [Layout.Configuration] := Monitors.Read(Monitor, $ffffffff);
   if Actual is None then
     return -1;
   end if;
@@ -217,7 +217,7 @@ end function;
 function Enter(
   Data: Storage.View;
   Target: cpointer of Layout.Monitor;
-  Value: option of Layout.Configuration
+  Value: option of [Layout.Configuration]
 ): int64;
 begin
   const Id: uint64 := C.Load(Data.Id);
@@ -248,16 +248,16 @@ end function;
 public function RequestMode(
   Data: Storage.View;
   Request: Display.Request
-): result of (uint64, Model.WindowError);
+): result of [uint64, Model.WindowError];
 begin
   if C.Load(Data.Screens.Pending) or C.Load(Data.Screens.Completed) then
     return Error(Model.WindowError.Busy);
   end if;
 
-  using const Block: C.Block of Layout.Monitor := C.Allocate(1);
+  using const Block: C.Block of [Layout.Monitor] := C.Allocate(1);
   const Target: cpointer of Layout.Monitor := Block.Address();
   var Mode: Display.Mode := Display.Mode.Windowed;
-  var Value: option of Layout.Configuration := None;
+  var Value: option of [Layout.Configuration] := None;
   case Request of
     when Display.Request.Windowed:
       null;
@@ -345,7 +345,7 @@ end function;
 
 // Release a temporary mode after loss of focus or an external change for Data.
 // Run this on the owner outside native callbacks to avoid nested mode requests.
-public function Reconcile(Data: Storage.View): option of Model.WindowError;
+public function Reconcile(Data: Storage.View): option of [Model.WindowError];
 begin
   if C.Load(
     Data.Screens.Revert

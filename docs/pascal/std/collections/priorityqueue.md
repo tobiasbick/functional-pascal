@@ -1,7 +1,7 @@
 # Std.Collections.PriorityQueue
 
 Import with `uses Std.Collections.PriorityQueue as PriorityQueue;`.
-Create a `PriorityQueue.Queue of T` with `Empty(Before)`.
+Create a `PriorityQueue.Queue of [T]` with `Empty(Before)`.
 The callback defines a strict weak order. An item that compares before
 another item has higher priority.
 

@@ -217,7 +217,7 @@ begin
     Model.Overlay.Notifications,
     AppUpdate.Update(Initial, Model.Message.ChooseCommand(8)).Model.Overlay
   );
-  const Shortcuts: array of Events.PrimaryShortcut of Model.Message := Scene.Subscribe(
+  const Shortcuts: array of Events.PrimaryShortcut of [Model.Message] := Scene.Subscribe(
     Initial
   ).Shortcuts;
   Assert.IsTrue(Shortcuts[0].Key = 'K');

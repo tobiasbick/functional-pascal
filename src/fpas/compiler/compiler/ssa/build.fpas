@@ -155,10 +155,7 @@ begin
         Mapped[J] := Scratch.GetIdx(Current, Inputs[J]);
       end for;
 
-      return Step with
-        Destination := Dest;
-        Inputs := Mapped;
-      end with;
+      return Step with (Destination := Dest, Inputs := Mapped);
     end if;
   end for;
 
@@ -166,9 +163,7 @@ begin
     return Step;
   end if;
 
-  return Step with
-    Destination := Dest;
-  end with;
+  return Step with (Destination := Dest);
 end function;
 
 function Metadata(Source: Ssa.Graph; Origins: Mem.Address; Blocks: array of Ssa.Block): Ssa.Graph;
@@ -185,12 +180,12 @@ begin
     Traced[Id] := Source.ValueTraced[R];
   end for;
 
-  return Source with
-    Blocks := Blocks;
-    ValueTypes := Types;
-    ValueRoles := Roles;
-    ValueTraced := Traced;
-  end with;
+  return Source with (
+    Blocks := Blocks,
+    ValueTypes := Types,
+    ValueRoles := Roles,
+    ValueTraced := Traced
+  );
 end function;
 
 // Rename mutable register definitions in Source and insert live block parameters at joins.

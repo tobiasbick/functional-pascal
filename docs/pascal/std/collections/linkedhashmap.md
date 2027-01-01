@@ -2,7 +2,7 @@
 
 Import with `uses Std.Collections.LinkedHashMap as LinkedHashMap;`.
 For string keys, create a table with
-`var Items: LinkedHashMap.Table of (string, int64) := LinkedHashMap.Empty(LinkedHashMap.HashText);`.
+`var Items: LinkedHashMap.Table of [string, int64] := LinkedHashMap.Empty(LinkedHashMap.HashText);`.
 Use `HashInt64` for `int64` keys. For other `Equatable` keys, supply a hash
 routine that gives equal keys the same stable hash.
 Use `EmptyWithEquality(Hash, Equal)` to supply a custom equivalence relation.

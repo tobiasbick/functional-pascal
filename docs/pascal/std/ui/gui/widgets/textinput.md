@@ -10,7 +10,8 @@ Edit one line of model text. Supply an ID, the current string and a handler. Put
 
 ```pascal fragment=gui-view
   const Sample: View := View.TextInput(
-    'name', 'Maya Okafor', function(Value: string): string begin
+    'name', 'Maya Okafor', function(Value: string): string;
+    begin
       return Value;
     end function
   );

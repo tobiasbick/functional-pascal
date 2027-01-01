@@ -10,27 +10,27 @@ uses Std.Math.Linear.Dense as Dense;
 uses Std.Math.Numerics as Numerics;
 uses Std.Math.Rational as Rational;
 
-function Quartic(X: float64): result of (float64, string);
+function Quartic(X: float64): result of [float64, string];
 begin
   const Sq: float64 := X * X;
   return Ok(Sq * Sq);
 end function;
 
-function CircleLineResidual(Point: Dense.Vector): result of (Dense.Vector, string);
+function CircleLineResidual(Point: Dense.Vector): result of [Dense.Vector, string];
 begin
   const X: float64 := Point.Get(0);
   const Y: float64 := Point.Get(1);
   return Ok(Dense.Vector.FromArray([X * X + Y * Y - 5.0, X - Y - 1.0]).Unwrap());
 end function;
 
-function CircleLineJacobian(Point: Dense.Vector): result of (Dense.Matrix, string);
+function CircleLineJacobian(Point: Dense.Vector): result of [Dense.Matrix, string];
 begin
   const X: float64 := Point.Get(0);
   const Y: float64 := Point.Get(1);
   return Ok(Dense.Matrix.FromRows([[2.0 * X, 2.0 * Y], [1.0, -1.0]]).Unwrap());
 end function;
 
-function Decay(T: float64; State: array of float64): result of (array of float64, string);
+function Decay(T: float64; State: array of float64): result of [array of float64, string];
 begin
   return Ok([-State[0]]);
 end function;
@@ -107,7 +107,5 @@ begin
   Console.WriteLn(
     $'ode: rk4={Rk4.FinalState[0]:F6} (err<1e-6={Rk4Err < 1.0e-6}) rk45={Rk45.FinalState[0]:F6} (steps={Rk45.AcceptedSteps}, err<1e-8={Rk45Err < 1.0e-8})'
   );
-end;
-
 end program;
 

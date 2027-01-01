@@ -155,7 +155,7 @@ begin
     Builder.Append(
       var Out, CliDiagnostics.Paint(Color, '36', '  Root              ') + Progress.Display(
         Data.TargetPath
-      ) + ' (' + Diagnostics.FormatDecimal(Data.Directories.Length()) + ' caches)'#10
+      ) + ' (' + Diagnostics.FormatDecimal(Data.Directories.Length()) + ' caches)' + #10
     );
   else
     const Exists: boolean := (Data.Directories.Length() > 0) and Data.Directories[0].Exists;
@@ -166,7 +166,7 @@ begin
         ' (exists, '
       else
         ' (not created, '
-      end if) + Data.DirSource + ')'#10
+      end if) + Data.DirSource + ')' + #10
     );
   end if;
 
@@ -201,10 +201,13 @@ begin
       var Out,
       CliDiagnostics.Paint(Color, '36', '  Last GC           ') + FormatAge(
         Data.NowSeconds - Data.LastGcSeconds
-      ) + ' ago'#10
+      ) + ' ago' + #10
     );
   else
-    Builder.Append(var Out, CliDiagnostics.Paint(Color, '36', '  Last GC           ') + 'never'#10);
+    Builder.Append(
+      var Out,
+      CliDiagnostics.Paint(Color, '36', '  Last GC           ') + 'never' + #10
+    );
   end if;
 
   if Data.Recursive and (Data.Directories.Length() > 0) then
@@ -303,7 +306,7 @@ begin
     if First + Count < Total then
       Builder.Append(
         var Out,
-        '  Use --limit or --json with --cursor to view more entries.'#10
+        '  Use --limit or --json with --cursor to view more entries.' + #10
       );
     end if;
   end if;
@@ -437,7 +440,7 @@ begin
     Builder.Append(
       var Out, CliDiagnostics.Paint(Color, '36', '  Root              ') + Progress.Display(
         Data.TargetPath
-      ) + ' (' + Diagnostics.FormatDecimal(Data.Directories.Length()) + ' caches)'#10
+      ) + ' (' + Diagnostics.FormatDecimal(Data.Directories.Length()) + ' caches)' + #10
     );
   else
     Builder.Append(
@@ -472,21 +475,21 @@ begin
   end if;
   Builder.Append(
     var Out,
-    ActionLabel + Counts + ' (' + FormatBytes(Data.Totals.FreedBytes) + FreedSuffix + ')'#10
+    ActionLabel + Counts + ' (' + FormatBytes(Data.Totals.FreedBytes) + FreedSuffix + ')' + #10
   );
   if Data.Totals.SkippedCount > 0 then
     Builder.Append(
       var Out,
       CliDiagnostics.Paint(Color, '33', '  Skipped           ') + Diagnostics.FormatDecimal(
         Data.Totals.SkippedCount
-      ) + ' entries'#10
+      ) + ' entries' + #10
     );
   end if;
 
   Builder.Append(
     var Out, CliDiagnostics.Paint(Color, '36', '  Remaining         ') + Diagnostics.FormatDecimal(
       Data.Totals.RemainingEntries
-    ) + ' entries (' + FormatBytes(Data.Totals.RemainingBytes) + ')'#10
+    ) + ' entries (' + FormatBytes(Data.Totals.RemainingBytes) + ')' + #10
   );
   return Builder.Finish(Out);
 end function;

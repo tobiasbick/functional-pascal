@@ -17,11 +17,11 @@ uses Std.Ui.Gui.Social.Surface as Surface;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 
-function Picture of M(
-  var F: W.FrameState of M;
+function Picture of [M](
+  var F: W.FrameState of [M];
   var B: Editors.Table;
   Scope: string;
-  Spec: option of S.Image
+  Spec: option of [S.Image]
 ): uint64;
 begin
   if Spec is None then
@@ -37,7 +37,7 @@ begin
 end function;
 
 // The CUI end calls report the container ID. Focus the viewport or top card within it.
-procedure FocusChild of M(var F: W.FrameState of M; Scope: string; Id: string; Salt: uint32);
+procedure FocusChild of [M](var F: W.FrameState of [M]; Scope: string; Id: string; Salt: uint32);
 begin
   const Target: uint32 := Raw.LastId(F.Ui) xor Salt;
   if F.Observe then
@@ -54,36 +54,36 @@ begin
 end procedure;
 
 // Draw Content in F and Scope. Use B for image storage and Draw for slide or card children.
-public procedure Paint of M(
-  var F: W.FrameState of M;
+public procedure Paint of [M](
+  var F: W.FrameState of [M];
   var B: Editors.Table;
   Scope: string;
-  Content: S.Item of (M, Views.View of M);
+  Content: S.Item of [M, Views.View of [M]];
   Draw: procedure(
-    var State: W.FrameState of M;
+    var State: W.FrameState of [M];
     var Table: Editors.Table;
     Path: string;
-    Node: Views.View of M
+    Node: Views.View of [M]
   )
 );
 begin
   case Content of
     when S.Item.ChatDivider(const Label: string):
 
-      const A: option of cpointer of C.Char := W.Text(var F, Label);
+      const A: option of [cpointer of C.Char] := W.Text(var F, Label);
       if A is Some(_) then
         N.Divider(F.Ui, A.Unwrap());
       end if;
     when S.Item.TypingIndicator(const Name: string):
 
-      const A: option of cpointer of C.Char := W.Text(var F, Name);
+      const A: option of [cpointer of C.Char] := W.Text(var F, Name);
       if A is Some(_) then
         N.Typing(F.Ui, A.Unwrap());
       end if;
     when S.Item.ChatMessage(const Style: S.Bubble):
 
-      const Body: option of cpointer of C.Char := W.Text(var F, Style.Body);
-      using const Opt: C.Block of N.Chat := C.Allocate(1);
+      const Body: option of [cpointer of C.Char] := W.Text(var F, Style.Body);
+      using const Opt: C.Block of [N.Chat] := C.Allocate(1);
       Opt.Store(
         0,
         N.Chat(
@@ -102,9 +102,9 @@ begin
       end if;
     when S.Item.Comment(const Style: S.Post, const Change: function(Value: S.Reaction): M):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
-      const Author: option of cpointer of C.Char := W.Text(var F, Style.Author);
-      const Body: option of cpointer of C.Char := W.Text(var F, Style.Body);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
+      const Author: option of [cpointer of C.Char] := W.Text(var F, Style.Author);
+      const Body: option of [cpointer of C.Char] := W.Text(var F, Style.Body);
       if (Style.Depth < 0) or (Style.Value.Likes < 0) or (Style.Value.Liked and (Style.Value.Likes =
         0)) or (Style.Value.Likes = 2147483647)
       then
@@ -112,11 +112,11 @@ begin
         return;
       end if;
 
-      using const Likes: C.Block of int32 := C.Allocate(1);
-      using const Liked: C.Block of boolean := C.Allocate(1);
+      using const Likes: C.Block of [int32] := C.Allocate(1);
+      using const Liked: C.Block of [boolean] := C.Allocate(1);
       Likes.Store(0, Style.Value.Likes);
       Liked.Store(0, Style.Value.Liked);
-      using const Opt: C.Block of N.CommentOptions := C.Allocate(1);
+      using const Opt: C.Block of [N.CommentOptions] := C.Allocate(1);
       Opt.Store(
         0,
         N.CommentOptions(
@@ -145,16 +145,16 @@ begin
       end if;
     when S.Item.Presence(const Id: string, const Users: array of S.Person, const Maximum: int32, const Size: float32):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Id);
       if (Users.Length() < 1) or (Users.Length() > 2147483647) or (Maximum < 0) or (Size < 0.0) then
         F.Failure := Some('Invalid presence list.');
         return;
       end if;
 
-      using const People: C.Block of N.Person := C.Allocate(Users.Length());
+      using const People: C.Block of [N.Person] := C.Allocate(Users.Length());
       for I: int64 := 0 to Users.Length() - 1 do
         const P: S.Person := Users[I];
-        const Name: option of cpointer of C.Char := W.Text(var F, P.Name);
+        const Name: option of [cpointer of C.Char] := W.Text(var F, P.Name);
         if Name is None then
           return;
         end if;
@@ -182,17 +182,17 @@ begin
       end if;
     when S.Item.Counter(const Id: string, const Value: float64, const Style: S.NumberStyle):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Id);
       if ('%' in Style.Prefix) or (Style.Points < 0.0) then
         F.Failure := Some('Invalid counter prefix or size.');
         return;
       end if;
-      const Pattern: option of cpointer of C.Char := W.Text(var F, Style.Prefix + '%.0f');
+      const Pattern: option of [cpointer of C.Char] := W.Text(var F, Style.Prefix + '%.0f');
       if F.Failure is Some(_) then
         return;
       end if;
 
-      using const Opt: C.Block of N.NumberOptions := C.Allocate(1);
+      using const Opt: C.Block of [N.NumberOptions] := C.Allocate(1);
       Opt.Store(
         0,
         N.NumberOptions(
@@ -206,7 +206,7 @@ begin
       N.Counter(F.Ui, Key.Unwrap(), Value, Opt.Address());
     when S.Item.Ticker(const Id: string, const Figures: array of S.Figure, const Speed: float32, const Height: float32):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Id);
       if (Figures.Length() < 1) or (Figures.Length() > 2147483647) or (Speed < 0.0) or (Height <
         0.0)
       then
@@ -214,10 +214,10 @@ begin
         return;
       end if;
 
-      using const List: C.Block of N.Metric := C.Allocate(Figures.Length());
+      using const List: C.Block of [N.Metric] := C.Allocate(Figures.Length());
       for I: int64 := 0 to Figures.Length() - 1 do
         const P: S.Figure := Figures[I];
-        const Label: option of cpointer of C.Char := W.Text(var F, P.Label);
+        const Label: option of [cpointer of C.Char] := W.Text(var F, P.Label);
         if Label is None then
           return;
         end if;
@@ -237,14 +237,14 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Strip := C.Allocate(1);
+      using const Opt: C.Block of [N.Strip] := C.Allocate(1);
       Opt.Store(0, N.Strip(Speed := Speed, Height := Height));
       N.Ticker(F.Ui, Key.Unwrap(), List.Address(), cast Figures.Length() as int32, Opt.Address());
-    when S.Item.Carousel(const Style: S.Tour, const Slides: array of Views.View of M, const Change: function(
+    when S.Item.Carousel(const Style: S.Tour, const Slides: array of Views.View of [M], const Change: function(
       Value: int32
     ): M):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       if Key is None then
         return;
       end if;
@@ -256,7 +256,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Tour := C.Allocate(1);
+      using const Opt: C.Block of [N.Tour] := C.Allocate(1);
       Opt.Store(
         0,
         N.Tour(
@@ -268,7 +268,7 @@ begin
           Loop := Style.Loop
         )
       );
-      using const Current: C.Block of int32 := C.Allocate(1);
+      using const Current: C.Block of [int32] := C.Allocate(1);
       Current.Store(0, Style.Index);
       if N.Carousel(
         F.Ui,
@@ -278,7 +278,7 @@ begin
         Opt.Address()
       )
       then
-        for Child: Views.View of M in Slides do
+        for Child: Views.View of [M] in Slides do
           N.Slide(F.Ui);
           Draw(var F, var B, Scope, Child);
           N.EndSlide(F.Ui);
@@ -290,11 +290,11 @@ begin
           F.Messages := F.Messages + [Change(Current.Load(0))];
         end if;
       end if;
-    when S.Item.CardStack(const Style: S.Deck, const Cards: array of Views.View of M, const Change: function(
+    when S.Item.CardStack(const Style: S.Deck, const Cards: array of Views.View of [M], const Change: function(
       Value: int32
     ): M):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       if Key is None then
         return;
       end if;
@@ -306,7 +306,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Stack := C.Allocate(1);
+      using const Opt: C.Block of [N.Stack] := C.Allocate(1);
       Opt.Store(
         0,
         N.Stack(Width := L.Extent(Style.Width), Height := Style.Height, Visible := Style.Visible)
@@ -328,17 +328,17 @@ begin
           end if
         );
       end if;
-    when S.Item.ImageCanvas(const Id: string, const Pic: S.Image, const Start: option of S.Point, const Area: boolean, const Change: function(
+    when S.Item.ImageCanvas(const Id: string, const Pic: S.Image, const Start: option of [S.Point], const Area: boolean, const Change: function(
       Value: S.Gesture
     ): M):
-      const Key: option of cpointer of C.Char := W.IdText(var F, Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Id);
       const Handle: uint64 := Picture(var F, var B, Scope, Some(Pic));
       if (Key is Some(_)) and (Handle <> 0) then
         Surface.Draw(var F, Key.Unwrap(), Pic, Handle, Start, Area, Change);
       end if;
     when S.Item.ImageViewer(const Style: S.Viewer, const Change: function(Value: S.Camera): M):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       if Key is None then
         return;
       end if;
@@ -352,7 +352,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Viewer := C.Allocate(1);
+      using const Opt: C.Block of [N.Viewer] := C.Allocate(1);
       Opt.Store(
         0,
         N.Viewer(
@@ -363,7 +363,7 @@ begin
           Checkerboard := Style.Checkerboard
         )
       );
-      using const Current: C.Block of S.Camera := C.Allocate(1);
+      using const Current: C.Block of [S.Camera] := C.Allocate(1);
       Current.Store(0, Style.Value);
       discard N.Inspect(
         F.Ui,
@@ -380,7 +380,7 @@ begin
       end if;
     when S.Item.Cropper(const Style: S.Crop, const Change: function(Value: S.Region): M):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       if Key is None then
         return;
       end if;
@@ -396,7 +396,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Crop := C.Allocate(1);
+      using const Opt: C.Block of [N.Crop] := C.Allocate(1);
       Opt.Store(
         0,
         N.Crop(
@@ -407,7 +407,7 @@ begin
           Minimum := Style.Minimum
         )
       );
-      using const Current: C.Block of S.Region := C.Allocate(1);
+      using const Current: C.Block of [S.Region] := C.Allocate(1);
       Current.Store(0, Style.Value);
       discard N.SelectCrop(
         F.Ui,
@@ -424,7 +424,7 @@ begin
       end if;
     when S.Item.ImageCompare(const Style: S.Comparison, const Change: function(Value: float32): M):
 
-      const Key: option of cpointer of C.Char := W.IdText(var F, Style.Id);
+      const Key: option of [cpointer of C.Char] := W.IdText(var F, Style.Id);
       if Key is None then
         return;
       end if;
@@ -441,7 +441,7 @@ begin
         return;
       end if;
 
-      using const Opt: C.Block of N.Comparison := C.Allocate(1);
+      using const Opt: C.Block of [N.Comparison] := C.Allocate(1);
       Opt.Store(
         0,
         N.Comparison(
@@ -456,7 +456,7 @@ begin
         return;
       end if;
 
-      using const Current: C.Block of float32 := C.Allocate(1);
+      using const Current: C.Block of [float32] := C.Allocate(1);
       Current.Store(0, Style.Position);
       discard N.Compare(F.Ui, Key.Unwrap(), A, D, Current.Address(), Opt.Address());
       W.Focus(var F, Scope, Style.Id);

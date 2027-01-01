@@ -115,11 +115,11 @@ type Barrier = cpointer of procedure(
   Target: uint32;
   Flags: uint32;
   Count: uint32;
-  Global: option of cpointer of MemoryBarrier;
+  Global: option of [cpointer of MemoryBarrier];
   Buffers: uint32;
   BufferBarriers: uint64;
   ImagesCount: uint32;
-  ImageBarriers: option of cpointer of ImageBarrier
+  ImageBarriers: option of [cpointer of ImageBarrier]
 );
 
 type Copy = cpointer of procedure(
@@ -137,7 +137,7 @@ begin
   const Read: Copy := C.Assume(Driver.Device(Data, 'vkCmdCopyImageToBuffer').Unwrap());
   const Buffer: uint64 := C.Load(Data.Buffer);
   const Image: uint64 := C.Load(Target.Image.Object);
-  using const Edge: C.Block of ImageBarrier := C.Allocate(1);
+  using const Edge: C.Block of [ImageBarrier] := C.Allocate(1);
   Edge.Store(
     0, ImageBarrier(
       Tag := 45, Source := $100, Target := $800, Before := 2, After := 6,
@@ -154,7 +154,7 @@ begin
   );
   Read(Buffer, Image, 6, C.Load(Target.Buffer.Object), 1, var Area);
 
-  using const Host: C.Block of MemoryBarrier := C.Allocate(1);
+  using const Host: C.Block of [MemoryBarrier] := C.Allocate(1);
   Host.Store(0, MemoryBarrier(Tag := 46, Source := $1000, Target := $2000));
   Sync(Buffer, $1000, $4000, 0, 1, Some(Host.Address()), 0, 0, 0, None);
 end procedure;
@@ -245,7 +245,7 @@ begin
   const Frame: G.Frame := G.Frame(Revision := 0, Camera := Eye, Clear := Clear, Quads := Items);
   const NeedsSdf: boolean := Quads.Validate(Context, Frame).Unwrap();
 
-  using const Slots: C.Block of Targets := C.Allocate(1);
+  using const Slots: C.Block of [Targets] := C.Allocate(1);
   const Target: Destination := Slots.Address();
   using const Owned: Surface := Surface(Data := Data, Target := Target);
   discard Images.Open(Session, Target.Image, 43, $11, Width, Height).Unwrap();
@@ -275,7 +275,8 @@ begin
     Width,
     Height,
     Quads.Background(Frame.Clear),
-    function(Device: Driver.View): result of (boolean, V.VulkanError) begin
+    function(Device: Driver.View): result of [boolean, V.VulkanError];
+    begin
       return Quads.Paint(Context, View, Frame.Quads, 0.0);
     end function
   ).Unwrap();
@@ -297,7 +298,8 @@ begin
   discard Commands.EndRecording(Data).Unwrap();
   discard Commands.Transfer(Data).Unwrap();
   discard Mapping.Access(
-    Data, Target.Buffer, true, procedure(Address: cpointer of uint8) begin
+    Data, Target.Buffer, true, procedure(Address: cpointer of uint8);
+    begin
       Compare(Capacity, Number, Address, View, Scene);
     end procedure
   ).Unwrap();
@@ -383,7 +385,7 @@ end procedure;
 procedure Suite(Presenter: Scope.Presenter; Capacity: int64);
 begin
   const Session: Driver.Context := Scope.Borrow(Presenter);
-  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  using const Block: C.Block of [Canvas.State] := C.Allocate(1);
   const Settings: G.Options := G.Options(
     Size := G.Grid(Width := 13, Height := 11),
     BatchSize := Capacity
@@ -484,7 +486,5 @@ begin
   ).Unwrap();
   discard Scope.Run(Owner, V.Options(), Exercise).Unwrap();
   Console.WriteLn($'{Comparisons} offscreen pixel comparisons passed');
-end;
-
 end program;
 

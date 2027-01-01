@@ -16,7 +16,7 @@ function Step(
   Data: array of uint8;
   Previous: array of uint8;
   Final: boolean
-): result of (array of uint8, Hash.HashError);
+): result of [array of uint8, Hash.HashError];
 begin
   case Native.DigestStep(Data, Previous, Final) of
     when Ok(const Bytes: array of uint8):
@@ -44,7 +44,7 @@ begin
 end function;
 
 // Initialize HMAC-SHA-256 with the exact bytes of Key.
-public function Start(Key: array of uint8): result of (State, Hash.HashError);
+public function Start(Key: array of uint8): result of [State, Hash.HashError];
 begin
   var Block: array of uint8 := Key;
   const Hashed: boolean := Key.Length() > 64;
@@ -58,9 +58,9 @@ begin
     ZeroBytes(var Block);
   end if;
 
-  const InnerRes: result of (array of uint8, Hash.HashError) := Step(InnerPad, [], false);
+  const InnerRes: result of [array of uint8, Hash.HashError] := Step(InnerPad, [], false);
   ZeroBytes(var InnerPad);
-  const OuterRes: result of (array of uint8, Hash.HashError) := Step(OuterPad, [], false);
+  const OuterRes: result of [array of uint8, Hash.HashError] := Step(OuterPad, [], false);
   ZeroBytes(var OuterPad);
   return Ok(State(Inner := try InnerRes, Outer := try OuterRes));
 end function;
@@ -69,14 +69,14 @@ end function;
 public function Update(
   var Current: State;
   Data: array of uint8
-): result of (boolean, Hash.HashError);
+): result of [boolean, Hash.HashError];
 begin
   Current.Inner := try Step(Data, Current.Inner, false);
   return Ok(true);
 end function;
 
 // Return the 32-byte tag without changing Current.
-public function Finish(Current: State): result of (array of uint8, Hash.HashError);
+public function Finish(Current: State): result of [array of uint8, Hash.HashError];
 begin
   const Inner: array of uint8 := try Step([], Current.Inner, true);
   const Tag: array of uint8 := try Step(Arrays.Slice(Inner, 8, 32), Current.Outer, true);
@@ -87,7 +87,7 @@ end function;
 public function Sha256(
   Key: array of uint8;
   Data: array of uint8
-): result of (array of uint8, Hash.HashError);
+): result of [array of uint8, Hash.HashError];
 begin
   var Current: State := try Start(Key);
   discard try Update(var Current, Data);
@@ -95,7 +95,7 @@ begin
 end function;
 
 // Compare all 32 bytes of Tag with the tag for Current. Reject every other length.
-public function Verify(Current: State; Tag: array of uint8): result of (boolean, Hash.HashError);
+public function Verify(Current: State; Tag: array of uint8): result of [boolean, Hash.HashError];
 begin
   if Tag.Length() <> 32 then
     return Ok(false);

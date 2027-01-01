@@ -132,8 +132,8 @@ end function;
 
 public function IfThenElse(
   Cond: Node;
-  ThenSchema: option of Node;
-  ElseSchema: option of Node
+  ThenSchema: option of [Node];
+  ElseSchema: option of [Node]
 ): Node;
 begin
   var Out: Node := Enc.PutNodeField(Any(), 'if', Cond);
@@ -360,20 +360,20 @@ begin
 end function;
 
 // Convert the builder Node to a Std.Text.Json.Writer.Value.
-public function ToValue(Item: Node): result of (Writer.Value, Writer.WriteError);
+public function ToValue(Item: Node): result of [Writer.Value, Writer.WriteError];
 begin
   return Enc.NodeToWriter(Item);
 end function;
 
 // Serialize the builder Node to compact JSON text.
-public function Serialize(Item: Node): result of (string, Writer.WriteError);
+public function Serialize(Item: Node): result of [string, Writer.WriteError];
 begin
   const Value: Writer.Value := try Enc.NodeToWriter(Item);
   return Ok(Writer.Finish(Value));
 end function;
 
 // Build and inspect the Node as a Draft 2020-12 SchemaDocument.
-public function Build(Item: Node): result of (Schema.SchemaDocument, Schema.SchemaError);
+public function Build(Item: Node): result of [Schema.SchemaDocument, Schema.SchemaError];
 begin
   case Serialize(Item) of
     when Ok(const Text: string):

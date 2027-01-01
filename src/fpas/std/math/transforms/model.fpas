@@ -67,8 +67,8 @@ public type ComplexBuffer = record
 
   // Return the payload bytes for Length complex samples without creating the arrays.
   // Return EmptyInput for zero or OutOfRange if the length is negative or the byte count overflows.
-  public static function PayloadBytes(Length: int64): result of (int64, TransformError);
-  ensures (Size: result of (int64, TransformError)): not Size.IsOk() or (Size.Unwrap() >=
+  public static function PayloadBytes(Length: int64): result of [int64, TransformError];
+  ensures (Size: result of [int64, TransformError]): not Size.IsOk() or (Size.Unwrap() >=
     SampleBytes);
   begin
     if Length = 0 then
@@ -88,7 +88,7 @@ public type ComplexBuffer = record
   end function;
 
   // Allocate a zero-filled ComplexBuffer of positive Length after checking its payload size.
-  public static function Zero(Length: int64): result of (ComplexBuffer, TransformError);
+  public static function Zero(Length: int64): result of [ComplexBuffer, TransformError];
   begin
     discard try ComplexBuffer.PayloadBytes(Length);
     return Ok(
@@ -103,7 +103,7 @@ public type ComplexBuffer = record
   public static function FromArrays(
     Real: array of float64;
     Imaginary: array of float64
-  ): result of (ComplexBuffer, TransformError);
+  ): result of [ComplexBuffer, TransformError];
   begin
     if Real.Length() <> Imaginary.Length() then
       return Error(TransformError.LengthMismatch(Real.Length(), Imaginary.Length()));
@@ -120,7 +120,7 @@ public type ComplexBuffer = record
   // Construct a ComplexBuffer from non-empty finite real Samples with a zero imaginary array.
   public static function FromReal(
     Samples: array of float64
-  ): result of (ComplexBuffer, TransformError);
+  ): result of [ComplexBuffer, TransformError];
   begin
     discard try ComplexBuffer.PayloadBytes(Samples.Length());
     if not CheckAllFinite(Samples) then
@@ -135,7 +135,7 @@ public type ComplexBuffer = record
   // Construct a ComplexBuffer from a non-empty array of finite Complex.Value elements.
   public static function FromValues(
     Values: array of Complex.Value
-  ): result of (ComplexBuffer, TransformError);
+  ): result of [ComplexBuffer, TransformError];
   begin
     const Count: int64 := Values.Length();
     discard try ComplexBuffer.PayloadBytes(Count);
@@ -218,7 +218,7 @@ end record;
 
 // Return the normalized signed frequency ratio in [-0.5, 0.5] for Bin of a transform of Length.
 // Uses standard DFT order: 0 is DC, positive bins precede Nyquist (0.5 for even Length), then negative bins.
-public function BinFrequencyRatio(Bin: int64; Length: int64): result of (float64, TransformError);
+public function BinFrequencyRatio(Bin: int64; Length: int64): result of [float64, TransformError];
 begin
   if Length = 0 then
     return Error(TransformError.EmptyInput);
@@ -261,8 +261,8 @@ begin
 end function;
 
 // Return the time-domain signal energy sum(r^2 + i^2) of non-empty Data.
-public function EnergyTime(Data: ComplexBuffer): result of (float64, TransformError);
-ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+public function EnergyTime(Data: ComplexBuffer): result of [float64, TransformError];
+ensures (Energy: result of [float64, TransformError]): not Energy.IsOk()
   or (Energy.Unwrap() >= 0.0);
 begin
   if Data.Real.Length() <> Data.Imaginary.Length() then
@@ -285,8 +285,8 @@ begin
 end function;
 
 // Return the frequency-domain signal energy (1 / N) * sum(r^2 + i^2), the Parseval partner of EnergyTime.
-public function EnergyFrequency(Spectrum: ComplexBuffer): result of (float64, TransformError);
-ensures (Energy: result of (float64, TransformError)): not Energy.IsOk()
+public function EnergyFrequency(Spectrum: ComplexBuffer): result of [float64, TransformError];
+ensures (Energy: result of [float64, TransformError]): not Energy.IsOk()
   or (Energy.Unwrap() >= 0.0);
 begin
   const Total: float64 := try EnergyTime(Spectrum);

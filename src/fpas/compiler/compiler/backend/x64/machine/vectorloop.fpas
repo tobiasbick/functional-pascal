@@ -122,7 +122,7 @@ begin
     and (A.OffsetNeg = B.OffsetNeg) and (A.Width = B.Width);
 end function;
 
-function AddSource(var Sources: ArrayList.Buffer of ArrayAccess; Item: ArrayAccess): int64;
+function AddSource(var Sources: ArrayList.Buffer of [ArrayAccess]; Item: ArrayAccess): int64;
 begin
   for I: int64 := 0 to ArrayList.Length(Sources) - 1 do
     if SameAccess(ArrayList.Get(Sources, I), Item) then
@@ -138,7 +138,7 @@ begin
   return Idx;
 end function;
 
-function FindOrAddConstBroadcast(var Nodes: ArrayList.Buffer of DagNode; Bits: uint64): int64;
+function FindOrAddConstBroadcast(var Nodes: ArrayList.Buffer of [DagNode]; Bits: uint64): int64;
 begin
   for I: int64 := 0 to ArrayList.Length(Nodes) - 1 do
     const Existing: DagNode := ArrayList.Get(Nodes, I);
@@ -162,7 +162,7 @@ function FindOrAddBroadcast(
   F: Frame.Layout;
   HasConst: array of boolean;
   ConstVals: array of uint64;
-  var Nodes: ArrayList.Buffer of DagNode;
+  var Nodes: ArrayList.Buffer of [DagNode];
   ScalarId: int64
 ): int64;
 begin
@@ -659,16 +659,16 @@ begin
     return Empty;
   end if;
 
-  var Sources: ArrayList.Buffer of ArrayAccess := ArrayList.Empty();
+  var Sources: ArrayList.Buffer of [ArrayAccess] := ArrayList.Empty();
   discard AddSource(var Sources, DstAccess);
 
   // Build the vector DAG in topological order.
-  var Nodes: ArrayList.Buffer of DagNode := ArrayList.Empty();
+  var Nodes: ArrayList.Buffer of [DagNode] := ArrayList.Empty();
   var RegToNode: array of int64 := array.CreateFilled(RegCount, -1);
   var WidenedLoad: array of int64 := array.CreateFilled(RegCount, -1);
   var NodeToStep: array of int64 := array.CreateFilled(MaxNodes, -1);
-  var FloatOpSteps: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var LoadSteps: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var FloatOpSteps: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var LoadSteps: ArrayList.Buffer of [int64] := ArrayList.Empty();
 
   for I: int64 := 0 to BodyOpLimit - 1 do
     const Step: Machine.Instruction := Body.Operations[I];
@@ -940,7 +940,7 @@ begin
   end if;
 end procedure;
 
-procedure EmitJcc32(State: Mem.Address; Cond: uint8; var Fixups: ArrayList.Buffer of uint64);
+procedure EmitJcc32(State: Mem.Address; Cond: uint8; var Fixups: ArrayList.Buffer of [uint64]);
 begin
   Code.EmitBytes(State, [$0f, Cond]);
   ArrayList.Append(var Fixups, Code.Here(State));
@@ -1260,7 +1260,7 @@ procedure EmitVectorKernel(
   F: Frame.Layout;
   Plan: LoopPlan;
   Avx: boolean;
-  var ExitFixups: ArrayList.Buffer of uint64
+  var ExitFixups: ArrayList.Buffer of [uint64]
 );
 begin
   const State: Mem.Address := F.State;
@@ -1509,7 +1509,7 @@ begin
   Code.Emit32(State, cast 0 as uint64);
 
   EmitSubRsp(State, ScratchBytes);
-  var BailFixups: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var BailFixups: ArrayList.Buffer of [uint64] := ArrayList.Empty();
 
   EmitStackStore64(State, Encoding.Rax, SlotSimdMode);
 
@@ -1633,7 +1633,7 @@ begin
     EmitStackStore64(State, Encoding.Rax, SlotBases + cast S as uint64 * cast 8 as uint64);
   end for;
 
-  var ExitFixups: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var ExitFixups: ArrayList.Buffer of [uint64] := ArrayList.Empty();
 
   // Require the AVX2 bit, including OS support for YMM state, and a full group.
   EmitStackLoad64(State, Encoding.Rax, SlotSimdMode);

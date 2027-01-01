@@ -11,7 +11,8 @@ Choose a location from a grid of cards.
 ```pascal fragment=gui-view
   const Sample: View := View.RadioCards(
     'places', [Selection.Choice(Title := 'Local'), Selection.Choice(Title := 'Remote')], 1,
-    function(Value: int32): string begin
+    function(Value: int32): string;
+    begin
       return 'changed';
     end function
   );

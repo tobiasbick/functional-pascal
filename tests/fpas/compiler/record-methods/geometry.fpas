@@ -23,9 +23,7 @@ public type Point = record
   // Returns a copy of `Self` with `Offset` added to the coordinate.
   public function Shift(Self: Point; Offset: int64): Point;
   begin
-    return Self with
-      Coordinate := Self.Coordinate + Offset;
-    end with;
+    return Self with (Coordinate := Self.Coordinate + Offset);
   end function;
 
   // Checks that the length of `Self` is `Want` and records a successful

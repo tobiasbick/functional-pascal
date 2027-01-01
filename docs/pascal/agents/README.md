@@ -42,8 +42,6 @@ uses Std.Console as Console;
 
 begin
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```
@@ -73,6 +71,8 @@ The [hello program](../../../tests/fpas/compiler/hello.fpas) shows both console 
 - Give each binding a type and initializer, as in `const Count: int64 := 3;`. Use `var` for reassignment.
 - Declare one `uses` clause with an explicit alias per unit. Refer to exports as `Alias.Name`.
 - Use parentheses for declarations and calls. Separate parameters with `;` and arguments with `,`.
+- End each [closure header](../language/functions/closures.md#nested-routines-and-anonymous-closures) with `;` before `begin`.
+  The enclosing statement or list supplies the delimiter after `end function` or `end procedure`.
 - End each statement with `;`. Close named constructs with `end if;`, `end function;`, or their other named closers.
 - Consume each function result. Write `discard Call();` to ignore the result explicitly.
 - Construct records with named fields, as in `Point(X := 1, Y := 2)`. Qualify user-defined variants as `Shape.Circle(3)`.

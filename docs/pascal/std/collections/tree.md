@@ -1,7 +1,7 @@
 # Std.Collections.Tree
 
 Import with `uses Std.Collections.Tree as Tree;`.
-Use `var Items: Tree.Arena of string := Tree.Empty();` for an empty arena.
+Use `var Items: Tree.Arena of [string] := Tree.Empty();` for an empty arena.
 
 `Leaf(var Items, Value)` adds a node with no children.
 `Append(var Items, Value, Left, Right)` adds a node with optional child

@@ -169,12 +169,9 @@ begin
   else
     panic('Expected parent or child arguments');
   end if;
-end;
 #else
 begin
   null;
-end;
 #endif
-
 end program;
 

@@ -33,7 +33,7 @@ begin
   return cast (not Sign128()) as int128;
 end function;
 
-procedure ExpectInvalidRange of T(Res: result of (T, Binary.BinaryError); Pos: int64; Req: int64);
+procedure ExpectInvalidRange of [T](Res: result of [T, Binary.BinaryError]; Pos: int64; Req: int64);
 begin
   case Res of
     when Error(Binary.BinaryError.InvalidRange(const P: int64, const R: int64)):
@@ -48,7 +48,11 @@ begin
   end case;
 end procedure;
 
-procedure ExpectUnexpectedEof of T(Res: result of (T, Binary.BinaryError); Pos: int64; Req: int64);
+procedure ExpectUnexpectedEof of [T](
+  Res: result of [T, Binary.BinaryError];
+  Pos: int64;
+  Req: int64
+);
 begin
   case Res of
     when Error(Binary.BinaryError.UnexpectedEof(const P: int64, const R: int64)):
@@ -63,7 +67,11 @@ begin
   end case;
 end procedure;
 
-procedure ExpectLimitExceeded of T(Res: result of (T, Binary.BinaryError); Pos: int64; Req: int64);
+procedure ExpectLimitExceeded of [T](
+  Res: result of [T, Binary.BinaryError];
+  Pos: int64;
+  Req: int64
+);
 begin
   case Res of
     when Error(Binary.BinaryError.LimitExceeded(const P: int64, const R: int64)):

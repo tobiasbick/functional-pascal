@@ -18,7 +18,5 @@ begin
       panic('bad scan offset');
     end if;
   end for;
-end;
-
 end program;
 

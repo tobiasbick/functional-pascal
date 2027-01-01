@@ -6,7 +6,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Utf8 as Utf8;
 
-pure function DecodeWhole(Input: array of uint8): result of (string, Utf8.DecodeError);
+pure function DecodeWhole(Input: array of uint8): result of [string, Utf8.DecodeError];
 begin
   return Utf8.Decode(Input);
 end function;

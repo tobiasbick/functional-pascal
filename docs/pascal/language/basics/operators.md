@@ -4,7 +4,7 @@
 
 | Level | Operators | Associativity / form |
 | ---: | --- | --- |
-| 1 | `()`, `[]`, `.`, `with ... end with` | Left-to-right postfix |
+| 1 | `()`, `[]`, `.`, `with (...)` | Left-to-right postfix |
 | 2 | unary `-`, `try`, `cast … as …` | Prefix |
 | 3 | `*`, `/`, `div`, `mod`, `shl`, `shr` | Left-to-right multiplicative |
 | 4 | `+`, `-` | Left-to-right additive |
@@ -109,7 +109,7 @@ an [oversized slice value](../../../../tests/fpas/runtime/bit-slice.fpas), a
 ## Evaluation order
 
 - Postfix chains evaluate left to right from base through each suffix.
-- Binary operands, call arguments (including reordered named arguments), and
+- Binary operands, call arguments, and
   collection literal elements evaluate left to right in written order.
 - Record constructions evaluate explicitly supplied fields in written order,
   then omitted defaulted fields in declaration order.
@@ -130,8 +130,6 @@ begin
   const Seconds: int64 := 125;
   Console.WriteLn(Seconds div 60);
   Console.WriteLn(Seconds mod 60);
-end;
-
 end program;
 
 ```

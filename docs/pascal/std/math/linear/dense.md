@@ -37,8 +37,6 @@ begin
   Console.WriteLn($'x2=[{Sol2.Get(0):F1}, {Sol2.Get(1):F1}] res={ScaledRes:F1}');
   Console.WriteLn($'singular at step 1={RejectedAtStep1}');
   Console.WriteLn($'qr fit=[{Fit.Get(0):F1}, {Fit.Get(1):F1}]');
-end;
-
 end program;
 
 ```
@@ -90,7 +88,7 @@ qr fit=[0.9, 1.4]
 
 ## Direct solvers
 
-The direct solvers below return `result of (T, DenseError)`.
+The direct solvers below return `result of [T, DenseError]`.
 The unit provides no explicit matrix inverse; factor once and call `Solve` or `SolveMatrix` for each right-hand side.
 
 ### Partial-pivoting LU

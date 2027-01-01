@@ -22,9 +22,9 @@ public type Header = record
 end record;
 
 // Read a header in Data at Pos. Return its size and sampling parameters.
-public function Parse(Data: array of uint8; Pos: int64): result of (Header, P.AudioError);
+public function Parse(Data: array of uint8; Pos: int64): result of [Header, P.AudioError];
 requires (Pos >= 0) and (Pos <= Data.Length() - 4);
-ensures (R: result of (Header, P.AudioError)): not R.IsOk() or (R.Unwrap().Bytes >
+ensures (R: result of [Header, P.AudioError]): not R.IsOk() or (R.Unwrap().Bytes >
   R.Unwrap().Payload);
 begin
   const B: int64 := cast Data[Pos + 1] as int64;
@@ -132,9 +132,9 @@ public function Fetch(
   EndAt: int64;
   At: int64;
   Count: int64
-): result of (array of uint8, P.AudioError);
+): result of [array of uint8, P.AudioError];
 requires (At >= 0) and (EndAt <= 4294967303) and (Count > 0) and (Count <= 65536);
-ensures (R: result of (array of uint8, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+ensures (R: result of [array of uint8, P.AudioError]): not R.IsOk() or (R.Unwrap().Length() =
   Count);
 begin
   if At > EndAt - Count then

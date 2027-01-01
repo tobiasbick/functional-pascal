@@ -19,15 +19,15 @@ public type Options = record
   // Logical drawing grid, presentation mode and texture limits.
   public Graphics: G.Options := G.Options();
   // Request a native endpoint or leave output disabled.
-  public Audio: option of A.Options := None;
+  public Audio: option of [A.Options] := None;
   // Maximum milliseconds to wait for submitted sound on clean exit. Zero skips the wait.
   public DrainMs: uint64 := 0;
   // Optional spatial mixing and voice admission limits. None submits cues in effect order.
-  public SoundPolicy: option of S.SoundPolicy := None;
+  public SoundPolicy: option of [S.SoundPolicy] := None;
   // Maximum simultaneous application jobs, excluding audio and decoder threads.
   public Workers: int64 := 2;
   // Optional absolute monotonic millisecond deadline for a bounded run.
-  public DeadlineMs: option of uint64 := None;
+  public DeadlineMs: option of [uint64] := None;
 
   // Return whether Self can reserve its worker capacity and configure its devices.
   public function IsValid(Self: Options): boolean;
@@ -87,15 +87,15 @@ public type Statistics = record
   // Number of deferred frames or changes of drawable revision.
   public Retries: int64 := 0;
   // Last accepted frame, including the displayed transform.
-  public Displayed: option of G.Report := None;
+  public Displayed: option of [G.Report] := None;
   // Committed step of that frame, including steps restored before the run.
-  public DisplayedStep: option of int64 := None;
+  public DisplayedStep: option of [int64] := None;
   // Transforms and HUD targets for the last accepted frame.
-  public Display: option of S.Display := None;
+  public Display: option of [S.Display] := None;
   // Screen layout paired with Display, if the application has controls.
-  public Controls: option of Ui.Layout := None;
+  public Controls: option of [Ui.Layout] := None;
   // Local state of the most recently displayed UI.
-  public Interface: option of Ui.State := None;
+  public Interface: option of [Ui.State] := None;
   // Input events consumed before world routing.
   public Consumed: int64 := 0;
   // Accepted game actions from the UI.
@@ -143,9 +143,9 @@ public type DesktopError = error
 end error;
 
 // Return the value of Response or preserve its window error for the caller. T is the result type.
-public function WindowResult of T(
-  Response: result of (T, W.WindowError)
-): result of (T, DesktopError);
+public function WindowResult of [T](
+  Response: result of [T, W.WindowError]
+): result of [T, DesktopError];
 begin
   case Response of
     when Ok(const Value: T):
@@ -156,9 +156,9 @@ begin
 end function;
 
 // Return the value of Response or preserve its host error for the caller. T is the result type.
-public function HostResult of T(
-  Response: result of (T, Host.HostError)
-): result of (T, DesktopError);
+public function HostResult of [T](
+  Response: result of [T, Host.HostError]
+): result of [T, DesktopError];
 begin
   case Response of
     when Ok(const Value: T):
@@ -169,7 +169,7 @@ begin
 end function;
 
 // Return the current monotonic time in nanoseconds for the simulation.
-public function Now(): result of (uint64, DesktopError);
+public function Now(): result of [uint64, DesktopError];
 begin
   case Time.MonotonicNanoseconds() of
     when Ok(const Sample: uint64):
@@ -182,15 +182,15 @@ end function;
 // Convert AtNs to the window clock after presentation and respect LimitMs.
 // An idle turn without a time limit requires no clock or periodic wake.
 public function Deadline(
-  AtNs: option of uint64;
-  LimitMs: option of uint64
-): result of (option of uint64, DesktopError);
+  AtNs: option of [uint64];
+  LimitMs: option of [uint64]
+): result of [option of [uint64], DesktopError];
 begin
   if (AtNs is None) and (LimitMs is None) then
     return Ok(None);
   end if;
   const Stamp: uint64 := try Now();
-  const Millis: result of (uint64, Time.IoError) := Time.MonotonicMilliseconds();
+  const Millis: result of [uint64, Time.IoError] := Time.MonotonicMilliseconds();
   if not Millis.IsOk() then
     return Error(DesktopError.Clock);
   end if;
@@ -215,7 +215,8 @@ end function;
 // Return a worker callback for Token. The owner joins workers before closing its window.
 public function WakeFor(Token: W.Token): procedure();
 begin
-  return procedure() begin
+  return procedure();
+  begin
     discard W.Wake(Token);
   end procedure;
 end function;

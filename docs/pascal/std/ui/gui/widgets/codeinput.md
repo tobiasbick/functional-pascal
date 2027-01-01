@@ -11,7 +11,8 @@ Edit a fixed number of boxes. Supply the ID, partial code, box count, completion
 ```pascal fragment=gui-view
   const Sample: View := View.CodeInput(
     'code', '418', 6, 'Code entered',
-    function(Value: string): string begin
+    function(Value: string): string;
+    begin
       return Value;
     end function
   );

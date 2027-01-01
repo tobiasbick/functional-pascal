@@ -20,7 +20,7 @@ const Root: string := 'src/fpas/std/';
 // Keep all standard inputs if a header or an import cannot be resolved.
 public function Collect(
   Files: dict of string to string;
-  Read: function(Path: string): result of (array of uint8, Fs.IoError)
+  Read: function(Path: string): result of [array of uint8, Fs.IoError]
 ): array of string;
 begin
   var Standard: array of string := [];
@@ -41,7 +41,7 @@ begin
   while Next < Pending.Length() do
     const Path: string := Pending[Next];
     Next := Next + 1;
-    const Data: result of (array of uint8, Fs.IoError) := Read(Path);
+    const Data: result of [array of uint8, Fs.IoError] := Read(Path);
     if Data is Error(_) then
       return Arrays.Sort(Standard);
     end if;

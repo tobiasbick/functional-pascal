@@ -74,8 +74,6 @@ begin
   Console.WriteLn($'j2000_tt={J2000Tt.JulianDate():F6} table_expired={Expired}');
   Console.WriteLn($'era00_rad={Era.ToRadians():F12} north_is_pole={IsPole}');
   Console.WriteLn($'leo_period={Period:F3} s closure={ClosureM:E3} m');
-end;
-
 end program;
 
 ```
@@ -156,14 +154,14 @@ All propagation routines accept `CartesianState` tagged with `TimeScale.Tt` or `
 
 | Routine | Method | Return value |
 | --- | --- | --- |
-| `OrbitalPeriodSeconds(SemiMajorAxis, Mu)` | Elliptic period `Tau * a * sqrt(a / Mu)` | `result of (float64, AstronomyError)` |
-| `SpecificOrbitalEnergy(State, Mu)` | `0.5 * v^2 - Mu / r` in `m^2/s^2` | `result of (float64, AstronomyError)` |
-| `SolveKeplerEquation(M, e)` | Bracketed Danby/Newton solver for `0 <= e < 1` | `result of (float64, AstronomyError)` |
-| `StateFromElements(Elements, Epoch, Frame, Mu)` | Elliptic elements to `CartesianState` | `result of (CartesianState, AstronomyError)` |
-| `ElementsFromState(State, Mu)` | `CartesianState` to elliptic elements | `result of (KeplerElements, AstronomyError)` |
-| `PropagateKepler(Initial, ElapsedSeconds, Mu)` | Analytic Keplerian propagation | `result of (CartesianState, AstronomyError)` |
-| `PropagateRk4(Initial, ElapsedSeconds, Mu, Steps)` | Fixed-step classical RK4 | `result of (PropagationResult, AstronomyError)` |
-| `PropagateRk45(Initial, ElapsedSeconds, Mu, RelTol, AbsTol, MaxSteps)` | Adaptive Dormand-Prince RK45 | `result of (PropagationResult, AstronomyError)` |
+| `OrbitalPeriodSeconds(SemiMajorAxis, Mu)` | Elliptic period `Tau * a * sqrt(a / Mu)` | `result of [float64, AstronomyError]` |
+| `SpecificOrbitalEnergy(State, Mu)` | `0.5 * v^2 - Mu / r` in `m^2/s^2` | `result of [float64, AstronomyError]` |
+| `SolveKeplerEquation(M, e)` | Bracketed Danby/Newton solver for `0 <= e < 1` | `result of [float64, AstronomyError]` |
+| `StateFromElements(Elements, Epoch, Frame, Mu)` | Elliptic elements to `CartesianState` | `result of [CartesianState, AstronomyError]` |
+| `ElementsFromState(State, Mu)` | `CartesianState` to elliptic elements | `result of [KeplerElements, AstronomyError]` |
+| `PropagateKepler(Initial, ElapsedSeconds, Mu)` | Analytic Keplerian propagation | `result of [CartesianState, AstronomyError]` |
+| `PropagateRk4(Initial, ElapsedSeconds, Mu, Steps)` | Fixed-step classical RK4 | `result of [PropagationResult, AstronomyError]` |
+| `PropagateRk45(Initial, ElapsedSeconds, Mu, RelTol, AbsTol, MaxSteps)` | Adaptive Dormand-Prince RK45 | `result of [PropagationResult, AstronomyError]` |
 
 `PropagateRk4` and `PropagateRk45` reuse `Std.Math.DifferentialEquations` and return `PropagationResult` with `FinalState`, `InitialSpecificEnergy`, `FinalSpecificEnergy`, `RelativeEnergyDrift`, `Steps`, and `Evaluations`.
 
@@ -177,7 +175,7 @@ Keep solver discretization error separate from physical model assumptions:
 
 ## Errors
 
-All fallible `Std.Astronomy` routines return `result of (T, AstronomyError)`.
+All fallible `Std.Astronomy` routines return `result of [T, AstronomyError]`.
 
 | `AstronomyError` variant | Meaning |
 | --- | --- |

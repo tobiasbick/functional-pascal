@@ -12,11 +12,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -31,7 +33,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -156,9 +158,7 @@ end procedure;
 public procedure Run();
 begin
   const R: A.Control := A.Control(Minimum := 0.0, Maximum := 1.0, Value := 0.5);
-  const Off: A.Control := R with
-    Disabled := true;
-  end with;
+  const Off: A.Control := R with (Disabled := true);
   const Knob: View := Node(A.Item.Knob(A.Dial(Range := R)));
   const Fader: View := Node(A.Item.Fader(A.Track(Range := R, Horizontal := true)));
   Exercise(Knob, false, false, [2, 3]);

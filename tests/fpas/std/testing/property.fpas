@@ -23,15 +23,15 @@ type SampleOp = enum
   Clear;
 end enum;
 
-function SmallIntGen(var Src: Property.Source): result of (int64, Property.ChoiceError);
+function SmallIntGen(var Src: Property.Source): result of [int64, Property.ChoiceError];
 begin
   return Property.NextInt64(var Src, -50, 50);
 end function;
 
-function NextSampleRecord(var Src: Property.Source): result of (SampleRecord, Property.ChoiceError);
+function NextSampleRecord(var Src: Property.Source): result of [SampleRecord, Property.ChoiceError];
 begin
   const Group: int64 := Property.BeginGroup(var Src);
-  var Outcome: result of (SampleRecord, Property.ChoiceError) := Ok(
+  var Outcome: result of [SampleRecord, Property.ChoiceError] := Ok(
     SampleRecord(Id := 0, Flag := false, Tag := '')
   );
 
@@ -56,7 +56,7 @@ begin
   return Outcome;
 end function;
 
-function NextSampleOp(var Src: Property.Source): result of (SampleOp, Property.ChoiceError);
+function NextSampleOp(var Src: Property.Source): result of [SampleOp, Property.ChoiceError];
 begin
   const Kind: int64 := try Property.NextChoiceIndex(var Src, 3);
   if Kind = 0 then
@@ -86,7 +86,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'bounded-ints',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextUInt64(var Src, 0, MaxU64) of
         when Error(_):
           return Property.Verdict.Fail('u64-full', 'Failed to generate full-range uint64');
@@ -180,7 +181,8 @@ begin
   const Report: Property.RunReport := Property.Run(
     'composite-generators',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextBytes(var Src, 0, 12) of
         when Error(_):
           return Property.Verdict.Fail('bytes', 'NextBytes failed');
@@ -227,7 +229,7 @@ begin
       case Property.NextOption(var Src, SmallIntGen) of
         when Error(_):
           return Property.Verdict.Fail('option', 'NextOption failed');
-        when Ok(const MaybeVal: option of int64):
+        when Ok(const MaybeVal: option of [int64]):
           case MaybeVal of
             when Some(const V: int64):
               if (V < -50) or (V > 50) then
@@ -357,7 +359,8 @@ begin
   const Exhausted: Property.RunReport := Property.Run(
     'always-reject',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       discard Property.NextUInt64(var Src, 0, 10);
       return Property.Verdict.Reject('precondition-failed');
     end function
@@ -371,7 +374,8 @@ begin
   const Filtered: Property.RunReport := Property.Run(
     'even-only',
     Settings,
-    function(var Src: Property.Source): Property.Verdict begin
+    function(var Src: Property.Source): Property.Verdict;
+    begin
       case Property.NextUInt64(var Src, 0, 100) of
         when Error(_):
           return Property.Verdict.Fail('gen', 'Generation error');

@@ -16,7 +16,7 @@ uses Gallery.Pages.Inputs.Update as Inputs;
 uses Gallery.Pages.Selection.Update as Selection;
 uses Gallery.Shared.Theme as Theme;
 
-type View = Views.View of G.Msg;
+type View = Views.View of [G.Msg];
 
 type Item = Views.StatusItem;
 

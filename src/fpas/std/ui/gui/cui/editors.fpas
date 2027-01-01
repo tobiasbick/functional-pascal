@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Cui.Core as Core;
 
 #if target.os = 'web'
-library Memory 'cui';
+library Memory
+  base 'cui';
+end library;
 #else
 library Memory
   windows 'ucrtbase.dll';
@@ -17,9 +19,9 @@ library Memory
 end library;
 #endif
 function Resize(
-  Address: option of cpointer of C.Char;
+  Address: option of [cpointer of C.Char];
   Size: C.Size
-): option of cpointer of C.Char external Memory name 'realloc';
+): option of [cpointer of C.Char] external Memory name 'realloc';
 
 procedure Free(Address: cpointer of C.Char) external Memory name 'free';
 
@@ -39,7 +41,7 @@ public type Buffer = record
   // Last frame that used the buffer, or zero for a resize preview.
   public Seen: int64;
   // The committed value associated with an inline draft.
-  public Original: option of string := None;
+  public Original: option of [string] := None;
 end record;
 
 // A window-owned RGBA texture and its last pixel revision.
@@ -57,21 +59,21 @@ end record;
 // Resources and countdown start times retained across frames of one window.
 public type Table = record
   // Temporary text storage for visible inputs.
-  public Text: Map.Table of (string, Buffer);
+  public Text: Map.Table of [string, Buffer];
   // Uploaded images remain available across page changes until the renderer closes.
-  public Photos: Map.Table of (string, uint64);
+  public Photos: Map.Table of [string, uint64];
   // Time of the first frame for each countdown.
-  public Starts: Map.Table of (string, float64);
+  public Starts: Map.Table of [string, float64];
   // Images by scoped ID.
-  public Images: Map.Table of (string, Texture);
+  public Images: Map.Table of [string, Texture];
 end record;
 
 // Start an empty table for the window.
 public function Open(): Table;
 begin
-  const Text: Map.Table of (string, Buffer) := Map.Empty(Map.HashText);
-  const Photos: Map.Table of (string, uint64) := Map.Empty(Map.HashText);
-  const Starts: Map.Table of (string, float64) := Map.Empty(Map.HashText);
+  const Text: Map.Table of [string, Buffer] := Map.Empty(Map.HashText);
+  const Photos: Map.Table of [string, uint64] := Map.Empty(Map.HashText);
+  const Starts: Map.Table of [string, float64] := Map.Empty(Map.HashText);
   return Table(Text := Text, Photos := Photos, Starts := Starts, Images := Map.Empty(Map.HashText));
 end function;
 
@@ -96,17 +98,17 @@ public function Sync(
   Key: string;
   Value: string;
   Frame: int64
-): option of Buffer;
+): option of [Buffer];
 begin
   const Bytes: int64 := Value.ToUtf8Bytes().Length();
-  const Existing: option of Buffer := Map.TryGet(Buffers.Text, Key);
+  const Existing: option of [Buffer] := Map.TryGet(Buffers.Text, Key);
   const Required: int64 := Bytes + 1 + 2048;
   const Target: int64 := CapacityFor(Bytes);
-  const Previous: option of cpointer of C.Char := case Existing of
+  const Previous: option of [cpointer of C.Char] := case Existing of
     when Some(const Item: Buffer): Some(Item.Address);
     when None: None;
   end case;
-  const Address: option of cpointer of C.Char := case Existing of
+  const Address: option of [cpointer of C.Char] := case Existing of
     when Some(const Item: Buffer): if Item.Capacity >= Required then
         Some(Item.Address)
       else
@@ -141,9 +143,9 @@ public function Draft(
   Key: string;
   Value: string;
   Frame: int64
-): option of Buffer;
+): option of [Buffer];
 begin
-  var Current: option of Buffer := Map.TryGet(Buffers.Text, Key);
+  var Current: option of [Buffer] := Map.TryGet(Buffers.Text, Key);
   if (Current is None) or (Current.Unwrap().Original <> Some(Value)) then
     Current := Sync(var Buffers, Key, Value, Frame);
   end if;
@@ -162,14 +164,12 @@ end function;
 public procedure Submitted(var Buffers: Table; Key: string; Item: Buffer);
 begin
   Map.Set(
-    var Buffers.Text, Key, Item with
-      Original := None;
-    end with
+    var Buffers.Text, Key, Item with (Original := None)
   );
 end procedure;
 
 // Copy committed text for a live resize. Reserve at least Minimum bytes for fixed-size editors.
-public function Preview(Ui: Raw.Context; Value: string; Minimum: int64): option of Buffer;
+public function Preview(Ui: Raw.Context; Value: string; Minimum: int64): option of [Buffer];
 begin
   const Bytes: int64 := Value.ToUtf8Bytes().Length();
   const Capacity: int64 := if Minimum > Bytes + 1 then
@@ -190,13 +190,13 @@ end function;
 // Destroy all retained user image and profile photo textures on Ui before CUI teardown.
 public procedure ReleaseTextures(Ui: Core.Context; var Buffers: Table);
 begin
-  for Item: Map.Entry of (string, Texture) in Map.Entries(Buffers.Images) do
+  for Item: Map.Entry of [string, Texture] in Map.Entries(Buffers.Images) do
     if Item.Value.Handle <> 0 then
       Core.ImageDestroy(Ui, cast Item.Value.Handle as Core.NativeWord);
     end if;
   end for;
 
-  for Item: Map.Entry of (string, uint64) in Map.Entries(Buffers.Photos) do
+  for Item: Map.Entry of [string, uint64] in Map.Entries(Buffers.Photos) do
     if Item.Value <> 0 then
       Core.ImageDestroy(Ui, cast Item.Value as Core.NativeWord);
     end if;
@@ -209,7 +209,7 @@ end procedure;
 // Release buffers for controls absent in Frame. Frame zero releases the full table.
 public procedure Sweep(var Buffers: Table; Frame: int64);
 begin
-  for Item: Map.Entry of (string, Buffer) in Map.Entries(Buffers.Text) do
+  for Item: Map.Entry of [string, Buffer] in Map.Entries(Buffers.Text) do
     if Item.Value.Seen <> Frame then
       Free(Item.Value.Address);
       discard Map.Remove(var Buffers.Text, Item.Key);

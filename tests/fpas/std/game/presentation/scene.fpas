@@ -35,22 +35,14 @@ begin
     Destination := G.Rect(X := 101, Y := 70, Width := 16, Height := 30),
     Pivot := G.Point(X := 4, Y := 30)
   );
-  const Mirror: S.Sprite := Tall with
-    Id := 2;
-    FlipX := true;
-  end with;
-  const Clipped: S.Sprite := Tall with
-    Id := 3;
-    Clip := Some(G.Rect(Width := 194, Height := 120));
-  end with;
+  const Mirror: S.Sprite := Tall with (Id := 2, FlipX := true);
+  const Clipped: S.Sprite := Tall with (Id := 3, Clip := Some(G.Rect(Width := 194, Height := 120)));
   const Scene: S.Scene := Build(
     [
       Mirror, Tile(9, -8, 0), Tile(10, 100, 19), Clipped, Tall,
       Tile(11, -2147483648, 1), Tile(12, 2147483647, 1)
     ]
-  ) with
-    Eye := C.Camera(Zoom := 2);
-  end with;
+  ) with (Eye := C.Camera(Zoom := 2));
   const Batch: S.Batch := S.Prepare(Scene, View(), 2).Unwrap();
   Assert.Equal(2, Batch.Items.Length());
   Assert.Equal(Tall.Source, Batch.Items[0].Source);
@@ -67,19 +59,13 @@ end procedure;
 
 function Actor(Id: int64; Depth: int32): S.Sprite;
 begin
-  return Tile(Id, 15, Depth) with
-    Asset := 'people';
-  end with;
+  return Tile(Id, 15, Depth) with (Asset := 'people');
 end function;
 
 function Order(Left: int32; Right: int32): array of int64;
 begin
-  const Rear: S.Sprite := Tile(30, 13, 30) with
-    Ground := Some(17);
-  end with;
-  const Front: S.Sprite := Tile(40, 13, 30) with
-    Ground := Some(22);
-  end with;
+  const Rear: S.Sprite := Tile(30, 13, 30) with (Ground := Some(17));
+  const Front: S.Sprite := Tile(40, 13, 30) with (Ground := Some(22));
   const Scene: S.Scene := S.Scene(
     Layers := [
       S.Layer(Id := 7, Items := [Tile(50, 0, 0)]),
@@ -130,10 +116,7 @@ begin
   Assert.Equal(4, Saved.Hit(20, 25).Unwrap());
   Assert.Equal(3, Saved.Hit(36, 25).Unwrap());
 
-  const Next: S.Scene := Scene with
-    Eye := C.Camera(Zoom := 3);
-    Regions := [];
-  end with;
+  const Next: S.Scene := Scene with (Eye := C.Camera(Zoom := 3), Regions := []);
   const Resized: G.Viewport := G.Fit(
     G.Grid(Width := 200, Height := 120),
     200,
@@ -159,11 +142,12 @@ end procedure;
 @Test.Fact
 procedure AllowsLargeBatchesWithinTheSelectedBudget();
 begin
-  const Dot: S.Sprite := Tile(1, 0, 0) with
-    Destination := G.Rect(Width := 1, Height := 1);
-    RepeatX := true;
-    RepeatY := true;
-  end with;
+  const Dot: S.Sprite := Tile(1, 0, 0) with (
+    Destination := G.Rect(
+      Width := 1,
+      Height := 1
+    ), RepeatX := true, RepeatY := true
+  );
   const Scene: S.Scene := Build([Dot]);
   const Count: int64 := 200 * 120;
   const Batch: S.Batch := S.Prepare(Scene, View(), Count).Unwrap();
@@ -200,32 +184,21 @@ begin
     ) is Error(S.SceneError.InvalidRegion(3))
   );
   for Bad: S.Sprite in [
-    Item with
-      Pivot := G.Point(X := 9, Y := 0);
-    end with,
-    Item with
-      Destination := G.Rect(Width := 1, Height := 16385);
-    end with,
-    Item with
-      Asset := '';
-    end with,
-    Item with
-      Tint := G.Color(Alpha := -1.0);
-    end with,
-    Item with
-      Clip := Some(G.Rect(Width := -1, Height := 2));
-    end with,
-    Item with
-      Source := G.Rect(Width := 0, Height := 1);
-    end with
+    Item with (Pivot := G.Point(X := 9, Y := 0)),
+    Item with (Destination := G.Rect(Width := 1, Height := 16385)),
+    Item with (Asset := ''),
+    Item with (Tint := G.Color(Alpha := -1.0)),
+    Item with (Clip := Some(G.Rect(Width := -1, Height := 2))),
+    Item with (Source := G.Rect(Width := 0, Height := 1))
   ] do
     Assert.IsTrue(S.Prepare(Build([Bad]), View(), 1) is Error(S.SceneError.InvalidSprite(7)));
   end for;
-  const Dot: S.Sprite := Item with
-    Destination := G.Rect(Width := 1, Height := 1);
-    RepeatX := true;
-    RepeatY := true;
-  end with;
+  const Dot: S.Sprite := Item with (
+    Destination := G.Rect(
+      Width := 1,
+      Height := 1
+    ), RepeatX := true, RepeatY := true
+  );
   const Huge: G.Viewport := G.Fit(
     G.Grid(Width := 16384, Height := 16384),
     16384,
@@ -233,16 +206,16 @@ begin
     G.Camera()
   ).Unwrap();
   Assert.IsTrue(S.Prepare(Build([Dot]), Huge, 16384) is Error(S.SceneError.CommandLimit(16384)));
-  const Full: S.Sprite := Dot with
-    Clip := Some(G.Rect(Width := 128, Height := 128));
-  end with;
+  const Full: S.Sprite := Dot with (Clip := Some(G.Rect(Width := 128, Height := 128)));
   const Copies: array of S.Sprite := S.Prepare(Build([Full]), Huge, 16384).Unwrap().Items;
   Assert.Equal(16384, Copies.Length());
   Assert.Equal(G.Rect(X := 127, Y := 127, Width := 1, Height := 1), Copies[16383].Destination);
   Assert.IsTrue(S.Prepare(Build([Full]), Huge, 16383) is Error(S.SceneError.CommandLimit(16383)));
-  const Small: S.Sprite := Dot with
-    Clip := Some(G.Rect(X := 12, Y := 16, Width := 3, Height := 2));
-  end with;
+  const Small: S.Sprite := Dot with (
+    Clip := Some(
+      G.Rect(X := 12, Y := 16, Width := 3, Height := 2)
+    )
+  );
   Assert.Equal(6, S.Prepare(Build([Small]), Huge, 6).Unwrap().Items.Length());
   Assert.IsTrue(
     S.Prepare(Build([Tile(8, 0, 0), Small]), Huge, 6) is Error(S.SceneError.CommandLimit(6))
@@ -252,14 +225,8 @@ end procedure;
 @Test.Fact
 procedure ForwardsWindTimeAndSpriteSwayIntoPreparedFrame();
 begin
-  const Tuft: S.Sprite := Tile(50, 24, 24) with
-    Asset := 'grass';
-    Sway := 4.5;
-    WindPhase := 1.25;
-  end with;
-  const Scene: S.Scene := Build([Tuft]) with
-    WindTime := 3.0;
-  end with;
+  const Tuft: S.Sprite := Tile(50, 24, 24) with (Asset := 'grass', Sway := 4.5, WindPhase := 1.25);
+  const Scene: S.Scene := Build([Tuft]) with (WindTime := 3.0);
   const Batch: S.Batch := S.Prepare(Scene, View(), 4).Unwrap();
   Assert.IsTrue(Batch.WindTime = 3.0);
   Assert.IsTrue(Batch.Items[0].Sway = 4.5);

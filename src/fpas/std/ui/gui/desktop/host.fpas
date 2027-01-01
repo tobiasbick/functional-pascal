@@ -21,7 +21,7 @@ end function;
 // SetSoftwareThreads updates the active software rasterizer thread count when present.
 public function Execute(
   Win: Window.Handle;
-  SetSoftwareThreads: option of procedure(Count: int32);
+  SetSoftwareThreads: option of [procedure(Count: int32)];
   Operation: D.Request
 ): D.Reply;
 begin

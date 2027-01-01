@@ -93,7 +93,7 @@ end function;
 public function Select(
   World: Model.WorkspaceSemantics;
   TargetSpec: Targets.ResolvedTarget
-): option of Symbols.Match;
+): option of [Symbols.Match];
 begin
   const UnitId: int64 := if TargetSpec.FilePath = '' then
     -1
@@ -147,7 +147,7 @@ begin
     Output.Status('invalid_position', 'The line or UTF-8 byte column is outside the source.', 2);
     return None;
   end if;
-  const Hit: option of Symbols.Match := Symbols.AtPosition(World, UnitId, At);
+  const Hit: option of [Symbols.Match] := Symbols.AtPosition(World, UnitId, At);
   if Hit = None then
     Output.Status(
       'not_found',
@@ -240,7 +240,7 @@ public procedure Execute(
   Context: string;
   Selector: Targets.Target;
   Limit: int64;
-  Cursor: option of string;
+  Cursor: option of [string];
   Overlay: dict of string to array of uint8
 );
 begin
@@ -407,7 +407,7 @@ public procedure Find(
   Name: string;
   MatchMode: string;
   Limit: int64;
-  Cursor: option of string;
+  Cursor: option of [string];
   Overlay: dict of string to array of uint8
 );
 begin

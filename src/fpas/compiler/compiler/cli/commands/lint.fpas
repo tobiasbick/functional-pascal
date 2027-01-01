@@ -134,7 +134,7 @@ begin
   var Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
     Site.FilePath, Site.Bytes, Site.StartByte, Site.EndByte, Message, Finding.Rule, 'lint'
   );
-  var Related: ArrayList.Buffer of Diagnostics.RelatedLocation := ArrayList.Empty();
+  var Related: ArrayList.Buffer of [Diagnostics.RelatedLocation] := ArrayList.Empty();
   ArrayList.Reserve(var Related, Limit);
   for Note: Lint.Note in Finding.Related do
     if ArrayList.Length(Related) = Limit then
@@ -166,7 +166,7 @@ begin
   else
     ' locations.'
   end if;
-  return Detail + #10'note: ' + Diagnostics.FormatDecimal(Omitted) + ' more' + Locations;
+  return Detail + #10 + 'note: ' + Diagnostics.FormatDecimal(Omitted) + ' more' + Locations;
 end function;
 
 procedure Report(
@@ -253,8 +253,8 @@ procedure ReportFindings(
   Maximum: int64
 );
 begin
-  var Active: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
-  var Entries: ArrayList.Buffer of Baseline.Entry := ArrayList.Empty();
+  var Active: ArrayList.Buffer of [Lint.Finding] := ArrayList.Empty();
+  var Entries: ArrayList.Buffer of [Baseline.Entry] := ArrayList.Empty();
   var Errors: int64 := 0;
   var Suppressed: int64 := 0;
   for Finding: Lint.Finding in Findings do
@@ -325,7 +325,7 @@ begin
       Report(ActiveFindings, Errors, Suppressed, Maximum, false);
       return;
     end if;
-    const Wrote: result of (uint64, FsNative.IoError) := if Existing then
+    const Wrote: result of [uint64, FsNative.IoError] := if Existing then
       File.ReplaceBytesDurable(WriteTo, Data)
     else
       File.CreateBytesDurable(WriteTo, Data)
@@ -342,7 +342,7 @@ end procedure;
 procedure Run(
   Context: string;
   var State: Workspace.Snapshot;
-  Checked: option of Model.WorkspaceSemantics;
+  Checked: option of [Model.WorkspaceSemantics];
   Limits: Lint.Limits;
   Known: array of Baseline.Entry;
   WriteTo: string;

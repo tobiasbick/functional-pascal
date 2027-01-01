@@ -108,7 +108,7 @@ begin
 end function;
 
 // Compute HeaderBytes + Capacity with bounds checking.
-public function TotalMappingBytes(Capacity: int64): result of (int64, SharedError);
+public function TotalMappingBytes(Capacity: int64): result of [int64, SharedError];
 begin
   if (Capacity <= 0) or (Capacity > MaxCapacity) then
     return Error(SharedError.InvalidCapacity);
@@ -139,7 +139,7 @@ end procedure;
 public function ValidateHeader(
   Base: Mem.Address;
   MappedBytes: int64
-): result of (int64, SharedError);
+): result of [int64, SharedError];
 requires Base <> Mem.NullAddress;
 begin
   if MappedBytes < HeaderBytes then

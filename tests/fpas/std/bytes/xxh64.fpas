@@ -12,7 +12,8 @@ const Seed: uint64 := $FA8899DDEE664422;
 function Sequence(N: int64): array of uint8;
 begin
   return array.Generate(
-    N, function(I: int64): uint8 begin
+    N, function(I: int64): uint8;
+    begin
       return cast (I and 255) as uint8;
     end function
   );

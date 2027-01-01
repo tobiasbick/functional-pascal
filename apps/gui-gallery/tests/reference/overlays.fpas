@@ -11,7 +11,9 @@ uses Tests.Reference.Inputs.Native as Fields;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Selection.Native as Choices;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -22,7 +24,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -41,14 +43,14 @@ begin
   end if;
 
   Raw.EndBox(Ui);
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Raw.CardOptions(Gap := Gap));
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
 
 procedure Button(Ui: Raw.Context; Caption: string; Value: Native.ButtonOptions);
 begin
-  using const Data: C.Block of Native.ButtonOptions := C.Allocate(1);
+  using const Data: C.Block of [Native.ButtonOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Button(Ui, Text(Ui, Caption), Some(C.Erase(Data.Address())));
 end procedure;
@@ -58,15 +60,15 @@ type ItemOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Glyph field.
-  public Glyph: option of cpointer of C.Char := None;
+  public Glyph: option of [cpointer of C.Char] := None;
   // Native Subtitle field.
-  public Subtitle: option of cpointer of C.Char := None;
+  public Subtitle: option of [cpointer of C.Char] := None;
   // Native Trailing field.
-  public Trailing: option of cpointer of C.Char := None;
+  public Trailing: option of [cpointer of C.Char] := None;
   // Native Selected field.
   public Selected: boolean := false;
   // Native Avatar field.
-  public Avatar: option of cpointer of C.Char := None;
+  public Avatar: option of [cpointer of C.Char] := None;
 end record;
 
 procedure DrawIcon(
@@ -84,7 +86,7 @@ function ListRow(
 
 procedure Tool(Ui: Raw.Context; Glyph: string; Hint: string; Shortcut: string);
 begin
-  using const Style: C.Block of Native.ButtonOptions := C.Allocate(1);
+  using const Style: C.Block of [Native.ButtonOptions] := C.Allocate(1);
   var Options: Native.ButtonOptions := Native.ButtonOptions(Tooltip := Some(Text(Ui, Hint)));
   if Shortcut <> '' then
     Options.Shortcut := Some(Text(Ui, Shortcut));
@@ -121,7 +123,7 @@ begin
   Row(Ui, 8.0);
   Button(Ui, 'Filters', Native.ButtonOptions(Icon := Some(Text(Ui, #57564))));
   Raw.EndBox(Ui);
-  using const Area: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Area: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Area.Store(
     0,
     Raw.CardOptions(
@@ -134,7 +136,7 @@ begin
   );
   discard Raw.Card(Ui, Some(Area.Address()));
   DrawIcon(Ui, Text(Ui, #57526), 18.0, Raw.Color(Red := 7, Green := 197, Blue := 29));
-  using const Line: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Line: C.Block of [Native.TextOptions] := C.Allocate(1);
   Line.Store(
     0,
     Native.TextOptions(Color := Raw.Color(Red := 6, Green := 197, Blue := 29), Align := 1)
@@ -171,7 +173,7 @@ end procedure;
 // Show the initial draggable profile dialog.
 public procedure Profile(Ui: Raw.Context);
 begin
-  using const Options: C.Block of Native.DialogOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.DialogOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.DialogOptions(
@@ -182,9 +184,9 @@ begin
   );
   var Open: boolean := true;
   if Raw.Dialog(Ui, Text(Ui, 'Edit profile'), var Open, Some(C.Erase(Options.Address()))) then
-    using const Name: C.Block of C.Char := C.TextBlock('Maya Okafor');
-    using const Email: C.Block of C.Char := C.TextBlock('maya@example.com');
-    using const F: C.Block of Fields.FieldOptions := C.Allocate(1);
+    using const Name: C.Block of [C.Char] := C.TextBlock('Maya Okafor');
+    using const Email: C.Block of [C.Char] := C.TextBlock('maya@example.com');
+    using const F: C.Block of [Fields.FieldOptions] := C.Allocate(1);
     F.Store(0, Fields.FieldOptions(Label := Some(Text(Ui, 'Name'))));
     discard Raw.Input(
       Ui,
@@ -216,7 +218,7 @@ end procedure;
 
 procedure Toggle(Ui: Raw.Context; Title: string; Hint: string; Enabled: boolean);
 begin
-  using const Check: C.Block of Choices.CheckOptions := C.Allocate(1);
+  using const Check: C.Block of [Choices.CheckOptions] := C.Allocate(1);
   Check.Store(0, Choices.CheckOptions(Description := Some(Text(Ui, Hint))));
   var Value: boolean := Enabled;
   discard Raw.Switch(Ui, Text(Ui, Title), var Value, Some(C.Erase(Check.Address())));
@@ -224,7 +226,7 @@ end procedure;
 
 procedure Activity(Ui: Raw.Context; Title: string; Avatar: string; Time: string);
 begin
-  using const Data: C.Block of ItemOptions := C.Allocate(1);
+  using const Data: C.Block of [ItemOptions] := C.Allocate(1);
   Data.Store(0, ItemOptions(Avatar := Some(Text(Ui, Avatar)), Subtitle := Some(Text(Ui, Time))));
   discard ListRow(Ui, Text(Ui, Title), Data.Address());
 end procedure;
@@ -232,7 +234,7 @@ end procedure;
 // Draw the initial notification sheet.
 public procedure Notifications(Ui: Raw.Context);
 begin
-  using const Data: C.Block of Native.SheetOptions := C.Allocate(1);
+  using const Data: C.Block of [Native.SheetOptions] := C.Allocate(1);
   Data.Store(
     0,
     Native.SheetOptions(Description := Some(Text(Ui, 'Choose what we tell you about.')))

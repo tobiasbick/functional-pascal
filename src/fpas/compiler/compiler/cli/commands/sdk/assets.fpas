@@ -10,7 +10,7 @@ uses Compiler.Cli.Commands.Sdk.Layout as Layout;
 uses Compiler.Cli.Commands.Sdk.Processes as Steps;
 uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 
-function Reusable(Build: Inputs.Snapshot; Names: array of string): result of (boolean, string);
+function Reusable(Build: Inputs.Snapshot; Names: array of string): result of [boolean, string];
 begin
   for Name: string in Names do
     if not (Name in Build.Assets) or (Build.Assets[Name] <> (try Storage.Key(
@@ -29,7 +29,7 @@ function Generate(
   Compiler: string;
   Docs: boolean;
   Names: array of string
-): result of (string, string);
+): result of [string, string];
 begin
   var Sources: dict of string to string := [:];
   for Path: string in Build.Sources do
@@ -90,7 +90,7 @@ function GenerateRuntimes(
   Build: Inputs.Snapshot;
   Compiler: string;
   Names: array of string
-): result of (string, string);
+): result of [string, string];
 begin
   var Sources: dict of string to string := [:];
   for Path: string in Build.Sources do
@@ -147,7 +147,7 @@ public function Bootstrap(
   Build: Inputs.Snapshot;
   Compiler: string;
   Native: string
-): result of (dict of string to string, string);
+): result of [dict of string to string, string];
 requires (Compiler <> '') and (Native <> '');
 begin
   var Guides: array of string := ['docs/language.md'];
@@ -189,7 +189,7 @@ end function;
 public function Prepare(
   Build: Inputs.Snapshot;
   Compiler: string
-): result of (dict of string to string, string);
+): result of [dict of string to string, string];
 requires Compiler <> '';
 begin
   var Files: dict of string to string := [

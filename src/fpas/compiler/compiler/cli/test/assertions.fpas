@@ -27,9 +27,9 @@ public type Failure = record
   // One-based line, or zero when no call site was mapped.
   public Line: int64;
   // Source text from the inputs used to build this test.
-  public Source: option of string := None;
+  public Source: option of [string] := None;
   // Rendered operands. A message-only assertion has no expected value.
-  public Expected: option of string := None;
+  public Expected: option of [string] := None;
   // Rendered actual value when Expected is present.
   public Actual: string := '';
 end record;
@@ -61,7 +61,7 @@ begin
   return Path;
 end function;
 
-function SourceLine(Key: string; Number: int64; Data: Context): option of string;
+function SourceLine(Key: string; Number: int64; Data: Context): option of [string];
 begin
   if not (Paths.Extension(Key, Paths.NativeStyle()) in ['.fpas', '.fpasm']) then
     return None;
@@ -85,7 +85,7 @@ begin
   end case;
 end function;
 
-function StringField(Doc: Json.JsonDocument; Key: string): option of string;
+function StringField(Doc: Json.JsonDocument; Key: string): option of [string];
 begin
   const Index: int64 := Fields.Field(Doc, Doc.Root, Key);
   if Index >= 0 then
@@ -115,7 +115,7 @@ begin
   return 0;
 end function;
 
-function ReadFailure(Doc: Json.JsonDocument; Data: Context): option of Failure;
+function ReadFailure(Doc: Json.JsonDocument; Data: Context): option of [Failure];
 begin
   if NumberField(Doc, 'fpasAssertion') <> 1 then
     return None;
@@ -126,7 +126,7 @@ begin
     when None: '';
   end case;
   const Line: int64 := NumberField(Doc, 'line');
-  const Expected: option of string := StringField(Doc, 'expected');
+  const Expected: option of [string] := StringField(Doc, 'expected');
   const Actual: string := case Expected of
     when Some(_): try StringField(Doc, 'actual');
     when None: '';
@@ -145,7 +145,7 @@ end function;
 
 // Remove the runtime's framed JSON record from Stream and preserve all guest stderr around it.
 // Return the failure with its call site and source resolved from Data, or None if absent.
-public function Extract(var Stream: string; Data: Context): option of Failure;
+public function Extract(var Stream: string; Data: Context): option of [Failure];
 begin
   if not (#30 in Stream) then
     return None;
@@ -183,7 +183,7 @@ begin
 end function;
 
 // Return the optional assertion field shared by JSON results and live progress.
-public function JsonField(Detail: option of Failure): string;
+public function JsonField(Detail: option of [Failure]): string;
 begin
   case Detail of
     when None:
@@ -217,7 +217,7 @@ begin
 end function;
 
 // Print the call site, source, and operands to stderr. Return true if Detail was present.
-public function Show(Detail: option of Failure): boolean;
+public function Show(Detail: option of [Failure]): boolean;
 begin
   case Detail of
     when None:

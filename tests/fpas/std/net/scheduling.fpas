@@ -14,11 +14,11 @@ const Clients: int64 := 12;
 const Deadline: uint64 := 6000;
 
 type Rendezvous = record
-  public Ports: Mailboxes.Mailbox of uint16;
-  public Connected: Mailboxes.Mailbox of boolean;
+  public Ports: Mailboxes.Mailbox of [uint16];
+  public Connected: Mailboxes.Mailbox of [boolean];
 end record;
 
-function ReceivePort(Ports: Mailboxes.Mailbox of uint16): uint16;
+function ReceivePort(Ports: Mailboxes.Mailbox of [uint16]): uint16;
 begin
   case Mailboxes.Receive(Ports, Deadline) of
     when Mailboxes.Delivery.Received(const Port: uint16):
@@ -28,7 +28,7 @@ begin
   end case;
 end function;
 
-function Dial(Shared: Rendezvous): result of (Tcp.TcpStream, Tcp.SocketError);
+function Dial(Shared: Rendezvous): result of [Tcp.TcpStream, Tcp.SocketError];
 begin
   return Tcp.ConnectTcp(
     Tcp.Endpoint(Address := '127.0.0.1', Port := ReceivePort(Shared.Ports)),
@@ -36,7 +36,7 @@ begin
   );
 end function;
 
-function Serve(Shared: Rendezvous): result of (uint64, Tcp.SocketError);
+function Serve(Shared: Rendezvous): result of [uint64, Tcp.SocketError];
 begin
   using const Server: Tcp.TcpListener := try Tcp.ListenTcp(
     Tcp.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -59,7 +59,7 @@ begin
   return Ok(cast Clients as uint64);
 end function;
 
-function ReadGreeting(Shared: Rendezvous): result of (uint64, Tcp.SocketError);
+function ReadGreeting(Shared: Rendezvous): result of [uint64, Tcp.SocketError];
 begin
   using const Peer: Tcp.TcpStream := try Dial(Shared);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Shared.Connected, true));
@@ -77,9 +77,9 @@ begin
   );
   const Client: function(
     Environment: Rendezvous
-  ): result of (uint64, Tcp.SocketError) := ReadGreeting;
-  const Server: function(Environment: Rendezvous): result of (uint64, Tcp.SocketError) := Serve;
-  const Work: array of function(Environment: Rendezvous): result of (uint64, Tcp.SocketError) := [
+  ): result of [uint64, Tcp.SocketError] := ReadGreeting;
+  const Server: function(Environment: Rendezvous): result of [uint64, Tcp.SocketError] := Serve;
+  const Work: array of function(Environment: Rendezvous): result of [uint64, Tcp.SocketError] := [
     Server
   ] + array.CreateFilled(
     Clients,
@@ -89,15 +89,16 @@ begin
     Work,
     Clients + 1,
     function(
-      TaskBody: function(Input: Rendezvous): result of (uint64, Tcp.SocketError)
-    ): result of (uint64, Tcp.SocketError) begin
+      TaskBody: function(Input: Rendezvous): result of [uint64, Tcp.SocketError]
+    ): result of [uint64, Tcp.SocketError];
+    begin
       return TaskBody(Shared);
     end function
   ).Unwrap();
   Assert.Equal([cast Clients as uint64] + array.CreateFilled(Clients, cast 1 as uint64), Replies);
 end procedure;
 
-function ReadUntilCancelled(Shared: Rendezvous): result of (uint64, Tcp.SocketError);
+function ReadUntilCancelled(Shared: Rendezvous): result of [uint64, Tcp.SocketError];
 begin
   using const Peer: Tcp.TcpStream := try Dial(Shared);
   Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Send(Shared.Connected, true));
@@ -105,7 +106,7 @@ begin
   return Ok(0);
 end function;
 
-function CancelReader(Scope: Tasks.Scope; Shared: Rendezvous): result of (boolean, Tcp.SocketError);
+function CancelReader(Scope: Tasks.Scope; Shared: Rendezvous): result of [boolean, Tcp.SocketError];
 begin
   using const Server: Tcp.TcpListener := try Tcp.ListenTcp(
     Tcp.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -114,8 +115,9 @@ begin
     Mailboxes.Admission.Accepted,
     Mailboxes.Send(Shared.Ports, try Tcp.LocalPort(Server))
   );
-  const Reader: Tasks.Handle of (uint64, Tcp.SocketError) := Tasks.Start(
-    Scope, function(): result of (uint64, Tcp.SocketError) begin
+  const Reader: Tasks.Handle of [uint64, Tcp.SocketError] := Tasks.Start(
+    Scope, function(): result of [uint64, Tcp.SocketError];
+    begin
       return ReadUntilCancelled(Shared);
     end function
   );
@@ -137,7 +139,8 @@ begin
   );
   Assert.IsTrue(
     Tasks.Run(
-      function(WithinScope: Tasks.Scope): result of (boolean, Tcp.SocketError) begin
+      function(WithinScope: Tasks.Scope): result of [boolean, Tcp.SocketError];
+      begin
         return CancelReader(WithinScope, Shared);
       end function, 2
     ).Unwrap()

@@ -62,7 +62,5 @@ begin
 
   Measure(Parse.Int64(Args[0], Format.Radix.Decimal).Unwrap());
   Console.WriteLn('ok');
-end;
-
 end program;
 

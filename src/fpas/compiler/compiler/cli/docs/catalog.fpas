@@ -37,7 +37,7 @@ public type Entry = record
   // Fully qualified target of a named type alias. Empty for other declarations.
   public AliasTarget: string := '';
   // Declaration heading in the SDK source, or `None` for a compiler built-in.
-  public Place: option of Diagnostics.Location := None;
+  public Place: option of [Diagnostics.Location] := None;
 end record;
 
 // Public declarations of one standard-library unit in source order.
@@ -97,7 +97,7 @@ begin
     end if;
 
     Scan.NextToken();
-  until false;
+  end repeat until false;
 
   return UnitListing(Name := UnitName, ImportClause := 'uses ' + UnitName + ' as ' + Alias + ';');
 end function;
@@ -150,7 +150,7 @@ procedure ReadMembers(
   Source: Syntax.SyntaxFile;
   Owner: Nodes.Node;
   Parent: Entry;
-  var Members: List.Buffer of Entry
+  var Members: List.Buffer of [Entry]
 );
 begin
   if Parent.QualifiedName = 'Std.Io.Fs.IoError' then
@@ -249,7 +249,7 @@ function ReadEntries(
 ): UnitListing;
 begin
   var Entries: array of Entry := [];
-  var Members: List.Buffer of Entry := List.Empty();
+  var Members: List.Buffer of [Entry] := List.Empty();
   const Tree: Syntax.Pool := Source.Tree;
   const Features: dict of string to array of string := Variants(Source);
   var Child: int64 := Syntax.Read(Tree, Source.Root).FirstChild;
@@ -277,11 +277,11 @@ begin
     if (Listing.Name = 'Std.Io.Fs') and (Member = 'IoError')
       and (Target = 'Std.Io.Fs.Native.IoError')
     then
-      Signature := 'type IoError = error'#10'  ' + Strings.Join(
+      Signature := 'type IoError = error' + #10 + '  ' + Strings.Join(
         BuiltinUnits.IoErrorNames,
-        ';'#10'  '
+        ';' + #10 + '  '
       ) +
-        ';'#10'end error;';
+        ';' + #10 + 'end error;';
       Target := '';
     end if;
 
@@ -302,10 +302,7 @@ begin
     end if;
   end while;
 
-  return Listing with
-    Entries := Entries;
-    Members := List.Finish(Members);
-  end with;
+  return Listing with (Entries := Entries, Members := List.Finish(Members));
 end function;
 
 // Read the public declarations of UnitKey at Path through the SDK source store.
@@ -393,7 +390,7 @@ begin
 end function;
 
 // Return the listing of the public built-in unit named `UnitKey`, if any.
-public function FindBuiltin(UnitKey: string): option of UnitListing;
+public function FindBuiltin(UnitKey: string): option of [UnitListing];
 requires UnitKey <> '';
 begin
   if not (UnitKey in BuiltinUnits.PublicUnits) then
@@ -403,7 +400,8 @@ begin
   const ImportClause: string := 'uses ' + UnitKey + ' as ' + LastPart(UnitKey) + ';';
   const Entries: array of Entry := Arrays.Map(
     BuiltinUnits.PublicMembers(UnitKey),
-    function(Member: BuiltinUnits.BuiltinMember): Entry begin
+    function(Member: BuiltinUnits.BuiltinMember): Entry;
+    begin
       return Entry(
         QualifiedName := UnitKey + '.' + Member.Name,
         Name := Member.Name,

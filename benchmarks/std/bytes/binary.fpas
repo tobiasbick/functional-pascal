@@ -24,7 +24,8 @@ end function;
 function MakePayload(Length: int64): array of uint8;
 begin
   return array.Generate(
-    Length, function(I: int64): uint8 begin
+    Length, function(I: int64): uint8;
+    begin
       return cast ((I * 37 + 13) mod 256) as uint8;
     end function
   );
@@ -191,7 +192,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

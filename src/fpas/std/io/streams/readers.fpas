@@ -7,18 +7,20 @@ uses Std.Io.Streams.Ranges as Ranges;
 uses Std.Io.Streams.Transfer as Transfer;
 
 // Buffered input for handle H with adapter errors E. Keep one state per stream.
-public type Reader of (H, E) where E: Error = record
+public type Reader of [H, E] = record
+  where E: Error;
+
   Pull: function(
     Input: H;
     var Target: array of uint8;
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E);
+  ): result of [Transfer.ReadStep, E];
   Data: array of uint8;
   First: int64 := 0;
   Last: int64 := 0;
-  Left: option of int64 := None;
+  Left: option of [int64] := None;
   Ended: boolean := false;
 end record;
 
@@ -51,17 +53,20 @@ public type Progress = record
 end record;
 
 // Input error E or output error F. Transferred counts bytes confirmed before Cause.
-public type CopyFailure of (E, F) where E: Error where F: Error = error
+public type CopyFailure of [E, F] = error
+  where E: Error;
+  where F: Error;
+
   // The requested maximum was negative.
   InvalidLimit;
   // The input failed while filling the buffer.
-  ReadFailed(Transferred: int64; Cause: Transfer.Failure of E);
+  ReadFailed(Transferred: int64; Cause: Transfer.Failure of [E]);
   // The output failed. The unconfirmed suffix is still buffered.
-  WriteFailed(Transferred: int64; Cause: Transfer.Failure of F);
+  WriteFailed(Transferred: int64; Cause: Transfer.Failure of [F]);
 end error;
 
 // Return the count of unread bytes already buffered in State for handle H and error E.
-public function Available of (H, E)(State: Reader of (H, E)): int64;
+public function Available of [H, E](State: Reader of [H, E]): int64;
 where E: Error;
 ensures (N: int64): (N >= 0) and (N <= State.Data.Length());
 begin
@@ -70,19 +75,19 @@ end function;
 
 // Allocate Capacity bytes for Pull on a borrowed handle H with error E.
 // A present MaxBytes bounds all host reads. Return Limit for invalid sizes.
-public function Create of (H, E)(
+public function Create of [H, E](
   Capacity: int64;
-  MaxBytes: option of int64;
+  MaxBytes: option of [int64];
   Pull: escaping function(
     Input: H;
     var Target: array of uint8;
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E)
-): result of (Reader of (H, E), Fs.IoError);
+  ): result of [Transfer.ReadStep, E]
+): result of [Reader of [H, E], Fs.IoError];
 where E: Error;
-ensures (Opened: result of (Reader of (H, E), Fs.IoError)): not Opened.IsOk() or (Available(
+ensures (Opened: result of [Reader of [H, E], Fs.IoError]): not Opened.IsOk() or (Available(
   Opened.Unwrap()
 ) = 0);
 begin
@@ -98,12 +103,12 @@ begin
 end function;
 
 // Return existing data first. Never fetch bytes beyond either the section or the current copy.
-function Refill of (H, E)(
-  var State: Reader of (H, E);
+function Refill of [H, E](
+  var State: Reader of [H, E];
   Input: H;
   Maximum: int64;
   Limit: Transfer.Deadline
-): result of (Transfer.ReadStep, Transfer.Failure of E);
+): result of [Transfer.ReadStep, Transfer.Failure of [E]];
 where E: Error;
 begin
   if State.First < State.Last then
@@ -130,7 +135,7 @@ begin
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E) := State.Pull;
+  ): result of [Transfer.ReadStep, E] := State.Pull;
   const Step: Transfer.ReadStep := try Transfer.Read(Input, var State.Data, 0, Count, Limit, Pull);
   case Step of
     when Transfer.ReadStep.Data(const Used: int64):
@@ -149,18 +154,18 @@ begin
 end function;
 
 // Fill empty State once from Input of type H under Limit. Return available bytes, a stop or error E.
-public function Fill of (H, E)(
-  var State: Reader of (H, E);
+public function Fill of [H, E](
+  var State: Reader of [H, E];
   Input: H;
   Limit: Transfer.Deadline
-): result of (Transfer.ReadStep, Transfer.Failure of E);
+): result of [Transfer.ReadStep, Transfer.Failure of [E]];
 where E: Error;
 begin
   return Refill(var State, Input, 65536, Limit);
 end function;
 
 // Return the unread byte at Index in State for handle H and error E. Zero selects the next byte.
-public function Peek of (H, E)(State: Reader of (H, E); Index: int64): uint8;
+public function Peek of [H, E](State: Reader of [H, E]; Index: int64): uint8;
 where E: Error;
 requires (Index >= 0) and (Index < Available(State));
 begin
@@ -168,7 +173,7 @@ begin
 end function;
 
 // Consume Count unread bytes in State for handle H and error E without another read.
-public procedure Advance of (H, E)(var State: Reader of (H, E); Count: int64);
+public procedure Advance of [H, E](var State: Reader of [H, E]; Count: int64);
 where E: Error;
 requires (Count >= 0) and (Count <= Available(State));
 begin
@@ -177,14 +182,14 @@ end procedure;
 
 // Read up to Count bytes from Input of type H through State into Target at Offset under Limit.
 // Return progress, a stop or the adapter error E. Retain any read-ahead in State.
-public function Read of (H, E)(
-  var State: Reader of (H, E);
+public function Read of [H, E](
+  var State: Reader of [H, E];
   Input: H;
   var Target: array of uint8;
   Offset: int64;
   Count: int64;
   Limit: Transfer.Deadline
-): result of (Transfer.ReadStep, Transfer.Failure of E);
+): result of [Transfer.ReadStep, Transfer.Failure of [E]];
 where E: Error;
 begin
   if (Count = 0) or not Ranges.Fits(Target.Length(), Offset, Count) then
@@ -207,14 +212,14 @@ end function;
 
 // Read Count bytes from Input of type H through State into Target at Offset under Limit.
 // Return completion or the copied prefix length on early end, temporary stop or error E.
-public function ReadExactly of (H, E)(
-  var State: Reader of (H, E);
+public function ReadExactly of [H, E](
+  var State: Reader of [H, E];
   Input: H;
   var Target: array of uint8;
   Offset: int64;
   Count: int64;
   Limit: Transfer.Deadline
-): result of (Exact, Transfer.Failure of E);
+): result of [Exact, Transfer.Failure of [E]];
 where E: Error;
 begin
   if not Ranges.Fits(Target.Length(), Offset, Count) then
@@ -229,7 +234,7 @@ begin
         return Ok(Exact.EarlyEnd(Used));
       when Ok(Transfer.ReadStep.WouldBlock):
         return Ok(Exact.WouldBlock(Used));
-      when Error(const Failure: Transfer.Failure of E):
+      when Error(const Failure: Transfer.Failure of [E]):
         case Failure of
           when Transfer.Failure.Failed(_, const Cause: E):
             return Error(Transfer.Failure.Failed(Used, Cause));
@@ -246,8 +251,8 @@ end function;
 
 // Copy at most MaxBytes from Input of type H through State to Output of type D with Push under Limit.
 // Return confirmed progress and the stop reason or the original input error E or output error F.
-public function Copy of (H, E, D, F)(
-  var State: Reader of (H, E);
+public function Copy of [H, E, D, F](
+  var State: Reader of [H, E];
   Input: H;
   Output: D;
   MaxBytes: int64;
@@ -258,11 +263,11 @@ public function Copy of (H, E, D, F)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, F)
-): result of (Progress, CopyFailure of (E, F));
+  ): result of [int64, F]
+): result of [Progress, CopyFailure of [E, F]];
 where E: Error;
 where F: Error;
-ensures (Answer: result of (Progress, CopyFailure of (E, F))): not Answer.IsOk()
+ensures (Answer: result of [Progress, CopyFailure of [E, F]]): not Answer.IsOk()
   or (Answer.Unwrap().Transferred <= MaxBytes);
 begin
   if MaxBytes < 0 then
@@ -272,7 +277,7 @@ begin
   var Sent: int64 := 0;
   while Sent < MaxBytes do
     case Refill(var State, Input, MaxBytes - Sent, Limit) of
-      when Error(const Cause: Transfer.Failure of E):
+      when Error(const Cause: Transfer.Failure of [E]):
         return Error(CopyFailure.ReadFailed(Sent, Cause));
       when Ok(Transfer.ReadStep.EndOfStream):
         return Ok(Progress(Transferred := Sent, Reason := Stop.EndOfStream));
@@ -281,7 +286,7 @@ begin
       when Ok(Transfer.ReadStep.Data(const Ready: int64)):
         const Count: int64 := Ranges.Min(Ready, MaxBytes - Sent);
         case Transfer.Write(Output, State.Data, State.First, Count, Limit, Push) of
-          when Error(const Failure: Transfer.Failure of F):
+          when Error(const Failure: Transfer.Failure of [F]):
             return Error(CopyFailure.WriteFailed(Sent, Failure));
           when Ok(const N: int64):
             Advance(var State, N);

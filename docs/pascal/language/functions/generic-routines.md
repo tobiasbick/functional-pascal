@@ -1,14 +1,15 @@
 # Generic routines
 
-Use `of` after the routine name to declare type parameters. Write one parameter
-as `of T` and multiple parameters as `of (T, U)`. This syntax applies to
+Write the type parameters after the routine name in square brackets.
+Use `of [T]` for one parameter and `of [T, U]` for two. This syntax applies to
 functions, procedures, record methods, and nested routines.
 Choose type parameter names distinct from visible types and unit aliases.
 Put one `where` clause per constrained parameter after the heading and before contracts.
+End the heading with a semicolon. Write each clause on its own line with its own semicolon.
 Separate [requirements](../types/constraints.md#constrain-a-type-parameter) with commas, as in `where T: Shape, Equatable;`.
 
 ```pascal fragment=declarations
-function MaxValue of T(Left: T; Right: T): T;
+function MaxValue of [T](Left: T; Right: T): T;
 where T: Comparable;
 begin
   if Left >= Right then
@@ -52,7 +53,7 @@ program Minimum;
 
 uses Std.Console as Console;
 
-function Smaller of T(A: T; B: T): T;
+function Smaller of [T](A: T; B: T): T;
 where T: Comparable;
 begin
   if A < B then
@@ -65,8 +66,6 @@ end function;
 begin
   Console.WriteLn(Smaller(7, 3));
   Console.WriteLn(Smaller('pear', 'apple'));
-end;
-
 end program;
 
 ```

@@ -8,7 +8,7 @@ uses Std.Text.Utf8 as Utf8;
 // An incrementally assembled string. Create it with `Empty` and add text with `Append`.
 public type Buffer = record
   // Store references to nonempty parts until Finish assembles the string.
-  Parts: ArrayList.Buffer of string := ArrayList.Empty();
+  Parts: ArrayList.Buffer of [string] := ArrayList.Empty();
 end record;
 
 // Return an empty string buffer.
@@ -44,7 +44,7 @@ begin
     return ResultText;
   end if;
 
-  var Encoded: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  var Encoded: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
   var Total: int64 := 0;
   for I: int64 := 0 to Count - 1 do
     const Data: array of uint8 := ArrayList.Get(Builder.Parts, I).ToUtf8Bytes();

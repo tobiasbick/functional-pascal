@@ -9,11 +9,11 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Frames as Frames;
 uses Std.Ui.Tui.Views as Views;
 
-type View = Views.View of int64;
+type View = Views.View of [int64];
 
-type Frame = Frames.Frame of int64;
+type Frame = Frames.Frame of [int64];
 
-const Clear: string := #27'[0m'#27'[2J';
+const Clear: string := #27 + '[0m' + #27 + '[2J';
 
 function Draw(Text: string; Size: Console.Dimensions): Frame;
 begin
@@ -25,12 +25,18 @@ end function;
 procedure WritesOnlyChangedRunsAndErasesShortenedText();
 begin
   const Size: Console.Dimensions := Console.Dimensions(Columns := 6, Rows := 2);
-  const First: Frame := Draw('abcdef'#10'123456', Size);
-  const Next: Frame := Draw('aBCdeF'#10'1234', Size);
+  const First: Frame := Draw('abcdef' + #10 + '123456', Size);
+  const Next: Frame := Draw('aBCdeF' + #10 + '1234', Size);
   var Front: Frames.Buffer := Frames.Buffer();
 
-  Assert.Equal(Clear + #27'[1;1Habcdef'#27'[2;1H123456', Frames.Encode(var Front, First, Size));
-  Assert.Equal(#27'[1;2HBC'#27'[1;6HF'#27'[2;5H  ', Frames.Encode(var Front, Next, Size));
+  Assert.Equal(
+    Clear + #27 + '[1;1Habcdef' + #27 + '[2;1H123456',
+    Frames.Encode(var Front, First, Size)
+  );
+  Assert.Equal(
+    #27 + '[1;2HBC' + #27 + '[1;6HF' + #27 + '[2;5H  ',
+    Frames.Encode(var Front, Next, Size)
+  );
   Assert.Equal('', Frames.Encode(var Front, Next, Size));
 end procedure;
 
@@ -46,8 +52,11 @@ begin
 
   discard Frames.Encode(var Front, Plain, Size);
   Assert.Equal('', Frames.Encode(var Front, Frames.Render(Other, Size, None).Unwrap(), Size));
-  Assert.Equal(#27'[1;1H'#27'[0;7mGo'#27'[0m', Frames.Encode(var Front, Active, Size));
-  Assert.Equal(#27'[1;1HGo', Frames.Encode(var Front, Plain, Size));
+  Assert.Equal(
+    #27 + '[1;1H' + #27 + '[0;7mGo' + #27 + '[0m',
+    Frames.Encode(var Front, Active, Size)
+  );
+  Assert.Equal(#27 + '[1;1HGo', Frames.Encode(var Front, Plain, Size));
 end procedure;
 
 @Test.Fact
@@ -61,7 +70,7 @@ begin
 
   discard Frames.Encode(var Front, Draw('abcde', Size), Size);
   Assert.Equal(
-    #27'[1;1H'#27'[0;38;2;1;2;3mA'#27'[1;5H'#27'[0mE',
+    #27 + '[1;1H' + #27 + '[0;38;2;1;2;3mA' + #27 + '[1;5H' + #27 + '[0mE',
     Frames.Encode(var Front, Next, Size)
   );
 end procedure;
@@ -71,12 +80,12 @@ procedure ReplacesWholeGraphemesAndClearsTheContinuationCell();
 begin
   const Size: Console.Dimensions := Console.Dimensions(Columns := 4, Rows := 1);
   const Wide: Frame := Draw('A界B', Size);
-  const Narrow: Frame := Draw('Ae'#769' B', Size);
+  const Narrow: Frame := Draw('Ae' + #769 + ' B', Size);
   var Front: Frames.Buffer := Frames.Buffer();
 
   discard Frames.Encode(var Front, Wide, Size);
-  Assert.Equal(#27'[1;2He'#769' ', Frames.Encode(var Front, Narrow, Size));
-  Assert.Equal(#27'[1;2H界', Frames.Encode(var Front, Wide, Size));
+  Assert.Equal(#27 + '[1;2He' + #769 + ' ', Frames.Encode(var Front, Narrow, Size));
+  Assert.Equal(#27 + '[1;2H界', Frames.Encode(var Front, Wide, Size));
 end procedure;
 
 @Test.Fact
@@ -87,10 +96,10 @@ begin
   const Picture: Frame := Draw('x界', Large);
   var Front: Frames.Buffer := Frames.Buffer();
 
-  Assert.Equal(Clear + #27'[1;1Hx ', Frames.Encode(var Front, Picture, Small));
+  Assert.Equal(Clear + #27 + '[1;1Hx ', Frames.Encode(var Front, Picture, Small));
   Assert.Equal('', Frames.Encode(var Front, Draw('x語', Large), Small));
-  Assert.Equal(Clear + #27'[1;1Hx界', Frames.Encode(var Front, Picture, Large));
-  Assert.Equal(Clear + #27'[1;1Hx ', Frames.Encode(var Front, Draw('x', Small), Large));
+  Assert.Equal(Clear + #27 + '[1;1Hx界', Frames.Encode(var Front, Picture, Large));
+  Assert.Equal(Clear + #27 + '[1;1Hx ', Frames.Encode(var Front, Draw('x', Small), Large));
 
   const Empty: Frame := Draw('', Console.Dimensions(Columns := 0, Rows := 1));
   Assert.Equal(Clear, Frames.Encode(var Front, Empty, Large));
@@ -105,12 +114,8 @@ begin
     Foreground := Some(Tui.Rgb(Red := 1, Green := 2, Blue := 3)),
     Background := Some(Tui.Rgb(Red := 4, Green := 5, Blue := 6))
   );
-  const B: Tui.Style := A with
-    Foreground := Some(Tui.Rgb(Red := 7, Green := 8, Blue := 9));
-  end with;
-  const C: Tui.Style := B with
-    Background := Some(Tui.Rgb(Red := 10, Green := 11, Blue := 12));
-  end with;
+  const B: Tui.Style := A with (Foreground := Some(Tui.Rgb(Red := 7, Green := 8, Blue := 9)));
+  const C: Tui.Style := B with (Background := Some(Tui.Rgb(Red := 10, Green := 11, Blue := 12)));
   const Root: View := View.Row(
     [View.Text('▀', A), View.Text('▀', B), View.Text('▀', C)],
     Views.Flow()
@@ -118,10 +123,10 @@ begin
   var Front: Frames.Buffer := Frames.Buffer();
 
   Assert.Equal(
-    Clear + #27'[1;1H'#27'[0;38;2;1;2;3;48;2;4;5;6m▀' +
-    #27'[38;2;7;8;9m▀' +
-    #27'[48;2;10;11;12m▀' +
-    #27'[0m',
+    Clear + #27 + '[1;1H' + #27 + '[0;38;2;1;2;3;48;2;4;5;6m▀' +
+    #27 + '[38;2;7;8;9m▀' +
+    #27 + '[48;2;10;11;12m▀' +
+    #27 + '[0m',
     Frames.Encode(var Front, Frames.Render(Root, Size, None).Unwrap(), Size)
   );
 end procedure;
@@ -129,20 +134,20 @@ end procedure;
 @Test.Fact
 procedure EncodeStyleCoversAttributesAndTrueColor();
 begin
-  Assert.Equal(#27'[0m', Tui.EncodeStyle(Tui.Style()));
-  Assert.Equal(#27'[0;1m', Tui.EncodeStyle(Tui.Style(Bold := true)));
-  Assert.Equal(#27'[0;4m', Tui.EncodeStyle(Tui.Style(Underlined := true)));
-  Assert.Equal(#27'[0;7m', Tui.EncodeStyle(Tui.Style(Inverse := true)));
+  Assert.Equal(#27 + '[0m', Tui.EncodeStyle(Tui.Style()));
+  Assert.Equal(#27 + '[0;1m', Tui.EncodeStyle(Tui.Style(Bold := true)));
+  Assert.Equal(#27 + '[0;4m', Tui.EncodeStyle(Tui.Style(Underlined := true)));
+  Assert.Equal(#27 + '[0;7m', Tui.EncodeStyle(Tui.Style(Inverse := true)));
   Assert.Equal(
-    #27'[0;38;2;10;20;30m',
+    #27 + '[0;38;2;10;20;30m',
     Tui.EncodeStyle(Tui.Style(Foreground := Some(Tui.Rgb(Red := 10, Green := 20, Blue := 30))))
   );
   Assert.Equal(
-    #27'[0;48;2;40;50;60m',
+    #27 + '[0;48;2;40;50;60m',
     Tui.EncodeStyle(Tui.Style(Background := Some(Tui.Rgb(Red := 40, Green := 50, Blue := 60))))
   );
   Assert.Equal(
-    #27'[0;1;4;7;38;2;1;2;3;48;2;4;5;6m',
+    #27 + '[0;1;4;7;38;2;1;2;3;48;2;4;5;6m',
     Tui.EncodeStyle(
       Tui.Style(
         Foreground := Some(Tui.Rgb(Red := 1, Green := 2, Blue := 3)),

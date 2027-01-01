@@ -21,7 +21,7 @@ begin
   return 'http://127.0.0.1:' + Format.UInt64(cast Port as uint64, Format.Radix.Decimal) + Path;
 end function;
 
-function WaitPort(Box: Mailboxes.Mailbox of uint16): uint16;
+function WaitPort(Box: Mailboxes.Mailbox of [uint16]): uint16;
 begin
   case Mailboxes.Receive(Box, 5000) of
     when Mailboxes.Delivery.Received(const Port: uint16):
@@ -121,11 +121,13 @@ end procedure;
 @Test.Fact
 procedure RetriesIdempotentRequestsOnlyWhenOptedInAndPreservesSingleSubmissionForNonRepeatable();
 begin
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Outcome: result of (int64, RetryFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, RetryFault) begin
-      const Server: Tasks.Handle of (int64, RetryFault) := Tasks.Start(
-        Within, function(): result of (int64, RetryFault) begin
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Outcome: result of [int64, RetryFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [int64, RetryFault];
+    begin
+      const Server: Tasks.Handle of [int64, RetryFault] := Tasks.Start(
+        Within, function(): result of [int64, RetryFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
@@ -137,7 +139,8 @@ begin
             Submissions := Submissions + 1;
             discard Net.Write(
               C1,
-              'HTTP/1.1 503 Busy'#13#10'Retry-After: 0'#13#10'Content-Length: 4'#13#10#13#10'busy'.ToUtf8Bytes(),
+              ('HTTP/1.1 503 Busy' + #13 + #10 + 'Retry-After: 0' + #13 + #10 +
+                'Content-Length: 4' + #13 + #10 + #13 + #10 + 'busy').ToUtf8Bytes(),
               5000
             );
           end;
@@ -148,7 +151,8 @@ begin
             Submissions := Submissions + 1;
             discard Net.Write(
               C2,
-              'HTTP/1.1 429 Slow'#13#10'Retry-After: 0'#13#10'Content-Length: 4'#13#10#13#10'busy'.ToUtf8Bytes(),
+              ('HTTP/1.1 429 Slow' + #13 + #10 + 'Retry-After: 0' + #13 + #10 +
+                'Content-Length: 4' + #13 + #10 + #13 + #10 + 'busy').ToUtf8Bytes(),
               5000
             );
           end;
@@ -159,7 +163,8 @@ begin
             Submissions := Submissions + 1;
             discard Net.Write(
               C3,
-              'HTTP/1.1 200 OK'#13#10'X-Rate: 99'#13#10'Content-Length: 2'#13#10#13#10'ok'.ToUtf8Bytes(),
+              ('HTTP/1.1 200 OK' + #13 + #10 + 'X-Rate: 99' + #13 + #10 + 'Content-Length: 2' +
+                #13 + #10 + #13 + #10 + 'ok').ToUtf8Bytes(),
               5000
             );
           end;
@@ -216,11 +221,13 @@ end procedure;
 @Test.Fact
 procedure CancelsDuringRetryDelayAndEnforcesTotalBudgetAcrossRetries();
 begin
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Outcome: result of (boolean, RetryFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, RetryFault) begin
-      const Server: Tasks.Handle of (boolean, RetryFault) := Tasks.Start(
-        Within, function(): result of (boolean, RetryFault) begin
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Outcome: result of [boolean, RetryFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [boolean, RetryFault];
+    begin
+      const Server: Tasks.Handle of [boolean, RetryFault] := Tasks.Start(
+        Within, function(): result of [boolean, RetryFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
@@ -230,7 +237,8 @@ begin
             ReadHead(Conn);
             discard Net.Write(
               Conn,
-              'HTTP/1.1 503 Busy'#13#10'Retry-After: 30'#13#10'Content-Length: 0'#13#10#13#10.ToUtf8Bytes(),
+              ('HTTP/1.1 503 Busy' + #13 + #10 + 'Retry-After: 30' + #13 + #10 +
+                'Content-Length: 0' + #13 + #10 + #13 + #10).ToUtf8Bytes(),
               5000
             );
           end for;
@@ -241,8 +249,9 @@ begin
       const Port: uint16 := WaitPort(PortBox);
 
       const StartedCancel: uint64 := Time.MonotonicMilliseconds().Unwrap();
-      const Worker: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(
-        Within, function(): result of (Http.Response, Http.HttpError) begin
+      const Worker: Tasks.Handle of [Http.Response, Http.HttpError] := Tasks.Start(
+        Within, function(): result of [Http.Response, Http.HttpError];
+        begin
           return Http.Send(
             Http.Request(Url := Url(Port, '/cancel-delay')),
             [],
@@ -258,7 +267,7 @@ begin
       Assert.IsNone(Tasks.Join(Worker));
       Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - StartedCancel < 3000);
 
-      const Timed: result of (Http.Response, Http.HttpError) := Http.Send(
+      const Timed: result of [Http.Response, Http.HttpError] := Http.Send(
         Http.Request(Url := Url(Port, '/total-budget')),
         [],
         Http.Options(

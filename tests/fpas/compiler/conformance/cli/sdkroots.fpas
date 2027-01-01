@@ -55,7 +55,7 @@ begin
   WriteStd(Work.Directory);
   const RuntimeDir: string := Harness.Join(Work.Directory, 'local runtime');
   discard Directories.Create(RuntimeDir).Unwrap();
-  Harness.Write(RuntimeDir, 'runtime.fpas', 'program LocalRuntime; begin null; end; end program;');
+  Harness.Write(RuntimeDir, 'runtime.fpas', 'program LocalRuntime; begin null; end program;');
   const Env: dict of string to string := [
     'FPAS_STD_ROOT': './local std',
     'FPAS_RUNTIME_ROOT': './local runtime'
@@ -112,7 +112,7 @@ procedure InvalidEnvironmentRootsNameTheirSettingAndRequiredFile();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   WriteStd(Work.Directory);
-  Harness.Write(Work.Directory, 'main.fpas', 'program Main; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'main.fpas', 'program Main; begin null; end program;');
 
   const BadStd: string := Invoke(
     Work.Directory,
@@ -163,7 +163,7 @@ begin
   WriteStd(Work.Directory);
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program Main; uses Std.Probe as Probe; begin if Probe.Value() <> 73 then panic(''wrong SDK''); end if; end; end program;'
+    'program Main; uses Std.Probe as Probe; begin if Probe.Value() <> 73 then panic(''wrong SDK''); end if; end program;'
   );
   Harness.Write(
     Work.Directory, 'suite.fpasproj',

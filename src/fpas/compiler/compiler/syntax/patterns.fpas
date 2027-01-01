@@ -147,7 +147,7 @@ begin
       repeat
         const Child: int64 := Field(var Input, Expr, Term, Body);
         Links.Attach(Input.Edges, Id, Child);
-      until not Cursor.Accept(var Input, ',');
+      end repeat until not Cursor.Accept(var Input, ',');
 
       Cursor.Expect(var Input, ')');
     end if;
@@ -200,7 +200,7 @@ begin
     end if;
 
     Links.Attach(Input.Edges, Parent, Left);
-  until not Cursor.Accept(var Input, ',');
+  end repeat until not Cursor.Accept(var Input, ',');
 end procedure;
 
 end unit;

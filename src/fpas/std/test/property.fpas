@@ -78,9 +78,9 @@ public type RunReport = record
   // Diagnostic detail for the failure or inconclusive outcome.
   public Detail: string := '';
   // Original unshrunk failure recording, if a failure occurred.
-  public Original: option of Recording := None;
+  public Original: option of [Recording] := None;
   // Reduced failure recording after shrinking, if a failure occurred.
-  public Reduced: option of Recording := None;
+  public Reduced: option of [Recording] := None;
   // Number of shrink candidate evaluations performed.
   public ShrinkSteps: int64 := 0;
   // Number of accepted smaller candidates during shrinking.
@@ -88,7 +88,7 @@ public type RunReport = record
   // True when shrinking stopped because MaxShrinkSteps was reached.
   public ShrinkExhausted: boolean := false;
   // Choice replay error observed during Replay or ReplayWithConfig.
-  public ReplayFailure: option of ChoiceError := None;
+  public ReplayFailure: option of [ChoiceError] := None;
 end record;
 
 // Return the default property configuration.
@@ -140,25 +140,25 @@ public function NextUInt64(
   var Src: Source;
   Low: uint64;
   High: uint64
-): result of (uint64, ChoiceError);
+): result of [uint64, ChoiceError];
 begin
   return Choices.NextUInt64(var Src, Low, High);
 end function;
 
 // Draw or replay an int64 in the inclusive interval [Low, High].
-public function NextInt64(var Src: Source; Low: int64; High: int64): result of (int64, ChoiceError);
+public function NextInt64(var Src: Source; Low: int64; High: int64): result of [int64, ChoiceError];
 begin
   return Choices.NextInt64(var Src, Low, High);
 end function;
 
 // Draw or replay a Boolean choice.
-public function NextBool(var Src: Source): result of (boolean, ChoiceError);
+public function NextBool(var Src: Source): result of [boolean, ChoiceError];
 begin
   return Choices.NextBool(var Src);
 end function;
 
 // Draw or replay an index in [0, Count - 1].
-public function NextChoiceIndex(var Src: Source; Count: int64): result of (int64, ChoiceError);
+public function NextChoiceIndex(var Src: Source; Count: int64): result of [int64, ChoiceError];
 begin
   return Choices.NextChoiceIndex(var Src, Count);
 end function;
@@ -168,13 +168,13 @@ public function NextBytes(
   var Src: Source;
   MinLen: int64;
   MaxLen: int64
-): result of (array of uint8, ChoiceError);
+): result of [array of uint8, ChoiceError];
 begin
   return Choices.NextBytes(var Src, MinLen, MaxLen);
 end function;
 
 // Draw or replay a valid Unicode scalar value.
-public function NextScalar(var Src: Source): result of (uint32, ChoiceError);
+public function NextScalar(var Src: Source): result of [uint32, ChoiceError];
 begin
   return Choices.NextScalar(var Src);
 end function;
@@ -184,7 +184,7 @@ public function NextString(
   var Src: Source;
   MinScalars: int64;
   MaxScalars: int64
-): result of (string, ChoiceError);
+): result of [string, ChoiceError];
 begin
   return Choices.NextString(var Src, MinScalars, MaxScalars);
 end function;
@@ -194,7 +194,7 @@ public function NextAsciiString(
   var Src: Source;
   MinLen: int64;
   MaxLen: int64
-): result of (string, ChoiceError);
+): result of [string, ChoiceError];
 begin
   return Choices.NextAsciiString(var Src, MinLen, MaxLen);
 end function;
@@ -212,7 +212,7 @@ begin
 end procedure;
 
 // Enter one level of recursive generation depth.
-public function EnterDepth(var Src: Source): result of (boolean, ChoiceError);
+public function EnterDepth(var Src: Source): result of [boolean, ChoiceError];
 begin
   return Choices.EnterDepth(var Src);
 end function;
@@ -224,19 +224,19 @@ begin
 end procedure;
 
 // Verify that a replay source consumed every saved choice.
-public function FinishReplay(Src: Source): result of (boolean, ChoiceError);
+public function FinishReplay(Src: Source): result of [boolean, ChoiceError];
 begin
   return Choices.FinishReplay(Src);
 end function;
 
 // Generate None or Some(Value) using Gen inside a shrinkable group.
-public function NextOption of T(
+public function NextOption of [T](
   var Src: Source;
-  Gen: function(var ItemSrc: Source): result of (T, ChoiceError)
-): result of (option of T, ChoiceError);
+  Gen: function(var ItemSrc: Source): result of [T, ChoiceError]
+): result of [option of [T], ChoiceError];
 begin
   const Group: int64 := Choices.BeginGroup(var Src);
-  var Outcome: result of (option of T, ChoiceError) := Ok(None);
+  var Outcome: result of [option of [T], ChoiceError] := Ok(None);
 
   case Choices.NextBool(var Src) of
     when Error(const Err: ChoiceError):
@@ -265,12 +265,12 @@ end function;
 
 // Generate an array of T values with length in [MinLen, MaxLen] using Gen.
 // Each element is wrapped in its own shrinkable group.
-public function NextArray of T(
+public function NextArray of [T](
   var Src: Source;
   MinLen: int64;
   MaxLen: int64;
-  Gen: function(var ItemSrc: Source): result of (T, ChoiceError)
-): result of (array of T, ChoiceError);
+  Gen: function(var ItemSrc: Source): result of [T, ChoiceError]
+): result of [array of T, ChoiceError];
 begin
   const Limit: int64 := Choices.MaxLengthLimit(Src);
   if (MinLen < 0) or (MaxLen < MinLen) then
@@ -298,7 +298,7 @@ begin
   end if;
   const OuterGroup: int64 := Choices.BeginGroup(var Src);
   var Items: array of T := [];
-  var Failure: option of ChoiceError := None;
+  var Failure: option of [ChoiceError] := None;
 
   case Choices.EnterDepth(var Src) of
     when Error(const Err: ChoiceError):
@@ -350,7 +350,7 @@ function EvaluateCandidate(
 begin
   var ReplaySrc: Source := Choices.NewReplay(Candidate, Settings);
   const Outcome: Verdict := Check(var ReplaySrc);
-  const FinishRes: result of (boolean, ChoiceError) := Choices.FinishReplay(ReplaySrc);
+  const FinishRes: result of [boolean, ChoiceError] := Choices.FinishReplay(ReplaySrc);
   if FinishRes is Error(_) then
     return Shrink.EvalOutcome.InvalidInput;
   end if;
@@ -421,13 +421,12 @@ begin
           Label,
           Detail,
           Settings.MaxShrinkSteps,
-          function(Candidate: array of Choice): Shrink.EvalOutcome begin
+          function(Candidate: array of Choice): Shrink.EvalOutcome;
+          begin
             return EvaluateCandidate(Candidate, Settings, Check);
           end function
         );
-        const ReducedRec: Recording := OriginalRec with
-          Choices := Shrunk.Reduced;
-        end with;
+        const ReducedRec: Recording := OriginalRec with (Choices := Shrunk.Reduced);
         return RunReport(
           Status := RunStatus.Failed,
           TestName := TestName,
@@ -468,7 +467,7 @@ requires (Settings.MaxChoices >= 0) and (Settings.MaxDepth >= 0) and (Settings.M
 begin
   var ReplaySrc: Source := Choices.NewReplay(Rec.Choices, Settings);
   const Outcome: Verdict := Check(var ReplaySrc);
-  const FinishFailure: option of ChoiceError := case Choices.FinishReplay(ReplaySrc) of
+  const FinishFailure: option of [ChoiceError] := case Choices.FinishReplay(ReplaySrc) of
     when Ok(_): None;
     when Error(const Err: ChoiceError): Some(Err);
   end case;
@@ -538,24 +537,24 @@ begin
   else
     Defaults.MaxChoices
   end if;
-  const Settings: Config := Defaults with
-    RootSeed := Rec.RootSeed;
-    GeneratorId := Rec.GeneratorId;
-    GeneratorVersion := Rec.GeneratorVersion;
-    MaxChoices := MinBudget;
-  end with;
+  const Settings: Config := Defaults with (
+    RootSeed := Rec.RootSeed,
+    GeneratorId := Rec.GeneratorId,
+    GeneratorVersion := Rec.GeneratorVersion,
+    MaxChoices := MinBudget
+  );
   return ReplayWithConfig(Rec, Settings, Check);
 end function;
 
 // Serialize Rec to compact version-1 JSON with size bound MaxBytes.
-public function ToJson(Rec: Recording; MaxBytes: int64): result of (string, RecordError);
+public function ToJson(Rec: Recording; MaxBytes: int64): result of [string, RecordError];
 requires MaxBytes >= 0;
 begin
   return PropRecord.ToJson(Rec, MaxBytes);
 end function;
 
 // Parse and validate a version-1 JSON recording with size bound MaxBytes.
-public function FromJson(Text: string; MaxBytes: int64): result of (Recording, RecordError);
+public function FromJson(Text: string; MaxBytes: int64): result of [Recording, RecordError];
 requires MaxBytes >= 0;
 begin
   return PropRecord.FromJson(Text, MaxBytes);
@@ -596,7 +595,8 @@ begin
     end if;
     Cases := Cases + [
       Test.MakeCase(
-        Title, procedure() begin
+        Title, procedure();
+        begin
           AssertPassed(Replay(Saved, Check));
         end procedure
       )

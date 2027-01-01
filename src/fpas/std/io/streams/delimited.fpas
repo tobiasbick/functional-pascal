@@ -33,7 +33,7 @@ end enum;
 
 // Prepare a scanner for Separator and at most MaxBytes per field.
 // Return Limit for an empty or oversized separator or an invalid field budget.
-public function Create(Separator: array of uint8; MaxBytes: int64): result of (Scanner, Fs.IoError);
+public function Create(Separator: array of uint8; MaxBytes: int64): result of [Scanner, Fs.IoError];
 begin
   if (Separator.Length() = 0) or (Separator.Length() > 65536) or (MaxBytes < 0) or (MaxBytes >
     Bytes.MaxLength)
@@ -59,7 +59,7 @@ end function;
 
 // Prepare a byte line scanner for LF and CRLF. Exclude terminators from MaxBytes.
 // Return Limit for an invalid budget.
-public function Lines(MaxBytes: int64): result of (Scanner, Fs.IoError);
+public function Lines(MaxBytes: int64): result of [Scanner, Fs.IoError];
 begin
   var State: Scanner := try Create([10], MaxBytes);
   State.Line := true;
@@ -141,12 +141,12 @@ end function;
 
 // Scan Input of type H through Reader under Limit. State keeps partial matches and field bytes.
 // Return the next step or adapter error E. Leave all bytes after a match in Reader.
-public function Next of (H, E)(
+public function Next of [H, E](
   var State: Scanner;
-  var Reader: Readers.Reader of (H, E);
+  var Reader: Readers.Reader of [H, E];
   Input: H;
   Limit: Transfer.Deadline
-): result of (Step, Transfer.Failure of E);
+): result of [Step, Transfer.Failure of [E]];
 where E: Error;
 begin
   while true do

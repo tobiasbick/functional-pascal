@@ -195,13 +195,13 @@ begin
     'The fragmented line times out'
   );
   discard Pipes.Write(Connection, [2], 10000).Unwrap();
-  const Continued: option of string := Streams.ReadPipeLine(
+  const Continued: option of [string] := Streams.ReadPipeLine(
     Connection,
     var State,
     20,
     10000
   ).Unwrap();
-  Check(Continued = Some('G'#252), 'Keep the partial UTF-8 sequence across a timeout');
+  Check(Continued = Some('G' + #252), 'Keep the partial UTF-8 sequence across a timeout');
   Check(
     Streams.ReadPipeLine(Connection, var State, 20, 10000).Unwrap() = None,
     'Recognize stream EOF'
@@ -356,7 +356,5 @@ begin
         panic('Unexpected pipe test mode');
     end case;
   end if;
-end;
-
 end program;
 

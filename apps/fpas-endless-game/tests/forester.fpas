@@ -29,7 +29,7 @@ end function;
 
 function Act(Current: M.Model; Value: M.Action): M.Model;
 begin
-  const Tick: Game.Tick of M.Action := Game.Tick(
+  const Tick: Game.Tick of [M.Action] := Game.Tick(
     Number := 1,
     Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)],
     Keys := Game.Keys()
@@ -42,20 +42,14 @@ function Coast(): M.Model;
 begin
   var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
   for Id: int64 in State.Island.Tiles do
-    State.Island.Tiles[Id] := State.Island.Tiles[Id] with
-      Elevation := 0;
-    end with;
+    State.Island.Tiles[Id] := State.Island.Tiles[Id] with (Elevation := 0);
   end for;
 
   for Pos: Tm.Cell in [Tm.Cell(X := 0, Y := 1), Tm.Cell(X := 2, Y := 0)] do
-    State.Island.Tiles[Pos.Id()] := State.Island.Tiles[Pos.Id()] with
-      Elevation := -1;
-    end with;
+    State.Island.Tiles[Pos.Id()] := State.Island.Tiles[Pos.Id()] with (Elevation := -1);
   end for;
   const Hill: int64 := Tm.Cell(X := 1, Y := -1).Id();
-  State.Island.Tiles[Hill] := State.Island.Tiles[Hill] with
-    Elevation := 2;
-  end with;
+  State.Island.Tiles[Hill] := State.Island.Tiles[Hill] with (Elevation := 2);
 
   return State;
 end function;
@@ -64,9 +58,7 @@ function Settled(Initial: M.Model): M.Model;
 begin
   var State: M.Model := Initial;
   const Id: int64 := Origin().Id();
-  State.Island.Tiles[Id] := State.Island.Tiles[Id] with
-    Occupied := true;
-  end with;
+  State.Island.Tiles[Id] := State.Island.Tiles[Id] with (Occupied := true);
   F.MoveIn(var State.Keeper, var State.Island, Origin());
   State.Keeper.Input := F.Mode.Panel;
   return State;
@@ -434,9 +426,7 @@ begin
   for Sea: boolean in [false, true] do
     var State: M.Model := Site();
     if Sea then
-      State.Island.Tiles[Far.Id()] := State.Island.Tiles[Far.Id()] with
-        Elevation := -1;
-      end with;
+      State.Island.Tiles[Far.Id()] := State.Island.Tiles[Far.Id()] with (Elevation := -1);
     end if;
 
     State := Press(State, 'forester-go');

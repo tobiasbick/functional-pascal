@@ -81,7 +81,7 @@ begin
 end function;
 
 // Return Item as a signed 64-bit value, or None when it does not fit.
-public function ToInt64(Item: IntegerValue): option of int64;
+public function ToInt64(Item: IntegerValue): option of [int64];
 begin
   if (Compare(Item, FromInt64(-9223372036854775808)) < 0)
     or (Compare(Item, FromInt64(9223372036854775807)) > 0)
@@ -106,7 +106,7 @@ function ReadDigits(
   UnitData: Model.UnitSemantics;
   At: int64;
   Negative: boolean
-): option of IntegerValue;
+): option of [IntegerValue];
 begin
   const Document: Directives.Document := UnitData.Source.Document;
   const Bytes: array of uint8 := Document.Tokens;
@@ -154,7 +154,7 @@ end function;
 
 // Read the integer or boolean literal, or the negated number, at node Id. Return None for any other
 // node.
-public function LiteralValue(UnitData: Model.UnitSemantics; Id: int64): option of IntegerValue;
+public function LiteralValue(UnitData: Model.UnitSemantics; Id: int64): option of [IntegerValue];
 begin
   if Id < 0 then
     return None;
@@ -194,7 +194,7 @@ begin
 end function;
 
 // Read an int64 literal or a Boolean ordinal in the syntax tree.
-public function Ordinal(UnitData: Model.UnitSemantics; Id: int64): option of int64;
+public function Ordinal(UnitData: Model.UnitSemantics; Id: int64): option of [int64];
 begin
   case LiteralValue(UnitData, Id) of
     when Some(const Item: IntegerValue):
@@ -313,7 +313,7 @@ public function Arithmetic(
   Right: IntegerValue;
   Operator: string;
   TypeName: string
-): option of IntegerValue;
+): option of [IntegerValue];
 begin
   const Negative: boolean := Left.Negative <> Right.Negative;
   case Operator of
@@ -410,7 +410,7 @@ function Evaluate(
   Scope: Scopes.Frame;
   Id: int64;
   Seen: array of int64
-): option of int64;
+): option of [int64];
 begin
   if Id < 0 then
     return None;
@@ -495,7 +495,7 @@ public function Int64Constant(
   UnitData: Model.UnitSemantics;
   Scope: Scopes.Frame;
   Id: int64
-): option of int64;
+): option of [int64];
 begin
   return Evaluate(State, UnitData, Scope, Id, []);
 end function;
@@ -508,7 +508,7 @@ function Resolved(
   Id: int64;
   Seen: array of int64;
   var Budget: int64
-): option of IntegerValue;
+): option of [IntegerValue];
 begin
   if (Id < 0) or (Budget = 0) then
     return None;
@@ -566,7 +566,7 @@ public function KnownInteger(
   State: Model.WorkspaceSemantics;
   Source: Model.UnitSemantics;
   Id: int64
-): option of IntegerValue;
+): option of [IntegerValue];
 begin
   var Budget: int64 := 128;
   return Resolved(State, Source, Id, [], var Budget);
@@ -577,7 +577,7 @@ public function KnownOrdinal(
   State: Model.WorkspaceSemantics;
   Source: Model.UnitSemantics;
   Id: int64
-): option of int64;
+): option of [int64];
 begin
   return ToInt64(try KnownInteger(State, Source, Id));
 end function;

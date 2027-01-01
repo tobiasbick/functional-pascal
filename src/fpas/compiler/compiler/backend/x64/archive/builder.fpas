@@ -21,7 +21,7 @@ uses Runtime.Memory as Mem;
 
 type Symbols = record
   public Names: dict of string to int64 := [:];
-  public Texts: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+  public Texts: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
   public Ids: array of int64 := [];
 end record;
 
@@ -47,7 +47,7 @@ function Capture(
   Index: uint64;
   Graph: Ssa.Graph;
   var Table: Symbols
-): result of (Archive.Member, string);
+): result of [Archive.Member, string];
 begin
   const Prog: Program.Module := Code.Program();
   const Signature: uint64 := Routines.Signature(Prog, Index);
@@ -67,7 +67,7 @@ begin
     return Error(Failure);
   end if;
 
-  var Links: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Links: ArrayList.Buffer of [int64] := ArrayList.Empty();
   const Rows: Mem.Address := Buffer.Data(Fixups);
   var At: uint64 := cast 0 as uint64;
   while At < Buffer.Length(Fixups) do
@@ -126,7 +126,7 @@ begin
 end function;
 
 // Compile all SDK routines from the verified runtime program in State to independent members.
-public function Build(State: Mem.Address): result of (Archive.Contents, string);
+public function Build(State: Mem.Address): result of [Archive.Contents, string];
 begin
   const Failure: string := Bindings.SelectRuntime(State);
   if Failure <> '' then
@@ -147,7 +147,8 @@ begin
   Code.Put(State, Code.RawFailure, Code.RawFailure);
   Code.Put(State, Code.OverrideFlags, Code.OverrideFlags);
   const Early: array of Ssa.Graph := array.Generate(
-    Count, function(I: int64): Ssa.Graph begin
+    Count, function(I: int64): Ssa.Graph;
+    begin
       return if Routines.RuntimeDefault(Prog, cast I as uint64) then
         Pipeline.RunEarly(Prog, Prog.Routines[I].Graph, cast I as uint64)
       else
@@ -156,12 +157,13 @@ begin
     end function
   );
   const Fixed: array of boolean := array.Generate(
-    Count, function(I: int64): boolean begin
+    Count, function(I: int64): boolean;
+    begin
       return Routines.Entry(Prog, cast I as uint64) <> cast 0 as uint64;
     end function
   );
   const Graphs: array of Ssa.Graph := RuntimeInline.Optimize(Early, Fixed);
-  var Members: ArrayList.Buffer of Archive.Member := ArrayList.Empty();
+  var Members: ArrayList.Buffer of [Archive.Member] := ArrayList.Empty();
   for I: int64 := 0 to Count - 1 do
     if Table.Ids[I] >= 0 then
       const Item: Archive.Member := try Capture(State, cast I as uint64, Graphs[I], var Table);

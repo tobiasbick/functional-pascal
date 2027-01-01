@@ -58,7 +58,7 @@ public type BiquadCoefficients = record
     B2: float64;
     A1: float64;
     A2: float64
-  ): result of (BiquadCoefficients, Model.SignalError);
+  ): result of [BiquadCoefficients, Model.SignalError];
   begin
     if (not Model.IsFiniteFloat64(B0)) or (not Model.IsFiniteFloat64(B1))
       or (not Model.IsFiniteFloat64(B2)) or (not Model.IsFiniteFloat64(A1))
@@ -87,7 +87,7 @@ public type BiquadCoefficients = record
     Cutoff: Units.Frequency;
     SampleRate: Units.Frequency;
     Quality: float64
-  ): result of (BiquadCoefficients, Model.SignalError);
+  ): result of [BiquadCoefficients, Model.SignalError];
   begin
     const Fs: float64 := SampleRate.ToHertz();
     const Fc: float64 := Cutoff.ToHertz();
@@ -126,7 +126,7 @@ public type BiquadCoefficients = record
     Cutoff: Units.Frequency;
     SampleRate: Units.Frequency;
     Quality: float64
-  ): result of (BiquadCoefficients, Model.SignalError);
+  ): result of [BiquadCoefficients, Model.SignalError];
   begin
     const Fs: float64 := SampleRate.ToHertz();
     const Fc: float64 := Cutoff.ToHertz();
@@ -176,7 +176,7 @@ public type BiquadFilter = record
   public static function Create(
     Coeffs: BiquadCoefficients;
     Channels: int64
-  ): result of (BiquadFilter, Model.SignalError);
+  ): result of [BiquadFilter, Model.SignalError];
   begin
     if Channels < 1 then
       return Error(Model.SignalError.InvalidChannelCount);
@@ -312,8 +312,8 @@ public type BiquadFilter = record
     Input: array of float64;
     FrameCount: int64;
     var Output: array of float64
-  ): result of (int64, Model.SignalError);
-  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+  ): result of [int64, Model.SignalError];
+  ensures (Outcome: result of [int64, Model.SignalError]): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
     const Channels: int64 := Filter.ChannelCount;
@@ -331,8 +331,8 @@ public type BiquadFilter = record
     Input: array of float32;
     FrameCount: int64;
     var Output: array of float32
-  ): result of (int64, Model.SignalError);
-  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+  ): result of [int64, Model.SignalError];
+  ensures (Outcome: result of [int64, Model.SignalError]): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
     const Channels: int64 := Filter.ChannelCount;
@@ -349,8 +349,8 @@ public type BiquadFilter = record
     var Filter: BiquadFilter;
     FrameCount: int64;
     var Output: array of float64
-  ): result of (int64, Model.SignalError);
-  ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
+  ): result of [int64, Model.SignalError];
+  ensures (Outcome: result of [int64, Model.SignalError]): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
     const Channels: int64 := Filter.ChannelCount;
@@ -367,7 +367,7 @@ public type BiquadFilter = record
   public function StateSnapshot(
     Self: BiquadFilter;
     ChannelIndex: int64
-  ): result of (BiquadState, Model.SignalError);
+  ): result of [BiquadState, Model.SignalError];
   begin
     if not BiquadIsInitialized(Self) then
       return Error(Model.SignalError.InvalidChannelCount);

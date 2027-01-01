@@ -80,8 +80,8 @@ begin
 end function;
 
 // Return the native wait resources for one output session.
-public function Open(): result of (Pair, Pcm.AudioError);
-ensures (Value: result of (Pair, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Control <>
+public function Open(): result of [Pair, Pcm.AudioError];
+ensures (Value: result of [Pair, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap().Control <>
   0);
 begin
 #if target.os = 'windows'
@@ -154,11 +154,11 @@ end procedure;
 #endif
 // Wait for a control signal in Events or a WASAPI buffer notification.
 // Return false on timeout after Milliseconds.
-public function Wait(Events: Pair; Milliseconds: uint64): result of (boolean, Pcm.AudioError);
+public function Wait(Events: Pair; Milliseconds: uint64): result of [boolean, Pcm.AudioError];
 requires (Events.Control <> 0) and (Milliseconds <= 2147483647);
 begin
 #if target.os = 'windows'
-  using const Handles: C.Block of uint64 := C.Allocate(2);
+  using const Handles: C.Block of [uint64] := C.Allocate(2);
   Handles.Store(0, Events.Control);
   Handles.Store(1, Events.Buffer);
   const Code: uint32 := WaitMany(2, Handles.Address(), 0, cast Milliseconds as uint32);

@@ -32,9 +32,7 @@ begin
   end if;
 
   if (Y < 112.0) and Disc(U, (Y - 112.0) * 1.84, 36.0) then
-    return Cream with
-      Alpha := 0.70;
-    end with;
+    return Cream with (Alpha := 0.70);
   end if;
 
   return Empty;
@@ -57,9 +55,7 @@ begin
     return Cream;
   end if;
 
-  return Cream with
-    Alpha := 0.18;
-  end with;
+  return Cream with (Alpha := 0.18);
 end function;
 
 function Flag(X: float64; Y: float64): G.Color;
@@ -123,13 +119,13 @@ begin
       return Cream;
     end if;
 
-    return Cream with
+    return Cream with (
       Alpha := if Y < Gable then
         0.34
       else
         0.18
-      end if;
-    end with;
+      end if
+    );
   end if;
 
   const Floor: float64 := if X <= 124.0 then
@@ -167,9 +163,7 @@ begin
     end if;
   end if;
 
-  return Cream with
-    Alpha := 0.26;
-  end with;
+  return Cream with (Alpha := 0.26);
 end function;
 
 function Draw(U: float64; V: float64): G.Color;
@@ -208,9 +202,7 @@ public function Atlas(): S.Asset;
 ensures (Page: S.Asset): (Page.Name = Name) and Page.Image.IsValid();
 begin
   return S.Asset(
-    Name := Name, Image := Fx.Bake(768, 512, Draw) with
-      Levels := 3;
-    end with, Filter := G.Filter.Linear
+    Name := Name, Image := Fx.Bake(768, 512, Draw) with (Levels := 3), Filter := G.Filter.Linear
   );
 end function;
 

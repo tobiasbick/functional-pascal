@@ -36,7 +36,7 @@ end record;
 
 type Envelope = record
   public Id: int64;
-  public Note: option of string;
+  public Note: option of [string];
   public Tags: array of string;
   public Info: Meta;
   public Kind: ItemKind;
@@ -152,7 +152,8 @@ begin
     'note'
   ];
   const Rows: array of array of string := array.Generate(
-    RowCount, function(I: int64): array of string begin
+    RowCount, function(I: int64): array of string;
+    begin
       return BuildCsvRow(I);
     end function
   );
@@ -476,7 +477,7 @@ function DecodeKind(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (ItemKind, Codec.CodecError);
+): result of [ItemKind, Codec.CodecError];
 begin
   const Text: string := try Codec.DecodeString(Doc, Index, Path);
   if Text = 'alpha' then
@@ -490,7 +491,7 @@ begin
   return Error(Codec.InvalidVariantError('ItemKind', Text, Path, Doc.GetNode(Index).Position));
 end function;
 
-function EncodeMeta(Value: Meta; Path: string): result of (JsonWriter.Value, Codec.CodecError);
+function EncodeMeta(Value: Meta; Path: string): result of [JsonWriter.Value, Codec.CodecError];
 begin
   return Codec.EncodeObject(
     [
@@ -506,7 +507,7 @@ function DecodeMeta(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (Meta, Codec.CodecError);
+): result of [Meta, Codec.CodecError];
 begin
   const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);
   discard try Codec.RejectUnknownFields(Doc, Obj, ['zone', 'rank', 'active'], Path);
@@ -522,14 +523,15 @@ end function;
 function EncodeEnvelope(
   Value: Envelope;
   Path: string
-): result of (JsonWriter.Value, Codec.CodecError);
+): result of [JsonWriter.Value, Codec.CodecError];
 begin
   const NoteVal: JsonWriter.Value := case Value.Note of
     when Some(const Text: string): Codec.EncodeString(Text);
     when None: Codec.EncodeNull();
   end case;
   const TagVals: array of JsonWriter.Value := array.Generate(
-    Value.Tags.Length(), function(I: int64): JsonWriter.Value begin
+    Value.Tags.Length(), function(I: int64): JsonWriter.Value;
+    begin
       return Codec.EncodeString(Value.Tags[I]);
     end function
   );
@@ -551,13 +553,13 @@ function DecodeEnvelope(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (Envelope, Codec.CodecError);
+): result of [Envelope, Codec.CodecError];
 begin
   const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);
   discard try Codec.RejectUnknownFields(Doc, Obj, ['id', 'note', 'tags', 'info', 'kind'], Path);
   const IdIdx: int64 := try Codec.RequireField(Doc, Obj, 'id', Path);
   const Id: int64 := try Codec.DecodeInt64(Doc, IdIdx, Codec.FieldPath(Path, 'id'));
-  const Note: option of string := case Codec.OptionalField(Doc, Obj, 'note') of
+  const Note: option of [string] := case Codec.OptionalField(Doc, Obj, 'note') of
     when Some(const NoteIdx: int64): Some(
       try Codec.DecodeString(Doc, NoteIdx, Codec.FieldPath(Path, 'note'))
     );
@@ -581,7 +583,8 @@ end function;
 function BuildEnvelopes(Count: int64): array of Envelope;
 begin
   return array.Generate(
-    Count, function(I: int64): Envelope begin
+    Count, function(I: int64): Envelope;
+    begin
       const Kind: ItemKind := if (I mod 3) = 0 then
         ItemKind.Alpha
       elsif (I mod 3) = 1 then
@@ -589,7 +592,7 @@ begin
       else
         ItemKind.Gamma
       end if;
-      const Note: option of string := if (I mod 4) = 0 then
+      const Note: option of [string] := if (I mod 4) = 0 then
         None
       else
         Some('note-' + Format.Int64(I, Format.Radix.Decimal) + '-Grüße')
@@ -910,7 +913,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

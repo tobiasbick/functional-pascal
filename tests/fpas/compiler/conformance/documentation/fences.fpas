@@ -79,9 +79,9 @@ end function;
 
 // Read top-level backtick and tilde fences from the UTF-8 bytes of one page.
 // Preserve blank lines inside fences. An unclosed fence returns its opening line.
-public function Read(Bytes: array of uint8): result of (array of Block, FenceError);
+public function Read(Bytes: array of uint8): result of [array of Block, FenceError];
 begin
-  var Blocks: ArrayList.Buffer of Block := ArrayList.Empty();
+  var Blocks: ArrayList.Buffer of [Block] := ArrayList.Empty();
   var Content: Builder.Buffer := Builder.Empty();
   var Opening: Marker := Marker();
   var OpeningLine: int64 := 0;

@@ -57,14 +57,14 @@ end function;
 
 // Inspect an already parsed JSON document as a Draft 2020-12 SchemaDocument.
 // Preserves all unknown annotations and original JSON formatting details.
-public function FromJson(Doc: Json.JsonDocument): result of (SchemaDocument, SchemaError);
+public function FromJson(Doc: Json.JsonDocument): result of [SchemaDocument, SchemaError];
 begin
   return Compiler.InspectDocument(Doc);
 end function;
 
 // Parse UTF-8 JSON bytes into a Draft 2020-12 SchemaDocument.
 // Preserves all unknown annotations and original number spellings.
-public function ParseDocument(Bytes: array of uint8): result of (SchemaDocument, SchemaError);
+public function ParseDocument(Bytes: array of uint8): result of [SchemaDocument, SchemaError];
 begin
   case Json.Parse(Bytes) of
     when Ok(const Doc: Json.JsonDocument):
@@ -90,7 +90,7 @@ end function;
 public function Compile(
   Doc: SchemaDocument;
   Options: CompileOptions
-): result of (CompiledSchema, SchemaError);
+): result of [CompiledSchema, SchemaError];
 begin
   return Compiler.Compile(Doc, Options);
 end function;
@@ -99,7 +99,7 @@ end function;
 public function CompileBytes(
   Bytes: array of uint8;
   Options: CompileOptions
-): result of (CompiledSchema, SchemaError);
+): result of [CompiledSchema, SchemaError];
 begin
   const Doc: SchemaDocument := try ParseDocument(Bytes);
   return Compiler.Compile(Doc, Options);
@@ -115,7 +115,7 @@ end function;
 public function ValidateBytes(
   Schema: CompiledSchema;
   Bytes: array of uint8
-): result of (ValidationReport, SchemaError);
+): result of [ValidationReport, SchemaError];
 begin
   case Json.Parse(Bytes) of
     when Ok(const Instance: Json.JsonDocument):

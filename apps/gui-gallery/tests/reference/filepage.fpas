@@ -18,7 +18,9 @@ uses Tests.Reference.Host.Editors as Editors;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
 
@@ -46,7 +48,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -68,7 +70,7 @@ const Row: Raw.BoxOptions := Raw.BoxOptions(
 
 function Button(Ui: Raw.Context; Label: string; Icon: string; Variant: Nav.ButtonVariant): boolean;
 begin
-  using const O: C.Block of Native.ButtonOptions := C.Allocate(1);
+  using const O: C.Block of [Native.ButtonOptions] := C.Allocate(1);
   O.Store(0, Native.ButtonOptions(Icon := Some(Text(Ui, Icon)), Variant := Variant));
   return Raw.Button(Ui, Text(Ui, Label), Some(C.Erase(O.Address())));
 end function;
@@ -76,7 +78,7 @@ end function;
 procedure Browse(Ui: Raw.Context; var S: FM.State);
 begin
   const Path: Editors.Buffer := Editors.Preview(Ui, S.Browser.Path, 1024).Unwrap();
-  using const O: C.Block of N.Browser := C.Allocate(1);
+  using const O: C.Block of [N.Browser] := C.Allocate(1);
   O.Store(0, N.Browser(Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 380.0)));
   const R: N.Selection := N.Browse(
     Ui,
@@ -104,9 +106,9 @@ begin
   end if;
 
   Raw.EndBox(Ui);
-  using const Visible: C.Block of boolean := C.Allocate(1);
-  using const Result: C.Block of C.Char := C.Allocate(1024);
-  using const Options: C.Block of N.Picker := C.Allocate(1);
+  using const Visible: C.Block of [boolean] := C.Allocate(1);
+  using const Result: C.Block of [C.Char] := C.Allocate(1024);
+  using const Options: C.Block of [N.Picker] := C.Allocate(1);
   for Id: string in ['open', 'save'] do
     Visible.Store(0, S.Dialog = Id);
     if Id = 'save' then
@@ -140,7 +142,7 @@ end function;
 
 procedure Tree(Ui: Raw.Context; var S: FM.State);
 begin
-  using const Columns: C.Block of G.Column := C.Allocate(3);
+  using const Columns: C.Block of [G.Column] := C.Allocate(3);
   const Labels: array of string := ['Name', 'Size', 'Kind'];
   const Widths: array of float32 := [240.0, 90.0, 120.0];
   for I: int64 := 0 to 2 do
@@ -161,7 +163,7 @@ begin
     );
   end for;
 
-  using const Nodes: C.Block of N.Node := C.Allocate(14);
+  using const Nodes: C.Block of [N.Node] := C.Allocate(14);
   for I: int64 := 0 to 13 do
     const R: D.Node := S.Tree.Rows[I];
     var Bits: uint32 := if R.Folder then
@@ -188,9 +190,9 @@ begin
     );
   end for;
 
-  using const Cursor: C.Block of int32 := C.Allocate(1);
+  using const Cursor: C.Block of [int32] := C.Allocate(1);
   Cursor.Store(0, cast S.Tree.Cursor as int32);
-  using const O: C.Block of N.Table := C.Allocate(1);
+  using const O: C.Block of [N.Table] := C.Allocate(1);
   O.Store(
     0,
     N.Table(
@@ -257,7 +259,7 @@ begin
 
   if N.Menu(Ui, KeyId, Cursor.Address()) then
     const Index: int64 := cast Cursor.Load(0) as int64;
-    using const Opt: C.Block of Native.MenuItemOptions := C.Allocate(1);
+    using const Opt: C.Block of [Native.MenuItemOptions] := C.Allocate(1);
     const Rows: D.Tree := FM.Menus(S.Tree);
     for J: int64 := 0 to 3 do
       const Cmd: D.Command := Rows.Rows[Index].Menu[J];
@@ -318,12 +320,12 @@ begin
     1024
   );
   N.Append(Data, S.Output, -1);
-  using const O: C.Block of N.Console := C.Allocate(1);
+  using const O: C.Block of [N.Console] := C.Allocate(1);
   O.Store(0, N.Console(Height := 300.0, Prompt := Some(Text(Ui, '> '))));
   const R: N.Result := N.Terminal(Ui, Text(Ui, 'shell'), Data, O.Address());
   if R.Command is Some(_) then
     const Line: string := C.CopyText(R.Command.Unwrap());
-    S.Output := S.Output + #27 '[2m> ' #27 '[0m' + Line + #10 + FM.Reply(
+    S.Output := S.Output + #27 + '[2m> ' + #27 + '[0m' + Line + #10 + FM.Reply(
       if Line = 'ls' then
         FileHost.Entries(S.Browser.Path)
       else

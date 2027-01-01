@@ -10,7 +10,8 @@ Edit text that can include line breaks. Supply an ID, all current lines as one s
 
 ```pascal fragment=gui-view
   const Sample: View := View.TextArea(
-    'notes', 'Prepare the release.'#10'Review the build.', function(Notes: string): string begin
+    'notes', 'Prepare the release.' + #10 + 'Review the build.', function(Notes: string): string;
+    begin
       return Notes;
     end function
   );

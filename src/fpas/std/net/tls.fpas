@@ -18,7 +18,7 @@ public function Connect(
   At: Sockets.Endpoint;
   ServerName: string;
   TimeoutMs: uint64
-): result of (TlsStream, TlsError);
+): result of [TlsStream, TlsError];
 begin
   return Native.ConnectTls(At.Address, cast At.Port as uint64, ServerName, TimeoutMs);
 end function;
@@ -29,7 +29,7 @@ public function Upgrade(
   Stream: Sockets.TcpStream;
   ServerName: string;
   TimeoutMs: uint64
-): result of (TlsStream, TlsError);
+): result of [TlsStream, TlsError];
 begin
   return Native.UpgradeTls(Stream, ServerName, TimeoutMs);
 end function;
@@ -39,7 +39,7 @@ public function Accept(
   Stream: Sockets.TcpStream;
   Credential: string;
   TimeoutMs: uint64
-): result of (TlsStream, TlsError);
+): result of [TlsStream, TlsError];
 begin
   return Native.AcceptTls(Stream, Credential, TimeoutMs);
 end function;
@@ -49,8 +49,8 @@ public function Read(
   Stream: TlsStream;
   MaxBytes: uint64;
   TimeoutMs: uint64
-): result of (array of uint8, TlsError);
-ensures (Received: result of (array of uint8, TlsError)): not Received.IsOk()
+): result of [array of uint8, TlsError];
+ensures (Received: result of [array of uint8, TlsError]): not Received.IsOk()
   or (cast Received.Unwrap().Length() as uint64 <= MaxBytes);
 begin
   return Native.ReadBytes(Stream, MaxBytes, TimeoutMs);
@@ -61,8 +61,8 @@ public function Write(
   Stream: TlsStream;
   Data: array of uint8;
   TimeoutMs: uint64
-): result of (uint64, TlsError);
-ensures (Sent: result of (uint64, TlsError)): not Sent.IsOk() or (Sent.Unwrap() <=
+): result of [uint64, TlsError];
+ensures (Sent: result of [uint64, TlsError]): not Sent.IsOk() or (Sent.Unwrap() <=
   cast Data.Length() as uint64);
 begin
   return Native.WriteBytes(Stream, Data, TimeoutMs);
@@ -77,8 +77,8 @@ public type TlsChannel = record
     Self: TlsChannel;
     MaxBytes: uint64;
     TimeoutMs: uint64
-  ): result of (array of uint8, TlsError);
-  ensures (Received: result of (array of uint8, TlsError)): not Received.IsOk()
+  ): result of [array of uint8, TlsError];
+  ensures (Received: result of [array of uint8, TlsError]): not Received.IsOk()
     or cast Received.Unwrap().Length() as uint64 <= MaxBytes;
   begin
     return Native.SharedRead(Self.Token, MaxBytes, TimeoutMs);
@@ -89,8 +89,8 @@ public type TlsChannel = record
     Self: TlsChannel;
     Data: array of uint8;
     TimeoutMs: uint64
-  ): result of (uint64, TlsError);
-  ensures (Sent: result of (uint64, TlsError)): not Sent.IsOk() or Sent.Unwrap() <=
+  ): result of [uint64, TlsError];
+  ensures (Sent: result of [uint64, TlsError]): not Sent.IsOk() or Sent.Unwrap() <=
     cast Data.Length() as uint64;
   begin
     return Native.SharedWrite(Self.Token, Data, TimeoutMs);
@@ -98,8 +98,8 @@ public type TlsChannel = record
 end record;
 
 // Borrow Stream for one reader and one writer without transferring ownership.
-public function Share(Stream: TlsStream): result of (TlsChannel, TlsError);
-ensures (View: result of (TlsChannel, TlsError)): not View.IsOk() or View.Unwrap().Token <> 0;
+public function Share(Stream: TlsStream): result of [TlsChannel, TlsError];
+ensures (View: result of [TlsChannel, TlsError]): not View.IsOk() or View.Unwrap().Token <> 0;
 begin
   return Ok(TlsChannel(Token := try Native.ShareTls(Stream)));
 end function;
@@ -112,7 +112,7 @@ public function Pull(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, TlsError);
+): result of [Transfer.ReadStep, TlsError];
 requires (Count > 0) and Ranges.Fits(Target.Length(), Offset, Count);
 begin
   const Data: array of uint8 := try Read(Input, cast Ranges.Min(Count, 65536) as uint64, WaitMs);
@@ -127,9 +127,9 @@ public function Push(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, TlsError);
+): result of [int64, TlsError];
 requires Ranges.Fits(Data.Length(), Offset, Count);
-ensures (Sent: result of (int64, TlsError)): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
+ensures (Sent: result of [int64, TlsError]): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
   and (Sent.Unwrap() <= Count));
 begin
   const N: int64 := Ranges.Min(Count, 65536);

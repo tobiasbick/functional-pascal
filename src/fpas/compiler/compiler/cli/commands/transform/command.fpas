@@ -24,7 +24,7 @@ uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Syntax.Pool as Pool;
 
-function Supplied(Call: Cli.Invocation): result of (string, string);
+function Supplied(Call: Cli.Invocation): result of [string, string];
 begin
   if Call.IsSupplied('--stdin') = Call.IsSupplied('--with') then
     return Error('Choose --stdin or --with TEXT.');
@@ -37,7 +37,7 @@ begin
   return Ok(Code);
 end function;
 
-function OutcomeOf(Problem: string): result of (boolean, string);
+function OutcomeOf(Problem: string): result of [boolean, string];
 begin
   if Problem <> '' then
     return Error(Problem);
@@ -46,7 +46,7 @@ begin
   return Ok(true);
 end function;
 
-function ResolveTargetFile(Call: Cli.Invocation): result of (string, string);
+function ResolveTargetFile(Call: Cli.Invocation): result of [string, string];
 begin
   if Call.IsSupplied('--file') then
     return Ok(Options.TextOption(Call, '--file'));
@@ -64,7 +64,7 @@ function ForFile(
   World: Model.WorkspaceSemantics;
   Original: Inputs.Snapshot;
   var Work: Changes.Batch
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   const FilePath: string := try ResolveTargetFile(Call);
   const File: Pool.SyntaxFile := try Changes.Source(World, Original, FilePath);
@@ -108,7 +108,7 @@ function ForSymbol(
   Original: Inputs.Snapshot;
   Target: int64;
   var Work: Changes.Batch
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   const Item: Model.Symbol := Model.SymbolAt(World, Target);
   const File: Pool.SyntaxFile := try Changes.Source(
@@ -162,7 +162,7 @@ begin
   const Checked: Analysis.Snapshot := Transaction.Check(Context, [:]);
   const Original: Inputs.Snapshot := Analysis.Observed(Checked);
   var Work: Changes.Batch := [:];
-  var Outcome: result of (boolean, string) := Ok(true);
+  var Outcome: result of [boolean, string] := Ok(true);
   if Call.CommandName in ['replace', 'move', 'change-signature'] then
     case Targets.ValidateTarget(Selector) of
       when Error(const Message: string):

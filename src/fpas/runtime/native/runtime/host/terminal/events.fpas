@@ -87,11 +87,13 @@ public function Screen(Enter: boolean; Reply: Mem.Address): boolean;
 begin
   const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
   if Enter then
-    const Start: Mem.Address := Mem.Text(#27'[?1049h'#27'[?7l'#27'[?25l'#27'[?1003h'#27'[?1006h');
+    const Start: Mem.Address := Mem.Text(
+      #27 + '[?1049h' + #27 + '[?7l' + #27 + '[?25l' + #27 + '[?1003h' + #27 + '[?1006h'
+    );
     return Output.WriteText(Start, cast 35 as uint64, false, Scratch);
   end if;
   const Finish: Mem.Address := Mem.Text(
-    #27'[0m'#27'[?1006l'#27'[?1003l'#27'[?7h'#27'[?25h'#27'[?1049l'
+    #27 + '[0m' + #27 + '[?1006l' + #27 + '[?1003l' + #27 + '[?7h' + #27 + '[?25h' + #27 + '[?1049l'
   );
   return Output.WriteText(Finish, cast 39 as uint64, false, Scratch);
 end function;

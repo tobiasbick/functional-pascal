@@ -11,7 +11,9 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Nav;
 uses Tests.Reference.Pickers.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -22,7 +24,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Options);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -91,7 +93,7 @@ end record;
 
 procedure Card(Ui: Raw.Context; Settings: Raw.CardOptions);
 begin
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Settings);
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
@@ -104,12 +106,12 @@ begin
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Layout.Alignment.Start));
   Box(Ui, Raw.BoxOptions(Width := Px(320.0)));
   const Names: array of string := ['C', 'C++', 'Rust', 'Zig', 'Go', 'Swift', 'Kotlin', 'Odin'];
-  using const Items: C.Block of cpointer of C.Char := C.Allocate(8);
+  using const Items: C.Block of [cpointer of C.Char] := C.Allocate(8);
   for I: int64 := 0 to 7 do
     Items.Store(I, Text(Ui, Names[I]));
   end for;
 
-  using const Multi: C.Block of Native.MultiOptions := C.Allocate(1);
+  using const Multi: C.Block of [Native.MultiOptions] := C.Allocate(1);
   Multi.Store(0, Native.MultiOptions(Label := Some(Text(Ui, 'Languages')), Searchable := true));
   discard Native.MultiSelect(Ui, Text(Ui, 'langs'), Items.Address(), 8, S.Flags, Multi.Address());
   Raw.EndBox(Ui);
@@ -117,7 +119,7 @@ begin
 
   Section(Ui, 'Date range', 'Presets on the left, two months to pick a start and an end.');
   Box(Ui, Row);
-  using const Dates: C.Block of Native.RangeOptions := C.Allocate(1);
+  using const Dates: C.Block of [Native.RangeOptions] := C.Allocate(1);
   Dates.Store(0, Native.RangeOptions(Width := Px(300.0)));
   discard Native.DateRangePicker(Ui, Text(Ui, 'range'), var S.Range, Dates.Address());
   Dates.Store(0, Native.RangeOptions(Width := Px(300.0), NoPresets := true));
@@ -131,7 +133,7 @@ begin
 
   Section(Ui, 'Time', 'A field with hour and minute columns, 24 hour or 12 hour.');
   Box(Ui, Row);
-  using const Times: C.Block of Native.TimeOptions := C.Allocate(1);
+  using const Times: C.Block of [Native.TimeOptions] := C.Allocate(1);
   Times.Store(0, Native.TimeOptions());
   discard Native.TimePicker(
     Ui,
@@ -160,7 +162,7 @@ begin
     C.Store(C.Offset(Labels, I), Text(Ui, Names[I]));
   end for;
 
-  using const Options: C.Block of Native.WheelOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.WheelOptions] := C.Allocate(1);
   Options.Store(0, Style);
   discard Native.WheelPicker(
     Ui,
@@ -181,7 +183,7 @@ begin
   );
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 24.0, Align := Layout.Alignment.Start));
   Box(Ui, Raw.BoxOptions(Width := Stretch, Gap := 20.0));
-  using const Scale: C.Block of Native.RulerOptions := C.Allocate(1);
+  using const Scale: C.Block of [Native.RulerOptions] := C.Allocate(1);
   Scale.Store(0, Native.RulerOptions(Suffix := Some(Text(Ui, 'cm'))));
   discard Native.RulerSlider(Ui, Text(Ui, 'Height'), var S.Height, 120.0, 220.0, Scale.Address());
   Scale.Store(
@@ -230,12 +232,12 @@ begin
     2.0,
     1.0
   ];
-  using const Bins: C.Block of float32 := C.Allocate(24);
+  using const Bins: C.Block of [float32] := C.Allocate(24);
   for I: int64 := 0 to 23 do
     Bins.Store(I, Values[I]);
   end for;
 
-  using const Plot: C.Block of Native.HistogramOptions := C.Allocate(1);
+  using const Plot: C.Block of [Native.HistogramOptions] := C.Allocate(1);
   Plot.Store(0, Native.HistogramOptions(Format := Some(Text(Ui, '$%.0f'))));
   discard Native.HistogramSlider(
     Ui,

@@ -30,7 +30,5 @@ begin
   if Answer <> 9 then
     panic('unexpected answer');
   end if;
-end;
-
 end program;
 

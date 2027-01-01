@@ -119,7 +119,5 @@ begin
   end if;
 
   Console.WriteLn('pure-sub-ok');
-end;
-
 end program;
 

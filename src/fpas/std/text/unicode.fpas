@@ -76,7 +76,8 @@ begin
   end if;
 
   const Converted: array of uint8 := array.Generate(
-    Bytes.Length(), function(Index: int64): uint8 begin
+    Bytes.Length(), function(Index: int64): uint8;
+    begin
       const Byte: uint8 := Bytes[Index];
       if (Byte >= Low) and (Byte <= High) then
         return if Lowering then
@@ -251,7 +252,8 @@ end function;
 
 const Names: array of string := array.Generate(
   Properties.CategoryNames.Length() div 2,
-  function(I: int64): string begin
+  function(I: int64): string;
+  begin
     return cast Properties.CategoryNames[I * 2] as string +
       cast Properties.CategoryNames[I * 2 + 1] as string;
   end function
@@ -275,7 +277,8 @@ end function;
 public function GraphemeBoundaries(Input: string): array of int64;
 begin
   return Arrays.Map(
-    Breaks.Boundaries(Input), function(Item: Breaks.Boundary): int64 begin
+    Breaks.Boundaries(Input), function(Item: Breaks.Boundary): int64;
+    begin
       return Item.ScalarOffset;
     end function
   );
@@ -288,7 +291,8 @@ begin
   const Positions: array of Breaks.Boundary := Breaks.Boundaries(Input);
   return array.Generate(
     Positions.Length() - 1,
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       const First: int64 := Positions[Index].ByteOffset;
       const Count: int64 := Positions[Index + 1].ByteOffset - First;
       return Utf8.DecodeSlice(Bytes, First, Count).Unwrap();

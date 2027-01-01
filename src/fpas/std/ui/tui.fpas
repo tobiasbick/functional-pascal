@@ -19,9 +19,9 @@ end record;
 // Appearance of terminal text and cells. None selects the terminal's default color.
 public type Style = record
   // Foreground color.
-  public Foreground: option of Rgb := None;
+  public Foreground: option of [Rgb] := None;
   // Background color.
-  public Background: option of Rgb := None;
+  public Background: option of [Rgb] := None;
   // Enable bold text.
   public Bold: boolean := false;
   // Enable underlining.
@@ -53,7 +53,7 @@ end function;
 // Encode Appearance as a complete terminal SGR sequence.
 public function EncodeStyle(Appearance: Style): string;
 begin
-  var Text: string := #27'[0';
+  var Text: string := #27 + '[0';
   if Appearance.Bold then
     Text := Text + ';1';
   end if;
@@ -84,10 +84,10 @@ begin
 end function;
 
 // Clear the visible screen and move the cursor to its first cell.
-public function Clear(Session: Console.Terminal): result of (boolean, Console.IoError);
+public function Clear(Session: Console.Terminal): result of [boolean, Console.IoError];
 begin
   discard try Console.MoveTo(Session, 0, 0);
-  Console.Write(#27'[2J');
+  Console.Write(#27 + '[2J');
   return Ok(true);
 end function;
 
@@ -97,7 +97,7 @@ public function Draw(
   Position: Console.Cell;
   Text: string;
   Appearance: Style
-): result of (boolean, Console.IoError);
+): result of [boolean, Console.IoError];
 begin
   const Area: Console.Dimensions := try Console.Size(Session);
   if (Position.Row < 0) or (Position.Row >= Area.Rows)
@@ -107,7 +107,7 @@ begin
   end if;
 
   discard try Console.MoveTo(Session, Position.Column, Position.Row);
-  Console.Write(EncodeStyle(Appearance) + Clip(Text, Area.Columns - Position.Column) + #27'[0m');
+  Console.Write(EncodeStyle(Appearance) + Clip(Text, Area.Columns - Position.Column) + #27 + '[0m');
   return Ok(true);
 end function;
 

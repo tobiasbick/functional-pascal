@@ -56,8 +56,8 @@ begin
   return Samples;
 end function;
 
-function ExpectTransformError of T(
-  Outcome: result of (T, Transforms.TransformError)
+function ExpectTransformError of [T](
+  Outcome: result of [T, Transforms.TransformError]
 ): Transforms.TransformError;
 begin
   case Outcome of

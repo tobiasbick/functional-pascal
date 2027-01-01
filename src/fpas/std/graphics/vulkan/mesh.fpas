@@ -103,7 +103,7 @@ function BuildPipeline(
   Context: Canvas.Context;
   Pass: uint64;
   Format: uint32
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   discard try Triangles.Build(
     Context.Session.Data, Pass, C.Load(Context.Data.Layout), VertexStride,
@@ -124,8 +124,8 @@ end function;
 public function Validate(
   Context: Canvas.Context;
   Items: array of Graphics.Triangle
-): result of (boolean, Graphics.GraphicsError);
-ensures (Outcome: result of (boolean, Graphics.GraphicsError)): not (Outcome is Ok(false));
+): result of [boolean, Graphics.GraphicsError];
+ensures (Outcome: result of [boolean, Graphics.GraphicsError]): not (Outcome is Ok(false));
 begin
   if Items.Length() > DrawLimit then
     return Error(Graphics.GraphicsError.BudgetExceeded('mesh triangles'));
@@ -162,9 +162,9 @@ public function Prepare(
   Pass: uint64;
   Format: uint32;
   Count: int64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires (Count >= 0) and (Count <= DrawLimit);
-ensures (Outcome: result of (boolean, Model.VulkanError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, Model.VulkanError]): not (Outcome is Ok(false));
 begin
   if Count = 0 then
     return Ok(true);
@@ -176,7 +176,7 @@ begin
   end if;
 
   if C.Load(Context.Data.MeshStream.Object) = 0 then
-    using const Layout: C.Block of GpuVertex := C.Allocate(1);
+    using const Layout: C.Block of [GpuVertex] := C.Allocate(1);
     if Layout.ElementSize() <> VertexStride then
       return Error(Model.VulkanError.InvalidReply('mesh vertex layout'));
     end if;
@@ -226,9 +226,9 @@ public function Paint(
   Context: Canvas.Context;
   View: Geometry.Viewport;
   Items: array of Graphics.Triangle
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires View.IsValid() and (Items.Length() <= DrawLimit);
-ensures (Outcome: result of (boolean, Model.VulkanError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, Model.VulkanError]): not (Outcome is Ok(false));
 begin
   C.Store(Context.Data.MeshDraws, cast 0 as int64);
   if Items.Length() = 0 then
@@ -287,7 +287,8 @@ begin
 
   discard try Mapping.Access(
     Data, Context.Data.MeshStream, false,
-    procedure(Address: cpointer of uint8) begin
+    procedure(Address: cpointer of uint8);
+    begin
       const Target: cpointer of GpuVertex := C.Assume(C.Erase(Address));
       var FirstVertex: int64 := 0;
       var Draws: int64 := 0;

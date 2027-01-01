@@ -12,7 +12,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.MoreCharts.State as D;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of D.Message;
+type View = Gui.View of [D.Message];
 
 const Row: L.BoxOptions := L.BoxOptions(
   Flow := L.Flow.Row,

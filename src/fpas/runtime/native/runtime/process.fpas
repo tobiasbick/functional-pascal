@@ -194,7 +194,7 @@ begin
   Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapReused));
   Text.Append(Out, Mem.Text(' settles='));
   Text.AppendDecimal(Out, Mem.LoadU64(Heap, Layout.HeapSettles));
-  Text.Append(Out, Mem.Text(' heap=fpas'#10));
+  Text.Append(Out, Mem.Text(' heap=fpas' + #10));
   if not Text.Failed(Out) then
     discard Output.WriteError(Text.Data(Out), Text.Length(Out));
   end if;
@@ -212,7 +212,7 @@ begin
     and (Mem.LoadU8(Execution, Layout.ExecutionCancelled) = cast 0 as uint8)
     and (Mem.LoadAddress(Execution, Layout.ExecutionFrames) <> Mem.NullAddress)
   then
-    const Message: Mem.Address := Mem.Text('fpas-native: unbalanced native scope at exit'#10);
+    const Message: Mem.Address := Mem.Text('fpas-native: unbalanced native scope at exit' + #10);
     discard Output.WriteError(Message, Text.TextLength(Message));
     Status := cast 1 as uint64;
   end if;

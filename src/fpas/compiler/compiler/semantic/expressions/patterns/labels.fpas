@@ -24,9 +24,7 @@ procedure SetLabel(var UnitData: Model.UnitSemantics; Id: int64; TypeId: int64);
 begin
   const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
   Model.SetExpression(
-    var UnitData, Id, Info with
-      TypeId := TypeId;
-    end with
+    var UnitData, Id, Info with (TypeId := TypeId)
   );
 end procedure;
 
@@ -44,7 +42,7 @@ begin
   else
     -1
   end if;
-  if Fields.Names.Length() = 0 then
+  if Fields.Layouts.Length() = 0 then
     if Id >= 0 then
       return Heads.Report(
         var UnitData,
@@ -60,6 +58,11 @@ begin
   var Seen: array of int64 := [];
   while Id >= 0 do
     const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
+    if (Item.Tag = Nodes.Kind.FieldPattern) and (Fields.Names.Length() = 0) then
+      return Heads.Report(
+        var UnitData, Item.StartByte, Node.Name + ' requires one positional pattern.'
+      );
+    end if;
     const Flaw: string := Heads.FieldFlaw(Fields, Item, Seen, Named);
     if Flaw <> '' then
       return Heads.Report(var UnitData, Item.StartByte, Flaw);
@@ -85,7 +88,7 @@ begin
     Id := Item.NextSibling;
   end while;
 
-  if Seen.Length() <> Fields.Names.Length() then
+  if Seen.Length() <> Fields.Layouts.Length() then
     return Heads.Report(var UnitData, Node.EndByte, 'Missing payload patterns');
   end if;
 
@@ -148,7 +151,7 @@ begin
   end if;
   return CheckFields(
     var State, var UnitData, Scope, Node,
-    Heads.Payload(Names := ['Value'], Layouts := [Layout]), var Bound
+    Heads.Payload(Layouts := [Layout]), var Bound
   );
 end function;
 
@@ -220,7 +223,7 @@ begin
       'Case ranges require a scalar or fieldless enum'
     );
   end if;
-  var Ends: array of option of int64 := [];
+  var Ends: array of option of [int64] := [];
   for Id: int64 in [Node.FirstChild, Node.LastChild] do
     const Found: int64 := Heads.EnumVariant(State, UnitData, Id, TypeId);
     if Found < 0 then

@@ -59,7 +59,7 @@ type Fault = error
   Refused;
 end error;
 
-function Produce(Box: Mailboxes.Mailbox of int64): result of (int64, Fault);
+function Produce(Box: Mailboxes.Mailbox of [int64]): result of [int64, Fault];
 begin
   for Value: int64 := 1 to 4 do
     discard Mailboxes.Send(Box, Value);
@@ -69,10 +69,11 @@ begin
   return Ok(0);
 end function;
 
-function Sum(Within: Tasks.Scope; Box: Mailboxes.Mailbox of int64): result of (int64, Fault);
+function Sum(Within: Tasks.Scope; Box: Mailboxes.Mailbox of [int64]): result of [int64, Fault];
 begin
   discard Tasks.Start(
-    Within, function(): result of (int64, Fault) begin
+    Within, function(): result of [int64, Fault];
+    begin
       return Produce(Box);
     end function
   );
@@ -94,9 +95,10 @@ end function;
 
 procedure Run();
 begin
-  const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(2);
+  const Box: Mailboxes.Mailbox of [int64] := Mailboxes.Open(2);
   if Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (int64, Fault) begin
+    function(WithinScope: Tasks.Scope): result of [int64, Fault];
+    begin
       return Sum(WithinScope, Box);
     end function, 1
   ) = Ok(10)
@@ -107,8 +109,6 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 
 ```

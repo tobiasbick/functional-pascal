@@ -32,9 +32,9 @@ uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Window.Web as Web;
 
-type Change = Mvu.Transition of (int64, int64, boolean);
+type Change = Mvu.Transition of [int64, int64, boolean];
 
-type Screen = Views.View of int64;
+type Screen = Views.View of [int64];
 
 type Input = record
   public LabelText: string;
@@ -44,8 +44,8 @@ type Input = record
   public Threshold: float16;
 end record;
 
-function Launch(Payload: Input): Mvu.Command of (int64, boolean);
-  function Work(Emit: procedure(Value: int64)): option of int64;
+function Launch(Payload: Input): Mvu.Command of [int64, boolean];
+  function Work(Emit: procedure(Value: int64)): option of [int64];
   begin
     if (Payload.LabelText <> 'scan') or (Payload.Scale <> 1.5) or (Payload.Weights[0] <> 2.25)
       or (Payload.Weights[1] <> -3.5) or (Payload.Threshold <> 0.5)
@@ -75,7 +75,7 @@ begin
 end function;
 
 function Update(State: int64; Msg: int64): Change;
-  function Next(Index: int64): option of int64;
+  function Next(Index: int64): option of [int64];
   begin
     if Index = 4 then
       return None;
@@ -140,7 +140,7 @@ begin
   return Change(Model := Msg);
 end function;
 
-function Watch(Index: int64): option of int64;
+function Watch(Index: int64): option of [int64];
 begin
   if Index < 0 then
     panic('invalid subscription index');
@@ -149,7 +149,7 @@ begin
   return Some(-2);
 end function;
 
-function Sources(State: int64): array of Mvu.Subscription of int64;
+function Sources(State: int64): array of Mvu.Subscription of [int64];
 begin
   if State = 0 then
     return [Mvu.Subscription(Id := 'scan', Work := Mvu.Generate(Watch))];
@@ -158,7 +158,7 @@ begin
   return [];
 end function;
 
-procedure Notify(State: int64; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: int64; Request: Mvu.HostRequest of [boolean]);
 begin
   discard Request;
   if State <> 102 then
@@ -821,7 +821,7 @@ begin
   );
 end function;
 
-var Session: Mvu.Session of (int64, int64, boolean, boolean) := Mvu.Start(0, Update, Notify, 1);
+var Session: Mvu.Session of [int64, int64, boolean, boolean] := Mvu.Start(0, Update, Notify, 1);
 var Pending: array of int64 := [];
 var Data: array of uint8 := [];
 
@@ -840,7 +840,5 @@ begin
   if (Web.Phase() = 3) and (Data.Length() > 0) and (Data[2097151] <> 42) then
     panic('lost heap contents');
   end if;
-end;
-
 end program;
 

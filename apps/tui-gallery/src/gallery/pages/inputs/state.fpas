@@ -16,7 +16,7 @@ public type State = record
   // Project name filter.
   public Search: string := '';
   // Multiline workspace notes.
-  public Notes: string := 'Review the release notes.'#10'Check the keyboard shortcuts.';
+  public Notes: string := 'Review the release notes.' + #10 + 'Check the keyboard shortcuts.';
   // Focus ID of the active editor. An empty ID means navigation mode.
   public Editing: string := '';
   // Uncommitted text, caret and selection.
@@ -46,9 +46,7 @@ begin
     when 'first':
       return Editor.Start(S.Name);
     when 'seats':
-      return Editor.Start(Format.Int64(S.Seats, Format.Radix.Decimal)) with
-        Anchor := 0;
-      end with;
+      return Editor.Start(Format.Int64(S.Seats, Format.Radix.Decimal)) with (Anchor := 0);
     when 'notes':
       return Editor.StartLines(S.Notes);
     else
@@ -57,7 +55,7 @@ begin
 end function;
 
 // Return a valid seat count for Text, or None for an incomplete or invalid value.
-public function SeatCount(Text: string): option of int64;
+public function SeatCount(Text: string): option of [int64];
 begin
   case Parse.Int64(Text, Format.Radix.Decimal) of
     when Ok(const Count: int64):

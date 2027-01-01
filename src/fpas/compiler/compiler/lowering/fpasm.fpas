@@ -107,7 +107,7 @@ end function;
 // reachable through the success edge of its own feature test.
 procedure AppendBodies(
   var Work: Values.Builder;
-  var Output: ArrayList.Buffer of Ssa.Block;
+  var Output: ArrayList.Buffer of [Ssa.Block];
   Entry: Model.Symbol;
   Owner: string
 );
@@ -192,7 +192,7 @@ begin
     ImageTypes.SignatureWithModes(Heading.ResultType, Heading.ParamTypes, Heading.ParamModes)
   end if;
 
-  var Output: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Ssa.Block] := ArrayList.Empty();
   ArrayList.Append(var Output, Prologue);
   AppendBodies(var Work, var Output, Entry, Owner);
 

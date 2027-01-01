@@ -120,8 +120,8 @@ begin
 end function;
 
 // Consume Input and return complete output bytes. Discard S after an error.
-public function Feed(var S: State; Input: array of uint8): result of (array of uint8, CodecError);
-ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() <=
+public function Feed(var S: State; Input: array of uint8): result of [array of uint8, CodecError];
+ensures (R: result of [array of uint8, CodecError]): (R is Error(_)) or (R.Unwrap().Length() <=
   Bytes.MaxLength);
 begin
   if S.Done then
@@ -206,8 +206,8 @@ begin
 end function;
 
 // Finish S once. Return the final encoded bytes or validate the decoded tail.
-public function Finish(var S: State): result of (array of uint8, CodecError);
-ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() <= 3);
+public function Finish(var S: State): result of [array of uint8, CodecError];
+ensures (R: result of [array of uint8, CodecError]): (R is Error(_)) or (R.Unwrap().Length() <= 3);
 begin
   if S.Done then
     return Error(CodecError.ClosedAt(S.Offset));
@@ -246,8 +246,8 @@ public function Encode(
   Input: array of uint8;
   Style: Alphabet;
   Policy: Padding
-): result of (array of uint8, CodecError);
-ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() >=
+): result of [array of uint8, CodecError];
+ensures (R: result of [array of uint8, CodecError]): (R is Error(_)) or (R.Unwrap().Length() >=
   Input.Length());
 begin
   if Input.Length() > (Bytes.MaxLength div 4) * 3 then
@@ -268,8 +268,8 @@ public function Decode(
   Input: array of uint8;
   Style: Alphabet;
   Policy: Padding
-): result of (array of uint8, CodecError);
-ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() <=
+): result of [array of uint8, CodecError];
+ensures (R: result of [array of uint8, CodecError]): (R is Error(_)) or (R.Unwrap().Length() <=
   Input.Length());
 begin
   var S: State := Start(true, Style, Policy);

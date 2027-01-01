@@ -63,13 +63,13 @@ end function;
 public function Read(
   Bytes: array of uint8;
   Options: ReadOptions
-): result of (TomlDocument, TomlError);
+): result of [TomlDocument, TomlError];
 begin
   return Parser.Parse(Bytes, Options);
 end function;
 
 // Parse UTF-8 TOML 1.0 Bytes using default resource limits.
-public function Parse(Bytes: array of uint8): result of (TomlDocument, TomlError);
+public function Parse(Bytes: array of uint8): result of [TomlDocument, TomlError];
 begin
   return Parser.Parse(Bytes, Parser.DefaultReadOptions());
 end function;
@@ -79,19 +79,19 @@ end function;
 public function Write(
   Doc: TomlDocument;
   Options: WriteOptions
-): result of (array of uint8, TomlError);
+): result of [array of uint8, TomlError];
 begin
   return Writer.Write(Doc, Options);
 end function;
 
 // Look up Key in the table node at Index. Return None when missing or when Index is not a table.
-public function Field(Doc: TomlDocument; Index: int64; Key: string): option of int64;
+public function Field(Doc: TomlDocument; Index: int64; Key: string): option of [int64];
 begin
   return Parser.Field(Doc, Index, Key);
 end function;
 
 // Look up zero-based Element in the array node at Index. Return None when out of bounds or not an array.
-public function Item(Doc: TomlDocument; Index: int64; Element: int64): option of int64;
+public function Item(Doc: TomlDocument; Index: int64; Element: int64): option of [int64];
 begin
   return Parser.Item(Doc, Index, Element);
 end function;

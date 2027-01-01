@@ -17,19 +17,19 @@ end enum;
 
 // Show the report chosen by Tab. Ink marks the active tab independently of focus.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   Tab: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   const Labels: array of string := ['Overview', 'Tests', 'Artifacts'];
   const Reports: array of string := [
-    'Build 104     Passed'#10'Target        x86-64'#10'Duration      2m 14s',
-    'Passed        48'#10'Failed         0'#10'Skipped        2',
-    'app.zip       2.4 MB'#10'report.txt    6.1 KB'
+    'Build 104     Passed' + #10 + 'Target        x86-64' + #10 + 'Duration      2m 14s',
+    'Passed        48' + #10 + 'Failed         0' + #10 + 'Skipped        2',
+    'app.zip       2.4 MB' + #10 + 'report.txt    6.1 KB'
   ];
-  var Tabs: array of Views.View of M := [];
+  var Tabs: array of Views.View of [M] := [];
   for I: int64 := 0 to Labels.Length() - 1 do
     Tabs := Tabs + [
       Views.Tab(
@@ -51,7 +51,10 @@ begin
       Views.View.Text('Tab Move focus   Enter Show report', Ink),
       Views.View.Text('Command palette', Ink),
       Views.View.Button('find', 'Find a page', Lift(Message.OpenSearch('find')), true),
-      Views.View.Text('Ctrl+K   Search from any page'#10'Esc      Close the palette', Tui.Style())
+      Views.View.Text(
+        'Ctrl+K   Search from any page' + #10 + 'Esc      Close the palette',
+        Tui.Style()
+      )
     ], Views.Flow(Gap := 1)
   );
 end function;

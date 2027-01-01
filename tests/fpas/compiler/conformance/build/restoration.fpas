@@ -15,7 +15,7 @@ procedure WriteProgram(Home: string; Message: string);
 begin
   Harness.Write(
     Home, 'main.fpas', 'program Demo; uses Std.Console as Console; begin Console.WriteLn(''' +
-      Message + '''); end; end program;'
+      Message + '''); end program;'
   );
 end procedure;
 
@@ -43,7 +43,7 @@ begin
   discard File.Delete(Path).Unwrap();
   ExpectBuild(Home, 'reused');
   Assert.IsTrue(Original = File.ReadBytes(Path).Unwrap());
-  Harness.Run(Home, 'app.exe', [], 0, 'one'#10, []);
+  Harness.Run(Home, 'app.exe', [], 0, 'one' + #10, []);
 
   discard File.Delete(Path).Unwrap();
   var Corrupt: array of uint8 := File.ReadBytes(Receipt).Unwrap();
@@ -56,7 +56,7 @@ begin
   discard File.Delete(Path).Unwrap();
   WriteProgram(Home, 'two');
   ExpectBuild(Home, 'built');
-  Harness.Run(Home, 'app.exe', [], 0, 'two'#10, []);
+  Harness.Run(Home, 'app.exe', [], 0, 'two' + #10, []);
 
   discard File.Delete(Path).Unwrap();
   Harness.Write(Home, 'app.exe', 'unrelated');

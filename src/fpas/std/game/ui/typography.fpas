@@ -173,9 +173,9 @@ public type Typeface = record
 end record;
 
 // Advance At for Letter in Face. Return the glyph only when it needs a sprite at At.X and At.Y.
-public function Step(var At: Cursor; Face: Typeface; Letter: char): option of Glyph;
+public function Step(var At: Cursor; Face: Typeface; Letter: char): option of [Glyph];
 requires (Face.LineHeight > 0) and (0 in Face.Glyphs);
-ensures (Item: option of Glyph): (Item is None) or (Item.Unwrap().Width > 0);
+ensures (Item: option of [Glyph]): (Item is None) or (Item.Unwrap().Width > 0);
 begin
   if Letter = #10 then
     if At.Pen > At.Widest then

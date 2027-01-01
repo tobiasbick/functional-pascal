@@ -14,7 +14,7 @@ For textured rectangles, use [`Std.Graphics`](../graphics.md) on the same kind o
 5. Return the result from `Run` to release the presenter. Release the window last.
 
 `Run` receives a `Window.Handle` and a `Vulkan.Presenter`.
-It returns `result of (boolean, Vulkan.VulkanError)`. The application defines the meaning of the boolean.
+It returns `result of [boolean, Vulkan.VulkanError]`. The application defines the meaning of the boolean.
 `WithPresentation` returns that result or a [setup error](vulkan/setup.md).
 Both arguments are borrows. Keep all presenter calls on the window thread inside this scope.
 A nested presentation on the same window returns `PresenterInUse`.

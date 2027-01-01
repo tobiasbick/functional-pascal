@@ -6,7 +6,9 @@ uses Std.Interop.C as C;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI Drop options for one frame.
 @C.Layout
@@ -14,13 +16,13 @@ public type DropOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Title field.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // Native Description field.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Native Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Native Accept field.
-  public Accept: option of cpointer of C.Char := None;
+  public Accept: option of [cpointer of C.Char] := None;
   // Native Height field.
   public Height: float32 := 0.0;
   // Native Width field.
@@ -39,7 +41,7 @@ public type PadOptions = record
   // Native Height field.
   public Height: float32 := 0.0;
   // Native Placeholder field.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Native Ink field.
   public Ink: Raw.Color := Raw.Color();
 end record;

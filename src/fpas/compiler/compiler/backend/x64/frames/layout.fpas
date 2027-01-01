@@ -332,8 +332,8 @@ begin
   const ValCount: int64 := Graph.ValueTypes.Length();
   const SlotFrameBuf: Mem.Address := Scratch.NewIdx(SlotCount);
   const ValueFrameBuf: Mem.Address := Scratch.NewIdx(ValCount);
-  var EntryLoadValueBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var EntryLoadFrameBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var EntryLoadValueBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var EntryLoadFrameBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var Next: int64 := EntryCount;
   var EntryParam: int64 := 0;
   for I: int64 := 0 to EntryCount - 1 do
@@ -519,7 +519,8 @@ begin
     end for;
   end if;
   const Bitmap: array of uint8 := array.Generate(
-    ScanSlots, function(Slot: int64): uint8 begin
+    ScanSlots, function(Slot: int64): uint8;
+    begin
       return Mem.LoadU8(BitmapBuf, cast Slot as uint64);
     end function
   );

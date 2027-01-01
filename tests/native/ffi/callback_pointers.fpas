@@ -5,7 +5,9 @@ program CallbackPointers;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 
-library Callbacks 'fpas-ffi-callbacks';
+library Callbacks
+  base 'fpas-ffi-callbacks';
+end library;
 
 type ReadText = cpointer of function(Value: float64; Input: string; var Count: int32): string;
 
@@ -36,7 +38,5 @@ begin
   if InvokeSum(SumAddress()) <> 120 then
     panic('Wrong stack arguments in a C callback');
   end if;
-end;
-
 end program;
 

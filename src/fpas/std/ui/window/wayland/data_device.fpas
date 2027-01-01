@@ -68,7 +68,7 @@ function PollOne(
 
 function SetSignal(SigNum: int32; Handler: uint64): uint64 external System name 'signal';
 
-function RawAlloc(Bytes: uint64): option of cpointer of uint8 external System name 'malloc';
+function RawAlloc(Bytes: uint64): option of [cpointer of uint8] external System name 'malloc';
 
 procedure RawFree(Address: cpointer of uint8) external System name 'free';
 
@@ -107,7 +107,7 @@ end procedure;
 
 procedure FreeDndBuffer(W: cpointer of Layout.State);
 begin
-  const Ptr: option of cpointer of uint8 := C.Load(W.DndBufPtr);
+  const Ptr: option of [cpointer of uint8] := C.Load(W.DndBufPtr);
   if Ptr is Some(_) then
     RawFree(Ptr.Unwrap());
     C.Store(W.DndBufPtr, None);
@@ -220,14 +220,14 @@ begin
   end if;
 
   CloseClipboardPipe(Data);
-  using const Fds: C.Block of int32 := C.Allocate(2);
+  using const Fds: C.Block of [int32] := C.Allocate(2);
   if Pipe2(Fds.Address(), PipeFlags) < 0 then
     return false;
   end if;
 
   const ReadEnd: int32 := Fds.Load(0);
   const WriteEnd: int32 := Fds.Load(1);
-  using const MimeBlock: C.Block of C.Char := C.TextBlock(MimeString(MimeCode));
+  using const MimeBlock: C.Block of [C.Char] := C.TextBlock(MimeString(MimeCode));
   Client.Send(
     Offer,
     1,
@@ -281,7 +281,7 @@ begin
 
   const Needed: int64 := CurrentLen + Count;
   var Cap: int64 := C.Load(W.DndBufCap);
-  var Buffer: option of cpointer of uint8 := C.Load(W.DndBufPtr);
+  var Buffer: option of [cpointer of uint8] := C.Load(W.DndBufPtr);
   if (Buffer is None) or (Needed > Cap) then
     var NextCap: int64 := if Cap > 0 then
       Cap
@@ -301,7 +301,7 @@ begin
       NextCap := MaxDndBytes;
     end if;
 
-    const Fresh: option of cpointer of uint8 := RawAlloc(cast NextCap as uint64);
+    const Fresh: option of [cpointer of uint8] := RawAlloc(cast NextCap as uint64);
     if Fresh is None then
       return false;
     end if;
@@ -351,7 +351,7 @@ begin
 
   const Fd: int32 := Encoded - 1;
   const Gen: uint64 := C.Load(Data.Clipboard.ActiveGeneration);
-  using const Scratch: C.Block of uint8 := C.Allocate(4096);
+  using const Scratch: C.Block of [uint8] := C.Allocate(4096);
   for Step: int64 := 1 to 64 do
     const Got: int64 := ReadBytes(Fd, Scratch.Address(), 4096);
     if Got > 0 then
@@ -414,7 +414,7 @@ begin
   end if;
 
   const Fd: int32 := Encoded - 1;
-  using const Scratch: C.Block of uint8 := C.Allocate(4096);
+  using const Scratch: C.Block of [uint8] := C.Allocate(4096);
   for Step: int64 := 1 to 64 do
     const Got: int64 := ReadBytes(Fd, Scratch.Address(), 4096);
     if Got > 0 then
@@ -423,7 +423,7 @@ begin
         return;
       end if;
     elsif Got = 0 then
-      const Ptr: option of cpointer of uint8 := C.Load(W.DndBufPtr);
+      const Ptr: option of [cpointer of uint8] := C.Load(W.DndBufPtr);
       const Len: int64 := C.Load(W.DndBufLen);
       var Dropped: array of string := [];
       if (Ptr is Some(_)) and (Len > 0) then
@@ -462,7 +462,7 @@ end procedure;
 
 procedure HandleOfferMime(Data: Storage.View; Proxy: uint64; Args: Client.Arguments);
 begin
-  const RawMime: option of cpointer of C.Char := Client.At(Args, 0).Text;
+  const RawMime: option of [cpointer of C.Char] := Client.At(Args, 0).Text;
   if RawMime is None then
     return;
   end if;
@@ -559,7 +559,7 @@ begin
   C.Store(W.DndHasUriList, Info.HasUriList);
 
   if (Offer <> 0) and Info.HasUriList then
-    using const MimeBlock: C.Block of C.Char := C.TextBlock('text/uri-list');
+    using const MimeBlock: C.Block of [C.Char] := C.TextBlock('text/uri-list');
     Client.Send(
       Offer,
       0,
@@ -645,7 +645,7 @@ begin
   end if;
 
   FinishDndTransfer(Data, false, true);
-  using const Fds: C.Block of int32 := C.Allocate(2);
+  using const Fds: C.Block of [int32] := C.Allocate(2);
   if Pipe2(Fds.Address(), PipeFlags) < 0 then
     DestroyOffer(Data, Offer, true);
     return;
@@ -653,7 +653,7 @@ begin
 
   const ReadEnd: int32 := Fds.Load(0);
   const WriteEnd: int32 := Fds.Load(1);
-  using const MimeBlock: C.Block of C.Char := C.TextBlock('text/uri-list');
+  using const MimeBlock: C.Block of [C.Char] := C.TextBlock('text/uri-list');
   Client.Send(
     Offer,
     1,
@@ -675,7 +675,7 @@ begin
     return;
   end if;
 
-  const OwnedPtr: option of cpointer of uint8 := C.Load(Data.Clipboard.OwnedPtr);
+  const OwnedPtr: option of [cpointer of uint8] := C.Load(Data.Clipboard.OwnedPtr);
   const OwnedLen: int64 := C.Load(Data.Clipboard.OwnedLen);
   if (OwnedPtr is Some(_)) and (OwnedLen > 0) then
     const PreviousSig: uint64 := SetSignal(13, 1);
@@ -696,7 +696,7 @@ begin
         if Code = 4 then
           continue;
         elsif Code = ErrAgain then
-          using const WaitItem: C.Block of PollFd := C.Allocate(1);
+          using const WaitItem: C.Block of [PollFd] := C.Allocate(1);
           WaitItem.Store(0, PollFd(Fd := Fd, Events := 4));
           const Ready: int32 := PollOne(WaitItem.Address(), 1, 200);
           if (Ready > 0) and ((WaitItem.Load(0).Returned and 4) <> 0) then
@@ -773,7 +773,7 @@ end function;
 
 procedure SendSourceOffer(Source: uint64; Mime: string);
 begin
-  using const MimeBlock: C.Block of C.Char := C.TextBlock(Mime);
+  using const MimeBlock: C.Block of [C.Char] := C.TextBlock(Mime);
   Client.Send(Source, 0, [Protocol.Argument(Text := Some(MimeBlock.Address()))]);
 end procedure;
 
@@ -854,7 +854,7 @@ begin
 end procedure;
 
 // Advance non-blocking Wayland selection and drag-and-drop pipe transfers for Data.
-public function Poll(Data: Storage.View): option of Model.WindowError;
+public function Poll(Data: Storage.View): option of [Model.WindowError];
 begin
   PollClipboardPipe(Data);
   PollDndPipe(Data);
@@ -862,7 +862,7 @@ begin
 end function;
 
 // Request UTF-8 text from the active Wayland data offer and return the selection generation.
-public function Request(Data: Storage.View): result of (uint64, Model.WindowError);
+public function Request(Data: Storage.View): result of [uint64, Model.WindowError];
 begin
   const W: cpointer of Layout.State := Data.Wayland;
   const Gen: uint64 := C.Load(Data.Clipboard.Generation);
@@ -881,7 +881,7 @@ begin
 end function;
 
 // Publish UTF-8 Text via a Wayland data source and take selection ownership for Data.
-public function SetText(Data: Storage.View; Text: string): result of (boolean, Model.WindowError);
+public function SetText(Data: Storage.View; Text: string): result of [boolean, Model.WindowError];
 begin
   const W: cpointer of Layout.State := Data.Wayland;
   const Manager: uint64 := C.Load(W.DataDeviceManager);

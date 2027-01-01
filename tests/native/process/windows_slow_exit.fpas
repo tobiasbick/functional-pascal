@@ -61,9 +61,12 @@ function Close(Handle: uint64): int32 external Kernel32 name 'CloseHandle';
 procedure Sleep(Ms: uint32) external Kernel32 name 'Sleep';
 
 // Keep all debug calls on one thread. Only attach to the child started by this test.
-function Observe(Pid: uint32; Signals: Boxes.Mailbox of Signal): result of (boolean, Child.IoError);
+function Observe(
+  Pid: uint32;
+  Signals: Boxes.Mailbox of [Signal]
+): result of [boolean, Child.IoError];
 begin
-  using const Storage: C.Block of DebugEvent := C.Allocate(1);
+  using const Storage: C.Block of [DebugEvent] := C.Allocate(1);
   Assert.IsTrue(Attach(Pid) <> 0);
   const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
   while Time.MonotonicMilliseconds().Unwrap() - Started < 10000 do
@@ -110,22 +113,23 @@ begin
   return Parse.UInt32(Strings.Trim(Line), Format.Radix.Decimal).Unwrap();
 end function;
 
-function Exercise(Scope: Threads.Scope): result of (boolean, Child.IoError);
+function Exercise(Scope: Threads.Scope): result of [boolean, Child.IoError];
 begin
   using const Worker: Child.Handle := try Child.Start(Process.ExecutablePath(), ['worker']);
   const Pid: uint32 := ReadId(Worker);
-  const Signals: Boxes.Mailbox of Signal := Boxes.Open(1);
-  const Observer: Threads.Handle of (boolean, Child.IoError) := Threads.Start(
+  const Signals: Boxes.Mailbox of [Signal] := Boxes.Open(1);
+  const Observer: Threads.Handle of [boolean, Child.IoError] := Threads.Start(
     Scope,
-    function(): result of (boolean, Child.IoError) begin
+    function(): result of [boolean, Child.IoError];
+    begin
       return Observe(Pid, Signals);
     end function,
     Threads.Options(Name := 'observe-exit')
   );
   Assert.Equal(Boxes.Delivery.Received(Signal.Attached), Boxes.Receive(Signals, 10000));
 
-  const Stopped: result of (boolean, Child.IoError) := Child.Stop(Worker);
-  const Released: Boxes.Delivery of Signal := Boxes.Receive(Signals, 0);
+  const Stopped: result of [boolean, Child.IoError] := Child.Stop(Worker);
+  const Released: Boxes.Delivery of [Signal] := Boxes.Receive(Signals, 0);
   Assert.IsTrue(Threads.Join(Observer) is Some(Ok(true)));
   Assert.IsTrue(Stopped.Unwrap());
   Assert.Equal(Boxes.Delivery.Received(Signal.ReleasingExit), Released);
@@ -140,7 +144,5 @@ begin
     Console.WriteLn($'{CurrentId()}');
     Sleep(20000);
   end if;
-end;
-
 end program;
 

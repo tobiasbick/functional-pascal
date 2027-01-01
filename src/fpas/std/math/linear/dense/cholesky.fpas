@@ -42,8 +42,8 @@ public type CholeskyFactorization = record
   public function Solve(
     Self: CholeskyFactorization;
     RightHandSide: Storage.Vector
-  ): result of (Storage.Vector, Storage.DenseError);
-  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Vector, Storage.DenseError];
+  ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
     or (Output.Unwrap().Length() = Self.Dimension());
   begin
     const Dim: int64 := Self.Size;
@@ -79,8 +79,8 @@ public type CholeskyFactorization = record
   public function SolveMatrix(
     Self: CholeskyFactorization;
     RightHandSides: Storage.Matrix
-  ): result of (Storage.Matrix, Storage.DenseError);
-  ensures (Output: result of (Storage.Matrix, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Matrix, Storage.DenseError];
+  ensures (Output: result of [Storage.Matrix, Storage.DenseError]): not Output.IsOk()
     or ((Output.Unwrap().Rows() = Self.Dimension())
     and (Output.Unwrap().Columns() = RightHandSides.Columns()));
   begin
@@ -148,9 +148,9 @@ end record;
 public function FactorCholeskyWithTolerance(
   System: Storage.Matrix;
   RelativeSymmetryTolerance: float64
-): result of (CholeskyFactorization, Storage.DenseError);
+): result of [CholeskyFactorization, Storage.DenseError];
 requires RelativeSymmetryTolerance >= 0.0;
-ensures (Output: result of (CholeskyFactorization, Storage.DenseError)): not Output.IsOk()
+ensures (Output: result of [CholeskyFactorization, Storage.DenseError]): not Output.IsOk()
   or (Output.Unwrap().Dimension() = System.Rows());
 begin
   if not System.IsSquare() then
@@ -218,8 +218,8 @@ end function;
 // Compute the Cholesky factorization `A = L * L^T` of strictly symmetric positive-definite `System`.
 public function FactorCholesky(
   System: Storage.Matrix
-): result of (CholeskyFactorization, Storage.DenseError);
-ensures (Output: result of (CholeskyFactorization, Storage.DenseError)): not Output.IsOk()
+): result of [CholeskyFactorization, Storage.DenseError];
+ensures (Output: result of [CholeskyFactorization, Storage.DenseError]): not Output.IsOk()
   or (Output.Unwrap().Dimension() = System.Rows());
 begin
   return FactorCholeskyWithTolerance(System, 0.0);
@@ -229,8 +229,8 @@ end function;
 public function SolveCholesky(
   System: Storage.Matrix;
   RightHandSide: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
-ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+): result of [Storage.Vector, Storage.DenseError];
+ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
   or (Output.Unwrap().Length() = System.Rows());
 begin
   if not System.IsSquare() then

@@ -15,11 +15,13 @@ uses Gui.Navigation.Native as Native;
 uses Gui.Rendering.Frame as Render;
 uses Gui.Selection.Native as Choice;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -89,7 +91,7 @@ function Visible(
 function Activity(
   Ui: Raw.Context;
   Title: cpointer of C.Char;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_list_item_ex';
 
 procedure Key(
@@ -99,7 +101,7 @@ procedure Key(
   Modifiers: int32
 ) external Cui name 'cui_input_key';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 type Kind = enum
   Push;
@@ -185,7 +187,8 @@ begin
         View.ContextMenu(
           'ctx',
           [Nav.MenuEntry.Separator, Nav.MenuEntry.Item('Cut', '', '', false, false)],
-          function(Index: int64): int64 begin
+          function(Index: int64): int64;
+          begin
             return Index;
           end function
         )
@@ -208,7 +211,7 @@ end function;
 function Direct(Ui: Raw.Context; K: Kind; State: int64): array of int64;
 begin
   const Fill: Raw.Extent := Raw.Extent(Kind := Raw.SizeKind.Grow, Value := 1.0);
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Box.Store(0, Raw.BoxOptions(Width := Fill, Height := Fill, Padding := 16.0, Gap := 8.0));
   discard Raw.Box(Ui, Box.Address());
   const Label: cpointer of C.Char := Raw.FrameText(Ui, 'Action').Unwrap();
@@ -228,7 +231,7 @@ begin
         TogglePopup(Ui, Popup);
       end if;
 
-      using const Options: C.Block of PopupOptions := C.Allocate(1);
+      using const Options: C.Block of [PopupOptions] := C.Allocate(1);
       Options.Store(0, PopupOptions(Width := 280.0));
       if PopupBegin(Ui, Popup, Options.Address()) then
         if Raw.Button(Ui, Raw.FrameText(Ui, 'Apply').Unwrap(), None) then
@@ -240,7 +243,7 @@ begin
         PopupEnd(Ui);
       end if;
     when Kind.Context:
-      using const Card: C.Block of Raw.CardOptions := C.Allocate(1);
+      using const Card: C.Block of [Raw.CardOptions] := C.Allocate(1);
       Card.Store(
         0,
         Raw.CardOptions(
@@ -271,7 +274,7 @@ begin
     when Kind.Chip:
       Changed := Choice.Chip(Ui, Label, var Flag, None);
     when Kind.Radio:
-      using const Check: C.Block of Choice.CheckOptions := C.Allocate(1);
+      using const Check: C.Block of [Choice.CheckOptions] := C.Allocate(1);
       Check.Store(0, Choice.CheckOptions());
       Changed := Choice.Radio(Ui, Label, var Index, 1, Check.Address());
     when Kind.Rating:
@@ -279,21 +282,21 @@ begin
     when Kind.Pager:
       Changed := Native.Pagination(Ui, Id, var Index, 12);
     when Kind.Trail:
-      using const Path: C.Block of cpointer of C.Char := C.Allocate(3);
+      using const Path: C.Block of [cpointer of C.Char] := C.Allocate(3);
       Path.Store(0, Raw.FrameText(Ui, 'Home').Unwrap());
       Path.Store(1, Raw.FrameText(Ui, 'Projects').Unwrap());
       Path.Store(2, Raw.FrameText(Ui, 'Settings').Unwrap());
       Index := Native.Breadcrumb(Ui, Path.Address(), 3);
       Changed := Index >= 0;
     when Kind.Tabs, Kind.Pills, Kind.Segments:
-      using const Names: C.Block of cpointer of C.Char := C.Allocate(2);
+      using const Names: C.Block of [cpointer of C.Char] := C.Allocate(2);
       Names.Store(0, Raw.FrameText(Ui, 'Account').Unwrap());
       Names.Store(1, Raw.FrameText(Ui, 'Password').Unwrap());
-      using const Icons: C.Block of option of cpointer of C.Char := C.Allocate(2);
+      using const Icons: C.Block of [option of [cpointer of C.Char]] := C.Allocate(2);
       Icons.Store(0, None);
       Icons.Store(1, None);
       if K = Kind.Segments then
-        using const Options: C.Block of Native.SegmentOptions := C.Allocate(1);
+        using const Options: C.Block of [Native.SegmentOptions] := C.Allocate(1);
         Options.Store(
           0,
           Native.SegmentOptions(
@@ -304,7 +307,7 @@ begin
         );
         Changed := Native.Segmented(Ui, Id, Names.Address(), 2, var Index, Options.Address());
       elsif K = Kind.Pills then
-        using const Pills: C.Block of Native.TabOptions := C.Allocate(1);
+        using const Pills: C.Block of [Native.TabOptions] := C.Allocate(1);
         Pills.Store(0, Native.TabOptions(Icons := Icons.Address()));
         Changed := Raw.Tabs(Ui, Id, Names.Address(), 2, var Index, Some(C.Erase(Pills.Address())));
       else
@@ -411,7 +414,7 @@ begin
 
     Assert.Equal(Empty, Frame(Reference, Actual, var Buffers, var State));
     if K = Kind.Filters then
-      using const Name: C.Block of C.Char := C.TextBlock('###filters');
+      using const Name: C.Block of [C.Char] := C.TextBlock('###filters');
       Assert.Equal(Cycle = 1, Visible(Actual, Name.Address()));
       Move(Reference, 48.0, 90.0);
       Move(Actual, 48.0, 90.0);

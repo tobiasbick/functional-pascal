@@ -64,7 +64,7 @@ public function CloseFd(Id: int32): int32 external System name 'close';
 public function Thread(): uint64 external Threads name 'pthread_self';
 
 // Make a nonblocking, close-on-exec wake descriptor for Data. Store fd + 1.
-public function Open(Data: Storage.View): option of Model.WindowError;
+public function Open(Data: Storage.View): option of [Model.WindowError];
 begin
   const Id: int32 := EventFd(0, EventFdFlags);
   if Id < 0 then
@@ -86,7 +86,7 @@ begin
 end procedure;
 
 // Signal the encoded eventfd Signal. Saturation already guarantees a pending wake.
-public function Wake(Signal: uint64): result of (boolean, Model.WindowError);
+public function Wake(Signal: uint64): result of [boolean, Model.WindowError];
 begin
   var One: uint64 := 1;
   while true do
@@ -105,7 +105,7 @@ begin
 end function;
 
 // Consume coalesced wake notifications on Data without blocking.
-public function Drain(Data: Storage.View): option of Model.WindowError;
+public function Drain(Data: Storage.View): option of [Model.WindowError];
 begin
   var Count: uint64 := 0;
   while true do
@@ -133,7 +133,7 @@ public function WaitWithExtra(
   WatchWrite: boolean;
   ExtraFd: int32;
   Timeout: int32
-): result of (Ready, Model.WindowError);
+): result of [Ready, Model.WindowError];
 begin
   if Connection < 0 then
     return Error(Model.WindowError.Closed);
@@ -144,7 +144,7 @@ begin
   else
     2
   end if;
-  using const Items: C.Block of Descriptor := C.Allocate(DescriptorCount);
+  using const Items: C.Block of [Descriptor] := C.Allocate(DescriptorCount);
   Items.Store(
     0, Descriptor(
       Id := Connection, Events := if WatchWrite then
@@ -176,7 +176,7 @@ begin
   end if;
 
   if (Signal and 1) <> 0 then
-    const Failure: option of Model.WindowError := Drain(Data);
+    const Failure: option of [Model.WindowError] := Drain(Data);
     if Failure is Some(_) then
       return Error(Failure.Unwrap());
     end if;
@@ -203,7 +203,7 @@ public function Wait(
   Connection: int32;
   WatchWrite: boolean;
   Timeout: int32
-): result of (Ready, Model.WindowError);
+): result of [Ready, Model.WindowError];
 begin
   return WaitWithExtra(Data, Connection, WatchWrite, -1, Timeout);
 end function;

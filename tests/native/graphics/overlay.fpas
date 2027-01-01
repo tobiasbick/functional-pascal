@@ -16,9 +16,9 @@ end procedure;
 
 procedure CheckBuffers();
 begin
-  using const Vertices: C.Block of V.UiVertex := C.Allocate(3);
-  using const Indices: C.Block of uint32 := C.Allocate(3);
-  using const Commands: C.Block of V.UiCommand := C.Allocate(1);
+  using const Vertices: C.Block of [V.UiVertex] := C.Allocate(3);
+  using const Indices: C.Block of [uint32] := C.Allocate(3);
+  using const Commands: C.Block of [V.UiCommand] := C.Allocate(1);
   Commands.Store(0, V.UiCommand(IndexCount := 3));
   for I: int64 := 0 to 2 do
     Indices.Store(I, cast I as uint32);
@@ -32,7 +32,7 @@ begin
   const GeometryBytes: int64 := 3 * Vertices.ElementSize() + 3 * Indices.ElementSize();
   Require(Geometry.Bytes(List, false) = GeometryBytes, 'GPU layout');
   Require(Geometry.Bytes(List, true) = GeometryBytes + Commands.ElementSize(), 'Retry layout');
-  using const Storage: C.Block of uint8 := C.Allocate(Geometry.Bytes(List, true));
+  using const Storage: C.Block of [uint8] := C.Allocate(Geometry.Bytes(List, true));
   Vertices.Store(2, V.UiVertex(Fill := $11223344));
   const Saved: V.UiDrawList := Geometry.Copy(List, Storage.Address(), true);
   Vertices.Store(2, V.UiVertex());
@@ -70,7 +70,5 @@ begin
   Require(Geometry.ReadbackBytes(8192, 8193) = 0, 'Readback budget');
   Require(Geometry.ReadbackBytes(2147483647, 2147483647) = 0, 'Dimensions overflow');
   Console.WriteLn('overlay geometry checks passed');
-end;
-
 end program;
 

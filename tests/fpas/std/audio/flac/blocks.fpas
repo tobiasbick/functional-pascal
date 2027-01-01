@@ -70,7 +70,8 @@ begin
   const Bytes: array of uint8 := Data;
   const Source: A.Stream := A.Stream.Open(
     cast Bytes.Length() as uint64,
-    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+    function(At: uint64; Count: uint64): result of [array of uint8, Fs.IoError];
+    begin
       Assert.IsTrue(Count <= 65536);
       return Ok(Bytes[cast At as int64..cast (At + Count - 1) as int64]);
     end function

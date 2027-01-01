@@ -10,7 +10,7 @@ uses Std.Graphics.TrueType.Outline.Raw as Raw;
 uses Std.Graphics.TrueType.Outline.Simple as Simple;
 uses Std.Graphics.TrueType.Sfnt.Read as R;
 
-type Outcome = result of (Raw.Shape, B.FontError);
+type Outcome = result of [Raw.Shape, B.FontError];
 
 function Expand(
   Face: M.Face;
@@ -69,7 +69,7 @@ begin
     return Error(B.FontError.InvalidGlyph);
   end if;
 
-  var Parent: List.Buffer of Raw.Vertex := List.Empty();
+  var Parent: List.Buffer of [Raw.Vertex] := List.Empty();
   var More: boolean := true;
   var Instructions: boolean := false;
   var Metrics: int64 := Id;
@@ -107,7 +107,7 @@ procedure Contour(
   Points: array of Raw.Vertex;
   First: int64;
   Last: int64;
-  var Output: List.Buffer of M.Segment
+  var Output: List.Buffer of [M.Segment]
 );
 begin
   const A: M.Point := Position(Points[First]);
@@ -120,7 +120,7 @@ begin
     Raw.Middle(Z, A)
   end if;
   var Pen: M.Point := Start;
-  var Control: option of M.Point := None;
+  var Control: option of [M.Point] := None;
   const From: int64 := if Points[First].OnCurve then
     First + 1
   else
@@ -159,9 +159,9 @@ public function Glyph(
   Id: int64;
   Bounds: B.Limits;
   var Used: Raw.Usage
-): result of (M.Outline, B.FontError);
+): result of [M.Outline, B.FontError];
 requires Bounds.IsValid();
-ensures (Result: result of (M.Outline, B.FontError)): not Result.IsOk()
+ensures (Result: result of [M.Outline, B.FontError]): not Result.IsOk()
   or (Result.Unwrap().Advance >= 0);
 begin
   const Shape: Raw.Shape := try Expand(Face, Id, [], Bounds, var Used);
@@ -178,7 +178,7 @@ begin
     Face.MetricsAt + 2 * (Full + Slot)
   end if;
 
-  var Output: List.Buffer of M.Segment := List.Empty();
+  var Output: List.Buffer of [M.Segment] := List.Empty();
   var First: int64 := 0;
   for I: int64 := 0 to Shape.Points.Length() - 1 do
     if Shape.Points[I].Last then

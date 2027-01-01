@@ -10,7 +10,8 @@ Reveal covered content.
 
 ```pascal fragment=gui-view
   const Sample: View := View.Veil(
-    'ending', false, X.Veil(Toggle := true), function(Shown: boolean): string begin
+    'ending', false, X.Veil(Toggle := true), function(Shown: boolean): string;
+    begin
       return if Shown then
         'show'
       else

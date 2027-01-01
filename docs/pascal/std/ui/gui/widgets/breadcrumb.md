@@ -11,7 +11,8 @@ Show a path. Supply the labels, a feedback flag and a handler.
 ```pascal fragment=gui-view
   const Sample: View := View.Breadcrumb(
     ['Home', 'Projects', 'Settings'], true,
-    function(Value: int64): string begin
+    function(Value: int64): string;
+    begin
       return 'changed';
     end function
   );

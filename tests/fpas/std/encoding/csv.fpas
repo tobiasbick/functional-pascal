@@ -31,7 +31,7 @@ begin
 end function;
 
 function AppendRows(
-  var Target: ArrayList.Buffer of array of string;
+  var Target: ArrayList.Buffer of [array of string];
   Rows: array of array of string
 ): int64;
 begin
@@ -46,10 +46,10 @@ function FeedChunked(
   Data: array of uint8;
   Options: Csv.ReadOptions;
   ChunkSize: int64
-): result of (Csv.Table, Csv.CsvError);
+): result of [Csv.Table, Csv.CsvError];
 begin
   var R: Csv.Reader := try Csv.NewReader(Options);
-  var Collected: ArrayList.Buffer of array of string := ArrayList.Empty();
+  var Collected: ArrayList.Buffer of [array of string] := ArrayList.Empty();
   var At: int64 := 0;
   while At < Data.Length() do
     const Size: int64 := if Data.Length() - At < ChunkSize then
@@ -430,7 +430,7 @@ begin
 
   for Split: int64 := 0 to Input.Length() do
     var R: Csv.Reader := Csv.NewReader(Opts).Unwrap();
-    var Collected: ArrayList.Buffer of array of string := ArrayList.Empty();
+    var Collected: ArrayList.Buffer of [array of string] := ArrayList.Empty();
     discard AppendRows(var Collected, Csv.Feed(var R, Arrays.Slice(Input, 0, Split)).Unwrap());
     discard AppendRows(
       var Collected,

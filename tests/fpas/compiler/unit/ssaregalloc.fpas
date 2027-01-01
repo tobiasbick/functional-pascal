@@ -201,7 +201,8 @@ begin
     [
       Ssa.Block(
         Parameters := array.Generate(
-          65, function(I: int64): int64 begin
+          65, function(I: int64): int64;
+          begin
             return I;
           end function
         ),
@@ -237,7 +238,8 @@ begin
     [
       Ssa.Block(
         Parameters := array.Generate(
-          65, function(I: int64): int64 begin
+          65, function(I: int64): int64;
+          begin
             return I;
           end function
         ),

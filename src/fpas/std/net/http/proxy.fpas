@@ -20,14 +20,14 @@ public type Route = enum
   // Connect directly to the target origin.
   Direct;
   // Send plain HTTP requests in absolute-form to Proxy.
-  HttpProxy(Proxy: Target.Destination; Auth: option of string);
+  HttpProxy(Proxy: Target.Destination; Auth: option of [string]);
   // Open an HTTP CONNECT tunnel through Proxy, then upgrade to TLS for the origin.
-  HttpsTunnel(Proxy: Target.Destination; Auth: option of string);
+  HttpsTunnel(Proxy: Target.Destination; Auth: option of [string]);
 end enum;
 
 function MatchesBypass(At: Target.Destination; Rule: string): boolean;
 begin
-  const Pattern: string := Strings.LowerAscii(Strings.TrimCharacters(Rule, #9' '));
+  const Pattern: string := Strings.LowerAscii(Strings.TrimCharacters(Rule, #9 + ' '));
   if Pattern = '' then
     return false;
   end if;
@@ -79,14 +79,14 @@ end function;
 // Compute the routing decision for At under Config. Validates proxy URL and authorization syntax.
 public function Resolve(
   At: Target.Destination;
-  Config: option of Model.ProxyConfig
-): result of (Route, Model.HttpError);
+  Config: option of [Model.ProxyConfig]
+): result of [Route, Model.HttpError];
 begin
   case Config of
     when None:
       return Ok(Route.Direct);
     when Some(const Settings: Model.ProxyConfig):
-      const ProxyRes: result of (Target.Destination, Model.HttpError) := Target.Prepare(
+      const ProxyRes: result of [Target.Destination, Model.HttpError] := Target.Prepare(
         Settings.Url
       );
       if not ProxyRes.IsOk() then
@@ -136,33 +136,33 @@ end function;
 public function EstablishTunnel(
   Link: Net.TcpStream;
   At: Target.Destination;
-  Auth: option of string;
+  Auth: option of [string];
   MaxHeaderBytes: uint64;
   var Clock: Transport.Deadline
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   const Authority: string := ConnectAuthority(At);
   var HeadBuf: Bytes.Buffer := Bytes.Empty();
-  const Start: string := 'CONNECT ' + Authority + ' HTTP/1.1'#13#10 +
-    'Host: ' + Authority + #13#10;
+  const Start: string := 'CONNECT ' + Authority + ' HTTP/1.1' + #13 + #10 +
+    'Host: ' + Authority + #13 + #10;
   Bytes.AppendBytes(var HeadBuf, Start.ToUtf8Bytes());
   case Auth of
     when Some(const Credential: string):
       const AuthBytes: array of uint8 := try Headers.EncodeValue(Credential);
       Bytes.AppendBytes(var HeadBuf, 'Proxy-Authorization: '.ToUtf8Bytes());
       Bytes.AppendBytes(var HeadBuf, AuthBytes);
-      Bytes.AppendBytes(var HeadBuf, #13#10.ToUtf8Bytes());
+      Bytes.AppendBytes(var HeadBuf, (#13 + #10).ToUtf8Bytes());
     when None:
       null;
   end case;
 
-  Bytes.AppendBytes(var HeadBuf, #13#10.ToUtf8Bytes());
+  Bytes.AppendBytes(var HeadBuf, (#13 + #10).ToUtf8Bytes());
   const WireBytes: array of uint8 := Bytes.Finish(HeadBuf);
   if cast WireBytes.Length() as uint64 > MaxHeaderBytes then
     return Error(Model.HttpError.HeaderLimit);
   end if;
 
-  const Ops: Transport.Operations of Net.TcpStream := Transport.Plain();
+  const Ops: Transport.Operations of [Net.TcpStream] := Transport.Plain();
   discard try Wire.WriteAll(Link, Ops, var Clock, WireBytes);
   var Input: Wire.Input := Wire.Input();
   const Reply: Head.Message := try Head.Read(
@@ -184,7 +184,7 @@ begin
   return Ok(true);
 end function;
 
-function AuthTag(Auth: option of string): string;
+function AuthTag(Auth: option of [string]): string;
 begin
   case Auth of
     when None:
@@ -220,11 +220,11 @@ begin
     ConnectAuthority(At);
   return case Via of
     when Route.Direct: 'direct|' + Origin;
-    when Route.HttpProxy(const Proxy: Target.Destination, const Auth: option of string): 'http-proxy|' +
+    when Route.HttpProxy(const Proxy: Target.Destination, const Auth: option of [string]): 'http-proxy|' +
       ConnectAuthority(
       Proxy
     ) + '|' + AuthTag(Auth) + '|' + Origin;
-    when Route.HttpsTunnel(const Proxy: Target.Destination, const Auth: option of string): 'https-tunnel|' +
+    when Route.HttpsTunnel(const Proxy: Target.Destination, const Auth: option of [string]): 'https-tunnel|' +
       ConnectAuthority(
       Proxy
     ) + '|' + AuthTag(Auth) + '|' + Origin;

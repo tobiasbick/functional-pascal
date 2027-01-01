@@ -28,7 +28,7 @@ public type Message = enum
   Click;
 end enum;
 
-type View = Gui.View of Message;
+type View = Gui.View of [Message];
 
 function Notice(Title: string; Feedback: Nav.Notice): View;
 begin
@@ -60,7 +60,8 @@ begin
           [
             View.CheckRow(
               'Only active', 'Only active', S.Active, Controls.CheckStyle(),
-              function(Value: boolean): Message begin
+              function(Value: boolean): Message;
+              begin
                 return Message.Filter(Value);
               end function
             ),
@@ -83,7 +84,8 @@ begin
           [
             View.CheckRow(
               'Public profile', 'Public profile', S.Visible, Switcher,
-              function(Value: boolean): Message begin
+              function(Value: boolean): Message;
+              begin
                 return Message.Visibility(Value);
               end function
             ),
@@ -97,7 +99,8 @@ begin
           [
             View.CheckRow(
               'Mentions', 'Mentions', S.Visible, Switcher,
-              function(Value: boolean): Message begin
+              function(Value: boolean): Message;
+              begin
                 return Message.Visibility(Value);
               end function
             ),

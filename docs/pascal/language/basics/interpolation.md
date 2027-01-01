@@ -14,8 +14,6 @@ begin
   const Name: string := 'Ada';
   const Price: float64 := 12.5;
   Console.WriteLn($'Hello, {Name}! Two cost {Price * 2.0:F2} EUR.');
-end;
-
 end program;
 
 ```
@@ -42,8 +40,6 @@ end record;
 begin
   const Order: Item := Item(Name := 'Tea', Counts := [2, 3]);
   Console.WriteLn($'Order: {Order}');
-end;
-
 end program;
 
 ```
@@ -52,7 +48,7 @@ end program;
 Order: (Name: "Tea", Counts: [2, 3])
 ```
 
-In generic code, use `where T: Printable` to insert a value of type `T`.
+In generic code, use `where T: Printable;` to insert a value of type `T`.
 The compiler rejects functions and owned resources, including those in fields or payloads.
 
 ## Formatting a field

@@ -381,7 +381,8 @@ begin
   ];
   const SphereRoutes: array of DirectRoute := array.Generate(
     SpherePairs.Length(),
-    function(Index: int64): DirectRoute begin
+    function(Index: int64): DirectRoute;
+    begin
       const Pair: GeoPair := SpherePairs[Index];
       const Inv: Geo.DistanceResult := Geo.SphericalInverse(
         Pair.Start,
@@ -483,7 +484,5 @@ begin
     ReportError('roundtrip_dist_m', DirectRes.MaxDistErrorMeters);
     ReportError('roundtrip_bearing_deg', DirectRes.MaxBearingErrorDeg);
   end if;
-end;
-
 end program;
 

@@ -36,7 +36,7 @@ public type TileLayer = record
   // Top edge of row zero.
   public OriginY: int64 := 0;
   // Return the surface of Tile at Position, or None for a passable cell.
-  public Classify: function(Position: T.Cell; Tile: T.Tile): option of M.Surface;
+  public Classify: function(Position: T.Cell; Tile: T.Tile): option of [M.Surface];
   // Maximum number of cells to read for one query.
   public MaxCells: int32 := 4096;
 
@@ -71,7 +71,7 @@ public type Settings = record
   // Static rectangles in any order.
   public Platforms: array of M.Platform := [];
   // Optional board with application-defined surface rules.
-  public Tiles: option of TileLayer := None;
+  public Tiles: option of [TileLayer] := None;
 end record;
 
 type Span = record
@@ -109,8 +109,8 @@ function ReadTiles(
   Layer: TileLayer;
   X: Span;
   Y: Span;
-  var Items: List.Buffer of M.Obstacle
-): option of M.PhysicsError;
+  var Items: List.Buffer of [M.Obstacle]
+): option of [M.PhysicsError];
 begin
   const Grid: T.Grid := Layer.Board.Config().Grid;
   const Columns: Span := Cells(X, Layer.OriginX, Layer.Width, Grid.First.X, Grid.Last.X);
@@ -132,7 +132,7 @@ begin
         when Error(const Problem: T.TileError):
           return Some(M.PhysicsError.Tile(Problem));
         when Ok(const Tile: T.Tile):
-          const Kind: option of M.Surface := Layer.Classify(Position, Tile);
+          const Kind: option of [M.Surface] := Layer.Classify(Position, Tile);
           if Kind is Some(_) then
             List.Append(
               var Items, M.Obstacle(
@@ -164,7 +164,7 @@ public function Candidates(
   Config: Settings;
   Actor: M.Box;
   Travel: M.Vector
-): result of (array of M.Obstacle, M.PhysicsError);
+): result of [array of M.Obstacle, M.PhysicsError];
 requires Actor.IsValid();
 begin
   const DX: int64 := cast Travel.X as int64;
@@ -177,7 +177,7 @@ begin
 
   const X: Span := RangeOf(Actor.X, Actor.Right(), DX);
   const Y: Span := RangeOf(Actor.Y, Actor.Bottom(), DY);
-  var Items: List.Buffer of M.Obstacle := List.Empty();
+  var Items: List.Buffer of [M.Obstacle] := List.Empty();
   for Item: M.Platform in Config.Platforms do
     if (Item.Bounds.X <= X.Last) and (Item.Bounds.Right() >= X.First)
       and (Item.Bounds.Y <= Y.Last) and (Item.Bounds.Bottom() >= Y.First)
@@ -190,7 +190,7 @@ begin
   end for;
 
   if Config.Tiles is Some(_) then
-    const Problem: option of M.PhysicsError := ReadTiles(Config.Tiles.Unwrap(), X, Y, var Items);
+    const Problem: option of [M.PhysicsError] := ReadTiles(Config.Tiles.Unwrap(), X, Y, var Items);
     if Problem is Some(_) then
       return Error(Problem.Unwrap());
     end if;

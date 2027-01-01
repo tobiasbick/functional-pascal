@@ -17,8 +17,8 @@ begin
   else
     1
   end if;
-  const Output: string := 'before'#10'second'#10'first'#10 + if Status = 0 then
-    'after'#10
+  const Output: string := 'before' + #10 + 'second' + #10 + 'first' + #10 + if Status = 0 then
+    'after' + #10
   else
     ''
   end if;
@@ -69,7 +69,7 @@ begin
 
   // A bounded observation detects deletion of the discarded call.
   for Image: string in ['original.exe', 'replaced.exe'] do
-    const Run: result of (Child.RunOutput, Child.IoError) := Child.RunWithOptions(
+    const Run: result of [Child.RunOutput, Child.IoError] := Child.RunWithOptions(
       Harness.Join(Home, Image), ['wait'], Child.StartOptions(WorkingDirectory := Home),
       Child.RunLimits(TimeoutMs := 500)
     );

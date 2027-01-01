@@ -117,7 +117,5 @@ begin
     IntegerHits(Count)
   end if;
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

@@ -9,12 +9,10 @@ begin
     panic('late specialization lost an imported declaration');
   end if;
 
-  const Typed: Gen.Box of int64 := Gen.Box(Value := Gen.Identity(42));
-  const Inferred: Gen.Box of string := Gen.Box(Value := Gen.Identity('ok'));
+  const Typed: Gen.Box of [int64] := Gen.Box(Value := Gen.Identity(42));
+  const Inferred: Gen.Box of [string] := Gen.Box(Value := Gen.Identity('ok'));
   if (Typed.Copy() <> 42) or (Inferred.Value <> 'ok') then
     panic('cross-unit generic specialization');
   end if;
-end;
-
 end program;
 

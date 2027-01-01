@@ -33,7 +33,7 @@ public function Collect(
   Root: string;
   var Snapshot: Workspace.Snapshot;
   var State: Model.WorkspaceSemantics
-): result of (dict of string to Entry, string);
+): result of [dict of string to Entry, string];
 requires Root <> '';
 begin
   const Style: Paths.Style := Paths.NativeStyle();

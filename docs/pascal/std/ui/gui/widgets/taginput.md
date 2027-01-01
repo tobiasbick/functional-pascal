@@ -11,7 +11,8 @@ Edit a comma-separated string. Pass the ID, committed tags, label, placeholder, 
 ```pascal fragment=gui-view
   const Sample: View := View.TagInput(
     'tags', 'design, native', 'Topics', 'Add a topic', 256,
-    function(Value: string): string begin
+    function(Value: string): string;
+    begin
       return Value;
     end function
   );

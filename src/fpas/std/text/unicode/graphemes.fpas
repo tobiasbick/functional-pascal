@@ -69,7 +69,7 @@ function Scan(
   Input: string;
   Start: int64;
   Action: Mode;
-  var Output: ArrayList.Buffer of Boundary
+  var Output: ArrayList.Buffer of [Boundary]
 ): int64;
 begin
   const Categories: array of uint32 := Data.BoundariesWords;
@@ -172,7 +172,7 @@ begin
     return Second;
   end if;
 
-  var Output: ArrayList.Buffer of Boundary := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Boundary] := ArrayList.Empty();
   return Scan(Input, Start, Mode.NextBoundary, var Output);
 end function;
 
@@ -180,7 +180,7 @@ end function;
 public function Boundaries(Input: string): array of Boundary;
 ensures (Found: array of Boundary): Found.Length() > 0;
 begin
-  var Output: ArrayList.Buffer of Boundary := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Boundary] := ArrayList.Empty();
   discard Scan(Input, 0, Mode.Collect, var Output);
   return ArrayList.Finish(Output);
 end function;
@@ -189,7 +189,7 @@ end function;
 public function Count(Input: string): int64;
 ensures (Total: int64): (Total >= 0) and (Total <= Input.Length());
 begin
-  var Output: ArrayList.Buffer of Boundary := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Boundary] := ArrayList.Empty();
   return Scan(Input, 0, Mode.CountOnly, var Output);
 end function;
 

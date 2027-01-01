@@ -80,7 +80,7 @@ public type MolarMass = record
   // Construct a molar mass from KilogramsPerMole, or return NegativeValue when negative.
   public static function TryFromKilogramsPerMole(
     KilogramsPerMole: float64
-  ): result of (MolarMass, Scale.UnitError);
+  ): result of [MolarMass, Scale.UnitError];
   begin
     if KilogramsPerMole < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -93,7 +93,7 @@ public type MolarMass = record
   public static function FromUnit(
     Value: float64;
     Unit: MolarMassUnit
-  ): result of (MolarMass, Scale.UnitError);
+  ): result of [MolarMass, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(Value, MolarMassFactor(Unit));
     return Ok(MolarMass(KilogramsPerMoleValue := Canonical));
@@ -102,7 +102,7 @@ public type MolarMass = record
   // Construct a molar mass from GramsPerMole, or return NegativeValue / OutOfRange.
   public static function FromGramsPerMole(
     GramsPerMole: float64
-  ): result of (MolarMass, Scale.UnitError);
+  ): result of [MolarMass, Scale.UnitError];
   begin
     return MolarMass.FromUnit(GramsPerMole, MolarMassUnit.GramsPerMole);
   end function;
@@ -125,13 +125,13 @@ public type MolarMass = record
   public function ToUnit(
     Self: MolarMass;
     Unit: MolarMassUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.KilogramsPerMoleValue, MolarMassFactor(Unit));
   end function;
 
   // Convert Self into grams per mole, or return OutOfRange.
-  public function ToGramsPerMole(Self: MolarMass): result of (float64, Scale.UnitError);
+  public function ToGramsPerMole(Self: MolarMass): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(MolarMassUnit.GramsPerMole);
   end function;
@@ -151,7 +151,7 @@ public type MolarMass = record
   public function TrySubtract(
     Self: MolarMass;
     Other: MolarMass
-  ): result of (MolarMass, Scale.UnitError);
+  ): result of [MolarMass, Scale.UnitError];
   begin
     if Other.KilogramsPerMoleValue > Self.KilogramsPerMoleValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -180,7 +180,7 @@ public type MolarMass = record
   public function TryScale(
     Self: MolarMass;
     Factor: float64
-  ): result of (MolarMass, Scale.UnitError);
+  ): result of [MolarMass, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -190,7 +190,7 @@ public type MolarMass = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: MolarMass; Divisor: MolarMass): result of (float64, Scale.UnitError);
+  public function Ratio(Self: MolarMass; Divisor: MolarMass): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.KilogramsPerMoleValue, Divisor.KilogramsPerMoleValue);
   end function;
@@ -220,7 +220,7 @@ public type AmountConcentration = record
   // Construct an amount concentration from MolesPerCubicMeter, or return NegativeValue when negative.
   public static function TryFromMolesPerCubicMeter(
     MolesPerCubicMeter: float64
-  ): result of (AmountConcentration, Scale.UnitError);
+  ): result of [AmountConcentration, Scale.UnitError];
   begin
     if MolesPerCubicMeter < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -237,7 +237,7 @@ public type AmountConcentration = record
   public static function FromUnit(
     Value: float64;
     Unit: AmountConcentrationUnit
-  ): result of (AmountConcentration, Scale.UnitError);
+  ): result of [AmountConcentration, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(
       Value,
@@ -249,7 +249,7 @@ public type AmountConcentration = record
   // Construct an amount concentration from MolesPerLiter, or return NegativeValue / OutOfRange.
   public static function FromMolesPerLiter(
     MolesPerLiter: float64
-  ): result of (AmountConcentration, Scale.UnitError);
+  ): result of [AmountConcentration, Scale.UnitError];
   begin
     return AmountConcentration.FromUnit(MolesPerLiter, AmountConcentrationUnit.MolesPerLiter);
   end function;
@@ -257,7 +257,7 @@ public type AmountConcentration = record
   // Construct an amount concentration from MillimolesPerLiter, or return NegativeValue / OutOfRange.
   public static function FromMillimolesPerLiter(
     MillimolesPerLiter: float64
-  ): result of (AmountConcentration, Scale.UnitError);
+  ): result of [AmountConcentration, Scale.UnitError];
   begin
     return AmountConcentration.FromUnit(
       MillimolesPerLiter,
@@ -283,13 +283,13 @@ public type AmountConcentration = record
   public function ToUnit(
     Self: AmountConcentration;
     Unit: AmountConcentrationUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.MolesPerCubicMeterValue, AmountConcentrationFactor(Unit));
   end function;
 
   // Convert Self into moles per liter, or return OutOfRange.
-  public function ToMolesPerLiter(Self: AmountConcentration): result of (float64, Scale.UnitError);
+  public function ToMolesPerLiter(Self: AmountConcentration): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(AmountConcentrationUnit.MolesPerLiter);
   end function;
@@ -297,7 +297,7 @@ public type AmountConcentration = record
   // Convert Self into millimoles per liter, or return OutOfRange.
   public function ToMillimolesPerLiter(
     Self: AmountConcentration
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(AmountConcentrationUnit.MillimolesPerLiter);
   end function;
@@ -317,7 +317,7 @@ public type AmountConcentration = record
   public function TrySubtract(
     Self: AmountConcentration;
     Other: AmountConcentration
-  ): result of (AmountConcentration, Scale.UnitError);
+  ): result of [AmountConcentration, Scale.UnitError];
   begin
     if Other.MolesPerCubicMeterValue > Self.MolesPerCubicMeterValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -346,7 +346,7 @@ public type AmountConcentration = record
   public function TryScale(
     Self: AmountConcentration;
     Factor: float64
-  ): result of (AmountConcentration, Scale.UnitError);
+  ): result of [AmountConcentration, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -359,7 +359,7 @@ public type AmountConcentration = record
   public function Ratio(
     Self: AmountConcentration;
     Divisor: AmountConcentration
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.MolesPerCubicMeterValue, Divisor.MolesPerCubicMeterValue);
   end function;
@@ -391,7 +391,7 @@ public type MassConcentration = record
   // Construct a mass concentration from KilogramsPerCubicMeter, or return NegativeValue when negative.
   public static function TryFromKilogramsPerCubicMeter(
     KilogramsPerCubicMeter: float64
-  ): result of (MassConcentration, Scale.UnitError);
+  ): result of [MassConcentration, Scale.UnitError];
   begin
     if KilogramsPerCubicMeter < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -408,7 +408,7 @@ public type MassConcentration = record
   public static function FromUnit(
     Value: float64;
     Unit: MassConcentrationUnit
-  ): result of (MassConcentration, Scale.UnitError);
+  ): result of [MassConcentration, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(
       Value,
@@ -420,7 +420,7 @@ public type MassConcentration = record
   // Construct a mass concentration from GramsPerLiter, or return NegativeValue / OutOfRange.
   public static function FromGramsPerLiter(
     GramsPerLiter: float64
-  ): result of (MassConcentration, Scale.UnitError);
+  ): result of [MassConcentration, Scale.UnitError];
   begin
     return MassConcentration.FromUnit(GramsPerLiter, MassConcentrationUnit.GramsPerLiter);
   end function;
@@ -428,7 +428,7 @@ public type MassConcentration = record
   // Construct a mass concentration from MilligramsPerLiter, or return NegativeValue / OutOfRange.
   public static function FromMilligramsPerLiter(
     MilligramsPerLiter: float64
-  ): result of (MassConcentration, Scale.UnitError);
+  ): result of [MassConcentration, Scale.UnitError];
   begin
     return MassConcentration.FromUnit(MilligramsPerLiter, MassConcentrationUnit.MilligramsPerLiter);
   end function;
@@ -451,13 +451,13 @@ public type MassConcentration = record
   public function ToUnit(
     Self: MassConcentration;
     Unit: MassConcentrationUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.KilogramsPerCubicMeterValue, MassConcentrationFactor(Unit));
   end function;
 
   // Convert Self into grams per liter, or return OutOfRange.
-  public function ToGramsPerLiter(Self: MassConcentration): result of (float64, Scale.UnitError);
+  public function ToGramsPerLiter(Self: MassConcentration): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(MassConcentrationUnit.GramsPerLiter);
   end function;
@@ -465,7 +465,7 @@ public type MassConcentration = record
   // Convert Self into milligrams per liter, or return OutOfRange.
   public function ToMilligramsPerLiter(
     Self: MassConcentration
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(MassConcentrationUnit.MilligramsPerLiter);
   end function;
@@ -485,7 +485,7 @@ public type MassConcentration = record
   public function TrySubtract(
     Self: MassConcentration;
     Other: MassConcentration
-  ): result of (MassConcentration, Scale.UnitError);
+  ): result of [MassConcentration, Scale.UnitError];
   begin
     if Other.KilogramsPerCubicMeterValue > Self.KilogramsPerCubicMeterValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -516,7 +516,7 @@ public type MassConcentration = record
   public function TryScale(
     Self: MassConcentration;
     Factor: float64
-  ): result of (MassConcentration, Scale.UnitError);
+  ): result of [MassConcentration, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -529,7 +529,7 @@ public type MassConcentration = record
   public function Ratio(
     Self: MassConcentration;
     Divisor: MassConcentration
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.KilogramsPerCubicMeterValue, Divisor.KilogramsPerCubicMeterValue);
   end function;

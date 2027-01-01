@@ -19,8 +19,8 @@ begin
   discard Harness.Compiler(
     Work.Directory, ['build', '--release', Source, 'registers.exe'], 0
   );
-  Harness.Run(Work.Directory, 'registers.exe', ['deep'], 0, 'ok'#10, []);
-  Harness.Run(Work.Directory, 'registers.exe', ['reverse'], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'registers.exe', ['deep'], 0, 'ok' + #10, []);
+  Harness.Run(Work.Directory, 'registers.exe', ['reverse'], 0, 'ok' + #10, []);
 
   // Hooks disable tail jumps. Exercise the same calls at a bounded depth.
   const Report: Json.JsonDocument := CallProfile.Run(Work.Directory, 'registers.exe');

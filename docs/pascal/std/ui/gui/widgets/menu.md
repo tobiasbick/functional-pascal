@@ -17,7 +17,8 @@ Open a command list. Pass the ID, caption, icon, icon-only flag, rows and select
       Nav.MenuEntry.Separator,
       Nav.MenuEntry.Item('Delete', Icons.Trash, '', true, false)
     ],
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return if Index = 1 then
         'rename'
       else

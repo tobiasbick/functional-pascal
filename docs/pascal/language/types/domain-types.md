@@ -47,8 +47,6 @@ begin
   Console.WriteLn(Title);
   Console.WriteLn(Job);
   Console.WriteLn(Done);
-end;
-
 end program;
 
 ```

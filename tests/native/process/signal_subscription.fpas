@@ -28,7 +28,7 @@ type Cancellation = error
   Stop;
 end error;
 
-function WaitInTask(Ready: Mailboxes.Mailbox of int64): result of (int64, Cancellation);
+function WaitInTask(Ready: Mailboxes.Mailbox of [int64]): result of [int64, Cancellation];
 begin
   using const Subscription: Signals.Subscription := Signals.Subscribe().Unwrap();
   discard Mailboxes.Send(Ready, 1);
@@ -37,7 +37,7 @@ begin
   return Ok(0);
 end function;
 
-function CancelWait(Ready: Mailboxes.Mailbox of int64): result of (int64, Cancellation);
+function CancelWait(Ready: Mailboxes.Mailbox of [int64]): result of [int64, Cancellation];
 begin
   if Mailboxes.Receive(Ready, 5000) <> Mailboxes.Delivery.Received(1) then
     panic('The signal task did not start');
@@ -49,18 +49,19 @@ end function;
 
 procedure CheckCancellation();
 begin
-  const Ready: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Ready: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   const Jobs: array of function(
-    Environment: Mailboxes.Mailbox of int64
-  ): result of (int64, Cancellation) := [
+    Environment: Mailboxes.Mailbox of [int64]
+  ): result of [int64, Cancellation] := [
     WaitInTask, CancelWait
   ];
   if Tasks.MapBounded(
     Jobs,
     2,
     function(
-      TaskBody: function(Input: Mailboxes.Mailbox of int64): result of (int64, Cancellation)
-    ): result of (int64, Cancellation) begin
+      TaskBody: function(Input: Mailboxes.Mailbox of [int64]): result of [int64, Cancellation]
+    ): result of [int64, Cancellation];
+    begin
       return TaskBody(Ready);
     end function
   ) <> Error(Cancellation.Stop)
@@ -126,7 +127,5 @@ begin
     Receive(Mode);
     Process.SetExitCode(37);
   end if;
-end;
-
 end program;
 

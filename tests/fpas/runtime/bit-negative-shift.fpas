@@ -5,7 +5,5 @@ program BitNegativeShift;
 begin
   var Count: int8 := -1;
   discard cast 1 as int8 shl Count;
-end;
-
 end program;
 

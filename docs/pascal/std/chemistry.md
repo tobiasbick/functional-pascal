@@ -46,8 +46,6 @@ begin
   Console.WriteLn(
     $'c1={Conc.ToMolesPerLiter().Unwrap():F2} mol/L c2={Diluted.ToMolesPerLiter().Unwrap():F2} mol/L rho={MassConc.ToGramsPerLiter().Unwrap():F1} g/L'
   );
-end;
-
 end program;
 
 ```
@@ -61,7 +59,7 @@ c1=0.25 mol/L c2=0.10 mol/L rho=4.5 g/L
 ## Shared error model
 
 All public `Std.Chemistry.*` units re-export `ChemistryError` from the private `Std.Chemistry.Model` unit.
-Routines return `result of (T, ChemistryError)` for recoverable lookup, syntax, domain, stoichiometry, and range failures.
+Routines return `result of [T, ChemistryError]` for recoverable lookup, syntax, domain, stoichiometry, and range failures.
 
 | `ChemistryError` variant | Meaning |
 | --- | --- |

@@ -9,12 +9,12 @@ uses Std.Math.Statistics.Distributions as Dist;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function StandardNormalPdf(X: float64): result of (float64, string);
+function StandardNormalPdf(X: float64): result of [float64, string];
 begin
   return Ok(Dist.Normal.Standard().Pdf(X));
 end function;
 
-procedure AssertInvalidBounds(Outcome: result of (Dist.Uniform, Dist.DistributionError));
+procedure AssertInvalidBounds(Outcome: result of [Dist.Uniform, Dist.DistributionError]);
 begin
   case Outcome of
     when Error(Dist.DistributionError.InvalidBounds(const Lower: float64, const Upper: float64)):
@@ -29,7 +29,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertNonPositiveScale(Outcome: result of (Dist.Normal, Dist.DistributionError));
+procedure AssertNonPositiveScale(Outcome: result of [Dist.Normal, Dist.DistributionError]);
 begin
   case Outcome of
     when Error(Dist.DistributionError.NonPositiveScale(const Scale: float64)):
@@ -43,7 +43,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertInvalidTrials(Outcome: result of (Dist.Binomial, Dist.DistributionError));
+procedure AssertInvalidTrials(Outcome: result of [Dist.Binomial, Dist.DistributionError]);
 begin
   case Outcome of
     when Error(Dist.DistributionError.InvalidTrials(const Trials: int64)):
@@ -57,7 +57,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertInvalidProbability(Outcome: result of (Dist.Binomial, Dist.DistributionError));
+procedure AssertInvalidProbability(Outcome: result of [Dist.Binomial, Dist.DistributionError]);
 begin
   case Outcome of
     when Error(Dist.DistributionError.InvalidProbability(const Prob: float64)):

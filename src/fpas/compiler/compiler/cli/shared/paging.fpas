@@ -50,7 +50,8 @@ begin
 
   return Arrays.All(
     Bytes,
-    function(Byte: uint8): boolean begin
+    function(Byte: uint8): boolean;
+    begin
       return ((Byte >= 48) and (Byte <= 57)) or ((Byte >= 97) and (Byte <= 102));
     end function
   );
@@ -61,8 +62,8 @@ end function;
 public function Prepare(
   Selectors: array of string;
   Limit: int64;
-  Cursor: option of string
-): option of Page;
+  Cursor: option of [string]
+): option of [Page];
 begin
   var Request: Builder.Buffer := Builder.Empty();
   for Selector: string in Selectors do

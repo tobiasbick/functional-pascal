@@ -10,11 +10,11 @@ uses Gallery.Shared.Catalog as Catalog;
 
 // Show S with a progress bar, activity indicator and a notice in Ink.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   S: F.State;
   Ink: Tui.Style;
   Lift: function(Value: F.Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   const Frames: array of string := ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
   const Label: string := case S.Status of

@@ -7,7 +7,7 @@ See the [agent reference](README.md) for other tasks.
 
 Records are nominal value types constructed with named fields:
 `Point(X := 1, Y := 2)`. Fields with defaults (`Y: int64 := 0;`) may be omitted.
-Produce a modified copy with `P with X := 10; end with`. A `var` record also
+Produce a modified copy with `P with (X := 10)`. A `var` record also
 allows field assignment (`P.X := 10;`).
 
 Declare methods inside `record ... end record`:
@@ -27,7 +27,7 @@ Declare methods inside `record ... end record`:
   qualified as `Phase.Ready`.
 - **Payload enums** (`type Packet = enum Empty; Data(Count: int64; Text: string); end enum;`)
   forbid explicit backing values and construct payload variants positionally or
-  with named fields (`Packet.Data(2, 'hi')` or `Packet.Data(Text := 'hi', Count := 2)`).
+  with labels in declaration order (`Packet.Data(2, 'hi')` or `Packet.Data(Count := 2, Text := 'hi')`).
 - **Error families** (`type InputError = error Bad(Line: int64) = 'bad input'; end error;`)
   are closed nominal error types whose optional message is one nonempty quoted
   string. Ordinary fields must satisfy `Printable`; a `Cause` field requires an
@@ -36,15 +36,15 @@ Declare methods inside `record ... end record`:
 ## Generics and domain types
 
 Generic records, enums, and error families use `of`:
-`type Box of T = record Value: T; end record;`, `type Pair of (K, V) = ...`.
-Type applications write `Box of int64` or `Pair of (string, int64)`.
+`type Box of [T] = record Value: T; end record;`, `type Pair of [K, V] = ...`.
+Type applications write `Box of [int64]` or `Pair of [string, int64]`.
 Constructors infer type arguments from fields, payloads, or expected type.
 
 Constraints are `Equatable`, `Comparable`, `Numeric`, `Integral`, `Printable`, and `Error`
 (`Numeric` implies `Comparable` and `Printable`; `Comparable` implies
 `Equatable`; `Equatable` and `Error` imply `Printable`).
 `Integral` implies `Numeric` and accepts only signed and unsigned integers.
-Use `where T: Printable` to pass a value to [`Console.WriteLn`](../std/console.md#example)
+Use `where T: Printable;` to pass a value to [`Console.WriteLn`](../std/console.md#example)
 or insert it in [`$'Item: {Value}'`](../language/basics/interpolation.md).
 Callables and owned values fail this constraint.
 Use [Std.Math.Complex](../std/math/complex.md) for complex numbers. Use complex values for both `Z` and `Point` in `Z * Z + Point`. Complex numbers have no ordering and do not satisfy `Numeric`.
@@ -57,8 +57,9 @@ A record satisfies it with `type Square = record is Shape ... end record;` and
 public, non-generic methods that match. With `Item: Shape` and `Value: Item`,
 call `Value.Area()`. To call `Item.Create(0)`, require a constraint that
 declares a [static factory](../language/types/constraints.md#declarations).
-Write `type Box of T where T: Shape, Equatable = record`
-when a type needs both requirements.
+In a generic type, put each `where` clause on its own line before the first member.
+For example, after `type Box of [T] = record`, indent `where T: Shape, Equatable;` by two spaces.
+Keep any `is` list on the record heading. See [type constraints](../language/types/generics.md#type-constraints).
 
 - **Type alias**: `type Count = int64;` (transparent).
 - **Distinct type**: `type UserId = distinct int64;` (nominal identity over a
@@ -111,14 +112,10 @@ end record;
 
 begin
   const Old: Position := Position(Row := 2);
-  const New: Position := Old with
-    Row := Old.Row + 1;
-  end with;
+  const New: Position := Old with (Row := Old.Row + 1);
   Assert.Equal(2, Old.Row);
   Assert.Equal(3, New.Row);
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```

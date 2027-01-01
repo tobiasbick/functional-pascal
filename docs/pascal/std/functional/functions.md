@@ -33,8 +33,6 @@ end function;
 begin
   const Describe: function(Item: int64): string := Functions.Compose(Letter, Label);
   Console.WriteLn(Describe(65));
-end;
-
 end program;
 
 ```

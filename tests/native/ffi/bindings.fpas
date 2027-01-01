@@ -26,8 +26,8 @@ begin
   // A data-only unit is retired before lowering the caller's body.
   Harness.Write(
     Work.Directory, 'api.fpas',
-    'unit Api; library Lib ''fpas-ffi-features''; '#10
-    'public const Counter: cpointer of int32 external Lib name ''ffi_features_counter''; '#10
+    'unit Api; library Lib base ''fpas-ffi-features''; end library; ' + #10 +
+    'public const Counter: cpointer of int32 external Lib name ''ffi_features_counter''; ' + #10 +
     'end unit;'
   );
   const Environment: dict of string to string := if Process.Platform() = 'windows' then
@@ -38,10 +38,10 @@ begin
   for Name: string in ['Other', 'Lib'] do
     Harness.Write(
       Work.Directory, 'main.fpas',
-      'program Main; uses Std.Interop.C as C; uses Api as Source; '#10
-      'library ' + Name + ' ''absent-caller-library''; '#10
-      'begin if not C.Available(Source.Counter) or (C.Load(Source.Counter) <> 3) then '#10
-      'panic(''wrong external data binding''); end if; end; end program;'
+      'program Main; uses Std.Interop.C as C; uses Api as Source; ' + #10 +
+      'library ' + Name + ' base ''absent-caller-library''; end library; ' + #10 +
+      'begin if not C.Available(Source.Counter) or (C.Load(Source.Counter) <> 3) then ' + #10 +
+      'panic(''wrong external data binding''); end if; end program;'
     );
     discard Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 0);
     discard Harness.Compiler(Work.Directory, ['check', 'app.fpasproj'], 0);

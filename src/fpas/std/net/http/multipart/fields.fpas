@@ -12,7 +12,7 @@ public type Metadata = record
   // Form field name.
   public Name: string;
   // Optional filename, including an empty filename.
-  public Filename: option of string := None;
+  public Filename: option of [string] := None;
   // Optional media type.
   public MediaType: string := '';
 end record;
@@ -80,8 +80,8 @@ begin
 end function;
 
 // Format Info as UTF-8 headers. Use At for errors.
-public function Encode(Info: Metadata; At: int64): result of (array of uint8, FormError);
-ensures (R: result of (array of uint8, FormError)): (R is Error(_)) or (R.Unwrap().Length() > 0);
+public function Encode(Info: Metadata; At: int64): result of [array of uint8, FormError];
+ensures (R: result of [array of uint8, FormError]): (R is Error(_)) or (R.Unwrap().Length() > 0);
 begin
   if (Info.Name = '') or not Safe(Info.Name) then
     return Error(FormError.InvalidHeader(At));
@@ -100,10 +100,10 @@ begin
       return Error(FormError.InvalidHeader(At));
     end if;
 
-    Text := Text + #13#10'Content-Type: ' + Info.MediaType;
+    Text := Text + #13 + #10 + 'Content-Type: ' + Info.MediaType;
   end if;
 
-  return Ok((Text + #13#10#13#10).ToUtf8Bytes());
+  return Ok((Text + #13 + #10 + #13 + #10).ToUtf8Bytes());
 end function;
 
 procedure Spaces(Data: array of uint8; var I: int64);
@@ -123,7 +123,7 @@ begin
   return Utf8.DecodeSlice(Data, Start, I - Start).Unwrap();
 end function;
 
-function Parameter(Data: array of uint8; var I: int64; At: int64): result of (string, FormError);
+function Parameter(Data: array of uint8; var I: int64; At: int64): result of [string, FormError];
 begin
   if (I >= Data.Length()) or (Data[I] <> 34) then
     const Plain: string := Token(Data, var I);
@@ -163,7 +163,7 @@ begin
   return Error(FormError.InvalidHeader(At));
 end function;
 
-function Disposition(var Info: Metadata; Value: string; At: int64): result of (boolean, FormError);
+function Disposition(var Info: Metadata; Value: string; At: int64): result of [boolean, FormError];
 begin
   const Data: array of uint8 := Value.ToUtf8Bytes();
   var I: int64 := 0;
@@ -213,16 +213,16 @@ begin
 end function;
 
 // Parse the header block Data at absolute byte At. Return validated form metadata.
-public function Decode(Data: array of uint8; At: int64): result of (Metadata, FormError);
-ensures (R: result of (Metadata, FormError)): (R is Error(_)) or (R.Unwrap().Name <> '');
+public function Decode(Data: array of uint8; At: int64): result of [Metadata, FormError];
+ensures (R: result of [Metadata, FormError]): (R is Error(_)) or (R.Unwrap().Name <> '');
 begin
-  const Decoded: result of (string, Utf8.DecodeError) := Utf8.Decode(Data);
+  const Decoded: result of [string, Utf8.DecodeError] := Utf8.Decode(Data);
   if Decoded is Error(_) then
     return Error(FormError.InvalidHeader(At));
   end if;
   var Info: Metadata := Metadata(Name := '');
-  for Line: string in Strings.Split(Decoded.Unwrap(), #13#10) do
-    const Pair: option of Strings.SplitResult := Strings.SplitOnce(Line, ':');
+  for Line: string in Strings.Split(Decoded.Unwrap(), #13 + #10) do
+    const Pair: option of [Strings.SplitResult] := Strings.SplitOnce(Line, ':');
     if (Pair is None) or not Safe(Line) then
       return Error(FormError.InvalidHeader(At));
     end if;

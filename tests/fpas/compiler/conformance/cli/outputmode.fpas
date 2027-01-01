@@ -76,7 +76,7 @@ end procedure;
 procedure ProgressAndResultModesAreIndependent();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'main.fpas', 'program Main; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'main.fpas', 'program Main; begin null; end program;');
   const Text: Harness.Execution := Harness.Compiler(
     Work.Directory, ['check', '--progress=jsonl', 'main.fpas'], 0
   );
@@ -97,9 +97,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program Main; uses Std.Console as Console; uses Std.Process as Process;'#10 +
-    'begin Console.Write(''program out ''); Console.WriteError(''program err'');'#10 +
-    'Process.SetExitCode(37); end; end program;'
+    'program Main; uses Std.Console as Console; uses Std.Process as Process;' + #10 +
+    'begin Console.Write(''program out ''); Console.WriteError(''program err'');' + #10 +
+    'Process.SetExitCode(37); end program;'
   );
   const Run: Harness.Execution := Harness.Compiler(
     Work.Directory, ['run', '--json', '--progress', 'off', 'main.fpas'], 37
@@ -128,8 +128,8 @@ begin
   ExpectReport(Conflict, ['"code":"FP0002"', 'already exists']);
   Assert.Equal('', Conflict.Diagnostic);
 
-  Harness.Write(Work.Directory, 'dirty.fpas', 'program Dirty;begin null;end;end program;');
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin @ end; end program;');
+  Harness.Write(Work.Directory, 'dirty.fpas', 'program Dirty;begin null;end program;');
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin @ end program;');
   const Formatted: Harness.Execution := Harness.Compiler(
     Work.Directory, ['fmt', '--json', 'bad.fpas', 'dirty.fpas'], 1
   );
@@ -193,7 +193,7 @@ begin
   Harness.Write(
     Work.Directory,
     'loop.fpas',
-    'program Looping; begin while true do null; end while; end; end program;'
+    'program Looping; begin while true do null; end while; end program;'
   );
   const Limited: Harness.Execution := Harness.CompilerWithTimeout(
     Work.Directory,
@@ -237,7 +237,7 @@ end procedure;
 procedure CheckReadsFromStdinWithLogicalFileContext();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Valid: string := 'program PipeOk; uses Std.Console as Console; begin Console.WriteLn(''ok''); end; end program;';
+  const Valid: string := 'program PipeOk; uses Std.Console as Console; begin Console.WriteLn(''ok''); end program;';
   const Checked: Harness.Execution := Harness.CompilerStdin(
     Work.Directory,
     ['check', '--stdin', '--json'],
@@ -246,7 +246,7 @@ begin
   );
   ExpectReport(Checked, ['"status":"ok"', '"diagnostics":[]']);
 
-  const Broken: string := 'program PipeBad; begin const Value: int64 := ''nope''; end; end program;';
+  const Broken: string := 'program PipeBad; begin const Value: int64 := ''nope''; end program;';
   const Failed: Harness.Execution := Harness.CompilerStdin(
     Work.Directory,
     ['check', '--stdin', '--json'],
@@ -260,7 +260,7 @@ begin
     'helper.fpas',
     'unit Helper; public function Value(): int64; begin return 42; end function; end unit;'
   );
-  const UsesHelper: string := 'program UsesHelper; uses Helper as Helper; begin discard Helper.Value(); end; end program;';
+  const UsesHelper: string := 'program UsesHelper; uses Helper as Helper; begin discard Helper.Value(); end program;';
   const VirtualCheck: Harness.Execution := Harness.CompilerStdin(
     Work.Directory,
     ['check', '--stdin', '--file', 'virtual.fpas', '--json'],
@@ -277,7 +277,7 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Main; begin const X: int64 := ''bad''; end; end program;'
+    'program Main; begin const X: int64 := ''bad''; end program;'
   );
   const ProjectOverlay: Harness.Execution := Harness.CompilerStdin(
     Work.Directory,

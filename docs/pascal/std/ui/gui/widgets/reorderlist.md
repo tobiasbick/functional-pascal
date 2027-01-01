@@ -13,7 +13,8 @@ Reorder items by dragging.
     'tasks',
     [0, 1],
     [View.Text('Write notes'), View.Text('Record demo')],
-    function(Value: array of int32): string begin
+    function(Value: array of int32): string;
+    begin
       return 'save';
     end function,
     Nav.Notice(Title := 'Order saved')

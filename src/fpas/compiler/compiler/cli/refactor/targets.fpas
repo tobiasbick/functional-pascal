@@ -10,15 +10,15 @@ uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
 // Source selector passed to symbol-targeted queries and rename previews.
 public type Target = record
   // Optional short or qualified declaration name, matched case-sensitively.
-  public Symbol: option of string := None;
+  public Symbol: option of [string] := None;
   // Optional source path; required for positional queries and optional filter for --symbol.
-  public FilePath: option of string := None;
+  public FilePath: option of [string] := None;
   // Optional one-based source line for positional queries.
-  public Line: option of int64 := None;
+  public Line: option of [int64] := None;
   // Optional one-based UTF-8 byte column for positional queries.
-  public Column: option of int64 := None;
+  public Column: option of [int64] := None;
   // Optional zero-based UTF-8 byte offset for positional queries.
-  public Offset: option of int64 := None;
+  public Offset: option of [int64] := None;
 end record;
 
 // Validated symbol or source-position selector with normalized paths and exact symbol key.
@@ -58,7 +58,7 @@ begin
 end function;
 
 // Validate Selection and return a normalized declaration name or source position, or a usage error.
-public function ValidateTarget(Selection: Target): result of (ResolvedTarget, string);
+public function ValidateTarget(Selection: Target): result of [ResolvedTarget, string];
 begin
   const Missing: string := 'Pass --symbol NAME, --file PATH --line N --column N, or --file PATH --offset N.';
   const Positioned: boolean := (Selection.Line <> None) or (Selection.Column <> None);

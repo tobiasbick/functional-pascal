@@ -10,7 +10,7 @@ Use `File.Pull` and `File.Push` for anonymous file endpoints.
 
 ## Anonymous streams
 
-`OpenStream()` returns `result of (StreamPipe, Fs.IoError)`. Bind the pair with
+`OpenStream()` returns `result of [StreamPipe, Fs.IoError]`. Bind the pair with
 `using const`. The pair owns two [file handles](fs/file.md), `Read: File.Reader`
 and `Write: File.Writer`. Pass either field directly to a routine to
 [borrow it](../../language/error-handling/resources.md#ownership-and-borrowing-rules).
@@ -121,7 +121,7 @@ Resume with the unsent suffix.
 uses Std.Io.Fs as Fs;
 uses Std.Io.Pipes as Pipes;
 
-function Receive(Address: string): result of (array of uint8, Fs.IoError);
+function Receive(Address: string): result of [array of uint8, Fs.IoError];
 begin
   using const Connection: Pipes.Handle := try Pipes.Listen(Address);
   return Pipes.Read(Connection, 4096, 5000);

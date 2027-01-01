@@ -87,7 +87,7 @@ type FocusMsg = enum
   Noop;
 end enum;
 
-function FocusUpdate(Model: int64; Msg: FocusMsg): Mvu.Transition of (int64, FocusMsg, int64);
+function FocusUpdate(Model: int64; Msg: FocusMsg): Mvu.Transition of [int64, FocusMsg, int64];
 begin
   return case Msg of
     when FocusMsg.RequestFocus(const Id: string): Mvu.Transition(
@@ -102,7 +102,7 @@ begin
   end case;
 end function;
 
-procedure IgnoreFocusHost(Model: int64; Request: Mvu.HostRequest of int64);
+procedure IgnoreFocusHost(Model: int64; Request: Mvu.HostRequest of [int64]);
 begin
   discard Model;
   discard Request;
@@ -110,7 +110,7 @@ end procedure;
 
 var LateSubSelectorCalls: int64 := 0;
 
-function LateSubWork(Emit: procedure(Value: FocusMsg)): option of FocusMsg;
+function LateSubWork(Emit: procedure(Value: FocusMsg)): option of [FocusMsg];
 begin
   if false then
     Emit(FocusMsg.Noop);
@@ -119,7 +119,7 @@ begin
   return None;
 end function;
 
-function LateSubSelector(Model: int64): array of Mvu.Subscription of FocusMsg;
+function LateSubSelector(Model: int64): array of Mvu.Subscription of [FocusMsg];
 begin
   discard Model;
   LateSubSelectorCalls := LateSubSelectorCalls + 1;
@@ -129,7 +129,7 @@ end function;
 @Test.Fact
 procedure TakeFocusAndCloseClearsPendingFocusScrollAndSubscriptions();
 begin
-  var Session: Mvu.Session of (int64, FocusMsg, string, int64) := Mvu.Start(
+  var Session: Mvu.Session of [int64, FocusMsg, string, int64] := Mvu.Start(
     0,
     FocusUpdate,
     IgnoreFocusHost,

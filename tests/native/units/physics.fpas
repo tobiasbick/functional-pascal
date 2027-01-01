@@ -12,12 +12,11 @@ uses Tests.Native.Toolchain.SdkFixture as Fixture;
 procedure RejectsInternalPhysicsModelUnitImport();
 begin
   Harness.RejectSource(
-    'program BadPhysicsModelImport;'#10
-    'uses Std.Physics.Model as Model;'#10
-    'begin'#10
-    '  discard Model.CheckedFloat64(1.0);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadPhysicsModelImport;' + #10 +
+    'uses Std.Physics.Model as Model;' + #10 +
+    'begin' + #10 +
+    '  discard Model.CheckedFloat64(1.0);' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 end procedure;
@@ -26,44 +25,41 @@ end procedure;
 procedure RejectsMismatchedPhysicsQuantitiesAtCompileTime();
 begin
   Harness.RejectSource(
-    'program BadEnergyAsMomentum;'#10
-    'uses Std.Physics.Mechanics as Mechanics;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const P: Mechanics.Momentum := Mechanics.Momentum.FromKilogramMetersPerSecond(5.0);'#10
-    '  const E: Units.Energy := Units.Energy.FromJoules(5.0);'#10
-    '  discard P.Add(E);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadEnergyAsMomentum;' + #10 +
+    'uses Std.Physics.Mechanics as Mechanics;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const P: Mechanics.Momentum := Mechanics.Momentum.FromKilogramMetersPerSecond(5.0);' + #10 +
+    '  const E: Units.Energy := Units.Energy.FromJoules(5.0);' + #10 +
+    '  discard P.Add(E);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadTemperatureAsDifference;'#10
-    'uses Std.Physics.Thermodynamics as Thermo;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  discard Thermo.SensibleHeat('#10
-    '    Units.Mass.FromKilograms(1.0),'#10
-    '    4184.0,'#10
-    '    Units.Temperature.FromKelvin(10.0)'#10
-    '  );'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadTemperatureAsDifference;' + #10 +
+    'uses Std.Physics.Thermodynamics as Thermo;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  discard Thermo.SensibleHeat(' + #10 +
+    '    Units.Mass.FromKilograms(1.0),' + #10 +
+    '    4184.0,' + #10 +
+    '    Units.Temperature.FromKelvin(10.0)' + #10 +
+    '  );' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadLengthAsSpeed;'#10
-    'uses Std.Physics.Acoustics as Acoustics;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  discard Acoustics.Wavelength('#10
-    '    Units.Length.FromMeters(343.0),'#10
-    '    Units.Frequency.FromHertz(440.0)'#10
-    '  );'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadLengthAsSpeed;' + #10 +
+    'uses Std.Physics.Acoustics as Acoustics;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  discard Acoustics.Wavelength(' + #10 +
+    '    Units.Length.FromMeters(343.0),' + #10 +
+    '    Units.Frequency.FromHertz(440.0)' + #10 +
+    '  );' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -79,55 +75,55 @@ begin
   Harness.Write(
     Project,
     'physics_check.fpas',
-    'program PhysicsCheck;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Physics.Acoustics as Acoustics;'#10
-    'uses Std.Physics.Constants as Constants;'#10
-    'uses Std.Physics.Electricity as Electricity;'#10
-    'uses Std.Physics.Fluids as Fluids;'#10
-    'uses Std.Physics.Gravity as Gravity;'#10
-    'uses Std.Physics.Mechanics as Mechanics;'#10
-    'uses Std.Physics.Optics as Optics;'#10
-    'uses Std.Physics.Thermodynamics as Thermo;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Light: float64 := Constants.SpeedOfLight().ToMetersPerSecond();'#10
-    '  const Vel: float64 := Mechanics.ConstantAccelerationVelocity1D('#10
-    '    Units.Speed.Zero(),'#10
-    '    Units.Acceleration.FromMetersPerSecondSquared(2.0),'#10
-    '    Units.DurationFromSeconds(3)'#10
-    '  ).Unwrap().ToMetersPerSecond();'#10
-    '  const Orbit: float64 := Gravity.CircularOrbitSpeed('#10
-    '    Units.Mass.FromKilograms(5.9722e24),'#10
-    '    Units.Length.FromMeters(7.0e6)'#10
-    '  ).Unwrap().ToMetersPerSecond();'#10
-    '  const Heat: float64 := Thermo.SensibleHeat('#10
-    '    Units.Mass.FromKilograms(1.0),'#10
-    '    4184.0,'#10
-    '    Units.TemperatureDifference.FromKelvin(10.0)'#10
-    '  ).Unwrap().ToJoules();'#10
-    '  const Current: float64 := Electricity.OhmCurrent('#10
-    '    Units.Voltage.FromVolts(12.0),'#10
-    '    Units.Resistance.FromOhms(4.0)'#10
-    '  ).Unwrap().ToAmperes();'#10
-    '  const Gauge: float64 := Fluids.HydrostaticGaugePressure('#10
-    '    Units.Density.FromKilogramsPerCubicMeter(1000.0),'#10
-    '    Units.Acceleration.FromMetersPerSecondSquared(9.80665),'#10
-    '    Units.Length.FromMeters(10.0)'#10
-    '  ).Unwrap().ToPascals();'#10
-    '  const Image: float64 := Optics.ThinLensImageDistance('#10
-    '    Units.Length.FromMeters(0.1),'#10
-    '    Units.Length.FromMeters(0.3)'#10
-    '  ).Unwrap().ToMeters();'#10
-    '  const Wave: float64 := Acoustics.Wavelength('#10
-    '    Units.Speed.FromMetersPerSecond(343.0),'#10
-    '    Units.Frequency.FromHertz(440.0)'#10
-    '  ).Unwrap().ToMeters();'#10
-    '  Console.WriteLn('#10
-    '    $''c={Light:F0} v={Vel:F1} o={Orbit:F1} q={Heat:F0} i={Current:F1} p={Gauge:F1} d={Image:F2} l={Wave:F4}'''#10
-    '  );'#10
-    'end;'#10
-    'end program;'#10
+    'program PhysicsCheck;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Physics.Acoustics as Acoustics;' + #10 +
+    'uses Std.Physics.Constants as Constants;' + #10 +
+    'uses Std.Physics.Electricity as Electricity;' + #10 +
+    'uses Std.Physics.Fluids as Fluids;' + #10 +
+    'uses Std.Physics.Gravity as Gravity;' + #10 +
+    'uses Std.Physics.Mechanics as Mechanics;' + #10 +
+    'uses Std.Physics.Optics as Optics;' + #10 +
+    'uses Std.Physics.Thermodynamics as Thermo;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Light: float64 := Constants.SpeedOfLight().ToMetersPerSecond();' + #10 +
+    '  const Vel: float64 := Mechanics.ConstantAccelerationVelocity1D(' + #10 +
+    '    Units.Speed.Zero(),' + #10 +
+    '    Units.Acceleration.FromMetersPerSecondSquared(2.0),' + #10 +
+    '    Units.DurationFromSeconds(3)' + #10 +
+    '  ).Unwrap().ToMetersPerSecond();' + #10 +
+    '  const Orbit: float64 := Gravity.CircularOrbitSpeed(' + #10 +
+    '    Units.Mass.FromKilograms(5.9722e24),' + #10 +
+    '    Units.Length.FromMeters(7.0e6)' + #10 +
+    '  ).Unwrap().ToMetersPerSecond();' + #10 +
+    '  const Heat: float64 := Thermo.SensibleHeat(' + #10 +
+    '    Units.Mass.FromKilograms(1.0),' + #10 +
+    '    4184.0,' + #10 +
+    '    Units.TemperatureDifference.FromKelvin(10.0)' + #10 +
+    '  ).Unwrap().ToJoules();' + #10 +
+    '  const Current: float64 := Electricity.OhmCurrent(' + #10 +
+    '    Units.Voltage.FromVolts(12.0),' + #10 +
+    '    Units.Resistance.FromOhms(4.0)' + #10 +
+    '  ).Unwrap().ToAmperes();' + #10 +
+    '  const Gauge: float64 := Fluids.HydrostaticGaugePressure(' + #10 +
+    '    Units.Density.FromKilogramsPerCubicMeter(1000.0),' + #10 +
+    '    Units.Acceleration.FromMetersPerSecondSquared(9.80665),' + #10 +
+    '    Units.Length.FromMeters(10.0)' + #10 +
+    '  ).Unwrap().ToPascals();' + #10 +
+    '  const Image: float64 := Optics.ThinLensImageDistance(' + #10 +
+    '    Units.Length.FromMeters(0.1),' + #10 +
+    '    Units.Length.FromMeters(0.3)' + #10 +
+    '  ).Unwrap().ToMeters();' + #10 +
+    '  const Wave: float64 := Acoustics.Wavelength(' + #10 +
+    '    Units.Speed.FromMetersPerSecond(343.0),' + #10 +
+    '    Units.Frequency.FromHertz(440.0)' + #10 +
+    '  ).Unwrap().ToMeters();' + #10 +
+    '  Console.WriteLn(' + #10 +
+    '    $''c={Light:F0} v={Vel:F1} o={Orbit:F1} q={Heat:F0} i={Current:F1} p={Gauge:F1} d={Image:F2} l={Wave:F4}''' +
+    #10 +
+    '  );' + #10 +
+    'end program;' + #10
   );
 
   discard Fixture.Run(Compiler, Project, ['build', 'physics_check.fpas', 'physics-debug.exe'], 0);
@@ -137,7 +133,8 @@ begin
     ['build', '--release', 'physics_check.fpas', 'physics-release.exe'],
     0
   );
-  const Expected: string := 'c=299792458 v=6.0 o=7546.1 q=41840 i=3.0 p=98066.5 d=0.15 l=0.7795'#10;
+  const Expected: string := 'c=299792458 v=6.0 o=7546.1 q=41840 i=3.0 p=98066.5 d=0.15 l=0.7795' +
+    #10;
   Harness.Run(Project, 'physics-debug.exe', [], 0, Expected, []);
   Harness.Run(Project, 'physics-release.exe', [], 0, Expected, []);
 end procedure;

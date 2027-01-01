@@ -29,7 +29,7 @@ begin
   end if);
 end function;
 
-function Basic(Value: string; Flags: int64): option of string;
+function Basic(Value: string; Flags: int64): option of [string];
 begin
   return if Flags = 0 then
     Some(Value)
@@ -38,30 +38,30 @@ begin
   end if;
 end function;
 
-function Csi(Parameter: string; Final: string; Flags: int64): option of string;
+function Csi(Parameter: string; Final: string; Flags: int64): option of [string];
 begin
   if Flags = 0 then
-    return Some(#27'[' + Parameter + Final);
+    return Some(#27 + '[' + Parameter + Final);
   end if;
   const First: string := if Parameter = '' then
     '1'
   else
     Parameter
   end if;
-  return Some(#27'[' + First + ';' + Number(Flags + 1) + Final);
+  return Some(#27 + '[' + First + ';' + Number(Flags + 1) + Final);
 end function;
 
-function Ss3(Final: string; Flags: int64): option of string;
+function Ss3(Final: string; Flags: int64): option of [string];
 begin
   return if Flags = 0 then
-    Some(#27'O' + Final)
+    Some(#27 + 'O' + Final)
   else
     Csi('', Final, Flags)
   end if;
 end function;
 
 // Encode a terminal key and its modifiers. Return None for unrepresentable combinations.
-public function Key(Code: Console.Key; Held: Console.Modifiers): option of string;
+public function Key(Code: Console.Key; Held: Console.Modifiers): option of [string];
 begin
   const Flags: int64 := Modifier(Held);
   return case Code of
@@ -99,7 +99,7 @@ begin
 end function;
 
 // Encode typed text. Control letters use their corresponding ASCII control byte.
-public function Text(Value: string; Held: Console.Modifiers): option of string;
+public function Text(Value: string; Held: Console.Modifiers): option of [string];
 begin
   var Sequence: string := Value;
   if Held.Ctrl then
@@ -142,7 +142,7 @@ begin
   else
     'M'
   end if;
-  return #27'[<' + Number(Code + Modifier(Held) * 4) + ';' + Number(At.Column + 1) +
+  return #27 + '[<' + Number(Code + Modifier(Held) * 4) + ';' + Number(At.Column + 1) +
     ';' + Number(At.Row + 1) + Final;
 end function;
 

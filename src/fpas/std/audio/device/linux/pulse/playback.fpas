@@ -44,7 +44,7 @@ type OnUnderflow = cpointer of procedure(Stream: uint64; Count: Counter);
 
 type OnDrain = cpointer of procedure(Stream: uint64; Success: int32; Flag: Counter);
 
-function Allocate(Count: uint64; Size: uint64): option of Counter external System name 'calloc';
+function Allocate(Count: uint64; Size: uint64): option of [Counter] external System name 'calloc';
 
 procedure Free(Data: Counter) external System name 'free';
 
@@ -136,7 +136,7 @@ function Attach(
   Server: Connection.Client;
   Stream: uint64;
   Device: Model.Output
-): result of (Port, Pcm.AudioError);
+): result of [Port, Pcm.AudioError];
 begin
   var Settings: Attributes := Attributes();
   const Name: string := Strings.Slice(Device.Id, 6, Device.Id.Length() - 6);
@@ -161,7 +161,7 @@ begin
     return Error(Pcm.AudioError.UnsupportedFormat);
   end if;
   // Slot zero counts underflows. Slot one receives the drain result.
-  const Storage: option of Counter := Allocate(2, 8);
+  const Storage: option of [Counter] := Allocate(2, 8);
   if Storage is None then
     return Error(Pcm.AudioError.SessionUnavailable);
   end if;
@@ -181,7 +181,7 @@ begin
   );
 end function;
 
-function SelectSink(Server: Connection.Client; Id: string): result of (Port, Pcm.AudioError);
+function SelectSink(Server: Connection.Client; Id: string): result of [Port, Pcm.AudioError];
 begin
   const Items: array of Model.Output := try Endpoints.Read(Server);
   for Device: Model.Output in Items do
@@ -191,7 +191,7 @@ begin
       if Stream = 0 then
         return Error(Connection.Problem(Server));
       end if;
-      const Ready: result of (Port, Pcm.AudioError) := Attach(Server, Stream, Device);
+      const Ready: result of [Port, Pcm.AudioError] := Attach(Server, Stream, Device);
       if not Ready.IsOk() then
         discard Disconnect(Stream);
         ReleaseStream(Stream);
@@ -209,13 +209,13 @@ public function Open(
   Settings: Model.Options;
   Events: Signals.Pair;
   Deadline: uint64
-): result of (Port, Pcm.AudioError);
+): result of [Port, Pcm.AudioError];
 requires Settings.IsValid() and (Events.Control <> 0);
-ensures (Value: result of (Port, Pcm.AudioError)): not Value.IsOk()
+ensures (Value: result of [Port, Pcm.AudioError]): not Value.IsOk()
   or (Value.Unwrap().Info.BufferFrames > 0);
 begin
   const Server: Connection.Client := try Connection.Open(Events.Control, Deadline);
-  const Ready: result of (Port, Pcm.AudioError) := SelectSink(Server, Settings.OutputId);
+  const Ready: result of [Port, Pcm.AudioError] := SelectSink(Server, Settings.OutputId);
   if not Ready.IsOk() then
     Connection.Close(Server);
   end if;
@@ -232,8 +232,8 @@ begin
 end procedure;
 
 // Return writable stereo frames on Sink. A new play request supersedes a pending drain.
-public function Available(var Sink: Port): result of (int64, Pcm.AudioError);
-ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() >= 0);
+public function Available(var Sink: Port): result of [int64, Pcm.AudioError];
+ensures (Value: result of [int64, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap() >= 0);
 begin
   if Sink.Pending <> 0 then
     StopDrain(Sink);
@@ -263,11 +263,11 @@ public function Write(
   Block: Model.Block;
   First: int64;
   Count: int64
-): result of (int64, Pcm.AudioError);
+): result of [int64, Pcm.AudioError];
 requires (First >= 0) and (Count > 0) and (First <= Block.Frames() - Count);
-ensures (Value: result of (int64, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap() = Count);
+ensures (Value: result of [int64, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap() = Count);
 begin
-  using const Data: C.Block of float32 := C.Allocate(2 * Count);
+  using const Data: C.Block of [float32] := C.Allocate(2 * Count);
   const Base: cpointer of float32 := Data.Address();
   for I: int64 := 0 to 2 * Count - 1 do
     C.Store(C.Offset(Base, I), Block.Samples[First * 2 + I]);
@@ -282,13 +282,13 @@ begin
 end function;
 
 // Return whether Sink has started through its one-frame prebuffer.
-public function Start(Sink: Port): result of (boolean, Pcm.AudioError);
+public function Start(Sink: Port): result of [boolean, Pcm.AudioError];
 begin
   return Ok(Sink.Filled);
 end function;
 
 // Return true after the server acknowledges the last packet on Sink.
-public function Drain(var Sink: Port): result of (boolean, Pcm.AudioError);
+public function Drain(var Sink: Port): result of [boolean, Pcm.AudioError];
 begin
   if not Sink.Filled then
     return Ok(true);
@@ -319,10 +319,10 @@ begin
 end function;
 
 // Dispatch control and stream events for Sink. Return false on timeout after Milliseconds.
-public function Wait(Sink: Port; Milliseconds: uint64): result of (boolean, Pcm.AudioError);
+public function Wait(Sink: Port; Milliseconds: uint64): result of [boolean, Pcm.AudioError];
 requires Milliseconds <= 2000;
 begin
-  const Ready: result of (boolean, Pcm.AudioError) := Connection.Step(Sink.Server, Milliseconds);
+  const Ready: result of [boolean, Pcm.AudioError] := Connection.Step(Sink.Server, Milliseconds);
   if not Ready.IsOk() or (State(Sink.Stream) <> 2) then
     return Error(Pcm.AudioError.DeviceLost);
   end if;

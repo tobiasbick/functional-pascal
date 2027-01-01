@@ -10,43 +10,45 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure ResolvesCheckedSignaturesEvenWhenTheLayoutsAreIdentical();
 begin
   Harness.RunSource(
-    'program ReflectPurity;'#10
-    'uses Std.Reflection as Reflect;'#10
-    'type Query = pure function(Value: int64): int64;'#10
-    'type Action = function(Value: int64): int64;'#10
-    'type Wrapper = function(F: Query): int64;'#10
-    'type Other = function(F: Action): int64;'#10
-    '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10
-    '@Reflect.Target([Reflect.ElementType.Routine])'#10
-    'type Tag = annotation Name: string; end annotation;'#10
-    'var Count: int64 := 0;'#10
-    '@Tag(''ordinary'')'#10
-    'function Tick(X: int64): int64; begin Count := Count + 1; return X + Count; end function;'#10
-    '@Tag(''pure'')'#10
-    'pure function Twice(X: int64): int64; begin return X * 2; end function;'#10
-    '@Tag(''parent'')'#10
-    'function Call(X: Query): int64; begin return X(21); end function;'#10
-    'begin'#10
-    '  const Entries: array of Reflect.RoutineInfo := Reflect.GetRoutines();'#10
-    '  if Entries.Length() <> 3 then panic(''catalog''); end if;'#10
-    '  for Entry: Reflect.RoutineInfo in Entries do'#10
-    '    const Name: string := Entry.GetAnnotation(Tag.typeinfo).Unwrap().Name;'#10
-    '    if Name = ''ordinary'' then'#10
-    '      if Entry.AsCallable(Query.typeinfo) is Some(_) then panic(''forged promise''); end if;'#10
-    '      const Run: Action := Entry.AsCallable(Action.typeinfo).Unwrap();'#10
-    '      if Run(0) <> 1 then panic(''ordinary''); end if;'#10
-    '    elsif Name = ''pure'' then'#10
-    '      const Read: Query := Entry.AsCallable(Query.typeinfo).Unwrap();'#10
-    '      if Read(21) <> 42 then panic(''verified''); end if;'#10
-    '      if Entry.AsCallable(Action.typeinfo) is None then panic(''weakening''); end if;'#10
-    '    else'#10
-    '      if Entry.AsCallable(Other.typeinfo) is Some(_) then panic(''nested''); end if;'#10
-    '      const Apply: Wrapper := Entry.AsCallable(Wrapper.typeinfo).Unwrap();'#10
-    '      if Apply(Twice) <> 42 then panic(''wrapper''); end if;'#10
-    '    end if;'#10
-    '  end for;'#10
-    '  if Count <> 1 then panic(''calls''); end if;'#10
-    'end; end program;', 0, '', []
+    'program ReflectPurity;' + #10 +
+    'uses Std.Reflection as Reflect;' + #10 +
+    'type Query = pure function(Value: int64): int64;' + #10 +
+    'type Action = function(Value: int64): int64;' + #10 +
+    'type Wrapper = function(F: Query): int64;' + #10 +
+    'type Other = function(F: Action): int64;' + #10 +
+    '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)' + #10 +
+    '@Reflect.Target([Reflect.ElementType.Routine])' + #10 +
+    'type Tag = annotation Name: string; end annotation;' + #10 +
+    'var Count: int64 := 0;' + #10 +
+    '@Tag(''ordinary'')' + #10 +
+    'function Tick(X: int64): int64; begin Count := Count + 1; return X + Count; end function;' +
+    #10 +
+    '@Tag(''pure'')' + #10 +
+    'pure function Twice(X: int64): int64; begin return X * 2; end function;' + #10 +
+    '@Tag(''parent'')' + #10 +
+    'function Call(X: Query): int64; begin return X(21); end function;' + #10 +
+    'begin' + #10 +
+    '  const Entries: array of Reflect.RoutineInfo := Reflect.GetRoutines();' + #10 +
+    '  if Entries.Length() <> 3 then panic(''catalog''); end if;' + #10 +
+    '  for Entry: Reflect.RoutineInfo in Entries do' + #10 +
+    '    const Name: string := Entry.GetAnnotation(Tag.typeinfo).Unwrap().Name;' + #10 +
+    '    if Name = ''ordinary'' then' + #10 +
+    '      if Entry.AsCallable(Query.typeinfo) is Some(_) then panic(''forged promise''); end if;' +
+    #10 +
+    '      const Run: Action := Entry.AsCallable(Action.typeinfo).Unwrap();' + #10 +
+    '      if Run(0) <> 1 then panic(''ordinary''); end if;' + #10 +
+    '    elsif Name = ''pure'' then' + #10 +
+    '      const Read: Query := Entry.AsCallable(Query.typeinfo).Unwrap();' + #10 +
+    '      if Read(21) <> 42 then panic(''verified''); end if;' + #10 +
+    '      if Entry.AsCallable(Action.typeinfo) is None then panic(''weakening''); end if;' + #10 +
+    '    else' + #10 +
+    '      if Entry.AsCallable(Other.typeinfo) is Some(_) then panic(''nested''); end if;' + #10 +
+    '      const Apply: Wrapper := Entry.AsCallable(Wrapper.typeinfo).Unwrap();' + #10 +
+    '      if Apply(Twice) <> 42 then panic(''wrapper''); end if;' + #10 +
+    '    end if;' + #10 +
+    '  end for;' + #10 +
+    '  if Count <> 1 then panic(''calls''); end if;' + #10 +
+    'end program;', 0, '', []
   );
 end procedure;
 

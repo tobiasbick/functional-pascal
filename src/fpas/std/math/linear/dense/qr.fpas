@@ -110,8 +110,8 @@ public type QrFactorization = record
   public function ApplyQT(
     Self: QrFactorization;
     Input: Storage.Vector
-  ): result of (Storage.Vector, Storage.DenseError);
-  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Vector, Storage.DenseError];
+  ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
     or (Output.Unwrap().Length() = Self.Rows());
   begin
     const RowN: int64 := Self.RowCount;
@@ -132,8 +132,8 @@ public type QrFactorization = record
   public function ApplyQ(
     Self: QrFactorization;
     Input: Storage.Vector
-  ): result of (Storage.Vector, Storage.DenseError);
-  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Vector, Storage.DenseError];
+  ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
     or (Output.Unwrap().Length() = Self.Rows());
   begin
     const RowN: int64 := Self.RowCount;
@@ -172,8 +172,8 @@ public type QrFactorization = record
   public function SolveLeastSquares(
     Self: QrFactorization;
     RightHandSide: Storage.Vector
-  ): result of (Storage.Vector, Storage.DenseError);
-  ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+  ): result of [Storage.Vector, Storage.DenseError];
+  ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
     or (Output.Unwrap().Length() = Self.Columns());
   begin
     const QtBVector: Storage.Vector := try Self.ApplyQT(RightHandSide);
@@ -199,9 +199,9 @@ end record;
 public function FactorQrWithTolerance(
   System: Storage.Matrix;
   RelativeRankTolerance: float64
-): result of (QrFactorization, Storage.DenseError);
+): result of [QrFactorization, Storage.DenseError];
 requires RelativeRankTolerance >= 0.0;
-ensures (Output: result of (QrFactorization, Storage.DenseError)): not Output.IsOk()
+ensures (Output: result of [QrFactorization, Storage.DenseError]): not Output.IsOk()
   or ((Output.Unwrap().Rows() = System.Rows()) and (Output.Unwrap().Columns() = System.Columns()));
 begin
   if System.IsEmpty() then
@@ -319,8 +319,8 @@ begin
 end function;
 
 // Compute a Householder QR factorization of `System` (`M >= N > 0`) with the default rank tolerance.
-public function FactorQr(System: Storage.Matrix): result of (QrFactorization, Storage.DenseError);
-ensures (Output: result of (QrFactorization, Storage.DenseError)): not Output.IsOk()
+public function FactorQr(System: Storage.Matrix): result of [QrFactorization, Storage.DenseError];
+ensures (Output: result of [QrFactorization, Storage.DenseError]): not Output.IsOk()
   or ((Output.Unwrap().Rows() = System.Rows()) and (Output.Unwrap().Columns() = System.Columns()));
 begin
   if System.IsEmpty() then
@@ -338,8 +338,8 @@ end function;
 public function SolveLeastSquaresQr(
   System: Storage.Matrix;
   RightHandSide: Storage.Vector
-): result of (Storage.Vector, Storage.DenseError);
-ensures (Output: result of (Storage.Vector, Storage.DenseError)): not Output.IsOk()
+): result of [Storage.Vector, Storage.DenseError];
+ensures (Output: result of [Storage.Vector, Storage.DenseError]): not Output.IsOk()
   or (Output.Unwrap().Length() = System.Columns());
 begin
   if System.IsEmpty() then

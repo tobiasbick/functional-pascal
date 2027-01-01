@@ -11,7 +11,7 @@ uses Std.Io.Fs.Temp as Temp;
 uses Std.Process as Process;
 uses Std.Time as Time;
 
-function Scan(Path: string; Entries: int64; Rounds: int64): result of (int64, Fs.IoError);
+function Scan(Path: string; Entries: int64; Rounds: int64): result of [int64, Fs.IoError];
 begin
   var Count: int64 := 0;
   for I: int64 := 1 to Rounds do
@@ -50,7 +50,8 @@ begin
   const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
   const Counts: array of int64 := Tasks.MapBounded(
     [Path, Path, Path, Path], 4,
-    function(Root: string): result of (int64, Fs.IoError) begin
+    function(Root: string): result of [int64, Fs.IoError];
+    begin
       return Scan(Root, Entries, Rounds);
     end function
   ).Unwrap();
@@ -70,7 +71,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Total}');
-end;
-
 end program;
 

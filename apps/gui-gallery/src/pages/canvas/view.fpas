@@ -14,7 +14,7 @@ uses Pages.Canvas.State as Demo;
 uses Shared.Landscape as Landscape;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Demo.Message;
+type View = Gui.View of [Demo.Message];
 
 function Control(Id: string; Item: D.Item): View;
   function Change(Value: Art.Event): Demo.Message;

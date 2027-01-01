@@ -48,8 +48,6 @@ begin
   Console.WriteLn(
     $'indep_u={Indep.StandardUncertainty:F1} diff_u={DiffUnc.StandardUncertainty:F1}'
   );
-end;
-
 end program;
 
 ```

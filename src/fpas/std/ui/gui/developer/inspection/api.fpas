@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Developer.Inspection.Native as T;
 uses Std.Ui.Gui.Developer.Native as N;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Draw Tests for Id in Ui with Options and Rows, Count. Return the native Test result.
 public function Tests(

@@ -68,7 +68,7 @@ begin
     if I = 3 then
       Bump(var Total);
     end if;
-  until I = 4;
+  end repeat until I = 4;
 
   return Total + Total;
 end function;
@@ -79,7 +79,5 @@ begin
   then
     panic('Incorrect result for a general borrow');
   end if;
-end;
-
 end program;
 

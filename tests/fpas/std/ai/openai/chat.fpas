@@ -33,15 +33,16 @@ begin
   const Message: string := '{"role":"assistant","content":"α\nb","reasoning_content":"separate","unknown":true}';
   Server.Execute(
     [Peer.Reply(Post(Request), Completion(Message, 'length'))],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Input: Api.ChatRequest := Api.ChatRequest(
         Model := 'm"', Messages := [
-          Api.Message.System('Brief.'), Api.Message.User('a'#10'"ä\'),
+          Api.Message.System('Brief.'), Api.Message.User('a' + #10 + '"ä\'),
           Api.Message.Assistant('ok', []), Api.Message.User('again')
         ], Temperature := Some(0.5), MaxTokens := Some(24)
       );
       const Answer: Api.Completion := Api.Chat(Peer.Client(Port), Input).Unwrap();
-      Assert.Equal('α'#10'b', Answer.Content);
+      Assert.Equal('α' + #10 + 'b', Answer.Content);
       Assert.Equal('separate', Answer.Reasoning);
       Assert.Equal('length', Answer.FinishReason);
       Assert.Equal(0, Answer.ToolCalls.Length());
@@ -64,16 +65,18 @@ begin
       Peer.Reply(Post(Start + Tool), Completion(Message, 'tool_calls')),
       Peer.Reply(Post(Next), Completion('{"role":"assistant","content":"ready"}', 'stop'))
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       const FunctionTool: Api.Tool := Api.Tool(
         Name := 'lookup', Description := 'Find an item',
         Parameters := Builder.Build(Builder.Object()).Unwrap(), Strict := true
       );
-      const Input: Api.ChatRequest := Peer.Question() with
-        Tools := [FunctionTool];
-        Choice := Api.ToolChoice.Named('lookup');
-      end with;
+      const Input: Api.ChatRequest := Peer.Question() with (
+        Tools := [
+          FunctionTool
+        ], Choice := Api.ToolChoice.Named('lookup')
+      );
       const Answer: Api.Completion := Api.Chat(Endpoint, Input).Unwrap();
       Assert.Equal('', Answer.Content);
       Assert.Equal('tool_calls', Answer.FinishReason);
@@ -81,12 +84,12 @@ begin
         [Api.ToolCall(Id := 'c1', Name := 'lookup', Arguments := '{"q":"book"}')],
         Answer.ToolCalls
       );
-      const FollowUp: Api.ChatRequest := Peer.Question() with
+      const FollowUp: Api.ChatRequest := Peer.Question() with (
         Messages := Input.Messages + [
           Api.Message.Assistant(Answer.Content, Answer.ToolCalls),
           Api.Message.Tool(Answer.ToolCalls[0].Id, 'found')
-        ];
-      end with;
+        ]
+      );
       Assert.Equal('ready', Api.Chat(Endpoint, FollowUp).Unwrap().Content);
     end procedure
   );
@@ -109,29 +112,27 @@ begin
       Peer.Reply(Post(Tools + '"required"' + Output), Call),
       Peer.Reply(Post(Tools + '"none"' + Output), Completion('{"content":"{}"}', 'stop'))
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       const Tool: Api.Tool := Api.Tool(
         Name := 'read',
         Description := 'Find',
         Parameters := Builder.Build(Builder.Object()).Unwrap()
       );
-      const Input: Api.ChatRequest := Peer.Question() with
-        Tools := [Tool];
-        Format := Api.ResponseFormat.JsonObject;
-      end with;
+      const Input: Api.ChatRequest := Peer.Question() with (
+        Tools := [
+          Tool
+        ], Format := Api.ResponseFormat.JsonObject
+      );
       for Choice: Api.ToolChoice in [Api.ToolChoice.Auto, Api.ToolChoice.Required] do
         const Answer: Api.Completion := Api.Chat(
-          Endpoint, Input with
-            Choice := Choice;
-          end with
+          Endpoint, Input with (Choice := Choice)
         ).Unwrap();
         Assert.IsTrue(Answer.Structured is None);
         Assert.Equal('read', Answer.ToolCalls[0].Name);
       end for;
-      const Last: Api.ChatRequest := Input with
-        Choice := Api.ToolChoice.Disabled;
-      end with;
+      const Last: Api.ChatRequest := Input with (Choice := Api.ToolChoice.Disabled);
       const Answer: Api.Completion := Api.Chat(Endpoint, Last).Unwrap();
       Assert.Equal('{}', Json.Serialize(Answer.Structured.Unwrap()));
     end procedure
@@ -157,19 +158,21 @@ begin
       Peer.Reply(ObjectRequest, Completion('{"content":"[]"}', 'stop')),
       Peer.Reply(ObjectRequest, Completion('{"content":"{"}', 'stop'))
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       const Spec: Schema.SchemaDocument := Schema.ParseDocument(Definition.ToUtf8Bytes()).Unwrap();
-      const Input: Api.ChatRequest := Peer.Question() with
-        Format := Api.ResponseFormat.JsonSchema('number', Spec);
-      end with;
+      const Input: Api.ChatRequest := Peer.Question() with (
+        Format := Api.ResponseFormat.JsonSchema(
+          'number',
+          Spec
+        )
+      );
       const Answer: Api.Completion := Api.Chat(Endpoint, Input).Unwrap();
       Assert.Equal('{"n":42}', Json.Serialize(Answer.Structured.Unwrap()));
       Assert.IsTrue(Api.Chat(Endpoint, Input) is Error(Api.ApiError.InvalidOutput));
       Assert.IsTrue(Api.Chat(Endpoint, Input) is Error(Api.ApiError.InvalidOutput));
-      const AsObject: Api.ChatRequest := Input with
-        Format := Api.ResponseFormat.JsonObject;
-      end with;
+      const AsObject: Api.ChatRequest := Input with (Format := Api.ResponseFormat.JsonObject);
       Assert.Equal(
         '{"n":42}',
         Json.Serialize(Api.Chat(Endpoint, AsObject).Unwrap().Structured.Unwrap())
@@ -191,34 +194,15 @@ begin
     Parameters := Builder.Build(Builder.Object()).Unwrap()
   );
   for Invalid: Api.ChatRequest in [
-    Input with
-      Model := '';
-    end with,
-    Input with
-      Messages := [];
-    end with,
-    Input with
-      MaxTokens := Some(0);
-    end with,
-    Input with
-      Temperature := Some(-0.1);
-    end with,
-    Input with
-      Messages := [Api.Message.Tool('', 'x')];
-    end with,
-    Input with
-      Choice := Api.ToolChoice.Required;
-    end with,
-    Input with
-      Tools := [Tool, Tool];
-    end with,
-    Input with
-      Tools := [Tool];
-      Choice := Api.ToolChoice.Named('missing');
-    end with,
-    Input with
-      Format := Api.ResponseFormat.JsonSchema('invalid name', Tool.Parameters);
-    end with
+    Input with (Model := ''),
+    Input with (Messages := []),
+    Input with (MaxTokens := Some(0)),
+    Input with (Temperature := Some(-0.1)),
+    Input with (Messages := [Api.Message.Tool('', 'x')]),
+    Input with (Choice := Api.ToolChoice.Required),
+    Input with (Tools := [Tool, Tool]),
+    Input with (Tools := [Tool], Choice := Api.ToolChoice.Named('missing')),
+    Input with (Format := Api.ResponseFormat.JsonSchema('invalid name', Tool.Parameters))
   ] do
     Assert.IsTrue(Api.Chat(Endpoint, Invalid) is Error(Api.ApiError.InvalidRequest));
   end for;
@@ -227,9 +211,7 @@ begin
   ).Unwrap();
   Assert.IsTrue(
     Api.Chat(
-      Endpoint, Input with
-        Format := Api.ResponseFormat.JsonSchema('x', Bad);
-      end with
+      Endpoint, Input with (Format := Api.ResponseFormat.JsonSchema('x', Bad))
     ) is
     Error(Api.ApiError.InvalidSchema)
   );
@@ -253,7 +235,8 @@ begin
       ),
       Peer.Reply(Request, Completion('{"content":null,"refusal":"declined"}', 'stop'))
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       for Index: int64 := 1 to 7 do
         Assert.IsTrue(Api.Chat(Endpoint, Peer.Question()) is Error(Api.ApiError.InvalidResponse));

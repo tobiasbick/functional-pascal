@@ -65,7 +65,7 @@ begin
     At := At - 1;
     Buffer[At] := DigitByte(Rest mod Base);
     Rest := Rest div Base;
-  until Rest = 0;
+  end repeat until Rest = 0;
 
   return Utf8.DecodeSlice(Buffer, At, Width - At).Unwrap();
 end function;
@@ -104,7 +104,7 @@ begin
     At := At - 1;
     Buffer[At] := DigitByte(cast (Rest mod WideBase) as uint64);
     Rest := Rest div WideBase;
-  until Rest = 0;
+  end repeat until Rest = 0;
 
   return Utf8.DecodeSlice(Buffer, At, Width - At).Unwrap();
 end function;

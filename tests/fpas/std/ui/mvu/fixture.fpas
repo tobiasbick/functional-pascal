@@ -19,13 +19,13 @@ public type Message = enum
 end enum;
 
 // The session used by the test application.
-public type Session = Mvu.Session of (int64, Message, string, string);
+public type Session = Mvu.Session of [int64, Message, string, string];
 
-type Transition = Mvu.Transition of (int64, Message, string);
+type Transition = Mvu.Transition of [int64, Message, string];
 
-type HostRequest = Mvu.HostRequest of string;
+type HostRequest = Mvu.HostRequest of [string];
 
-type Command = Mvu.Command of (Message, string);
+type Command = Mvu.Command of [Message, string];
 
 var HostModels: array of int64 := [];
 var Requests: array of HostRequest := [];

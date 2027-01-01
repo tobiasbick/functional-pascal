@@ -21,7 +21,7 @@ public function Source(
   World: Model.WorkspaceSemantics;
   InputsSet: Inputs.Snapshot;
   Path: string
-): result of (Pool.SyntaxFile, string);
+): result of [Pool.SyntaxFile, string];
 begin
   const Id: int64 := Locations.File(World, Path);
   if Id < 0 then
@@ -41,7 +41,7 @@ begin
   const At: int64 := Text.LinePast(Data, 0);
   if (At < Data.Length()) and (Data[At] = 13) then
     return if (At + 1 < Data.Length()) and (Data[At + 1] = 10) then
-      #13#10
+      #13 + #10
     else
       #13
     end if;
@@ -60,7 +60,7 @@ public procedure Put(
 );
 begin
   const Replacement: string := S.Replace(
-    S.Replace(S.Replace(Value, #13#10, #10), #13, #10),
+    S.Replace(S.Replace(Value, #13 + #10, #10), #13, #10),
     #10,
     Ending(Doc.Text)
   );

@@ -24,13 +24,13 @@ type Command = enum
   Pause(Milliseconds: int64);
 end enum;
 
-type Scores = TreeMap.Table of (string, int64);
+type Scores = TreeMap.Table of [string, int64];
 
-type ScoreActor = Actors.Actor of (Scores, Command, int64, Fault);
+type ScoreActor = Actors.Actor of [Scores, Command, int64, Fault];
 
-type ScoreRef = Actors.Ref of (Command, int64, Fault);
+type ScoreRef = Actors.Ref of [Command, int64, Fault];
 
-function Apply(var State: Scores; Request: Command): result of (int64, Fault);
+function Apply(var State: Scores; Request: Command): result of [int64, Fault];
 begin
   case Request of
     when Command.Put(const Key: string, const Value: int64):
@@ -49,7 +49,7 @@ begin
   end case;
 end function;
 
-function Describe(Answer: Actors.Answer of (int64, Fault)): string;
+function Describe(Answer: Actors.Answer of [int64, Fault]): string;
 begin
   return case Answer of
     when Actors.Answer.Replied(Ok(const Value: int64)): Format.Int64(Value, Format.Radix.Decimal);
@@ -76,9 +76,10 @@ begin
   );
   const Target: ScoreRef := Actors.Address(Limited);
   discard Actors.Tell(Target, Command.Put('first', 1));
-  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const Waiting: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-    Within, function(): result of (boolean, Fault) begin
+  const Started: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const Waiting: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+    Within, function(): result of [boolean, Fault];
+    begin
       discard Mailboxes.Offer(Started, true);
       return Ok(Actors.TellWhenReady(Target, Command.Put('second', 2)));
     end function
@@ -103,10 +104,11 @@ end procedure;
 
 procedure CheckStopped(Within: Tasks.Scope);
 begin
-  const Woken: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Woken: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
   const Ui: Dispatchers.Dispatcher := Dispatchers.AttachCurrent(
     Some(
-      procedure() begin
+      procedure();
+      begin
         discard Mailboxes.Offer(Woken, true);
       end procedure
     )
@@ -115,8 +117,9 @@ begin
     Placement := Actors.Placement.Bound(Ui)
   );
   const Pending: ScoreActor := Actors.Spawn(Within, TreeMap.Empty(), Apply, Settings);
-  const Sender: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-    Within, function(): result of (boolean, Fault) begin
+  const Sender: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+    Within, function(): result of [boolean, Fault];
+    begin
       return Ok(Actors.Ask(Actors.Address(Pending), Command.Count, 2000) = Actors.Answer.Closed);
     end function
   );
@@ -207,7 +210,7 @@ begin
   Dispatchers.Close(Ui);
 end procedure;
 
-function Exercise(Within: Tasks.Scope): result of (int64, Fault);
+function Exercise(Within: Tasks.Scope): result of [int64, Fault];
 begin
   const Table: ScoreActor := Actors.Spawn(
     Within, TreeMap.Empty(), Apply, Actors.SpawnOptions(Capacity := 4)
@@ -264,10 +267,11 @@ begin
   end for;
 
   // Bound dispatcher runs turns on the calling thread via Pump and invokes Wake.
-  const WakeBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(8);
+  const WakeBox: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(8);
   const Ui: Dispatchers.Dispatcher := Dispatchers.AttachCurrent(
     Some(
-      procedure() begin
+      procedure();
+      begin
         discard Mailboxes.Offer(WakeBox, true);
       end procedure
     )
@@ -317,7 +321,5 @@ end function;
 begin
   discard Tasks.Run(Exercise, 2);
   Console.Write('done');
-end;
-
 end program;
 

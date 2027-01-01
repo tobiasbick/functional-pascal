@@ -10,7 +10,10 @@ uses Std.Text.Json as Json;
 uses Compiler.Source.Diagnostics.JsonFields as Fields;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Sample: string := 'program Demo;'#13#10'procedure Outer();'#13#10'  procedure Inner(Name: string);'#13#10'  begin'#13#10'    // ü Name'#13#10'    discard ''Name'';'#13#10'  end procedure;'#13#10'begin null; end procedure;'#13#10'begin null; end;'#13#10;
+const Sample: string := 'program Demo;' + #13 + #10 + 'procedure Outer();' + #13 + #10 +
+  '  procedure Inner(Name: string);' + #13 + #10 + '  begin' + #13 + #10 + '    // ü Name' + #13 +
+  #10 + '    discard ''Name'';' + #13 + #10 + '  end procedure;' + #13 + #10 +
+  'begin null; end procedure;' + #13 + #10 + 'begin null;' + #13 + #10;
 
 // Run a command and require a clean error stream.
 function Run(Base: string; Args: array of string; Status: int64): string;
@@ -87,9 +90,9 @@ end procedure;
 procedure ReadsThroughTheLargestLineNumberAndRejectsOverflow();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'notes.md', 'first'#10'last'#10);
+  Harness.Write(Work.Directory, 'notes.md', 'first' + #10 + 'last' + #10);
   const Args: array of string := ['read', 'notes.md', '--lines'];
-  Assert.Equal('2 | last'#10, Run(Work.Directory, Args + ['2:9223372036854775807'], 0));
+  Assert.Equal('2 | last' + #10, Run(Work.Directory, Args + ['2:9223372036854775807'], 0));
   for Last: string in ['9223372036854775808', '-0', '02', '+2', '2.0', '2e1', ''] do
     discard Run(Work.Directory, Args + ['2:' + Last, '--json'], 2);
   end for;
@@ -100,7 +103,7 @@ procedure FilesApplyGlobsTestsAndIgnoreRules();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Directory.Create(Harness.Join(Work.Directory, 'tests')).Unwrap();
-  Harness.Write(Work.Directory, '.gitignore', '*.tmp'#10'/draft.md'#10);
+  Harness.Write(Work.Directory, '.gitignore', '*.tmp' + #10 + '/draft.md' + #10);
   Harness.Write(Work.Directory, 'draft.md', 'needle');
   Harness.Write(Work.Directory, 'page.md', 'needle');
   Harness.Write(Work.Directory, 'tests/check.fpas', '// needle');
@@ -119,7 +122,7 @@ begin
     'app.fpasproj',
     '{"version":1,"name":"sample","kind":"program","entry":"tests/main.fpas"}'
   );
-  Harness.Write(Work.Directory, 'tests/main.fpas', 'program Sample; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'tests/main.fpas', 'program Sample; begin null; end program;');
   Assert.ContainsText(
     'main.fpas',
     Run(Work.Directory, ['files', '--project-file', 'app.fpasproj', '--glob', 'tests/**/*.fpas'], 0)
@@ -134,7 +137,8 @@ begin
   Harness.Write(
     Work.Directory,
     'problem.fpas',
-    'unit Problems;'#10'procedure Report();'#10'begin'#10'  discard ''Duplicate name'';'#10'end procedure;'#10
+    'unit Problems;' + #10 + 'procedure Report();' + #10 + 'begin' + #10 +
+    '  discard ''Duplicate name'';' + #10 + 'end procedure;' + #10
   );
   Harness.Write(Work.Directory, 'problem_test.fpas', '// Duplicate name');
   const Search: string := Run(Work.Directory, ['search', 'Duplicate name', '--json'], 0);
@@ -157,7 +161,7 @@ end procedure;
 procedure ReadPagesRejectStaleAndUnrelatedCursors();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'notes.md', 'one'#10'two'#10'three'#10);
+  Harness.Write(Work.Directory, 'notes.md', 'one' + #10 + 'two' + #10 + 'three' + #10);
   const Args: array of string := ['read', 'notes.md', '--lines', '2:3', '--json', '--limit', '1'];
   const First: string := Run(Work.Directory, Args, 0);
   Assert.ContainsText('"line":2,"text":"two"', First);
@@ -170,7 +174,7 @@ begin
   const Next: array of string := Args + ['--cursor', Token];
   Assert.ContainsText('"line":3,"text":"three"', Run(Work.Directory, Next, 0));
   discard Run(Work.Directory, ['files', '--cursor', Token, '--json'], 2);
-  Harness.Write(Work.Directory, 'notes.md', 'new'#10'two'#10'three'#10);
+  Harness.Write(Work.Directory, 'notes.md', 'new' + #10 + 'two' + #10 + 'three' + #10);
   Assert.ContainsText('"status":"stale"', Run(Work.Directory, Next, 2));
 end procedure;
 

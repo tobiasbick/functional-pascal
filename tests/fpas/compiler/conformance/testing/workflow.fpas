@@ -38,8 +38,8 @@ end function;
 procedure AutomaticJobsIsTheDefaultAndAnExplicitCountOverridesIt();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'one.fpas', 'program One; begin null; end; end program;');
-  Harness.Write(Work.Directory, 'two.fpas', 'program Two; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'one.fpas', 'program One; begin null; end program;');
+  Harness.Write(Work.Directory, 'two.fpas', 'program Two; begin null; end program;');
   Harness.Write(
     Work.Directory, 'suite.fpasproj',
     '{"version":1,"kind":"tests","name":"suite","entries":["one.fpas","two.fpas"]}'
@@ -63,7 +63,7 @@ begin
   Harness.Write(
     Work.Directory, 'slow.fpas',
     'program Slow; uses Std.Execution.Timers as Timers; uses Std.Time as Time; ' +
-    'begin discard Timers.Sleep(Time.FromSeconds(7)).Unwrap(); end; end program;'
+    'begin discard Timers.Sleep(Time.FromSeconds(7)).Unwrap(); end program;'
   );
   Harness.Write(
     Work.Directory, 'suite.fpasproj',
@@ -89,15 +89,15 @@ begin
   Harness.Write(
     Work.Directory,
     'fail.fpas',
-    'program Fail; begin panic(''stop here''); end; end program;'
+    'program Fail; begin panic(''stop here''); end program;'
   );
   Harness.Write(
     Work.Directory, 'late.fpas',
-    'program Late; uses Std.Io.Fs.File as Files; begin discard Files.Create(''late-ran'').Unwrap(); end; end program;'
+    'program Late; uses Std.Io.Fs.File as Files; begin discard Files.Create(''late-ran'').Unwrap(); end program;'
   );
   Harness.Write(
     Work.Directory, 'other.fpas',
-    'program Other; uses Std.Io.Fs.File as Files; begin discard Files.Create(''other-ran'').Unwrap(); end; end program;'
+    'program Other; uses Std.Io.Fs.File as Files; begin discard Files.Create(''other-ran'').Unwrap(); end program;'
   );
   Harness.Write(
     Work.Directory, 'first.fpasproj',
@@ -163,7 +163,7 @@ begin
   ).Unwrap();
   var Out: array of uint8 := [];
   var Log: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   var Closed: boolean := false;
   var Released: boolean := false;
   while (Status is None) or not Closed do
@@ -199,20 +199,22 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fail.fpas',
-    'program Fail; uses Std.Io.Fs as Fs; begin '#10 +
-    'while not Fs.Exists(''started'').Unwrap() do null; end while; panic(''stop here''); end; end program;'
+    'program Fail; uses Std.Io.Fs as Fs; begin ' + #10 +
+    'while not Fs.Exists(''started'').Unwrap() do null; end while; panic(''stop here''); end program;'
   );
   Harness.Write(
     Work.Directory, 'peer.fpas',
-    'program Peer; uses Std.Io.Fs as Fs; uses Std.Io.Fs.File as Files; uses Std.Console as Console; '#10 +
-    'uses Std.Execution.Timers as Timers; uses Std.Time as Time; '#10 +
-    'begin discard Files.Create(''started'').Unwrap(); '#10 +
-    'while not Fs.Exists(''release'').Unwrap() do discard Timers.Sleep(Time.FromMilliseconds(5)).Unwrap(); end while; '#10 +
-    'Console.WriteLn(''peer finished''); end; end program;'
+    'program Peer; uses Std.Io.Fs as Fs; uses Std.Io.Fs.File as Files; uses Std.Console as Console; ' +
+    #10 +
+    'uses Std.Execution.Timers as Timers; uses Std.Time as Time; ' + #10 +
+    'begin discard Files.Create(''started'').Unwrap(); ' + #10 +
+    'while not Fs.Exists(''release'').Unwrap() do discard Timers.Sleep(Time.FromMilliseconds(5)).Unwrap(); end while; ' +
+    #10 +
+    'Console.WriteLn(''peer finished''); end program;'
   );
   Harness.Write(
     Work.Directory, 'late.fpas',
-    'program Late; uses Std.Io.Fs.File as Files; begin discard Files.Create(''late-ran'').Unwrap(); end; end program;'
+    'program Late; uses Std.Io.Fs.File as Files; begin discard Files.Create(''late-ran'').Unwrap(); end program;'
   );
   Harness.Write(
     Work.Directory, 'suite.fpasproj',
@@ -236,10 +238,10 @@ begin
   end if;
   Harness.Write(
     Directory, 'theory.fpas',
-    'unit Theory; uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
-    '@Test.Theory ' + EarlierRow + '@Test.InlineData(1) @Test.InlineData(2)'#10 +
+    'unit Theory; uses Std.Test as Test; uses Std.Test.Assert as Assert;' + #10 +
+    '@Test.Theory ' + EarlierRow + '@Test.InlineData(1) @Test.InlineData(2)' + #10 +
     'procedure Value(ValueToCheck: int64); begin Assert.IsTrue(ValueToCheck <= ' + Expected +
-    '); end procedure;'#10'end unit;'
+    '); end procedure;' + #10 + 'end unit;'
   );
 end procedure;
 
@@ -287,17 +289,17 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'debug.fpas',
-    'unit Debug;'#10 +
-    'uses Std.Console as Console;'#10 +
-    'uses Std.Test as Test;'#10 +
-    '@Test.Theory @Test.InlineData(4) @Test.InlineData(9)'#10 +
-    'procedure Pick(Value: int64);'#10 +
-    'begin'#10 +
-    '  const Doubled: int64 := Value * 2;'#10 +
-    '  const Repeated: array of int64 := array.CreateFilled(3, Doubled);'#10 +
-    '  if Repeated[2] <> 18 then panic(''wrong row''); end if;'#10 +
-    '  Console.WriteLn(''selected row'');'#10 +
-    'end procedure;'#10'end unit;'
+    'unit Debug;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Test as Test;' + #10 +
+    '@Test.Theory @Test.InlineData(4) @Test.InlineData(9)' + #10 +
+    'procedure Pick(Value: int64);' + #10 +
+    'begin' + #10 +
+    '  const Doubled: int64 := Value * 2;' + #10 +
+    '  const Repeated: array of int64 := array.CreateFilled(3, Doubled);' + #10 +
+    '  if Repeated[2] <> 18 then panic(''wrong row''); end if;' + #10 +
+    '  Console.WriteLn(''selected row'');' + #10 +
+    'end procedure;' + #10 + 'end unit;'
   );
   Harness.Write(
     Work.Directory, 'suite.fpasproj',
@@ -335,7 +337,7 @@ begin
   discard Directories.Create(Member).Unwrap();
   Harness.Write(
     Member, 'standalone.fpas',
-    'program Standalone; uses Std.Io.Fs.File as Files; begin discard Files.Create(''debug-ran'').Unwrap(); end; end program;'
+    'program Standalone; uses Std.Io.Fs.File as Files; begin discard Files.Create(''debug-ran'').Unwrap(); end program;'
   );
   Harness.Write(
     Member, 'suite.fpasproj',

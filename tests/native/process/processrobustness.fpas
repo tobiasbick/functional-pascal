@@ -28,7 +28,7 @@ procedure Capture(
   Marker: string;
   var Output: array of uint8;
   var ErrorOutput: array of uint8;
-  var Status: option of Child.ExitStatus
+  var Status: option of [Child.ExitStatus]
 );
 begin
   const Started: uint64 := Time.MonotonicMilliseconds().Unwrap();
@@ -94,7 +94,7 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Demo; begin discard Missing; end; end program;'
+    'program Demo; begin discard Missing; end program;'
   );
   const Args: array of string := if Command = 'check' then
     ['check', 'main.fpas', '--progress', 'off']
@@ -120,11 +120,11 @@ begin
     ).Unwrap();
     var Output: array of uint8 := [];
     var Errors: array of uint8 := [];
-    var Status: option of Child.ExitStatus := None;
+    var Status: option of [Child.ExitStatus] := None;
     Capture(Running, '', var Output, var Errors, var Status);
     Assert.Equal(Some(Child.ExitStatus.Exited(ExitCode)), Status);
     Assert.IsTrue(Raw.Contains(Output, Code.ToUtf8Bytes()));
-    Assert.Equal(Enabled, Raw.Contains(Output, #27'[1;31m'.ToUtf8Bytes()));
+    Assert.Equal(Enabled, Raw.Contains(Output, (#27 + '[1;31m').ToUtf8Bytes()));
   end for;
 end procedure;
 #endif
@@ -146,11 +146,15 @@ begin
 
   var Output: array of uint8 := [];
   var ErrorOutput: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   Capture(Running, 'CON_READY', var Output, var ErrorOutput, var Status);
-  InputText(Running, 'aü'#3#27'[A'#13#127);
+  InputText(Running, 'aü' + #3 + #27 + '[A' + #13 + #127);
 #if target.os = 'linux' or target.os = 'freebsd'
-  InputText(Running, #27'[Z'#27'[15~'#27'[<0;5;3M'#27'[<32;6;4M'#27'[<0;5;3m'#27'[<64;5;3M');
+  InputText(
+    Running,
+    #27 + '[Z' + #27 + '[15~' + #27 + '[<0;5;3M' + #27 + '[<32;6;4M' + #27 + '[<0;5;3m' + #27 +
+    '[<64;5;3M'
+  );
 #endif
   Capture(Running, 'CON_RESIZE', var Output, var ErrorOutput, var Status);
   Assert.IsTrue(Child.ResizeTerminal(Running, 100, 30).Unwrap());
@@ -168,13 +172,13 @@ begin
   const InputPath: string := Harness.Join(Work.Directory, 'input.bin');
   const OutputPath: string := Harness.Join(Work.Directory, 'output.bin');
   const ErrorPath: string := Harness.Join(Work.Directory, 'error.bin');
-  const Content: array of uint8 := ('Grüße'#0#10'診断').ToUtf8Bytes();
+  const Content: array of uint8 := ('Grüße' + #0 + #10 + '診断').ToUtf8Bytes();
   discard File.WriteBytes(InputPath, Content).Unwrap();
   using const Running: Child.Handle := StartFiles(ProgramPath, InputPath, OutputPath, ErrorPath);
 
   var Output: array of uint8 := [];
   var ErrorOutput: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   Capture(Running, '', var Output, var ErrorOutput, var Status);
   Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
   Assert.Empty(Output);
@@ -239,7 +243,7 @@ begin
 
   var Output: array of uint8 := [];
   var ErrorOutput: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   Capture(Running, '', var Output, var ErrorOutput, var Status);
   Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
   Assert.Empty(Output);
@@ -264,7 +268,7 @@ begin
 
   var Output: array of uint8 := [];
   var ErrorOutput: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   Capture(Running, '', var Output, var ErrorOutput, var Status);
   Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
   Assert.Empty(Output);
@@ -301,7 +305,7 @@ begin
 
   var Output: array of uint8 := [];
   var ErrorOutput: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   Capture(Running, 'SUB_READY', var Output, var ErrorOutput, var Status);
   InputText(Running, #3);
   Capture(Running, '', var Output, var ErrorOutput, var Status);
@@ -323,7 +327,7 @@ begin
   ).Unwrap();
   var Output: array of uint8 := [];
   var ErrorOutput: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   Capture(Running, 'SUB_READY', var Output, var ErrorOutput, var Status);
   Assert.IsTrue(Child.RequestStop(Running).Unwrap());
   if Mode = 'abandon' then
@@ -377,12 +381,12 @@ begin
     Pair.Read
   ).Unwrap();
   discard Pipes.CloseStream(Pair.Read).Unwrap();
-  const Content: string := 'payload'#0'ä';
+  const Content: string := 'payload' + #0 + 'ä';
   InputText(Producer, Content);
   discard Child.CloseStdin(Producer).Unwrap();
   var Output: array of uint8 := [];
   var Errors: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   Capture(Producer, '', var Output, var Errors, var Status);
   Assert.Equal(Some(Child.ExitStatus.Exited(0)), Status);
   Assert.Empty(Output);
@@ -481,90 +485,94 @@ end procedure;
 
 function ChildHelperSource(): string;
 begin
-  return 'program ChildHelper;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Execution.Timers as Timers;'#10
-    'uses Std.Io.Fs.File as File;'#10
-    'uses Std.Io.Fs.Native as FsNative;'#10
-    'uses Std.Io.Streams as Streams;'#10
-    'uses Std.Process as Process;'#10
-    'uses Std.Time as Time;'#10
-    '#if target.os = ''windows'''#10
-    'library Kernel32 windows ''kernel32.dll''; end library;'#10
-    'function GetStdHandle(Which: int32): uint64 external Kernel32 name ''GetStdHandle'';'#10
-    'function CloseHandle(H: uint64): int32 external Kernel32 name ''CloseHandle'';'#10
-    '#else'#10
-    'library LibC linux ''libc.so.6''; freebsd ''libc.so.7''; end library;'#10
-    'function CloseFd(Fd: int32): int32 external LibC name ''close'';'#10
-    '#endif'#10
-    'begin'#10
-    '  const Args: array of string := Process.Arguments();'#10
-    '  if Args.Length() = 0 then return; end if;'#10
-    '  case Args[0] of'#10
-    '    when ''check'':'#10
-    '      if Args.Length() <> 4 then panic(''arg count''); end if;'#10
-    '      if Args[1] <> '''' then panic(''empty arg''); end if;'#10
-    '      if Args[2] <> ''literal with spaces'' then panic(''spaces arg''); end if;'#10
-    '      if Args[3] <> ''quote" and slash''#92 then panic(''quote arg''); end if;'#10
-    '      Console.Write(''hello'');'#10
-    '      Console.WriteError(''note'');'#10
-    '      Process.SetExitCode(7);'#10
-    '    when ''flood'':'#10
-    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();'#10
-    '      discard File.WriteAll(Out, array.CreateFilled(200000, cast 65 as uint8)).Unwrap();'#10
-    '    when ''sleep'':'#10
-    '      discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();'#10
-    '    when ''close-output'', ''exit-after-close'':'#10
-    '#if target.os = ''windows'''#10
-    '      discard CloseHandle(GetStdHandle(-11));'#10
-    '      discard CloseHandle(GetStdHandle(-12));'#10
-    '#else'#10
-    '      discard CloseFd(1);'#10
-    '      discard CloseFd(2);'#10
-    '#endif'#10
-    '      if Args[0] = ''exit-after-close'' then'#10
-    '        using const Signal: FsNative.Reader := Streams.OpenStdin().Unwrap();'#10
-    '        discard File.ReadChunk(Signal, 1).Unwrap();'#10
-    '        Process.SetExitCode(23);'#10
-    '      else'#10
-    '        discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();'#10
-    '      end if;'#10
-    '    when ''interactive'':'#10
-    '      using const Inp: FsNative.Reader := Streams.OpenStdin().Unwrap();'#10
-    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();'#10
-    '      var Data: array of uint8 := File.ReadChunk(Inp, 64).Unwrap();'#10
-    '      while Data.Length() > 0 do'#10
-    '        discard File.WriteAll(Out, Data).Unwrap();'#10
-    '        Data := File.ReadChunk(Inp, 64).Unwrap();'#10
-    '      end while;'#10
-    '      Process.SetExitCode(4);'#10
-    '    when ''queued-input'':'#10
-    '      discard Timers.Sleep(Time.FromMilliseconds(40)).Unwrap();'#10
-    '      using const Inp: FsNative.Reader := Streams.OpenStdin().Unwrap();'#10
-    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();'#10
-    '      var Data: array of uint8 := File.ReadChunk(Inp, 64).Unwrap();'#10
-    '      while Data.Length() > 0 do'#10
-    '        discard File.WriteAll(Out, Data).Unwrap();'#10
-    '        Data := File.ReadChunk(Inp, 64).Unwrap();'#10
-    '      end while;'#10
-    '      Process.SetExitCode(4);'#10
-    '    when ''context'':'#10
-    '      const Mode: string := Args[1];'#10
-    '      const Val: string := Process.Environment(''FPAS_CHILD_OVERRIDE'').Unwrap();'#10
-    '      if Val <> ''Gr''#252#223''e'' then panic(''override mismatch''); end if;'#10
-    '      if Process.Environment(''FPAS_CHILD_REMOVE'') is Ok(_) then panic(''removed present''); end if;'#10
-    '      if Mode = ''inherit'' then'#10
-    '        if not (Process.Environment(''FPAS_CHILD_KEEP'') is Ok(''kept'')) then panic(''inherit missing''); end if;'#10
-    '      else'#10
-    '        if Process.Environment(''FPAS_CHILD_KEEP'') is Ok(_) then panic(''replace leaked''); end if;'#10
-    '      end if;'#10
-    '    when ''exit0'':'#10
-    '      null;'#10
-    '    else'#10
-    '      panic(''unknown mode'');'#10
-    '  end case;'#10
-    'end;'#10
-    'end program;'#10;
+  return 'program ChildHelper;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Execution.Timers as Timers;' + #10 +
+    'uses Std.Io.Fs.File as File;' + #10 +
+    'uses Std.Io.Fs.Native as FsNative;' + #10 +
+    'uses Std.Io.Streams as Streams;' + #10 +
+    'uses Std.Process as Process;' + #10 +
+    'uses Std.Time as Time;' + #10 +
+    '#if target.os = ''windows''' + #10 +
+    'library Kernel32 windows ''kernel32.dll''; end library;' + #10 +
+    'function GetStdHandle(Which: int32): uint64 external Kernel32 name ''GetStdHandle'';' + #10 +
+    'function CloseHandle(H: uint64): int32 external Kernel32 name ''CloseHandle'';' + #10 +
+    '#else' + #10 +
+    'library LibC linux ''libc.so.6''; freebsd ''libc.so.7''; end library;' + #10 +
+    'function CloseFd(Fd: int32): int32 external LibC name ''close'';' + #10 +
+    '#endif' + #10 +
+    'begin' + #10 +
+    '  const Args: array of string := Process.Arguments();' + #10 +
+    '  if Args.Length() = 0 then return; end if;' + #10 +
+    '  case Args[0] of' + #10 +
+    '    when ''check'':' + #10 +
+    '      if Args.Length() <> 4 then panic(''arg count''); end if;' + #10 +
+    '      if Args[1] <> '''' then panic(''empty arg''); end if;' + #10 +
+    '      if Args[2] <> ''literal with spaces'' then panic(''spaces arg''); end if;' + #10 +
+    '      if Args[3] <> ''quote" and slash'' + #92 then panic(''quote arg''); end if;' + #10 +
+    '      Console.Write(''hello'');' + #10 +
+    '      Console.WriteError(''note'');' + #10 +
+    '      Process.SetExitCode(7);' + #10 +
+    '    when ''flood'':' + #10 +
+    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();' + #10 +
+    '      discard File.WriteAll(Out, array.CreateFilled(200000, cast 65 as uint8)).Unwrap();' +
+    #10 +
+    '    when ''sleep'':' + #10 +
+    '      discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();' + #10 +
+    '    when ''close-output'', ''exit-after-close'':' + #10 +
+    '#if target.os = ''windows''' + #10 +
+    '      discard CloseHandle(GetStdHandle(-11));' + #10 +
+    '      discard CloseHandle(GetStdHandle(-12));' + #10 +
+    '#else' + #10 +
+    '      discard CloseFd(1);' + #10 +
+    '      discard CloseFd(2);' + #10 +
+    '#endif' + #10 +
+    '      if Args[0] = ''exit-after-close'' then' + #10 +
+    '        using const Signal: FsNative.Reader := Streams.OpenStdin().Unwrap();' + #10 +
+    '        discard File.ReadChunk(Signal, 1).Unwrap();' + #10 +
+    '        Process.SetExitCode(23);' + #10 +
+    '      else' + #10 +
+    '        discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();' + #10 +
+    '      end if;' + #10 +
+    '    when ''interactive'':' + #10 +
+    '      using const Inp: FsNative.Reader := Streams.OpenStdin().Unwrap();' + #10 +
+    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();' + #10 +
+    '      var Data: array of uint8 := File.ReadChunk(Inp, 64).Unwrap();' + #10 +
+    '      while Data.Length() > 0 do' + #10 +
+    '        discard File.WriteAll(Out, Data).Unwrap();' + #10 +
+    '        Data := File.ReadChunk(Inp, 64).Unwrap();' + #10 +
+    '      end while;' + #10 +
+    '      Process.SetExitCode(4);' + #10 +
+    '    when ''queued-input'':' + #10 +
+    '      discard Timers.Sleep(Time.FromMilliseconds(40)).Unwrap();' + #10 +
+    '      using const Inp: FsNative.Reader := Streams.OpenStdin().Unwrap();' + #10 +
+    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();' + #10 +
+    '      var Data: array of uint8 := File.ReadChunk(Inp, 64).Unwrap();' + #10 +
+    '      while Data.Length() > 0 do' + #10 +
+    '        discard File.WriteAll(Out, Data).Unwrap();' + #10 +
+    '        Data := File.ReadChunk(Inp, 64).Unwrap();' + #10 +
+    '      end while;' + #10 +
+    '      Process.SetExitCode(4);' + #10 +
+    '    when ''context'':' + #10 +
+    '      const Mode: string := Args[1];' + #10 +
+    '      const Val: string := Process.Environment(''FPAS_CHILD_OVERRIDE'').Unwrap();' + #10 +
+    '      if Val <> ''Gr'' + #252 + #223 + ''e'' then panic(''override mismatch''); end if;' +
+    #10 +
+    '      if Process.Environment(''FPAS_CHILD_REMOVE'') is Ok(_) then panic(''removed present''); end if;' +
+    #10 +
+    '      if Mode = ''inherit'' then' + #10 +
+    '        if not (Process.Environment(''FPAS_CHILD_KEEP'') is Ok(''kept'')) then panic(''inherit missing''); end if;' +
+    #10 +
+    '      else' + #10 +
+    '        if Process.Environment(''FPAS_CHILD_KEEP'') is Ok(_) then panic(''replace leaked''); end if;' +
+    #10 +
+    '      end if;' + #10 +
+    '    when ''exit0'':' + #10 +
+    '      null;' + #10 +
+    '    else' + #10 +
+    '      panic(''unknown mode'');' + #10 +
+    '  end case;' + #10 +
+    'end program;' + #10;
 end function;
 
 @Test.Fact
@@ -580,7 +588,7 @@ begin
   );
   const Captured: Child.RunOutput := Child.Run(
     Executable,
-    ['check', '', 'literal with spaces', 'quote" and slash'#92],
+    ['check', '', 'literal with spaces', 'quote" and slash' + #92],
     Child.RunLimits()
   ).Unwrap();
   Assert.Equal(Child.ExitStatus.Exited(7), Captured.Status);
@@ -610,12 +618,15 @@ begin
 #endif
   const Settings: Child.StartOptions := Child.StartOptions(
     WorkingDirectory := Work.Directory,
-    Environment := [Spelling: 'Gr'#252#223'e'],
+    Environment := [Spelling: 'Gr' + #252 + #223 + 'e'],
     UnsetEnvironment := ['FPAS_CHILD_REMOVE']
   );
-  const InheritedSettings: Child.StartOptions := Settings with
-    Environment := [Spelling: 'Gr'#252#223'e', 'FPAS_CHILD_KEEP': 'kept'];
-  end with;
+  const InheritedSettings: Child.StartOptions := Settings with (
+    Environment := [
+      Spelling: 'Gr' + #252 + #223 + 'e',
+      'FPAS_CHILD_KEEP': 'kept'
+    ]
+  );
   const Inherited: Child.RunOutput := Child.RunWithOptions(
     Executable,
     ['context', 'inherit'],
@@ -623,10 +634,10 @@ begin
     Child.RunLimits()
   ).Unwrap();
   Assert.Equal(Child.ExitStatus.Exited(0), Inherited.Status);
-  const Replacement: Child.StartOptions := Settings with
-    WorkingDirectory := Work.Directory;
-    InheritEnvironment := false;
-  end with;
+  const Replacement: Child.StartOptions := Settings with (
+    WorkingDirectory := Work.Directory,
+    InheritEnvironment := false
+  );
   const Isolated: Child.RunOutput := Child.RunWithOptions(
     Executable,
     ['context', 'replace'],
@@ -716,7 +727,7 @@ begin
     Assert.Equal(cast 4 as uint64, Child.WriteStdin(Task, Payload, 3000).Unwrap());
     var Output: array of uint8 := [];
     var ErrorOutput: array of uint8 := [];
-    var Status: option of Child.ExitStatus := None;
+    var Status: option of [Child.ExitStatus] := None;
     Assert.IsTrue(Child.CloseStdin(Task).Unwrap());
     Assert.IsFalse(Child.CloseStdin(Task).Unwrap());
     Assert.IsTrue(Child.WriteStdin(Task, Payload, 0) is Error(Child.IoError.Other));
@@ -735,7 +746,7 @@ begin
     Assert.IsTrue(Child.CloseStdin(Task).Unwrap());
     var Output: array of uint8 := [];
     var ErrorOutput: array of uint8 := [];
-    var Status: option of Child.ExitStatus := None;
+    var Status: option of [Child.ExitStatus] := None;
     Capture(Task, '', var Output, var ErrorOutput, var Status);
     Assert.Equal(Some(Child.ExitStatus.Exited(4)), Status);
     Assert.Equal(Payload, Output);

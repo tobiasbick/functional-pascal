@@ -30,7 +30,7 @@ begin
   return Parcel(Text := Text, Number := Number);
 end function;
 
-function Pick(Text: string; N: int64): option of string;
+function Pick(Text: string; N: int64): option of [string];
 begin
   var Flag: int64 := N;
   while Flag > 1 do
@@ -44,7 +44,7 @@ begin
   return Some(Text);
 end function;
 
-function TryRead(Text: string; N: int64): result of (int64, string);
+function TryRead(Text: string; N: int64): result of [int64, string];
 begin
   var Flag: int64 := N;
   while Flag > 1 do
@@ -62,8 +62,8 @@ procedure CheckLocal();
 begin
   for I: int64 := 1 to 8 do
     const Item: Parcel := Pack(Fresh(I), I);
-    const Choice: option of string := Pick(Fresh(I), I);
-    const Outcome: result of (int64, string) := TryRead(Fresh(I), I);
+    const Choice: option of [string] := Pick(Fresh(I), I);
+    const Outcome: result of [int64, string] := TryRead(Fresh(I), I);
     const Expected: string := Fresh(I);
     if (Item.Text <> Expected) or (Item.Number <> I + 2) then
       panic('Record field did not survive an ARC commit');
@@ -117,7 +117,7 @@ begin
   return Parcel(Text := Item.Text, Number := N + 2);
 end function;
 
-function CheckNested(Outer: option of Parcel; Expected: string; Number: int64): boolean;
+function CheckNested(Outer: option of [Parcel]; Expected: string; Number: int64): boolean;
 begin
   case Outer of
     when Some(const Value: Parcel):
@@ -130,8 +130,8 @@ end function;
 function ForwardResult(
   N: int64;
   Text: string;
-  Previous: result of (int64, string)
-): result of (int64, string);
+  Previous: result of [int64, string]
+): result of [int64, string];
 begin
   var Flag: int64 := N;
   while Flag > 3 do
@@ -147,7 +147,7 @@ begin
   return Previous;
 end function;
 
-function ForwardOption(N: int64; Text: string; Previous: option of string): option of string;
+function ForwardOption(N: int64; Text: string; Previous: option of [string]): option of [string];
 begin
   var Flag: int64 := N;
   while Flag > 3 do
@@ -166,18 +166,18 @@ end function;
 procedure CheckForwardedVariants();
 begin
   for I: int64 := 0 to 8 do
-    const Prior: result of (int64, string) := if I mod 2 = 0 then
+    const Prior: result of [int64, string] := if I mod 2 = 0 then
       Error(Fresh(I))
     else
       Ok(I)
     end if;
-    const Maybe: option of string := if I mod 2 = 0 then
+    const Maybe: option of [string] := if I mod 2 = 0 then
       None
     else
       Some(Fresh(I))
     end if;
-    const Outcome: result of (int64, string) := ForwardResult(I, Fresh(I), Prior);
-    const Choice: option of string := ForwardOption(I, Fresh(I), Maybe);
+    const Outcome: result of [int64, string] := ForwardResult(I, Fresh(I), Prior);
+    const Choice: option of [string] := ForwardOption(I, Fresh(I), Maybe);
     const Expected: string := Fresh(I);
     if I mod 2 = 1 then
       if (Outcome.Unwrap() <> I) or (Choice.Unwrap() <> Expected) then
@@ -208,7 +208,7 @@ begin
     end if;
     const Number: int64 := Source + 1 + I mod 2;
     const Direct: Parcel := SelectParcel(MakeShared(I), I);
-    const Nested: option of Parcel := Some(SelectParcel(MakeShared(I), I));
+    const Nested: option of [Parcel] := Some(SelectParcel(MakeShared(I), I));
     // Commit after the temporary arguments have died and before either result is read.
     const Expected: string := Fresh(Source);
     if (Direct.Text <> Expected) or (Direct.Number <> Number)
@@ -255,7 +255,5 @@ begin
   end if;
 
   Console.WriteLn('ok');
-end;
-
 end program;
 

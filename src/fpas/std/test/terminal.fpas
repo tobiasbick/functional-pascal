@@ -36,11 +36,11 @@ public type Observation = record
   // Time limit in milliseconds for each wait or text input operation.
   public TimeoutMs: uint64;
   // Child exit status once the test observes it.
-  public Status: option of Child.ExitStatus := None;
+  public Status: option of [Child.ExitStatus] := None;
   // Whether the terminal output stream has ended.
   public OutputEnded: boolean := false;
   // Pressed pointer button used to encode drag events.
-  public HeldButton: option of Console.Button := None;
+  public HeldButton: option of [Console.Button] := None;
 end record;
 
 function Number(Value: int64): string;
@@ -64,7 +64,7 @@ public function Start(
   Arguments: array of string;
   Options: Child.StartOptions;
   State: Observation
-): result of (Handle, Child.IoError);
+): result of [Handle, Child.IoError];
 begin
   return Child.StartTerminal(
     ProgramPath, Arguments, Options, State.Terminal.Screen.Columns, State.Terminal.Screen.Rows
@@ -78,7 +78,7 @@ begin
 end function;
 
 // Return the cell at Position in State, or None outside the visible screen.
-public function CellAt(State: Observation; Position: Console.Cell): option of Cell;
+public function CellAt(State: Observation; Position: Console.Cell): option of [Cell];
 begin
   return View.CellAt(State.Terminal.Screen, Position);
 end function;
@@ -162,7 +162,7 @@ begin
   var Output: Text.Buffer := Text.Empty();
   Text.Append(
     var Output, 'Screen ' + Number(State.Terminal.Screen.Columns) + 'x' +
-      Number(State.Terminal.Screen.Rows) + ':'#10
+      Number(State.Terminal.Screen.Rows) + ':' + #10
   );
   const First: int64 := if FocusRow > 20 then
     FocusRow - 10
@@ -196,12 +196,13 @@ public procedure ExpectText(Session: Handle; var State: Observation; Expected: s
 requires Expected <> '';
 begin
   const Found: boolean := Wait(
-    Session, var State, function(Current: Observation): boolean begin
+    Session, var State, function(Current: Observation): boolean;
+    begin
       return Shows(Current, Expected);
     end function
   );
   if not Found then
-    Assert.Fail('Expected visible text "' + Expected + '".'#10 + DescribeScreen(State, 0));
+    Assert.Fail('Expected visible text "' + Expected + '".' + #10 + DescribeScreen(State, 0));
   end if;
 end procedure;
 
@@ -210,13 +211,14 @@ public procedure ExpectLine(Session: Handle; var State: Observation; Row: int64;
 requires (Row >= 0) and (Row < State.Terminal.Screen.Rows);
 begin
   const Found: boolean := Wait(
-    Session, var State, function(Current: Observation): boolean begin
+    Session, var State, function(Current: Observation): boolean;
+    begin
       return Line(Current, Row) = Expected;
     end function
   );
   if not Found then
     Assert.Fail(
-      'Row ' + Number(Row) + ' expected "' + Expected + '", got "' + Line(State, Row) + '".'#10 +
+      'Row ' + Number(Row) + ' expected "' + Expected + '", got "' + Line(State, Row) + '".' + #10 +
       DescribeScreen(State, Row)
     );
   end if;
@@ -232,7 +234,8 @@ public procedure ExpectCell(
 requires CellAt(State, Position) <> None;
 begin
   const Found: boolean := Wait(
-    Session, var State, function(Current: Observation): boolean begin
+    Session, var State, function(Current: Observation): boolean;
+    begin
       return CellAt(Current, Position) = Some(Expected);
     end function
   );
@@ -241,7 +244,7 @@ begin
   end if;
 end procedure;
 
-function ExitText(Status: option of Child.ExitStatus): string;
+function ExitText(Status: option of [Child.ExitStatus]): string;
 begin
   return case Status of
     when Some(Child.ExitStatus.Exited(const Code: int64)): 'exit code ' + Number(Code);
@@ -257,7 +260,8 @@ end function;
 public procedure ExpectExit(Session: Handle; var State: Observation; Code: int64);
 begin
   const Finished: boolean := Wait(
-    Session, var State, function(Current: Observation): boolean begin
+    Session, var State, function(Current: Observation): boolean;
+    begin
       return (Current.Status <> None) and Current.OutputEnded;
     end function
   );
@@ -268,7 +272,10 @@ begin
       ExitText(State.Status)
     end if;
     Assert.Fail(
-      'Expected exit code ' + Number(Code) + ', got ' + Actual + '.'#10 + DescribeScreen(State, 0)
+      'Expected exit code ' + Number(Code) + ', got ' + Actual + '.' + #10 + DescribeScreen(
+        State,
+        0
+      )
     );
   end if;
 end procedure;
@@ -321,7 +328,7 @@ begin
   end case;
 end procedure;
 
-procedure SendEncoded(Session: Handle; var State: Observation; Sequence: option of string);
+procedure SendEncoded(Session: Handle; var State: Observation; Sequence: option of [string]);
 begin
   case Sequence of
     when Some(const Value: string):

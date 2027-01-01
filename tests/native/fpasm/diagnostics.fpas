@@ -6,15 +6,20 @@ uses Std.Test as Test;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Caller: string := 'program Example; uses Tiny as K; begin null; end; end program;';
-const Header: string := 'public function TestValue(A: array of uint8; X: uint64): uint64;'#10'begin'#10;
-const Footer: string := #10'end function;'#10;
+const Caller: string := 'program Example; uses Tiny as K; begin null; end program;';
+const Header: string := 'public function TestValue(A: array of uint8; X: uint64): uint64;' + #10 +
+  'begin' + #10;
+const Footer: string := #10 + 'end function;' + #10;
 
 procedure RejectSource(Source: string; Fragment: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(Work.Directory, 'example.fpas', Caller);
-  Harness.Write(Work.Directory, 'tiny.fpasm', 'unit Tiny;'#10 + Source + #10'end unit;'#10);
+  Harness.Write(
+    Work.Directory,
+    'tiny.fpasm',
+    'unit Tiny;' + #10 + Source + #10 + 'end unit;' + #10
+  );
   Harness.Reject(Work.Directory, 'example.fpas', ['tiny.fpasm:', Fragment]);
 end procedure;
 
@@ -25,7 +30,7 @@ end procedure;
 @Test.InlineData('var Cache: uint64 := 0;')
 procedure UnitContents(Invalid: string);
 begin
-  RejectSource(Invalid + #10 + Header + 'block entry:'#10'return X' + Footer, 'FP3201');
+  RejectSource(Invalid + #10 + Header + 'block entry:' + #10 + 'return X' + Footer, 'FP3201');
 end procedure;
 
 @Test.Theory
@@ -40,7 +45,7 @@ procedure Parameters(Invalid: string);
 begin
   RejectSource(
     'public procedure Bad(' + Invalid +
-    ');'#10'begin'#10'block entry:'#10'return'#10'end procedure;',
+    ');' + #10 + 'begin' + #10 + 'block entry:' + #10 + 'return' + #10 + 'end procedure;',
     'FP3201'
   );
 end procedure;
@@ -49,37 +54,41 @@ end procedure;
 procedure ResultMustBeScalar();
 begin
   RejectSource(
-    'function Bad(): array of uint8;'#10'begin'#10'block entry:'#10'return 0' + Footer,
+    'function Bad(): array of uint8;' + #10 + 'begin' + #10 + 'block entry:' + #10 + 'return 0' +
+    Footer,
     'FP3201'
   );
   RejectSource(
-    Header + 'block entry:'#10'%v: v16u8 := v16u8.splat 0'#10'return %v' + Footer,
+    Header + 'block entry:' + #10 + '%v: v16u8 := v16u8.splat 0' + #10 + 'return %v' + Footer,
     'FP3203'
   );
 end procedure;
 
 @Test.Theory
 @Test.InlineData('%v: v16u8 := span.load<v16u8> Data, 0')
-@Test.InlineData('%v: v16u8 := v16u8.splat 0'#10'span.store<v16u8> Data, 0, %v')
+@Test.InlineData('%v: v16u8 := v16u8.splat 0' + #10 + 'span.store<v16u8> Data, 0, %v')
 procedure ByteLanesRequireByteStorage(Instruction: string);
 begin
   RejectSource(
-    'procedure Bad(var Data: array of uint16);'#10'begin'#10'block entry:'#10 +
-    Instruction + #10'return'#10'end procedure;', 'FP3204'
+    'procedure Bad(var Data: array of uint16);' + #10 + 'begin' + #10 + 'block entry:' + #10 +
+    Instruction + #10 + 'return' + #10 + 'end procedure;', 'FP3204'
   );
 end procedure;
 
 @Test.Fact
 procedure RequiresEntryAndReachableBlocks();
 begin
-  RejectSource(Header + 'block start:'#10'return X' + Footer, 'first block');
-  RejectSource(Header + 'block entry(%a: uint64):'#10'return X' + Footer, 'cannot have parameters');
+  RejectSource(Header + 'block start:' + #10 + 'return X' + Footer, 'first block');
   RejectSource(
-    Header + 'block entry:'#10'return X'#10'block entry:'#10'return X' + Footer,
+    Header + 'block entry(%a: uint64):' + #10 + 'return X' + Footer,
+    'cannot have parameters'
+  );
+  RejectSource(
+    Header + 'block entry:' + #10 + 'return X' + #10 + 'block entry:' + #10 + 'return X' + Footer,
     'Duplicate block'
   );
   RejectSource(
-    Header + 'block entry:'#10'return X'#10'block dead:'#10'return X' + Footer,
+    Header + 'block entry:' + #10 + 'return X' + #10 + 'block dead:' + #10 + 'return X' + Footer,
     'Unreachable block'
   );
 end procedure;
@@ -87,15 +96,15 @@ end procedure;
 @Test.Theory
 @Test.InlineData('%x: uint64 := u64.add X, 1', 'FP3202')
 @Test.InlineData('jump missing', 'FP3202')
-@Test.InlineData('return X'#10'return X', 'FP3202')
-@Test.InlineData('%X: uint64 := const<uint64> 0'#10'return X', 'FP3202')
-@Test.InlineData('%a: uint64 := u64.add %a, 1'#10'return %a', 'FP3202')
+@Test.InlineData('return X' + #10 + 'return X', 'FP3202')
+@Test.InlineData('%X: uint64 := const<uint64> 0' + #10 + 'return X', 'FP3202')
+@Test.InlineData('%a: uint64 := u64.add %a, 1' + #10 + 'return %a', 'FP3202')
 @Test.InlineData(
-  '%a: uint64 := u64.add X, 1'#10'%a: uint64 := u64.sub X, 1'#10'return %a',
+  '%a: uint64 := u64.add X, 1' + #10 + '%a: uint64 := u64.sub X, 1' + #10 + 'return %a',
   'FP3202'
 )
-@Test.InlineData('jump done'#10'block done(%n: uint64):'#10'return %n', 'FP3203')
-@Test.InlineData('jump done(X)'#10'block done(%n: uint8):'#10'return X', 'FP3203')
+@Test.InlineData('jump done' + #10 + 'block done(%n: uint64):' + #10 + 'return %n', 'FP3203')
+@Test.InlineData('jump done(X)' + #10 + 'block done(%n: uint8):' + #10 + 'return X', 'FP3203')
 @Test.InlineData('return', 'FP3203')
 @Test.InlineData('return X, X', 'FP3203')
 @Test.InlineData('return %undefined', 'FP3203')
@@ -104,7 +113,7 @@ end procedure;
 @Test.InlineData('return A', 'FP3204')
 procedure Blocks(Body: string; Diagnostic: string);
 begin
-  RejectSource(Header + 'block entry:'#10 + Body + Footer, Diagnostic);
+  RejectSource(Header + 'block entry:' + #10 + Body + Footer, Diagnostic);
 end procedure;
 
 @Test.Fact
@@ -112,8 +121,9 @@ procedure DefinitionMustDominateEveryPath();
 begin
   RejectSource(
     Header +
-    'block entry:'#10'branch true, one, join'#10'block one:'#10'%n: uint64 := const<uint64> 1'#10 +
-    'jump join'#10'block join:'#10'return %n' + Footer, 'must dominate'
+    'block entry:' + #10 + 'branch true, one, join' + #10 + 'block one:' + #10 +
+    '%n: uint64 := const<uint64> 1' + #10 +
+    'jump join' + #10 + 'block join:' + #10 + 'return %n' + Footer, 'must dominate'
   );
 end procedure;
 
@@ -158,18 +168,19 @@ end procedure;
 @Test.InlineData('%a: uint64 := atomic.load A', 'FP3204')
 procedure Instructions(Invalid: string; Diagnostic: string);
 begin
-  RejectSource(Header + 'block entry:'#10 + Invalid + #10'return X' + Footer, Diagnostic);
+  RejectSource(Header + 'block entry:' + #10 + Invalid + #10 + 'return X' + Footer, Diagnostic);
 end procedure;
 
 @Test.Fact
 procedure SingleInstructionPerLine();
 begin
   RejectSource(
-    Header + 'block entry:'#10'%x: uint64 := u64.add X, 1 return %x' + Footer,
+    Header + 'block entry:' + #10 + '%x: uint64 := u64.add X, 1 return %x' + Footer,
     'one block label or instruction per line'
   );
   RejectSource(
-    Header + 'block entry:'#10'%x: uint64 := u64.add X,'#10'1'#10'return %x' + Footer,
+    Header + 'block entry:' + #10 + '%x: uint64 := u64.add X,' + #10 + '1' + #10 + 'return %x' +
+    Footer,
     'same line'
   );
 end procedure;

@@ -7,23 +7,25 @@ See the [agent reference](README.md) for other tasks.
 
 Declare `function Name(Params): ReturnType; ... begin ... end function;` or
 `procedure Name(Params); ... begin ... end procedure;`. Separate parameters with
-`;` and arguments with `,`. A call can mix positional and named arguments,
-as in `Add(1, Right := 2)`. Arguments evaluate in written order. A positional
-argument fills the first unassigned parameter.
+`;` and arguments with `,`. Supply arguments in declaration order.
+Put positional arguments before named arguments, as in `Add(1, Right := 2)`.
+Name each argument after the first named argument. Use labels to distinguish similar values.
 Functions must return a value on every reachable normal path. Consume results or
 write `discard Call(...);`.
 
 Named routines are visible across their lexical scope, enabling mutual recursion.
-Nested routines are declared before the enclosing routine's `begin`. Top-level
-routines can also bind to exported C functions with `library` and `external`;
-see [C imports](../language/functions/c-imports.md).
+Declare nested routines before the enclosing routine's `begin`.
+Use `external` to bind a top-level routine to an exported C function.
+Declare its library with `library Codec base 'codec'; end library;`.
+For explicit file names, replace the `base` entry with one entry per operating system.
+See [C imports](../language/functions/c-imports.md#library-declarations).
 
 Use `cpointer of T` for a pointer to a C-compatible or opaque type. Use
-`option of cpointer of T` when C can supply or accept a null pointer.
-C imports also accept `string`, `option of string`, Windows `C.WString`, `var`
+`option of [cpointer of T]` when C can supply or accept a null pointer.
+C imports also accept `string`, `option of [string]`, Windows `C.WString`, `var`
 parameters of C-compatible types, `C.Float32Bits`/`C.Float64Bits`, and
 `@C.SaveError` with `C.LastError()`. Import `Std.Interop.C` as `C` to describe
-a C struct with `@C.Layout` or to allocate C memory with `C.Block of T`. See
+a C struct with `@C.Layout` or to allocate C memory with `C.Block of [T]`. See
 [Std.Interop.C](../std/interop-c.md).
 
 Use `; ...` after the fixed parameters of a variadic C binding. Pass explicitly
@@ -61,24 +63,28 @@ Parameter labels do not affect callable type compatibility.
 
 Pass named routines, static record methods, `Some`/`Ok`/`Error`, `string.FromCodePoint`,
 `array.CreateFilled`, or `array.Generate` as callable values (the last two and payload
-constructors use an expected callable type). Anonymous closures write
-`function(...): R ... begin ... end function` (or `procedure(...)`) without a
-trailing `;` inside expressions. Nested routines and closures capture immutable
+constructors use an expected callable type).
+
+Write `function(...): R; begin ... end function` or `procedure(...); begin ... end procedure`.
+The enclosing statement or list supplies the next delimiter. Use one `;` for a binding.
+Pass a closure as an argument or bind it to a name before you call it.
+Declare local helper routines in a named routine. Nested routines and closures capture immutable
 enclosing value bindings by value. They cannot capture mutable bindings.
 Call callback parameters directly or forward them to nonescaping parameters.
 Use `Action: escaping procedure()` to store or return a callback.
 Only immediate anonymous callbacks can borrow resources. See [callback lifetimes](../language/functions/closures.md#callback-lifetimes).
 
-Declare type parameters with `of T` or `of (T, U)` after the routine
+Declare type parameters with `of [T]` or `of [T, U]` after the routine
 name. Constraints include `Equatable`, `Comparable`, `Numeric`, `Integral`, `Printable`,
 `Error`, and [user-defined constraints](../language/types/constraints.md) such as
-`where Items: Iterators.Iterable of T;`. The compiler infers type arguments from the call arguments, receiver,
+`where Items: Iterators.Iterable of [T];`. The compiler infers type arguments from the call arguments, receiver,
 and expected return type. Nested routines can also declare type parameters.
-Use one `where` clause per constrained parameter. Separate requirements with commas, as in
-`where T: Shape, Equatable;` after the heading and before contracts.
-Use `where T: operator +;` for the built-in numeric family.
+After the heading and before contracts, write one `where` clause per constrained parameter.
+Start each clause on a new line and end it with a semicolon.
+Separate requirements with commas, as in `where T: Shape, Equatable;`.
+Use [named constraints](../language/types/constraints.md#operators-in-generic-code) such as `where T: Numeric;` for addition or `where T: Integral;` for `mod`.
 
-Pass a function to defer work. Use `function(): result of (A, E)` to start work in a [task scope](../std/execution/tasks.md).
+Pass a function to defer work. Use `function(): result of [A, E]` to start work in a [task scope](../std/execution/tasks.md).
 
 ## Pure functions
 
@@ -135,8 +141,6 @@ end function;
 begin
   Assert.Equal(12, AddTwice(5, 2));
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```

@@ -10,19 +10,21 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
 
-function Race(Within: Threads.Scope): result of (boolean, N.NavigationError);
+function Race(Within: Threads.Scope): result of [boolean, N.NavigationError];
 begin
   const Start: T.Cell := F.At(-2, 0);
   const Goal: T.Cell := F.At(3, 0);
   const Snapshot: T.Board := F.Map(T.Topology.Hexagonal, Start, Goal);
   const P: N.Rules := F.Rules();
-  const PathJob: Threads.Handle of (N.Route, N.NavigationError) := Threads.Start(
-    Within, function(): result of (N.Route, N.NavigationError) begin
+  const PathJob: Threads.Handle of [N.Route, N.NavigationError] := Threads.Start(
+    Within, function(): result of [N.Route, N.NavigationError];
+    begin
       return N.FindPath(Snapshot, Start, Goal, P);
     end function, Threads.Options()
   );
-  const AreaJob: Threads.Handle of (N.Area, N.NavigationError) := Threads.Start(
-    Within, function(): result of (N.Area, N.NavigationError) begin
+  const AreaJob: Threads.Handle of [N.Area, N.NavigationError] := Threads.Start(
+    Within, function(): result of [N.Area, N.NavigationError];
+    begin
       return N.Reachable(Snapshot, Start, 5, P);
     end function, Threads.Options()
   );

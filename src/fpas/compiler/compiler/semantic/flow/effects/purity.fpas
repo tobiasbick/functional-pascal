@@ -23,13 +23,13 @@ public type Facts = record
   // Direct reasons specific to purity, including calls across unit boundaries.
   public Reasons: Graphs.LabelMap;
   // Mutable global responsible for the first rejected read in a body.
-  public GlobalReads: Maps.Table of (int64, int64);
+  public GlobalReads: Maps.Table of [int64, int64];
   // Edges from a caller to its explicit and implicit dependencies.
   public Dependencies: Graphs.EdgeMap;
   // Reverse edges that carry effects for pure calls.
   public Callers: Graphs.EdgeMap;
   // Declaration that owns each concrete generic instance.
-  public TemplateOfNode: Maps.Table of (int64, int64);
+  public TemplateOfNode: Maps.Table of [int64, int64];
 end record;
 
 function ExcludedQualified(Name: string): boolean;
@@ -247,7 +247,7 @@ end procedure;
 public function InstanceExclusion(
   State: Model.WorkspaceSemantics;
   Arguments: dict of int64 to int64;
-  var Checked: Maps.Table of (int64, string)
+  var Checked: Maps.Table of [int64, string]
 ): string;
 begin
   for Param: int64 in Arguments do
@@ -387,7 +387,7 @@ begin
   end for;
 
   // Walk the instance table once, independently of the number of checked units.
-  for Row: Maps.Entry of (int64, int64) in Maps.Entries(Data.TemplateOfNode) do
+  for Row: Maps.Entry of [int64, int64] in Maps.Entries(Data.TemplateOfNode) do
     if not (Row.Key in Data.Forbidden) or (Row.Value in Data.Forbidden) then
       continue;
     end if;

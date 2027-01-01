@@ -42,7 +42,7 @@ begin
   return Compound.CompareRegisters(Byte, One, 0);
 end function;
 
-// Return a register of string, `option of string`, `C.WString`, or `option of C.WString` type
+// Return a register of string, `option of [string]`, `C.WString`, or `option of [C.WString]` type
 // ValueType decoded from the raw C pointer register Value.
 public function StringFromC(
   Value: int64;

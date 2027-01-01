@@ -126,8 +126,6 @@ begin
   Assert.Equal(cast 1 as uint64, Seq);
   Assert.Equal([cast 1 as uint8, 2, 3, 4], Reader.ReadMessage(1000).Unwrap());
   discard Shared.Unlink(RegionName).Unwrap();
-end;
-
 end program;
 
 ```

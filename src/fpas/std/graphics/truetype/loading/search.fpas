@@ -14,7 +14,7 @@ uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Text.Strings as Strings;
 
-type Outcome = result of (M.Face, B.FontError);
+type Outcome = result of [M.Face, B.FontError];
 
 type Search = record
   Bounds: B.Limits;
@@ -23,7 +23,7 @@ type Search = record
   Candidates: int64 := 0;
   Remaining: int64;
   Incomplete: boolean := false;
-  First: option of B.FontError := None;
+  First: option of [B.FontError] := None;
 end record;
 
 // Read and validate a regular file. A nonempty Family requires a second metadata match.
@@ -55,10 +55,10 @@ function Entries(
   Folder: string;
   Limit: int64;
   var Visited: int64
-): result of (array of Dir.Entry, Fs.IoError);
+): result of [array of Dir.Entry, Fs.IoError];
 begin
   using const Cursor: Dir.Cursor := try Dir.Open(Folder);
-  var Items: List.Buffer of Dir.Entry := List.Empty();
+  var Items: List.Buffer of [Dir.Entry] := List.Empty();
   while true do
     case try Dir.Next(Cursor) of
       when None:
@@ -80,7 +80,7 @@ begin
   return Ok(Arrays.SortBy(List.Finish(Items), Before));
 end function;
 
-type Attempt = result of (option of M.Face, B.FontError);
+type Attempt = result of [option of [M.Face], B.FontError];
 
 function Candidate(Path: string; var State: Search): Attempt;
 begin
@@ -123,7 +123,7 @@ begin
       State.Incomplete := true;
     when Ok(const Items: array of Dir.Entry):
       for Item: Dir.Entry in Items do
-        const Found: option of M.Face := if Item.Kind = Fs.EntryKind.Directory then
+        const Found: option of [M.Face] := if Item.Kind = Fs.EntryKind.Directory then
           try Visit(Item.Path, Level + 1, var State)
         else
           try Candidate(Item.Path, var State)
@@ -161,7 +161,7 @@ begin
       when Ok(false):
         null;
       when Ok(true):
-        const Found: option of M.Face := try Visit(Root, 0, var State);
+        const Found: option of [M.Face] := try Visit(Root, 0, var State);
         if Found is Some(_) then
           return Ok(Found.Unwrap());
         end if;

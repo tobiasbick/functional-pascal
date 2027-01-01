@@ -18,17 +18,17 @@ type Kind = Local.Kind;
 
 type Message = Local.Message;
 
-function Button of M(Id: string; Caption: string; Action: M): Views.View of M;
+function Button of [M](Id: string; Caption: string; Action: M): Views.View of [M];
 begin
   return Views.View.Button(Id, Caption, Action, true);
 end function;
 
-function Line of M(Text: string): Views.View of M;
+function Line of [M](Text: string): Views.View of [M];
 begin
   return Views.View.Text(Text, Tui.Style());
 end function;
 
-function PathLine of M(Path: string; Width: int64): Views.View of M;
+function PathLine of [M](Path: string; Width: int64): Views.View of [M];
 begin
   return Line(
     if Tui.Width(Path) > Width then
@@ -39,12 +39,12 @@ begin
   );
 end function;
 
-function Choices of M(
+function Choices of [M](
   S: State;
   Width: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   return Views.View.Column(
     [
@@ -81,17 +81,17 @@ begin
   return Views.Cell(Name, Width);
 end function;
 
-function Browser of M(
+function Browser of [M](
   S: State;
   Width: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   const Start: int64 := Int.Max(0, S.Index - Local.Rows + 1);
   const Last: int64 := Int.Min(Start + Local.Rows, S.Entries.Length()) - 1;
-  var Rows: array of Views.View of M := [];
-  var Controls: array of Views.View of M := [];
+  var Rows: array of Views.View of [M] := [];
+  var Controls: array of Views.View of [M] := [];
   if S.Loading then
     Rows := [Line('Reading folder...')];
   elsif S.Failed then
@@ -160,18 +160,18 @@ end function;
 
 // Show the choices or the active dialog from S. Limit rows to Width cells and use Ink for headings.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   S: State;
   Width: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   if not S.Open then
     return Choices(S, Width, Ink, Lift);
   end if;
 
-  const Cancel: Views.View of M := Button('cancel', 'Cancel', Lift(Message.Cancel));
+  const Cancel: Views.View of [M] := Button('cancel', 'Cancel', Lift(Message.Cancel));
   case S.Dialog of
     when Kind.Confirm:
       return Views.View.Column(

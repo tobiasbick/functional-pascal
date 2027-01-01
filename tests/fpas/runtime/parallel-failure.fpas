@@ -26,7 +26,5 @@ begin
   end parallel;
 
   panic('unreachable after graph failure');
-end;
-
 end program;
 

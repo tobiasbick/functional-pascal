@@ -24,7 +24,7 @@ uses Compiler.Output.Snapshot as Seed;
 uses Compiler.Source.Diagnostics as SourceDiagnostics;
 uses Compiler.Source.Files.Fingerprints as Prints;
 
-function Clean(): result of (boolean, string);
+function Clean(): result of [boolean, string];
 begin
   for Folder: string in ['dev-compiler', 'dev-cache', 'dev-assets', 'dev-tests'] do
     discard try Storage.Clear(Layout.Tree + Folder);
@@ -35,7 +35,7 @@ begin
   return Ok(true);
 end function;
 
-function ExecuteLocked(Call: Cli.Invocation): result of (boolean, string);
+function ExecuteLocked(Call: Cli.Invocation): result of [boolean, string];
 begin
   const Action: string := Call.CommandName;
   if Action = 'bootstrap' then
@@ -80,14 +80,14 @@ begin
   return Ok(true);
 end function;
 
-function Locked(Call: Cli.Invocation): result of (result of (boolean, string), Fs.IoError);
+function Locked(Call: Cli.Invocation): result of [result of [boolean, string], Fs.IoError];
 begin
   const Action: string := Call.CommandName;
   using const Lock: File.Lock := try File.LockWithin('.bootstrap/build.lock', 900000);
   if Action <> 'clean' then
     Prints.LoadStatCache(Layout.State);
   end if;
-  const Outcome: result of (boolean, string) := ExecuteLocked(Call);
+  const Outcome: result of [boolean, string] := ExecuteLocked(Call);
   if (Action <> 'clean') and (Outcome is Ok(_)) then
     Prints.SaveStatCache(Layout.State);
   end if;
@@ -95,7 +95,7 @@ begin
   return Ok(Outcome);
 end function;
 
-function Build(Call: Cli.Invocation): result of (boolean, string);
+function Build(Call: Cli.Invocation): result of [boolean, string];
 begin
   const Action: string := Call.CommandName;
   if not (try Storage.Present('fpas.workspace', Fs.EntryKind.RegularFile))
@@ -138,7 +138,7 @@ begin
   else
     SourceDiagnostics.OnError := Diagnostics.ReportTextFailure;
   end if;
-  const Outcome: result of (boolean, string) := Build(Call);
+  const Outcome: result of [boolean, string] := Build(Call);
   case Outcome of
     when Ok(_):
       if JsonMode then

@@ -27,13 +27,11 @@ const Native: boolean := true;
 #if target.arch = 'aarch64'
 const LineFeed: string := !!!;
 #else
-const LineFeed: string := 'a'#10'b';
+const LineFeed: string := 'a' + #10 + 'b';
 #endif
 begin
-  if (Host <> Process.Platform()) or not Native or (LineFeed <> 'a'#10'b') then
+  if (Host <> Process.Platform()) or not Native or (LineFeed <> 'a' + #10 + 'b') then
     panic('Wrong target directive selection');
   end if;
-end;
-
 end program;
 

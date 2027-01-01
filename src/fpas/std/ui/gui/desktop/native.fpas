@@ -5,7 +5,9 @@ unit Std.Ui.Gui.Desktop.Native;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Cui.Bindings as R;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Borrowed UTF-8 string for the current frame.
 public type Text = cpointer of C.Char;
@@ -14,8 +16,8 @@ public type Text = cpointer of C.Char;
 @C.Layout
 public type Document = record
   public Title: Text;
-  public Icon: option of Text;
-  public Hint: option of Text;
+  public Icon: option of [Text];
+  public Hint: option of [Text];
   public Dirty: boolean;
 end record;
 
@@ -53,7 +55,7 @@ end record;
 @C.Layout
 public type Panel = record
   public Reserved: int32 := 0;
-  public Icon: option of Text;
+  public Icon: option of [Text];
   public Dirty: boolean;
 end record;
 
@@ -61,9 +63,9 @@ end record;
 @C.Layout
 public type Status = record
   public Reserved: int32 := 0;
-  public Icon: option of Text;
+  public Icon: option of [Text];
   public Tone: int32 := 0;
-  public Hint: option of Text;
+  public Hint: option of [Text];
   public Disabled: boolean;
 end record;
 
@@ -71,7 +73,7 @@ end record;
 @C.Layout
 public type Progress = record
   public Reserved: int32 := 0;
-  public Label: option of Text;
+  public Label: option of [Text];
   public Busy: boolean := false;
   public Width: float32 := 0.0;
 end record;
@@ -118,7 +120,7 @@ public procedure EndPanel(Ui: R.Context) external Cui name 'cui_dock_panel_end';
 public procedure Menus(
   Ui: R.Context;
   Id: Text;
-  Options: option of R.Context
+  Options: option of [R.Context]
 ) external Cui name 'cui_menu_bar_begin';
 
 // Close the menu bar.
@@ -128,7 +130,7 @@ public procedure EndMenus(Ui: R.Context) external Cui name 'cui_menu_bar_end';
 public function BeginMenu(
   Ui: R.Context;
   Title: Text;
-  Options: option of R.Context
+  Options: option of [R.Context]
 ): boolean external Cui name 'cui_menu_bar_menu_begin';
 
 // Close the open menu.
@@ -141,7 +143,7 @@ public procedure Spacer(Ui: R.Context) external Cui name 'cui_toolbar_spacer';
 public procedure BeginStatus(
   Ui: R.Context;
   Id: Text;
-  Options: option of R.Context
+  Options: option of [R.Context]
 ) external Cui name 'cui_status_bar_begin';
 
 // Close the status bar.

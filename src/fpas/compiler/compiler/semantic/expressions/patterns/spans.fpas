@@ -69,7 +69,7 @@ end function;
 public function Covered(Needed: Span; Prior: array of Span; Form: Types.Kind): boolean;
 begin
   if Form <> Types.Kind.TextValue then
-    var Ranges: ArrayList.Buffer of Constants.Interval := ArrayList.Empty();
+    var Ranges: ArrayList.Buffer of [Constants.Interval] := ArrayList.Empty();
     ArrayList.Reserve(var Ranges, Prior.Length());
     for Row: Span in Prior do
       ArrayList.Append(

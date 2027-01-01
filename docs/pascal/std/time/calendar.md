@@ -58,8 +58,6 @@ begin
   const January: Calendar.Date := Calendar.ParseDate('2024-01-31').Unwrap();
   const February: Calendar.Date := Calendar.AddMonths(January, 1).Unwrap();
   Console.WriteLn(Calendar.FormatDate(February));
-end;
-
 end program;
 
 ```

@@ -8,7 +8,9 @@ uses Std.Execution.Threads as Threads;
 uses Std.Interop.C as C;
 uses Std.Process as Process;
 
-library Callbacks 'fpas-ffi-callbacks';
+library Callbacks
+  base 'fpas-ffi-callbacks';
+end library;
 
 type Compare = cpointer of function(
   Left: cpointer of C.Untyped;
@@ -21,17 +23,17 @@ type Visitor = cpointer of function(Context: cpointer of C.Untyped; Row: int64):
 
 type Conversion = cpointer of function(
   Real: float64;
-  Pointer: option of cpointer of C.Untyped;
+  Pointer: option of [cpointer of C.Untyped];
   Text: string;
   Fraction: float32;
   var Count: int32;
-  Optional: option of string
+  Optional: option of [string]
 ): float32;
 
 @C.Layout
 type Holders = record
   // Optional comparator retained by the test.
-  public Order: option of Compare;
+  public Order: option of [Compare];
 end record;
 
 procedure Sort(
@@ -72,11 +74,11 @@ end record;
 
 function ConvertValues(
   Real: float64;
-  Pointer: option of cpointer of C.Untyped;
+  Pointer: option of [cpointer of C.Untyped];
   Text: string;
   Fraction: float32;
   var Count: int32;
-  Optional: option of string
+  Optional: option of [string]
 ): float32;
 begin
   if (Real <> 2.5) or (Text <> 'hello') or (Pointer <> None) or (Optional <> None) then
@@ -108,7 +110,7 @@ begin
   elsif Row = -1 then
     panic('callback failure');
   elsif Row = -2 then
-    const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+    const Box: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
     discard Mailboxes.Receive(Box, 5);
   end if;
 
@@ -120,10 +122,11 @@ begin
   end if;
 end function;
 
-function MakeVisit(): C.Pinned of Visit;
+function MakeVisit(): C.Pinned of [Visit];
 begin
   const Platform: string := Process.Platform() + '-visitor';
-  const Accept: Visit := function(Row: int64): boolean begin
+  const Accept: Visit := function(Row: int64): boolean;
+  begin
     return (Row = 4) and (Platform = Process.Platform() + '-visitor');
   end function;
   return C.Pin(Accept);
@@ -133,7 +136,7 @@ type Fault = error
   BadResult;
 end error;
 
-function PumpWithContext(Mode: int64): result of (boolean, Fault);
+function PumpWithContext(Mode: int64): result of [boolean, Fault];
 begin
   if Pump(Mode) <> 1 then
     return Error(Fault.BadResult);
@@ -142,21 +145,22 @@ begin
   return Ok(true);
 end function;
 
-function RunWorker(Scope: Tasks.Scope; Mode: int64): result of (boolean, Fault);
+function RunWorker(Scope: Tasks.Scope; Mode: int64): result of [boolean, Fault];
 begin
-  const Task: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-    Scope, function(): result of (boolean, Fault) begin
+  const Task: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+    Scope, function(): result of [boolean, Fault];
+    begin
       return PumpWithContext(Mode);
     end function
   );
   return case Tasks.Join(Task) of
-    when Some(const Answer: result of (boolean, Fault)): Answer;
+    when Some(const Answer: result of [boolean, Fault]): Answer;
     when None: Error(Fault.BadResult);
   end case;
 end function;
 
 begin
-  using const Pin: C.Pinned of Visit := MakeVisit();
+  using const Pin: C.Pinned of [Visit] := MakeVisit();
   Register(C.Callback(OnRow), Pin.Handle());
   const Arguments: array of string := Process.Arguments();
   if 'foreign-thread' in Arguments then
@@ -167,7 +171,8 @@ begin
     panic('The failing callback returned');
   elsif 'suspend' in Arguments then
     discard Threads.Run(
-      function(WithinScope: Threads.Scope): result of (boolean, Fault) begin
+      function(WithinScope: Threads.Scope): result of [boolean, Fault];
+      begin
         return RunWorker(Threads.TaskScope(WithinScope), -2);
       end function, 2
     );
@@ -176,13 +181,13 @@ begin
 
   const First: Compare := C.Callback(Order.Bytes);
   const Second: Compare := C.Callback(Routine := Order.Bytes);
-  using const Hold: C.Block of Holders := C.Allocate(1);
+  using const Hold: C.Block of [Holders] := C.Allocate(1);
   Hold.Store(0, Holders(Order := Some(First)));
   if (First <> Second) or (Hold.Load(0).Order <> Some(Second)) then
     panic('The callback address was not stable');
   end if;
 
-  using const Bytes: C.Block of uint8 := C.Allocate(4);
+  using const Bytes: C.Block of [uint8] := C.Allocate(4);
   Bytes.Store(0, 9);
   Bytes.Store(1, 5);
   Bytes.Store(2, 1);
@@ -203,14 +208,13 @@ begin
   end if;
 
   if Threads.Run(
-    function(WithinScope: Threads.Scope): result of (boolean, Fault) begin
+    function(WithinScope: Threads.Scope): result of [boolean, Fault];
+    begin
       return RunWorker(Threads.TaskScope(WithinScope), 4);
     end function, 2
   ) <> Ok(true)
   then
     panic('The callback failed on an independent task');
   end if;
-end;
-
 end program;
 

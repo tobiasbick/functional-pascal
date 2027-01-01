@@ -70,7 +70,7 @@ begin
   );
   Assert.IsTrue(
     Tcp.ListenTcp(
-      Tcp.Endpoint(Address := '127.0.0.1'#0'other', Port := 0)
+      Tcp.Endpoint(Address := '127.0.0.1' + #0 + 'other', Port := 0)
     ) is Error(Tcp.SocketError.InvalidAddress)
   );
   Assert.IsTrue(
@@ -118,7 +118,7 @@ end procedure;
 function AcceptAndClose(
   Channel: Tcp.ListenerChannel;
   TimeoutMs: uint64
-): result of (boolean, Tcp.SocketError);
+): result of [boolean, Tcp.SocketError];
 begin
   using const Peer: Tcp.TcpStream := try Channel.Accept(TimeoutMs);
   return Ok(true);
@@ -128,7 +128,7 @@ end function;
 procedure ShareListenerHandlesTimeoutBusyCancellationClosedAndRefused();
 begin
   var BoundPort: uint16 := 0;
-  var StaleChannel: option of Tcp.ListenerChannel := None;
+  var StaleChannel: option of [Tcp.ListenerChannel] := None;
 
   begin
     using const Server: Tcp.TcpListener := Tcp.ListenTcp(
@@ -144,9 +144,11 @@ begin
 
     // Concurrent accept + client connect, plus Read(..., 0, 0) -> Limit.
     const Accepted: boolean := Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Tcp.SocketError) begin
-        const Waiter: Tasks.Handle of (boolean, Tcp.SocketError) := Tasks.Start(
-          Scope, function(): result of (boolean, Tcp.SocketError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Tcp.SocketError];
+      begin
+        const Waiter: Tasks.Handle of [boolean, Tcp.SocketError] := Tasks.Start(
+          Scope, function(): result of [boolean, Tcp.SocketError];
+          begin
             return AcceptAndClose(Channel, 2000);
           end function
         );
@@ -162,9 +164,11 @@ begin
 
     // Cancellation stops a pending Accept cleanly.
     const Cancelled: boolean := Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Tcp.SocketError) begin
-        const Pending: Tasks.Handle of (boolean, Tcp.SocketError) := Tasks.Start(
-          Scope, function(): result of (boolean, Tcp.SocketError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Tcp.SocketError];
+      begin
+        const Pending: Tasks.Handle of [boolean, Tcp.SocketError] := Tasks.Start(
+          Scope, function(): result of [boolean, Tcp.SocketError];
+          begin
             return AcceptAndClose(Channel, 5000);
           end function
         );

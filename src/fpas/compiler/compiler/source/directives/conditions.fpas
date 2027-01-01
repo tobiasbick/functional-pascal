@@ -33,9 +33,9 @@ public type Cursor = record
   // First byte after the line content.
   public Past: int64;
   // First invalid token on the directive line, if present.
-  public Failure: option of Diagnostics.Diagnostic := None;
+  public Failure: option of [Diagnostics.Diagnostic] := None;
   // Comparison values to collect, when requested by the caller.
-  public Choices: option of Values := None;
+  public Choices: option of [Values] := None;
 end record;
 
 function Current(Input: Cursor): int64;

@@ -14,7 +14,8 @@ Reveal row commands with a drag.
     [A.Swipe(Icon := Icons.Check, Label := 'Done', Tone := F.Tone.Success)],
     [],
     View.Text('Review the design tokens'),
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return 'selected';
     end function
   );

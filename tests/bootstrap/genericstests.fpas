@@ -25,7 +25,7 @@ end procedure;
 procedure ChecksSharedRecordLayouts();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  var Source: string := 'program Layers;'#10'type Layer0 = int64;'#10;
+  var Source: string := 'program Layers;' + #10 + 'type Layer0 = int64;' + #10;
   for Index: int64 := 1 to 48 do
     const Child: string := $'Layer{Index - 1}';
     Source := Source + $'type Layer{Index} = record A: {Child}; B: {Child}; end record;' + #10;
@@ -33,8 +33,8 @@ begin
 
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    Source + 'procedure Read(Item: Layer48); begin discard Item = Item; end procedure;'#10
-    'begin null; end; end program;'
+    Source + 'procedure Read(Item: Layer48); begin discard Item = Item; end procedure;' + #10 +
+    'begin null; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
@@ -44,13 +44,13 @@ end procedure;
 procedure RejectsSharedRecursiveVariantsWithoutABase();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  var Source: string := 'program Cycle;'#10;
+  var Source: string := 'program Cycle;' + #10;
   for Index: int64 := 0 to 47 do
     const Child: string := $'L{(Index + 1) mod 48}';
     Source := Source + $'type L{Index} = enum A(X: {Child}); B(Y: {Child}); end enum;' + #10;
   end for;
 
-  Harness.Write(Work.Directory, 'fixture.fpas', Source + 'begin null; end; end program;');
+  Harness.Write(Work.Directory, 'fixture.fpas', Source + 'begin null; end program;');
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'Recursive type L0 has no finite value');
 end procedure;
 
@@ -60,11 +60,11 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Cycle;'#10
-    'type Root = record First: Branch; Second: Leaf; end record;'#10
-    'type Branch = enum More(Child: Leaf); Stop; end enum;'#10
-    'type Leaf = record Next: Branch; end record;'#10
-    'begin discard Root(First := Branch.Stop, Second := Leaf(Next := Branch.Stop)); end; end program;'
+    'program Cycle;' + #10 +
+    'type Root = record First: Branch; Second: Leaf; end record;' + #10 +
+    'type Branch = enum More(Child: Leaf); Stop; end enum;' + #10 +
+    'type Leaf = record Next: Branch; end record;' + #10 +
+    'begin discard Root(First := Branch.Stop, Second := Leaf(Next := Branch.Stop)); end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
@@ -74,20 +74,24 @@ end procedure;
 procedure KeepsUnitScopesAndCallableLabelsSeparate();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Members: string := 'public type Box of T = record public Value: T; end record;'#10
-    'public function Read(Offset: int64): int64; begin return Base + Offset; end function;'#10
+  const Members: string := 'public type Box of [T] = record public Value: T; end record;' + #10 +
+    'public function Read(Offset: int64): int64; begin return Base + Offset; end function;' + #10 +
     'end unit;';
-  Harness.Write(Work.Directory, 'left.fpas', 'unit Left; const Base: int64 := 10;'#10 + Members);
-  Harness.Write(Work.Directory, 'right.fpas', 'unit Right; const Base: int64 := 20;'#10 + Members);
+  Harness.Write(Work.Directory, 'left.fpas', 'unit Left; const Base: int64 := 10;' + #10 + Members);
+  Harness.Write(
+    Work.Directory,
+    'right.fpas',
+    'unit Right; const Base: int64 := 20;' + #10 + Members
+  );
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture; uses Left as L; uses Right as R;'#10
-    'type First = function(X: int64): int64; type Second = function(Y: int64): int64;'#10
-    'begin'#10
-    '  const A: L.Box of First := L.Box(Value := L.Read);'#10
-    '  const B: R.Box of Second := R.Box(Value := R.Read);'#10
-    '  if (A.Value(X := 1) <> 11) or (B.Value(Y := 2) <> 22) then panic(''scope''); end if;'#10
-    'end; end program;'
+    'program Fixture; uses Left as L; uses Right as R;' + #10 +
+    'type First = function(X: int64): int64; type Second = function(Y: int64): int64;' + #10 +
+    'begin' + #10 +
+    '  const A: L.Box of [First] := L.Box(Value := L.Read);' + #10 +
+    '  const B: R.Box of [Second] := R.Box(Value := R.Read);' + #10 +
+    '  if (A.Value(X := 1) <> 11) or (B.Value(Y := 2) <> 22) then panic(''scope''); end if;' + #10 +
+    'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
@@ -99,11 +103,11 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10
-    'function Copy of T(Value: T): T; begin return Value; end function;'#10
-    'function Apply of (T, U)(Value: T; Transform: function(Input: T): U): U;'#10
-    'begin return Transform(Value); end function;'#10
-    'begin if Apply(42, Copy) <> 42 then panic(''callable inference''); end if; end; end program;'
+    'program Fixture;' + #10 +
+    'function Copy of [T](Value: T): T; begin return Value; end function;' + #10 +
+    'function Apply of [T, U](Value: T; Transform: function(Input: T): U): U;' + #10 +
+    'begin return Transform(Value); end function;' + #10 +
+    'begin if Apply(42, Copy) <> 42 then panic(''callable inference''); end if; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
@@ -111,11 +115,11 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'type Box of int64 = record Value: int64; end record;',
+  'type Box of [int64] = record Value: int64; end record;',
   'The type parameter int64 conflicts with a built-in type'
 )
 @Test.InlineData(
-  'type Box of Item = record Value: Item; end record; type Item = int64;',
+  'type Box of [Item] = record Value: Item; end record; type Item = int64;',
   'The type parameter Item conflicts with a visible type'
 )
 @Test.InlineData(
@@ -123,7 +127,7 @@ end procedure;
   'Reserved keyword cannot be used as an identifier: static'
 )
 @Test.InlineData(
-  'uses Std.Process as Host; type Failure of Host = error Missing; end error;',
+  'uses Std.Process as Host; type Failure of [Host] = error Missing; end error;',
   'The type parameter Host conflicts with a unit alias'
 )
 procedure RejectsInvalidTypeParameters(Declarations: string; Diagnostic: string);
@@ -131,7 +135,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declarations + #10'begin null; end; end program;'
+    'program Fixture;' + #10 + Declarations + #10 + 'begin null; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
   Harness.Reject(Work.Directory, 'fixture.fpas', [Diagnostic]);
@@ -139,12 +143,13 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'type Handle = record'#10
-  '  release procedure Close(Self: Handle); begin null; end procedure;'#10
-  'end record;'#10
-  'type Wrapper = record Value: option of Handle; end record;'#10
-  'type Require of T where T: Equatable = record Item: T; end record;'#10
-  'type Bad = Require of Wrapper;',
+  'type Handle = record' + #10 +
+  '  release procedure Close(Self: Handle); begin null; end procedure;' + #10 +
+  'end record;' + #10 +
+  'type Wrapper = record Value: option of [Handle]; end record;' + #10 +
+  'type Require of [T] = record' + #10 + '  where T: Equatable;' + #10 + '  Item: T; end record;' +
+  #10 +
+  'type Bad = Require of [Wrapper];',
   'null;', 'Type argument does not satisfy the constraint on T'
 )
 @Test.InlineData(
@@ -152,7 +157,7 @@ end procedure;
   'null;', 'FP3024: Cyclic type definition for First'
 )
 @Test.InlineData(
-  'type Box of _ = record Value: int64; end record;',
+  'type Box of [_] = record Value: int64; end record;',
   'null;', 'FP1300: Expected identifier.'
 )
 @Test.InlineData(
@@ -161,34 +166,34 @@ end procedure;
 )
 @Test.InlineData(
   'function Copy of (T)(Value: T): T; begin return Value; end function;',
-  'null;', 'Expected at least two type parameters'
+  'null;', 'Expected ['
 )
 @Test.InlineData(
-  'function Equal of T(A: T; B: T): boolean; begin return A = B; end function;',
+  'function Equal of [T](A: T; B: T): boolean; begin return A = B; end function;',
   'null;', 'Equality requires operands of an Equatable type'
 )
 @Test.InlineData(
-  'function Higher of T(A: T; B: T): T; where T: Comparable; begin return A; end function;',
+  'function Higher of [T](A: T; B: T): T; where T: Comparable; begin return A; end function;',
   'discard Higher(true, false);', 'Type argument does not satisfy the constraint on T'
 )
 @Test.InlineData(
-  'function Quotient of T(A: T; B: T): T; where T: Numeric; begin return A div B; end function;',
+  'function Quotient of [T](A: T; B: T): T; where T: Numeric; begin return A div B; end function;',
   'null;', 'Division and modulo require a concrete numeric type'
 )
 @Test.InlineData(
-  'function Missing of T(A: T): T; begin discard A; end function;',
+  'function Missing of [T](A: T): T; begin discard A; end function;',
   'null;', 'Function may exit without returning a value'
 )
 @Test.InlineData(
-  'function Empty of T(): array of T; begin return []; end function;',
+  'function Empty of [T](): array of T; begin return []; end function;',
   'discard Empty();', 'Cannot infer type argument for T'
 )
 @Test.InlineData(
-  'type UnionValue of (L, R) = enum First(Value: L); Second(Value: R); end enum;',
+  'type UnionValue of [L, R] = enum First(Value: L); Second(Value: R); end enum;',
   'discard UnionValue.First(42);', 'Cannot infer type argument for R'
 )
 @Test.InlineData(
-  'type Bad of T = record Next: Bad of T; end record;',
+  'type Bad of [T] = record Next: Bad of [T]; end record;',
   'null;', 'has no finite value'
 )
 @Test.InlineData(
@@ -196,36 +201,36 @@ end procedure;
   'null;', 'has no finite value'
 )
 @Test.InlineData(
-  'type Grow of T = record Next: array of Grow of array of T; end record;',
+  'type Grow of [T] = record Next: array of Grow of [array of T]; end record;',
   'null;', 'FP3023: Generic type instantiation depth limit exceeded'
 )
 @Test.InlineData(
-  'type Chain of T = enum EndOfChain; More(Next: Chain of T; Item: T); end enum;'#10
-  'procedure Compare(Value: Chain of function(): int64); begin discard Value = Value; end procedure;',
+  'type Chain of [T] = enum EndOfChain; More(Next: Chain of [T]; Item: T); end enum;' + #10 +
+  'procedure Compare(Value: Chain of [function(): int64]); begin discard Value = Value; end procedure;',
   'null;', 'Equality requires operands of an Equatable type'
 )
 @Test.InlineData(
-  'type Bad of T = error Unexpected(Cause: T) = ''failure''; end error;',
+  'type Bad of [T] = error Unexpected(Cause: T) = ''failure''; end error;',
   'null;', 'The Cause field must have an Error type'
 )
 @Test.InlineData(
-  'type Bad of T = error Unexpected(Detail: T); end error;',
+  'type Bad of [T] = error Unexpected(Detail: T); end error;',
   'null;', 'An error payload field must have a Printable type'
 )
 @Test.InlineData(
-  'type Box of T = record Value: T; end record;',
-  'discard Box of int64(Value := 42);', 'Explicit generic arguments'
+  'type Box of [T] = record Value: T; end record;',
+  'discard Box of [int64](Value := 42);', 'Explicit generic arguments'
 )
 @Test.InlineData(
-  'type Box of T = record Value: T; end record; type Bad = Box of (int64, string);',
+  'type Box of [T] = record Value: T; end record; type Bad = Box of [int64, string];',
   'null;', 'Incorrect number of type arguments'
 )
 @Test.InlineData(
-  'function Pair of T(X: T; Y: T): T; begin return X; end function;',
+  'function Pair of [T](X: T; Y: T): T; begin return X; end function;',
   'discard Pair(true, ''bad'');', 'FP3021: Type argument does not satisfy the constraint on T'
 )
 @Test.InlineData(
-  'function Grow of T(X: T): int64; begin return Grow([X]); end function;',
+  'function Grow of [T](X: T): int64; begin return Grow([X]); end function;',
   'discard Grow(1);', 'Generic routine instantiation depth limit exceeded'
 )
 procedure RejectsInvalidGenericCode(Declarations: string; Body: string; Diagnostic: string);
@@ -233,7 +238,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + Declarations + #10 + 'begin' + #10 + Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
   Assert.IsError(Fs.Stat(Harness.Join(Work.Directory, 'program.exe')));
@@ -241,24 +246,24 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'type Bad = result of ();',
+  'type Bad = result of [];',
   'null;',
   'FP1300: A result needs exactly two type arguments',
-  'Use result of (T, E)'
+  'Use result of [T, E]'
 )
 @Test.InlineData(
-  'type Bad = result of (int64);',
+  'type Bad = result of [int64];',
   'null;',
   'FP1300: A result needs exactly two type arguments',
-  'Use result of (T, E)'
+  'Use result of [T, E]'
 )
 @Test.InlineData(
-  'function Read(): result of (int64, string, boolean); begin return Ok(1); end function;',
-  'discard Read();', 'FP1300: A result needs exactly two type arguments', 'Use result of (T, E)'
+  'function Read(): result of [int64, string, boolean]; begin return Ok(1); end function;',
+  'discard Read();', 'FP1300: A result needs exactly two type arguments', 'Use result of [T, E]'
 )
 @Test.InlineData(
-  'type Box of T = record public Value: T; end record; type Bad = Box of (int64);',
-  'null;', 'FP1300: Remove the parentheses around the single type argument', 'Use Box of T'
+  'type Box of [T] = record public Value: T; end record; type Bad = Box of [];',
+  'null;', 'FP1300: Supply at least one type argument', 'inside the brackets'
 )
 @Test.InlineData(
   '',
@@ -276,7 +281,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + Declarations + #10 + 'begin' + #10 + Body + #10 + 'end program;'
   );
 
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, BootstrapMessage);
@@ -287,16 +292,16 @@ end procedure;
 procedure AcceptsNestedTypeArgumentsAndDictionaryLiterals();
 begin
   Bootstrap.RunBoth(
-    'program Fixture;'#10
-    'type Box of T = record public Value: T; end record;'#10
-    'type Pair of (A, B) = record public Left: A; public Right: B; end record;'#10
-    'type Reply = result of (Pair of (Box of int64, string), string);'#10
-    'begin'#10
-    '  const Empty: dict of int64 to int64 := [:];'#10
-    '  const Items: dict of int64 to int64 := [1: 2];'#10
-    '  const Answer: Reply := Ok(Pair(Left := Box(Value := Items[1]), Right := ''ok''));'#10
-    '  if Answer.Unwrap().Left.Value <> 2 then panic(''wrong value''); end if;'#10
-    'end; end program;'
+    'program Fixture;' + #10 +
+    'type Box of [T] = record public Value: T; end record;' + #10 +
+    'type Pair of [A, B] = record public Left: A; public Right: B; end record;' + #10 +
+    'type Reply = result of [Pair of [Box of [int64], string], string];' + #10 +
+    'begin' + #10 +
+    '  const Empty: dict of int64 to int64 := [:];' + #10 +
+    '  const Items: dict of int64 to int64 := [1: 2];' + #10 +
+    '  const Answer: Reply := Ok(Pair(Left := Box(Value := Items[1]), Right := ''ok''));' + #10 +
+    '  if Answer.Unwrap().Left.Value <> 2 then panic(''wrong value''); end if;' + #10 +
+    'end program;'
   );
 end procedure;
 

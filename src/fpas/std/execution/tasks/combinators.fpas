@@ -24,7 +24,7 @@ public type WaitSource = record
   public PollReady: function(): boolean;
   // Register Notify so the source offers Token when it becomes ready.
   // Return true if the source was already ready at registration time.
-  public Register: function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean;
+  public Register: function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
   // Remove a previous registration created for Token. Must be idempotent.
   public Unregister: procedure(Token: int64);
 end record;
@@ -32,7 +32,7 @@ end record;
 type RegistrationGuard = record
   Sources: array of WaitSource;
   RegisteredCount: Atomics.I64;
-  Notify: Mailboxes.Mailbox of int64;
+  Notify: Mailboxes.Mailbox of [int64];
 
   release procedure Cleanup(Self: RegistrationGuard);
   begin
@@ -46,7 +46,7 @@ type RegistrationGuard = record
 end record;
 
 type CompletionNotice = record
-  Done: Mailboxes.Mailbox of int64;
+  Done: Mailboxes.Mailbox of [int64];
   Index: int64;
 
   release procedure Notify(Self: CompletionNotice);
@@ -55,14 +55,14 @@ type CompletionNotice = record
   end procedure;
 end record;
 
-type RaceCleanup of H = record
+type RaceCleanup of [H] = record
   Handles: array of H;
   StartedCount: Atomics.I64;
   CancelTask: procedure(Item: H);
   JoinTask: procedure(Item: H);
   Settled: Atomics.U64;
 
-  release procedure Cleanup(Self: RaceCleanup of H);
+  release procedure Cleanup(Self: RaceCleanup of [H]);
   begin
     if Atomics.ExchangeU64(Self.Settled, 1) = 0 then
       const Count: int64 := Atomics.LoadI64(Self.StartedCount);
@@ -103,7 +103,7 @@ begin
   return DeadlineMs - NowMs;
 end function;
 
-function FirstReady(Sources: array of WaitSource; Limit: int64): option of int64;
+function FirstReady(Sources: array of WaitSource; Limit: int64): option of [int64];
 begin
   for I: int64 := 0 to Limit - 1 do
     if Sources[I].PollReady() then
@@ -114,7 +114,7 @@ begin
   return None;
 end function;
 
-function MinSignaled(Notify: Mailboxes.Mailbox of int64; First: int64; Count: int64): int64;
+function MinSignaled(Notify: Mailboxes.Mailbox of [int64]; First: int64; Count: int64): int64;
 begin
   var Best: int64 := First;
   while true do
@@ -152,7 +152,7 @@ begin
   end if;
 
   const DeadlineMs: uint64 := DeadlineAfter(TimeoutMs);
-  const Notify: Mailboxes.Mailbox of int64 := Mailboxes.Open(Count);
+  const Notify: Mailboxes.Mailbox of [int64] := Mailboxes.Open(Count);
   using const Guard: RegistrationGuard := RegistrationGuard(
     Sources := Sources,
     RegisteredCount := Atomics.NewI64(0),
@@ -195,13 +195,13 @@ begin
   return WaitOutcome.TimedOut;
 end function;
 
-function WrapWork of (A, E)(
-  Done: Mailboxes.Mailbox of int64;
+function WrapWork of [A, E](
+  Done: Mailboxes.Mailbox of [int64];
   Index: int64;
-  TaskWork: escaping function(): result of (A, E)
-): function(): result of (A, E);
+  TaskWork: escaping function(): result of [A, E]
+): function(): result of [A, E];
 where E: Error;
-  function Execute(): result of (A, E);
+  function Execute(): result of [A, E];
   begin
     using const Notice: CompletionNotice := CompletionNotice(Done := Done, Index := Index);
     return TaskWork();
@@ -212,7 +212,7 @@ begin
 end function;
 
 // Winner of a race: its input index and the handle returned by StartTask.
-public type RaceWinner of H = record
+public type RaceWinner of [H] = record
   public Index: int64;
   public Task: H;
 end record;
@@ -220,14 +220,14 @@ end record;
 // Run all tasks in Work using the supplied scope operations, cancel and join all siblings, and
 // return the winning task (lowest index wins on ties), or None if every task was cancelled
 // or Work was empty.
-public function RaceIndex of (H, A, E)(
-  Work: array of function(): result of (A, E);
-  StartTask: function(TaskWork: escaping function(): result of (A, E)): H;
+public function RaceIndex of [H, A, E](
+  Work: array of function(): result of [A, E];
+  StartTask: function(TaskWork: escaping function(): result of [A, E]): H;
   CancelTask: escaping procedure(Item: H);
   PollFinished: function(Item: H): boolean;
   PollCancelled: function(Item: H): boolean;
   JoinTask: escaping procedure(Item: H)
-): option of RaceWinner of H;
+): option of [RaceWinner of [H]];
 where E: Error;
 begin
   const Count: int64 := Work.Length();
@@ -235,13 +235,13 @@ begin
     return None;
   end if;
 
-  const Done: Mailboxes.Mailbox of int64 := Mailboxes.Open(Count);
+  const Done: Mailboxes.Mailbox of [int64] := Mailboxes.Open(Count);
   var Handles: array of H := [];
   for I: int64 := 0 to Count - 1 do
     Handles := Handles + [StartTask(WrapWork(Done, I, Work[I]))];
   end for;
 
-  using const Guard: RaceCleanup of H := RaceCleanup(
+  using const Guard: RaceCleanup of [H] := RaceCleanup(
     Handles := Handles,
     StartedCount := Atomics.NewI64(Count),
     CancelTask := CancelTask,
@@ -250,7 +250,8 @@ begin
   );
   var WinnerIdx: int64 := -1;
   var SawCancelled: array of boolean := array.Generate(
-    Count, function(Index: int64): boolean begin
+    Count, function(Index: int64): boolean;
+    begin
       return false;
     end function
   );

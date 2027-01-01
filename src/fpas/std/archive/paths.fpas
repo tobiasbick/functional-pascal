@@ -81,7 +81,7 @@ end enum;
 // Tracks registered archive entry paths and implicit parent directories.
 public type Registry = record
   // Map from collision key to entry classification.
-  Entries: HashMap.Table of (string, EntryState);
+  Entries: HashMap.Table of [string, EntryState];
 end record;
 
 // Return the ASCII lowercase equivalent of Byte.
@@ -162,7 +162,7 @@ public function Validate(
   IsDirectory: boolean;
   Policy: PathPolicy;
   Limits: PathLimits
-): result of (ValidatedPath, PathError);
+): result of [ValidatedPath, PathError];
 requires (Limits.MaxPathBytes > 0) and (Limits.MaxPathDepth > 0)
   and (Limits.MaxSegmentBytes > 0);
 begin
@@ -208,7 +208,7 @@ begin
   end if;
 
   const CheckWindows: boolean := Policy <> PathPolicy.Posix;
-  var Segments: ArrayList.Buffer of string := ArrayList.Empty();
+  var Segments: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Start: int64 := 0;
   while Start <= EffectiveLen do
     var Stop: int64 := Start;
@@ -289,7 +289,7 @@ end function;
 function AncestorKeys(CollisionKey: string): array of string;
 begin
   const Bytes: array of uint8 := CollisionKey.ToUtf8Bytes();
-  var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
+  var Prefixes: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Index: int64 := 0 to Bytes.Length() - 1 do
     if Bytes[Index] = 47 then
       ArrayList.Append(var Prefixes, Utf8.DecodeSlice(Bytes, 0, Index).Unwrap());
@@ -302,7 +302,7 @@ end function;
 // Register Path in Reg, rejecting duplicate entries and file-versus-directory conflicts.
 // Implicit parent directories are upgraded without error when registered explicitly later.
 // Leaves Reg unchanged if registration returns an error.
-public function Register(var Reg: Registry; Path: ValidatedPath): result of (boolean, PathError);
+public function Register(var Reg: Registry; Path: ValidatedPath): result of [boolean, PathError];
 begin
   const Ancestors: array of string := AncestorKeys(Path.CollisionKey);
   for Ancestor: string in Ancestors do

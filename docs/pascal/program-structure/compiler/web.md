@@ -31,7 +31,7 @@ The program body calls `Gui.Step` on each entry. Global initializers run once.
 This entry point provides a padded, scrollable root.
 
 For a view that fills the canvas and manages its own scroll areas, use `Gui.StepWithSubscriptions`.
-Keep `Input: Gui.BrowserState of Message` in a program variable initialized with `Gui.BrowserState()`.
+Keep `Input: Gui.BrowserState of [Message]` in a program variable initialized with `Gui.BrowserState()`.
 Pass `var Session`, `Describe`, `var Input` and `Subscribe`, in that order.
 The [subscription selector](../../std/ui/gui/subscriptions.md) returns the sources for the committed model.
 The browser host retains timer deadlines, sends viewport and focus changes, checks primary shortcuts and admits worker replies.

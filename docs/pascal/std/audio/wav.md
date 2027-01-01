@@ -30,7 +30,7 @@ The [example](examples.md#inspect-an-audio-file) streams into a bounded [PCM fee
 For other seekable storage use `Stream.Open(Size, ReadAt)`.
 Supply the exact byte count and an [escaping function](../../language/functions/closures.md#callback-lifetimes).
 The `Reader` takes `Offset: uint64` and `MaxBytes: uint64`.
-Return a `result of (array of uint8, Fs.IoError)`. Return empty data only at end of input.
+Return a `result of [array of uint8, Fs.IoError]`. Return empty data only at end of input.
 The decoder requests at most 65536 bytes at once. It joins short reads, including splits inside a sample.
 It calls the reader synchronously during inspection or decoding. The mixer never calls the reader.
 

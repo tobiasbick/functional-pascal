@@ -20,7 +20,7 @@ type Interval = record
   public Count: int64;
 end record;
 
-function Span(Word: string; Prefix: string): result of (Interval, string);
+function Span(Word: string; Prefix: string): result of [Interval, string];
 begin
   if not S.StartsWith(Word, Prefix) then
     return Error('Expected a signed hunk range.');
@@ -47,7 +47,7 @@ begin
   );
 end function;
 
-const Missing: string := #92' No newline at end of file';
+const Missing: string := #92 + ' No newline at end of file';
 
 function Counts(Old: int64; New: int64): string;
 begin
@@ -62,7 +62,7 @@ function CheckCounts(
   Header: int64;
   Old: Interval;
   New: Interval
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   var Taken: int64 := 0;
   var Written: int64 := 0;
@@ -120,7 +120,7 @@ function Hunk(
   Rows: array of string;
   var At: int64;
   var Delta: int64
-): result of (Edits.Edit, string);
+): result of [Edits.Edit, string];
 begin
   const Header: array of string := S.Split(Rows[At], ' ');
   if (Header.Length() < 4) or (Header[0] <> '@@') or (Header[3] <> '@@') then
@@ -203,7 +203,7 @@ begin
   return S.Split(Name, #9)[0];
 end function;
 
-function Target(Old: string; New: string): result of (string, string);
+function Target(Old: string; New: string): result of [string, string];
 begin
   var Path: string := Old;
   if S.StartsWith(Old, 'a/') and S.StartsWith(New, 'b/') and (S.Slice(
@@ -230,9 +230,9 @@ begin
 end function;
 
 // Validate every file and hunk in a unified Diff before returning byte edits.
-public function Parse(Diff: string): result of (array of Edits.FilePlan, string);
+public function Parse(Diff: string): result of [array of Edits.FilePlan, string];
 begin
-  const Rows: array of string := S.Split(S.Replace(Diff, #13#10, #10), #10);
+  const Rows: array of string := S.Split(S.Replace(Diff, #13 + #10, #10), #10);
   var Plans: array of Edits.FilePlan := [];
   var Seen: dict of string to boolean := [:];
   var At: int64 := 0;

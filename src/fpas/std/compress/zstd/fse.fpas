@@ -68,7 +68,7 @@ public function OpenBitReader(
   Data: array of uint8;
   Start: int64;
   EndPos: int64
-): result of (BitReader, FseError);
+): result of [BitReader, FseError];
 requires (Start >= 0) and (EndPos <= Data.Length());
 begin
   if EndPos <= Start then
@@ -92,7 +92,7 @@ begin
 end function;
 
 // Read Count bits MSB-first from the backward bitstream. Count must be in 0..32.
-public function ReadBits(var Reader: BitReader; Count: int64): result of (uint64, FseError);
+public function ReadBits(var Reader: BitReader; Count: int64): result of [uint64, FseError];
 requires (Count >= 0) and (Count <= 32);
 begin
   if Count = 0 then
@@ -274,7 +274,7 @@ public function ReadNCount(
   EndPos: int64;
   MaxSymbol: int64;
   MaxAccuracyLog: int64
-): result of (NCountHeader, FseError);
+): result of [NCountHeader, FseError];
 requires (Start >= 0) and (EndPos <= Data.Length()) and (MaxSymbol >= 0) and (MaxAccuracyLog >= 5);
 begin
   if EndPos <= Start then
@@ -391,7 +391,7 @@ public function BuildDTable(
   Norm: array of int32;
   AccuracyLog: int64;
   MaxTableBytes: uint64
-): result of (DTable, FseError);
+): result of [DTable, FseError];
 requires (AccuracyLog >= 5) and (AccuracyLog <= 12);
 begin
   const TableSize: int64 := 1 shl cast AccuracyLog as int64;
@@ -490,7 +490,7 @@ begin
 end function;
 
 // Build an FSE encoding table matching BuildDTable(Norm, AccuracyLog).
-public function BuildCTable(Norm: array of int32; AccuracyLog: int64): result of (CTable, FseError);
+public function BuildCTable(Norm: array of int32; AccuracyLog: int64): result of [CTable, FseError];
 requires (AccuracyLog >= 5) and (AccuracyLog <= 12);
 begin
   const Dec: DTable := try BuildDTable(Norm, AccuracyLog, 1048576);
@@ -604,7 +604,7 @@ public function DecompressTwoState(
   Start: int64;
   EndPos: int64;
   MaxOutput: int64
-): result of (array of uint8, FseError);
+): result of [array of uint8, FseError];
 requires (Start >= 0) and (EndPos <= Data.Length()) and (MaxOutput >= 0);
 begin
   var Reader: BitReader := try OpenBitReader(Data, Start, EndPos);

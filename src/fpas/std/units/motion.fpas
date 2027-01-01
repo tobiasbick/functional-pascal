@@ -78,7 +78,7 @@ public type Speed = record
   public static function FromUnit(
     Value: float64;
     Unit: SpeedUnit
-  ): result of (Speed, Scale.UnitError);
+  ): result of [Speed, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, SpeedFactor(Unit));
     return Ok(Speed(MetersPerSecondValue := Canonical));
@@ -87,7 +87,7 @@ public type Speed = record
   // Construct a speed from KilometersPerHour, or return OutOfRange.
   public static function FromKilometersPerHour(
     KilometersPerHour: float64
-  ): result of (Speed, Scale.UnitError);
+  ): result of [Speed, Scale.UnitError];
   begin
     return Speed.FromUnit(KilometersPerHour, SpeedUnit.KilometersPerHour);
   end function;
@@ -97,7 +97,7 @@ public type Speed = record
   public static function FromTravel(
     Distance: Base.Length;
     Elapsed: Base.Duration
-  ): result of (Speed, Scale.UnitError);
+  ): result of [Speed, Scale.UnitError];
   begin
     const MetersPerSecond: float64 := try Scale.DivideByPositiveDuration(
       Distance.ToMeters(),
@@ -120,13 +120,13 @@ public type Speed = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Speed; Unit: SpeedUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Speed; Unit: SpeedUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.MetersPerSecondValue, SpeedFactor(Unit));
   end function;
 
   // Convert Self into kilometers per hour, or return OutOfRange.
-  public function ToKilometersPerHour(Self: Speed): result of (float64, Scale.UnitError);
+  public function ToKilometersPerHour(Self: Speed): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(SpeedUnit.KilometersPerHour);
   end function;
@@ -163,7 +163,7 @@ public type Speed = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Speed; Divisor: Speed): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Speed; Divisor: Speed): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.MetersPerSecondValue, Divisor.MetersPerSecondValue);
   end function;
@@ -190,7 +190,7 @@ public type Acceleration = record
   public static function FromUnit(
     Value: float64;
     Unit: AccelerationUnit
-  ): result of (Acceleration, Scale.UnitError);
+  ): result of [Acceleration, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, AccelerationFactor(Unit));
     return Ok(Acceleration(MetersPerSecondSquaredValue := Canonical));
@@ -213,7 +213,7 @@ public type Acceleration = record
   public function ToUnit(
     Self: Acceleration;
     Unit: AccelerationUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.MetersPerSecondSquaredValue, AccelerationFactor(Unit));
   end function;
@@ -259,7 +259,7 @@ public type Acceleration = record
   public function Ratio(
     Self: Acceleration;
     Divisor: Acceleration
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.MetersPerSecondSquaredValue, Divisor.MetersPerSecondSquaredValue);
   end function;
@@ -285,7 +285,7 @@ public type Frequency = record
   end function;
 
   // Construct a frequency from Hertz, or return NegativeValue when Hertz is negative.
-  public static function TryFromHertz(Hertz: float64): result of (Frequency, Scale.UnitError);
+  public static function TryFromHertz(Hertz: float64): result of [Frequency, Scale.UnitError];
   begin
     if Hertz < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -298,26 +298,26 @@ public type Frequency = record
   public static function FromUnit(
     Value: float64;
     Unit: FrequencyUnit
-  ): result of (Frequency, Scale.UnitError);
+  ): result of [Frequency, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(Value, FrequencyFactor(Unit));
     return Ok(Frequency(HertzValue := Canonical));
   end function;
 
   // Construct a frequency from Kilohertz, or return NegativeValue / OutOfRange.
-  public static function FromKilohertz(Kilohertz: float64): result of (Frequency, Scale.UnitError);
+  public static function FromKilohertz(Kilohertz: float64): result of [Frequency, Scale.UnitError];
   begin
     return Frequency.FromUnit(Kilohertz, FrequencyUnit.Kilohertz);
   end function;
 
   // Construct a frequency from Megahertz, or return NegativeValue / OutOfRange.
-  public static function FromMegahertz(Megahertz: float64): result of (Frequency, Scale.UnitError);
+  public static function FromMegahertz(Megahertz: float64): result of [Frequency, Scale.UnitError];
   begin
     return Frequency.FromUnit(Megahertz, FrequencyUnit.Megahertz);
   end function;
 
   // Construct a frequency from Gigahertz, or return NegativeValue / OutOfRange.
-  public static function FromGigahertz(Gigahertz: float64): result of (Frequency, Scale.UnitError);
+  public static function FromGigahertz(Gigahertz: float64): result of [Frequency, Scale.UnitError];
   begin
     return Frequency.FromUnit(Gigahertz, FrequencyUnit.Gigahertz);
   end function;
@@ -340,25 +340,25 @@ public type Frequency = record
   public function ToUnit(
     Self: Frequency;
     Unit: FrequencyUnit
-  ): result of (float64, Scale.UnitError);
+  ): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.HertzValue, FrequencyFactor(Unit));
   end function;
 
   // Convert Self into kilohertz, or return OutOfRange.
-  public function ToKilohertz(Self: Frequency): result of (float64, Scale.UnitError);
+  public function ToKilohertz(Self: Frequency): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(FrequencyUnit.Kilohertz);
   end function;
 
   // Convert Self into megahertz, or return OutOfRange.
-  public function ToMegahertz(Self: Frequency): result of (float64, Scale.UnitError);
+  public function ToMegahertz(Self: Frequency): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(FrequencyUnit.Megahertz);
   end function;
 
   // Convert Self into gigahertz, or return OutOfRange.
-  public function ToGigahertz(Self: Frequency): result of (float64, Scale.UnitError);
+  public function ToGigahertz(Self: Frequency): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(FrequencyUnit.Gigahertz);
   end function;
@@ -374,7 +374,7 @@ public type Frequency = record
   public function TrySubtract(
     Self: Frequency;
     Other: Frequency
-  ): result of (Frequency, Scale.UnitError);
+  ): result of [Frequency, Scale.UnitError];
   begin
     if Other.HertzValue > Self.HertzValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -397,7 +397,7 @@ public type Frequency = record
   public function TryScale(
     Self: Frequency;
     Factor: float64
-  ): result of (Frequency, Scale.UnitError);
+  ): result of [Frequency, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -407,7 +407,7 @@ public type Frequency = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Frequency; Divisor: Frequency): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Frequency; Divisor: Frequency): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.HertzValue, Divisor.HertzValue);
   end function;

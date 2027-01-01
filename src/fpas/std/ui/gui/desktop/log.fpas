@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Cui.Bindings as R;
 uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Desktop as D;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type Entry = record
@@ -69,8 +71,8 @@ procedure Show(
 ) external Cui name 'cui_log_view_ex';
 
 // Draw Lines with the filter state for Key in F. Return true when Clear removes entries.
-public function Draw of M(
-  var F: W.FrameState of M;
+public function Draw of [M](
+  var F: W.FrameState of [M];
   Key: cpointer of C.Char;
   Lines: array of D.Line
 ): boolean;
@@ -84,12 +86,12 @@ begin
     end if;
   end for;
   const Count: int64 := Lines.Length() + 1;
-  using const Data: C.Block of C.Char := C.Allocate(Bytes);
-  using const Rows: C.Block of Entry := C.Allocate(Count);
-  using const Target: C.Block of Buffer := C.Allocate(1);
+  using const Data: C.Block of [C.Char] := C.Allocate(Bytes);
+  using const Rows: C.Block of [Entry] := C.Allocate(Count);
+  using const Target: C.Block of [Buffer] := C.Allocate(1);
   Init(Target.Address(), Rows.Address(), cast Count as int32, Data.Address(), cast Bytes as uint64);
   for Row: D.Line in Lines do
-    const Text: option of cpointer of C.Char := W.Text(var F, Row.Text);
+    const Text: option of [cpointer of C.Char] := W.Text(var F, Row.Text);
     if Text is None then
       return false;
     end if;

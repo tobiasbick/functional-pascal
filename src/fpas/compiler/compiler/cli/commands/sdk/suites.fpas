@@ -34,7 +34,7 @@ end function;
 // Read the test namespaces and program entries from the workspace and tool manifests in Files.
 public function Projects(
   Files: dict of string to string
-): result of (array of Model.ProjectSpec, string);
+): result of [array of Model.ProjectSpec, string];
 begin
   const Workspace: Model.WorkspaceSpec := Manifest.ReadWorkspaceMetadata(
     'fpas.workspace', (try Storage.Read('fpas.workspace')).ToUtf8Bytes()

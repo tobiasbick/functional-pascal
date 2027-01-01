@@ -93,7 +93,7 @@ public type Tree = record
   // Show indentation lines.
   public Guides: boolean := false;
   // Optional header sort. The application owns the order of sibling links.
-  public Sort: option of Data.Sort := None;
+  public Sort: option of [Data.Sort] := None;
 end record;
 
 // Proposed tree state after navigation or a drop.
@@ -139,7 +139,7 @@ public type Event = enum
 end enum;
 
 // Draw Content under Id. Translate each event to M with Changed.
-public type Scene of M = record
+public type Scene of [M] = record
   // Local control identifier.
   public Id: string;
   // Current control state.

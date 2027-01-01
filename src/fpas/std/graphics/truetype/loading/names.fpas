@@ -21,7 +21,7 @@ begin
   return Unicode.CaseFold(Unicode.Normalize(Strings.Trim(Value), Unicode.Form.NFC));
 end function;
 
-function Utf16(Data: array of uint8; Start: int64; Size: int64): option of string;
+function Utf16(Data: array of uint8; Start: int64; Size: int64): option of [string];
 begin
   if (Size mod 2 <> 0) or (Size > 2048) then
     return None;
@@ -80,7 +80,7 @@ begin
   return true;
 end function;
 
-function Records(Data: array of uint8): option of dict of int64 to Local;
+function Records(Data: array of uint8): option of [dict of int64 to Local];
 begin
   if Data.Length() < 6 then
     return None;
@@ -148,7 +148,7 @@ begin
   then
     return false;
   end if;
-  const Parsed: option of dict of int64 to Local := Records(Data);
+  const Parsed: option of [dict of int64 to Local] := Records(Data);
   if Parsed is None then
     return false;
   end if;

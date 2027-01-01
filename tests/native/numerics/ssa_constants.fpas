@@ -100,7 +100,5 @@ begin
   end if;
 
   Console.WriteLn('7 7 17 31');
-end;
-
 end program;
 

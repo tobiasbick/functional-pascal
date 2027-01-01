@@ -68,7 +68,7 @@ end function;
 public function PopulationCovariance(
   X: array of float64;
   Y: array of float64
-): result of (float64, Model.StatsError);
+): result of [float64, Model.StatsError];
 begin
   if X.Length() <> Y.Length() then
     return Error(Model.StatsError.LengthMismatch(X.Length(), Y.Length()));
@@ -87,7 +87,7 @@ end function;
 public function SampleCovariance(
   X: array of float64;
   Y: array of float64
-): result of (float64, Model.StatsError);
+): result of [float64, Model.StatsError];
 begin
   if X.Length() <> Y.Length() then
     return Error(Model.StatsError.LengthMismatch(X.Length(), Y.Length()));
@@ -111,8 +111,8 @@ end function;
 public function PearsonCorrelation(
   X: array of float64;
   Y: array of float64
-): result of (float64, Model.StatsError);
-ensures (Output: result of (float64, Model.StatsError)): not Output.IsOk()
+): result of [float64, Model.StatsError];
+ensures (Output: result of [float64, Model.StatsError]): not Output.IsOk()
   or ((Output.Unwrap() >= -1.0) and (Output.Unwrap() <= 1.0));
 begin
   if X.Length() <> Y.Length() then
@@ -186,8 +186,8 @@ end function;
 public function SimpleLinearRegression(
   X: array of float64;
   Y: array of float64
-): result of (Model.RegressionResult, Model.StatsError);
-ensures (Output: result of (Model.RegressionResult, Model.StatsError)): not Output.IsOk()
+): result of [Model.RegressionResult, Model.StatsError];
+ensures (Output: result of [Model.RegressionResult, Model.StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Count = X.Length())
   and (Output.Unwrap().Residuals.Length() = X.Length())
   and (Output.Unwrap().ResidualSumOfSquares >= 0.0)
@@ -238,7 +238,7 @@ begin
   end if;
 
   if MaxAbsDy = 0.0 then
-    const FlatStdErr: option of float64 := if N > 2 then
+    const FlatStdErr: option of [float64] := if N > 2 then
       Some(0.0)
     else
       None
@@ -387,7 +387,7 @@ begin
     Math.Clamp(1.0 - (RssScaled / Syy) * RatioSq, 0.0, 1.0)
   end if;
 
-  const ResidualStdError: option of float64 := if N > 2 then
+  const ResidualStdError: option of [float64] := if N > 2 then
     Some(Math.Sqrt(Rss / (cast (N - 2) as float64)))
   else
     None
@@ -411,8 +411,8 @@ end function;
 public function MultipleLinearRegressionQr(
   Design: Dense.Matrix;
   Response: Dense.Vector
-): result of (Model.MultipleRegressionResult, Model.StatsError);
-ensures (Output: result of (Model.MultipleRegressionResult, Model.StatsError)): not Output.IsOk()
+): result of [Model.MultipleRegressionResult, Model.StatsError];
+ensures (Output: result of [Model.MultipleRegressionResult, Model.StatsError]): not Output.IsOk()
   or ((Output.Unwrap().Coefficients.Length() = Design.Columns())
   and (Output.Unwrap().Residuals.Length() = Design.Rows())
   and (Output.Unwrap().ResidualSumOfSquares >= 0.0));
@@ -475,7 +475,7 @@ begin
             (RssScaled * MaxAbsRes) * MaxAbsRes
           end if;
 
-          const ResidualStdError: option of float64 := if M > N then
+          const ResidualStdError: option of [float64] := if M > N then
             Some(Math.Sqrt(Rss / (cast (M - N) as float64)))
           else
             None

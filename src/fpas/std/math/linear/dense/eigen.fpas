@@ -47,8 +47,8 @@ end procedure;
 public function Factor(
   System: Storage.Matrix;
   MaxSweeps: int64
-): result of (EigenFactorization, Jacobi.SpectralError);
-ensures (Output: result of (EigenFactorization, Jacobi.SpectralError)): not Output.IsOk()
+): result of [EigenFactorization, Jacobi.SpectralError];
+ensures (Output: result of [EigenFactorization, Jacobi.SpectralError]): not Output.IsOk()
   or (Output.Unwrap().Sweeps <= MaxSweeps);
 begin
   const N: int64 := System.Rows();

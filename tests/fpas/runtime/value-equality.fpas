@@ -126,7 +126,5 @@ begin
   if Grow(Positive, 600, false) <> Grow(Negative, 600, false) then
     panic('deep tree comparison');
   end if;
-end;
-
 end program;
 

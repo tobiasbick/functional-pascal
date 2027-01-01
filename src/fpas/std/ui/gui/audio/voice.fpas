@@ -35,7 +35,7 @@ begin
   end for;
 end procedure;
 
-function Owners(Values: array of A.Speaker; Dest: cpointer of uint8): option of cpointer of uint8;
+function Owners(Values: array of A.Speaker; Dest: cpointer of uint8): option of [cpointer of uint8];
 begin
   if Values.Length() = 0 then
     return None;
@@ -55,11 +55,11 @@ begin
 end function;
 
 // Draw the strip and propose the new playback fraction on seek.
-public function Wave of M(
-  var F: W.FrameState of M;
+public function Wave of [M](
+  var F: W.FrameState of [M];
   Key: cpointer of C.Char;
   O: A.Wave
-): option of A.Event;
+): option of [A.Event];
 begin
   if not Valid(O.Data) or not S.Nonnegative(O.Pitch) or not S.Nonnegative(O.Step)
     or ((O.Progress is Some(_)) and (not S.Nonnegative(
@@ -70,9 +70,9 @@ begin
     return None;
   end if;
   const Count: int64 := O.Data.Levels.Length();
-  using const Levels: C.Block of float32 := C.Allocate(Count + 1);
-  using const Who: C.Block of uint8 := C.Allocate(O.Data.Owners.Length() + 1);
-  using const Progress: C.Block of float32 := C.Allocate(1);
+  using const Levels: C.Block of [float32] := C.Allocate(Count + 1);
+  using const Who: C.Block of [uint8] := C.Allocate(O.Data.Owners.Length() + 1);
+  using const Progress: C.Block of [float32] := C.Allocate(1);
   Fill(O.Data.Levels, Levels.Address());
   var Style: N.Wave := N.Wave(
     Clip := O.Clip,
@@ -96,11 +96,11 @@ begin
 end function;
 
 // Return the note's updated playback state when a control changes.
-public function Note of M(
-  var F: W.FrameState of M;
+public function Note of [M](
+  var F: W.FrameState of [M];
   Key: cpointer of C.Char;
   O: A.Note
-): option of A.Event;
+): option of [A.Event];
 begin
   const P: A.Playback := O.Player;
   if not Valid(
@@ -113,7 +113,7 @@ begin
     return None;
   end if;
 
-  using const Levels: C.Block of float32 := C.Allocate(O.Levels.Length() + 1);
+  using const Levels: C.Block of [float32] := C.Allocate(O.Levels.Length() + 1);
   Fill(O.Levels, Levels.Address());
   var Value: N.Note := N.Note(
     Levels := Levels.Address(),
@@ -136,11 +136,11 @@ begin
 end function;
 
 // Draw both speakers. Forward mute and end independently in draw order.
-public procedure Call of M(
-  var F: W.FrameState of M;
+public procedure Call of [M](
+  var F: W.FrameState of [M];
   Key: cpointer of C.Char;
   O: A.Session;
-  Scene: A.Scene of M
+  Scene: A.Scene of [M]
 );
 begin
   if not Valid(O.Data) then
@@ -148,9 +148,9 @@ begin
     return;
   end if;
   const Count: int64 := O.Data.Levels.Length();
-  using const Levels: C.Block of float32 := C.Allocate(Count + 1);
-  using const Who: C.Block of uint8 := C.Allocate(O.Data.Owners.Length() + 1);
-  using const Muted: C.Block of boolean := C.Allocate(1);
+  using const Levels: C.Block of [float32] := C.Allocate(Count + 1);
+  using const Who: C.Block of [uint8] := C.Allocate(O.Data.Owners.Length() + 1);
+  using const Muted: C.Block of [boolean] := C.Allocate(1);
   Fill(O.Data.Levels, Levels.Address());
   var Style: N.Session := N.Session(
     Owners := Owners(O.Data.Owners, Who.Address()),

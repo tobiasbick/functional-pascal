@@ -12,15 +12,15 @@ uses Std.Ui.Mvu.Composition as Composition;
 const ChangedOrSubmitted: int32 := 3;
 
 // Reconcile the scoped editor with Value. Fixed-size controls must fit even during live redraws.
-public function EditBuffer of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public function EditBuffer of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
   Value: string;
   Limit: int64;
   FixedSize: boolean
-): option of Editors.Buffer;
+): option of [Editors.Buffer];
 begin
   if not Editors.ValidText(Value) then
     Frame.Failure := Some('GUI editor text cannot contain a NUL character.');
@@ -32,7 +32,7 @@ begin
     return None;
   end if;
 
-  const Current: option of Editors.Buffer := if Frame.Live then
+  const Current: option of [Editors.Buffer] := if Frame.Live then
     Editors.Preview(
       Frame.Ui, Value, if FixedSize then
         Limit
@@ -55,9 +55,7 @@ begin
 
       if (Limit > 0) and (Limit < Item.Capacity) then
         return Some(
-          Item with
-            Capacity := Limit;
-          end with
+          Item with (Capacity := Limit)
         );
       end if;
 
@@ -66,23 +64,23 @@ begin
 end function;
 
 // Draw an editor of Kind and deliver a message on edit or submission.
-public procedure Editor of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Editor of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
   Value: string;
   Change: function(Value: string): TMsg;
   Kind: Inputs.Kind;
-  Options: option of cpointer of C.Untyped;
+  Options: option of [cpointer of C.Untyped];
   Limit: int64;
   Password: boolean
 );
 begin
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   case Name of
     when Some(const Pointer: cpointer of C.Char):
-      const Current: option of Editors.Buffer := EditBuffer(
+      const Current: option of [Editors.Buffer] := EditBuffer(
         var Frame,
         var Buffers,
         Scope,

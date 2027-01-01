@@ -62,7 +62,7 @@ begin
   return -1;
 end function;
 
-function ReadHex4(var State: Cursor; At: int64): result of (int64, ParseError);
+function ReadHex4(var State: Cursor; At: int64): result of [int64, ParseError];
 begin
   var Value: int64 := 0;
   for I: int64 := 1 to 4 do
@@ -78,7 +78,7 @@ begin
   return Ok(Value);
 end function;
 
-function ReadEscape(var State: Cursor; At: int64): result of (int64, ParseError);
+function ReadEscape(var State: Cursor; At: int64): result of [int64, ParseError];
 begin
   const Code: int64 := PeekByte(State);
   if Code < 0 then
@@ -130,7 +130,7 @@ begin
   return Error(ParseError.Invalid(At, 'Unknown escape sequence in JSON string'));
 end function;
 
-function DecodePart(var State: Cursor; Start: int64; Count: int64): result of (string, ParseError);
+function DecodePart(var State: Cursor; Start: int64; Count: int64): result of [string, ParseError];
 begin
   case Utf8.DecodeSlice(State.Source, Start, Count) of
     when Ok(const Text: string):
@@ -148,7 +148,7 @@ end function;
 
 // Read a quoted JSON string at `State`. Return its decoded text and advance past the closing quote
 // on success. Return a parse error on invalid input.
-public function ParseStringText(var State: Cursor): result of (string, ParseError);
+public function ParseStringText(var State: Cursor): result of [string, ParseError];
 requires (State.Position >= 0) and (State.Position <= State.Source.Length());
 ensures State.Position <= State.Source.Length();
 begin
@@ -214,7 +214,7 @@ public function ExpectLiteral(
   var State: Cursor;
   Word: string;
   At: int64
-): result of (boolean, ParseError);
+): result of [boolean, ParseError];
 begin
   const Expected: array of uint8 := Word.ToUtf8Bytes();
   for I: int64 := 0 to Expected.Length() - 1 do
@@ -246,7 +246,7 @@ begin
 end procedure;
 
 // Scan one JSON number at the current cursor position.
-public function ScanNumber(var State: Cursor): result of (boolean, ParseError);
+public function ScanNumber(var State: Cursor): result of [boolean, ParseError];
 begin
   if PeekByte(State) = 45 then
     State.Position := State.Position + 1;
@@ -295,7 +295,7 @@ begin
 end function;
 
 // Return the original spelling of the number at `State` or the first syntax error.
-public function ParseNumber(var State: Cursor): result of (string, ParseError);
+public function ParseNumber(var State: Cursor): result of [string, ParseError];
 requires (State.Position >= 0) and (State.Position <= State.Source.Length());
 ensures State.Position <= State.Source.Length();
 begin

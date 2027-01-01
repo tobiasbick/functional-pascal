@@ -16,15 +16,15 @@ public type Frame = record
 end record;
 
 // A counter with text commands and one text effect per command.
-public type Session = G.Session of (int64, string, string, Frame);
+public type Session = G.Session of [int64, string, string, Frame];
 
 // Advance Model by one and echo the actions from Batch in order.
-public function Update(Model: int64; Batch: G.Tick of string): G.Transition of (int64, string);
-ensures (Next: G.Transition of (int64, string)): Next.Effects.Length() = Batch.Actions.Length();
+public function Update(Model: int64; Batch: G.Tick of [string]): G.Transition of [int64, string];
+ensures (Next: G.Transition of [int64, string]): Next.Effects.Length() = Batch.Actions.Length();
 begin
   Assert.Equal(Model + 1, Batch.Number);
   var Values: array of string := [];
-  for Item: G.Action of string in Batch.Actions do
+  for Item: G.Action of [string] in Batch.Actions do
     Assert.Equal(Batch.Number, Item.Target);
     Values := Values + [Item.Value];
   end for;

@@ -22,8 +22,9 @@ uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Image;
 uses Runtime.Layout as Layout;
 
-const Banner: string := '/* [Documentation](../../../docs/pascal/program-structure/build/snapshot.md) */'#10;
-const Preamble: string := '#include "snapshot.h"'#10;
+const Banner: string := '/* [Documentation](../../../docs/pascal/program-structure/build/snapshot.md) */' +
+  #10;
+const Preamble: string := '#include "snapshot.h"' + #10;
 const PartCount: int64 := 24;
 
 procedure Literal(var Out: Text.Buffer; Prog: Image.Module; Id: uint64; Tokens: array of string);
@@ -38,7 +39,7 @@ begin
     Text.Append(var Out, Tokens[cast Bytes[J] as int64]);
   end for;
 
-  Text.Append(var Out, '0};'#10);
+  Text.Append(var Out, '0};' + #10);
 end procedure;
 
 procedure Literals(
@@ -55,7 +56,7 @@ begin
 
   for J: int64 := 0 to Used.Length() - 1 do
     if Used[J] then
-      Text.Append(var Out, 'extern const uint8_t t' + N.IndexOf(J) + '[];'#10);
+      Text.Append(var Out, 'extern const uint8_t t' + N.IndexOf(J) + '[];' + #10);
       Literal(var Data, Prog, cast J as uint64, Tokens);
     end if;
   end for;
@@ -95,8 +96,9 @@ begin
   var Used: array of boolean := array.CreateFilled(Prog.Strings.Length(), false);
   Text.Append(
     var Out, Banner +
-      '#ifndef FPAS_SNAPSHOT_H'#10'#define FPAS_SNAPSHOT_H'#10
-    '#include <stdint.h>'#10'#include <stdbool.h>'#10'typedef uint64_t u;'#10'typedef u (*fn)(u,u);'#10
+      '#ifndef FPAS_SNAPSHOT_H' + #10 + '#define FPAS_SNAPSHOT_H' + #10 +
+      '#include <stdint.h>' + #10 + '#include <stdbool.h>' + #10 + 'typedef uint64_t u;' + #10 +
+      'typedef u (*fn)(u,u);' + #10
   );
   for J: int64 := 0 to Prog.Routines.Length() - 1 do
     const R: Image.Routine := Prog.Routines[J];
@@ -119,7 +121,7 @@ begin
       end for;
     end for;
 
-    Text.Append(var Out, Frame.Heading(J, R.Graph) + ';'#10);
+    Text.Append(var Out, Frame.Heading(J, R.Graph) + ';' + #10);
     if R.Runtime then
       const Parts: array of string := Strings.Split(N.Text(Prog, R.Name), '.');
       const Name: string := Parts[Parts.Length() - 1];
@@ -131,21 +133,24 @@ begin
     end if;
   end for;
 
-  Text.Append(var Out, '#include "atomics.h"'#10'#include "lanes.h"'#10'#include "real.h"'#10);
+  Text.Append(
+    var Out,
+    '#include "atomics.h"' + #10 + '#include "lanes.h"' + #10 + '#include "real.h"' + #10
+  );
   Text.Append(
     var Out,
     'extern u bindings[' + N.Num(
       (Image.EntryMax + 1) * 2
-    ) + '],execution[' + N.Num(Layout.TaskStateSize div 8) + '];'#10
+    ) + '],execution[' + N.Num(Layout.TaskStateSize div 8) + '];' + #10
   );
-  Text.Append(var Out, 'extern u g[' + N.IndexOf(Prog.Globals.Length() + 1) + '];'#10);
+  Text.Append(var Out, 'extern u g[' + N.IndexOf(Prog.Globals.Length() + 1) + '];' + #10);
   Text.Append(
-    var Out, '#define FLAG ' + N.Num(Layout.ObjectExclusive) + #10
-    'static inline int unique(u p){return p && (*(uint8_t*)(p+FLAG)&1);}'#10
-    'static inline void share(u p){if(unique(p))*(uint8_t*)(p+FLAG)&=2;}'#10
-    'static inline u claim(u p){*(uint8_t*)(p+FLAG)|=1;return p;}'#10
-    'static inline u claim_array(u p){return source_load(p,' + N.Num(Layout.ObjectLength) +
-      ',8)?claim(p):p;}'#10
+    var Out, '#define FLAG ' + N.Num(Layout.ObjectExclusive) + #10 +
+      'static inline int unique(u p){return p && (*(uint8_t*)(p+FLAG)&1);}' + #10 +
+      'static inline void share(u p){if(unique(p))*(uint8_t*)(p+FLAG)&=2;}' + #10 +
+      'static inline u claim(u p){*(uint8_t*)(p+FLAG)|=1;return p;}' + #10 +
+      'static inline u claim_array(u p){return source_load(p,' + N.Num(Layout.ObjectLength) +
+      ',8)?claim(p):p;}' + #10
   );
   Imports(var Out, Prog, Symbols);
   Literals(var Out, var Data, Prog, Used);
@@ -159,13 +164,16 @@ begin
       (Image.EntryMax + 1) * 2
     ) + '],execution[' + N.Num(Layout.TaskStateSize div 8) + '],g[' + N.IndexOf(
       Prog.Globals.Length() + 1
-    ) + '];'#10
+    ) + '];' + #10
   );
-  Text.Append(var Out, 'int main(int argc,char **argv){'#10'fpn_start((u)argc,(u)argv);'#10);
+  Text.Append(
+    var Out,
+    'int main(int argc,char **argv){' + #10 + 'fpn_start((u)argc,(u)argv);' + #10
+  );
   if Prog.Globals.Length() > 0 then
     Text.Append(
       var Out,
-      'static u frame[' + N.Num(Layout.FrameSize div 8) + '];static const uint8_t refs[]={'#10
+      'static u frame[' + N.Num(Layout.FrameSize div 8) + '];static const uint8_t refs[]={' + #10
     );
     for Item: Image.Global in Prog.Globals do
       Text.Append(
@@ -174,7 +182,7 @@ begin
       );
     end for;
 
-    Text.Append(var Out, '};'#10'fpn_global_start((u)frame,(u)g,(u)refs);'#10);
+    Text.Append(var Out, '};' + #10 + 'fpn_global_start((u)frame,(u)g,(u)refs);' + #10);
     for J: int64 := 0 to Prog.Globals.Length() - 1 do
       const Slot: uint64 := Prog.Globals[J].Initializer;
       if Prog.Routines[cast Slot as int64].Graph.Blocks.Length() = 0 then
@@ -185,15 +193,15 @@ begin
         var Out,
         'g[' + N.IndexOf(J) + ']=f' + N.Num(Slot) + '(0,0);frame[' + N.Num(
           Layout.FrameCount div 8
-        ) + ']=' + N.IndexOf(J + 1) + ';'#10
+        ) + ']=' + N.IndexOf(J + 1) + ';' + #10
       );
     end for;
   end if;
 
-  Text.Append(var Out, 'fpn_finish(f' + N.Num(Prog.Entry) + '(0,0));return 0;'#10'}'#10);
+  Text.Append(var Out, 'fpn_finish(f' + N.Num(Prog.Entry) + '(0,0));return 0;' + #10 + '}' + #10);
 end procedure;
 
-function Save(Path: string; Content: Text.Buffer): result of (boolean, string);
+function Save(Path: string; Content: Text.Buffer): result of [boolean, string];
 begin
   case File.CreateBytes(Path, Text.Finish(Content).ToUtf8Bytes()) of
     when Ok(_):
@@ -204,7 +212,7 @@ begin
 end function;
 
 // Write verified program Prog including its runtime to Path. Return true or the failed operation.
-public function Write(Prog: Image.Module; Path: string): result of (boolean, string);
+public function Write(Prog: Image.Module; Path: string): result of [boolean, string];
 requires (Path <> '') and (Prog.Routines.Length() > 0);
 begin
   const Failure: string := Verify.Check(Prog);
@@ -223,14 +231,14 @@ begin
   const Live: array of boolean := Reachability.Snapshot(Prog);
   Text.Append(var Data, Banner + Preamble);
   Header(var Out, var Data, Prog, Live);
-  Text.Append(var Out, '#endif'#10);
+  Text.Append(var Out, '#endif' + #10);
   Main(var Data, Prog);
-  Text.Append(var Data, '#ifndef FPAS_SPLIT'#10);
+  Text.Append(var Data, '#ifndef FPAS_SPLIT' + #10);
   for Part: int64 := 0 to PartCount - 1 do
-    Text.Append(var Data, '#include "part' + N.IndexOf(Part) + '.c"'#10);
+    Text.Append(var Data, '#include "part' + N.IndexOf(Part) + '.c"' + #10);
   end for;
 
-  Text.Append(var Data, '#endif'#10);
+  Text.Append(var Data, '#endif' + #10);
   discard try Save(Path + '/snapshot.h', Out);
   discard try Save(Path + '/bootstrap.c', Data);
 

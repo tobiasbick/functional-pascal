@@ -17,7 +17,7 @@ It does not need an external shader compiler.
 5. Return from `Run` to release all textures and the renderer. Release the window last.
 
 `Run` receives a borrowed `Window.Handle` and `G.Renderer`.
-It returns `result of (boolean, G.GraphicsError)`. The application defines the meaning of the boolean.
+It returns `result of [boolean, G.GraphicsError]`. The application defines the meaning of the boolean.
 `WithRenderer` returns that result or an error from setup.
 One window can have one renderer or one [Vulkan presenter](graphics/vulkan.md) at a time.
 Keep all renderer calls on the owner thread within `Run`.

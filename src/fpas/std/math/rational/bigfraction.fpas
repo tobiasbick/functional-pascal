@@ -41,7 +41,7 @@ begin
   end case;
 end function;
 
-pure function ValidateBudget(Budget: Big.Limits): result of (boolean, BigRationalError);
+pure function ValidateBudget(Budget: Big.Limits): result of [boolean, BigRationalError];
 begin
   if (Budget.MaxWords < 0) or (Budget.MaxDecimalDigits < 0) or (Budget.MaxScratchWords < 0) then
     return Error(BigRationalError.InvalidLimit);
@@ -54,7 +54,7 @@ function BigAdd(
   Left: Big.BigInt;
   Right: Big.BigInt;
   Budget: Big.Limits
-): result of (Big.BigInt, BigRationalError);
+): result of [Big.BigInt, BigRationalError];
 begin
   case Left.AddWithLimits(Right, Budget) of
     when Ok(const Value: Big.BigInt):
@@ -68,7 +68,7 @@ function BigMultiply(
   Left: Big.BigInt;
   Right: Big.BigInt;
   Budget: Big.Limits
-): result of (Big.BigInt, BigRationalError);
+): result of [Big.BigInt, BigRationalError];
 begin
   case Left.MultiplyWithLimits(Right, Budget) of
     when Ok(const Value: Big.BigInt):
@@ -82,7 +82,7 @@ function BigDivide(
   Left: Big.BigInt;
   Right: Big.BigInt;
   Budget: Big.Limits
-): result of (Big.BigInt, BigRationalError);
+): result of [Big.BigInt, BigRationalError];
 begin
   case Left.DivideWithLimits(Right, Budget) of
     when Ok(const Value: Big.BigInt):
@@ -96,7 +96,7 @@ function BigGcd(
   Left: Big.BigInt;
   Right: Big.BigInt;
   Budget: Big.Limits
-): result of (Big.BigInt, BigRationalError);
+): result of [Big.BigInt, BigRationalError];
 begin
   case Left.GcdWithLimits(Right, Budget) of
     when Ok(const Value: Big.BigInt):
@@ -106,7 +106,7 @@ begin
   end case;
 end function;
 
-function BigParse(Text: string; Budget: Big.Limits): result of (Big.BigInt, BigRationalError);
+function BigParse(Text: string; Budget: Big.Limits): result of [Big.BigInt, BigRationalError];
 begin
   case Big.BigInt.ParseWithLimits(Text, Budget) of
     when Ok(const Value: Big.BigInt):
@@ -116,7 +116,7 @@ begin
   end case;
 end function;
 
-function BigToInt64(Value: Big.BigInt): result of (int64, BigRationalError);
+function BigToInt64(Value: Big.BigInt): result of [int64, BigRationalError];
 begin
   case Value.ToInt64() of
     when Ok(const Narrowed: int64):
@@ -129,7 +129,7 @@ end function;
 pure function BigToDecimal(
   Value: Big.BigInt;
   Budget: Big.Limits
-): result of (string, BigRationalError);
+): result of [string, BigRationalError];
 begin
   case Value.ToDecimalWithLimits(Budget) of
     when Ok(const Text: string):
@@ -147,7 +147,7 @@ end record;
 function ScanSignedDigits(
   Bytes: array of uint8;
   Start: int64
-): result of (ScanPartResult, BigRationalError);
+): result of [ScanPartResult, BigRationalError];
 begin
   const Len: int64 := Bytes.Length();
   var Pos: int64 := Start;
@@ -219,8 +219,8 @@ public type BigFraction = record
   public static function Create(
     Numerator: Big.BigInt;
     Denominator: Big.BigInt
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     return BigFraction.CreateWithLimits(Numerator, Denominator, Big.Limits());
@@ -232,8 +232,8 @@ public type BigFraction = record
     Numerator: Big.BigInt;
     Denominator: Big.BigInt;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     discard try ValidateBudget(Budget);
@@ -262,8 +262,8 @@ public type BigFraction = record
   end function;
 
   // Parse canonical `<num>/<den>` text using the default resource limits.
-  public static function Parse(Text: string): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  public static function Parse(Text: string): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     return BigFraction.ParseWithLimits(Text, Big.Limits());
@@ -276,8 +276,8 @@ public type BigFraction = record
   public static function ParseWithLimits(
     Text: string;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     discard try ValidateBudget(Budget);
@@ -344,7 +344,7 @@ public type BigFraction = record
 
   // Narrow an already reduced `BigFraction` to a bounded `int64` `Fraction`.
   // Returns `OutOfRange` when either reduced component falls outside `int64`.
-  public function ToFraction(Self: BigFraction): result of (Bounded.Fraction, BigRationalError);
+  public function ToFraction(Self: BigFraction): result of [Bounded.Fraction, BigRationalError];
   begin
     const N: int64 := try BigToInt64(Self.Num);
     const D: int64 := try BigToInt64(Self.Den);
@@ -359,7 +359,7 @@ public type BigFraction = record
   end function;
 
   // Format `Self` as canonical `<num>/<den>` text using the default resource limits.
-  public pure function ToCanonicalString(Self: BigFraction): result of (string, BigRationalError);
+  public pure function ToCanonicalString(Self: BigFraction): result of [string, BigRationalError];
   begin
     return Self.ToCanonicalStringWithLimits(Big.Limits());
   end function;
@@ -369,7 +369,7 @@ public type BigFraction = record
   public pure function ToCanonicalStringWithLimits(
     Self: BigFraction;
     Budget: Big.Limits
-  ): result of (string, BigRationalError);
+  ): result of [string, BigRationalError];
   begin
     discard try ValidateBudget(Budget);
     const NumText: string := try BigToDecimal(Self.Num, Budget);
@@ -406,8 +406,8 @@ public type BigFraction = record
   end function;
 
   // Return `1 / Self`, or `ZeroDenominator` when `Self` is zero.
-  public function Reciprocal(Self: BigFraction): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  public function Reciprocal(Self: BigFraction): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     if Self.Num.IsZero() then
@@ -425,8 +425,8 @@ public type BigFraction = record
   public function Add(
     Self: BigFraction;
     Other: BigFraction
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     return Self.AddWithLimits(Other, Big.Limits());
@@ -437,8 +437,8 @@ public type BigFraction = record
     Self: BigFraction;
     Other: BigFraction;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     discard try ValidateBudget(Budget);
@@ -491,8 +491,8 @@ public type BigFraction = record
   public function Subtract(
     Self: BigFraction;
     Other: BigFraction
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     return Self.SubtractWithLimits(Other, Big.Limits());
@@ -503,8 +503,8 @@ public type BigFraction = record
     Self: BigFraction;
     Other: BigFraction;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     return Self.AddWithLimits(Other.Negate(), Budget);
@@ -514,8 +514,8 @@ public type BigFraction = record
   public function Multiply(
     Self: BigFraction;
     Other: BigFraction
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     return Self.MultiplyWithLimits(Other, Big.Limits());
@@ -526,8 +526,8 @@ public type BigFraction = record
     Self: BigFraction;
     Other: BigFraction;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     discard try ValidateBudget(Budget);
@@ -566,8 +566,8 @@ public type BigFraction = record
   public function Divide(
     Self: BigFraction;
     Other: BigFraction
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     return Self.DivideWithLimits(Other, Big.Limits());
@@ -578,8 +578,8 @@ public type BigFraction = record
     Self: BigFraction;
     Other: BigFraction;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
-  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+  ): result of [BigFraction, BigRationalError];
+  ensures (Outcome: result of [BigFraction, BigRationalError]): not Outcome.IsOk()
     or Outcome.Unwrap().Denominator().IsPositive();
   begin
     discard try ValidateBudget(Budget);
@@ -628,8 +628,8 @@ public type BigFraction = record
   public function Compare(
     Self: BigFraction;
     Other: BigFraction
-  ): result of (int64, BigRationalError);
-  ensures (Outcome: result of (int64, BigRationalError)): not Outcome.IsOk()
+  ): result of [int64, BigRationalError];
+  ensures (Outcome: result of [int64, BigRationalError]): not Outcome.IsOk()
     or ((Outcome.Unwrap() >= -1) and (Outcome.Unwrap() <= 1));
   begin
     return Self.CompareWithLimits(Other, Big.Limits());
@@ -641,8 +641,8 @@ public type BigFraction = record
     Self: BigFraction;
     Other: BigFraction;
     Budget: Big.Limits
-  ): result of (int64, BigRationalError);
-  ensures (Outcome: result of (int64, BigRationalError)): not Outcome.IsOk()
+  ): result of [int64, BigRationalError];
+  ensures (Outcome: result of [int64, BigRationalError]): not Outcome.IsOk()
     or ((Outcome.Unwrap() >= -1) and (Outcome.Unwrap() <= 1));
   begin
     discard try ValidateBudget(Budget);
@@ -683,7 +683,7 @@ public type BigFraction = record
   public function Min(
     Self: BigFraction;
     Other: BigFraction
-  ): result of (BigFraction, BigRationalError);
+  ): result of [BigFraction, BigRationalError];
   begin
     return Self.MinWithLimits(Other, Big.Limits());
   end function;
@@ -693,7 +693,7 @@ public type BigFraction = record
     Self: BigFraction;
     Other: BigFraction;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
+  ): result of [BigFraction, BigRationalError];
   begin
     const Order: int64 := try Self.CompareWithLimits(Other, Budget);
     return Ok(
@@ -709,7 +709,7 @@ public type BigFraction = record
   public function Max(
     Self: BigFraction;
     Other: BigFraction
-  ): result of (BigFraction, BigRationalError);
+  ): result of [BigFraction, BigRationalError];
   begin
     return Self.MaxWithLimits(Other, Big.Limits());
   end function;
@@ -719,7 +719,7 @@ public type BigFraction = record
     Self: BigFraction;
     Other: BigFraction;
     Budget: Big.Limits
-  ): result of (BigFraction, BigRationalError);
+  ): result of [BigFraction, BigRationalError];
   begin
     const Order: int64 := try Self.CompareWithLimits(Other, Budget);
     return Ok(

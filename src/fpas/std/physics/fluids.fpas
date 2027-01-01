@@ -15,7 +15,7 @@ public function HydrostaticGaugePressure(
   FluidDensity: Units.Density;
   Gravity: Units.Acceleration;
   Depth: Units.Length
-): result of (Units.Pressure, PhysicsError);
+): result of [Units.Pressure, PhysicsError];
 begin
   const GravityMps2: float64 := Gravity.ToMetersPerSecondSquared();
   const DepthM: float64 := Depth.ToMeters();
@@ -40,7 +40,7 @@ public function HydrostaticAbsolutePressure(
   FluidDensity: Units.Density;
   Gravity: Units.Acceleration;
   Depth: Units.Length
-): result of (Units.Pressure, PhysicsError);
+): result of [Units.Pressure, PhysicsError];
 begin
   const GravityMps2: float64 := Gravity.ToMetersPerSecondSquared();
   const DepthM: float64 := Depth.ToMeters();
@@ -67,7 +67,7 @@ public function BuoyantForce(
   FluidDensity: Units.Density;
   DisplacedVolume: Units.Volume;
   Gravity: Units.Acceleration
-): result of (Units.Force, PhysicsError);
+): result of [Units.Force, PhysicsError];
 begin
   const VolumeM3: float64 := DisplacedVolume.ToCubicMeters();
   const GravityMps2: float64 := Gravity.ToMetersPerSecondSquared();
@@ -89,7 +89,7 @@ end function;
 public function VolumeFlowRateCubicMetersPerSecond(
   CrossSection: Units.Area;
   FlowSpeed: Units.Speed
-): result of (float64, PhysicsError);
+): result of [float64, PhysicsError];
 begin
   const AreaM2: float64 := CrossSection.ToSquareMeters();
   if AreaM2 <= 0.0 then
@@ -111,7 +111,7 @@ public function ContinuitySpeed(
   FirstArea: Units.Area;
   FirstSpeed: Units.Speed;
   SecondArea: Units.Area
-): result of (Units.Speed, PhysicsError);
+): result of [Units.Speed, PhysicsError];
 begin
   const Area1M2: float64 := FirstArea.ToSquareMeters();
   const Area2M2: float64 := SecondArea.ToSquareMeters();

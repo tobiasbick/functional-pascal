@@ -174,7 +174,7 @@ end enum;
 // Options for any CUI box. Measurements use logical points unless stated otherwise.
 public type BoxOptions = record
   // Optional local ID for scrolling and reveal requests.
-  public Id: option of string := None;
+  public Id: option of [string] := None;
   // Placement of children.
   public Flow: Flow := Flow.Column;
   // Requested horizontal size.
@@ -248,7 +248,7 @@ end record;
 // Size, appearance, and overflow behavior for a dedicated scroll area.
 public type ScrollOptions = record
   // Optional local ID for scroll and reveal requests.
-  public Id: option of string := None;
+  public Id: option of [string] := None;
   // Requested horizontal size.
   public Width: Extent := Extent.Fit;
   // Requested vertical size. CUI uses Fill for Fit.
@@ -268,7 +268,7 @@ end record;
 // Options for a CUI card container.
 public type CardOptions = record
   // Optional local ID for focus, hover state, and reveal requests.
-  public Id: option of string := None;
+  public Id: option of [string] := None;
   // Requested horizontal size.
   public Width: Extent := Extent.Fit;
   // Requested vertical size.

@@ -14,11 +14,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -33,7 +35,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -141,7 +143,7 @@ begin
   Reject(View.Toc('reader', [Item, Item], 0, Change));
   Reject(View.Toc('reader', [Nav.TocItem(Title := 'Bad', Anchor := 'a', Level := 5)], 0, Change));
   Reject(View.Toc('reader', [Nav.TocItem(Title := 'Bad', Anchor := 'a', Level := -1)], 0, Change));
-  Reject(View.Toc('reader', [Nav.TocItem(Title := 'Bad'#0, Anchor := 'a')], 0, Change));
+  Reject(View.Toc('reader', [Nav.TocItem(Title := 'Bad' + #0, Anchor := 'a')], 0, Change));
   var Many: array of Nav.TocItem := [];
   for I: int64 := 1 to 65 do
     const Id: string := Format.Int64(I, Format.Radix.Decimal);

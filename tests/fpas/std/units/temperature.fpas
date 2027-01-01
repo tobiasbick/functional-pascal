@@ -9,7 +9,7 @@ uses Std.Units as Units;
 
 procedure ExpectTemperatureError(
   Expected: Units.UnitError;
-  Actual: result of (Units.Temperature, Units.UnitError)
+  Actual: result of [Units.Temperature, Units.UnitError]
 );
 begin
   case Actual of
@@ -20,7 +20,7 @@ begin
   end case;
 end procedure;
 
-procedure ExpectFloatError(Expected: Units.UnitError; Actual: result of (float64, Units.UnitError));
+procedure ExpectFloatError(Expected: Units.UnitError; Actual: result of [float64, Units.UnitError]);
 begin
   case Actual of
     when Ok(_):

@@ -46,10 +46,10 @@ end procedure;
 procedure RejectsTryOnAResultRequiresARoutineReturningA();
 begin
   Harness.RejectDeclarations(
-    'function Bad(): result of (int64, int64);'#10
-    'begin'#10
-    '  const R: result of (int64, string) := Error(''x'');'#10
-    '  return Ok(try R);'#10
+    'function Bad(): result of [int64, int64];' + #10 +
+    'begin' + #10 +
+    '  const R: result of [int64, string] := Error(''x'');' + #10 +
+    '  return Ok(try R);' + #10 +
     'end function;',
     ['try on a result requires a routine returning a result with the same error type']
   );
@@ -59,7 +59,7 @@ end procedure;
 procedure RejectsOnlyVarBindingsCanBePassedAsVarArguments();
 begin
   Harness.RejectDeclarations(
-    'procedure Inc(var X: int64); begin X := X + 1; end procedure;'#10
+    'procedure Inc(var X: int64); begin X := X + 1; end procedure;' + #10 +
     'procedure Bad(); begin const C: int64 := 1; Inc(var C); end procedure;',
     ['Only var bindings can be passed as var arguments']
   );
@@ -69,7 +69,7 @@ end procedure;
 procedure RejectsExpectedVarBeforeArgumentForVarParameter();
 begin
   Harness.RejectDeclarations(
-    'procedure Inc(var X: int64); begin X := X + 1; end procedure;'#10
+    'procedure Inc(var X: int64); begin X := X + 1; end procedure;' + #10 +
     'procedure Bad(); begin var V: int64 := 1; Inc(V); end procedure;',
     ['Expected var before argument for var parameter']
   );
@@ -79,7 +79,7 @@ end procedure;
 procedure RejectsVarArgumentRequiresAVarParameter();
 begin
   Harness.RejectDeclarations(
-    'procedure Read(X: int64); begin discard X; end procedure;'#10
+    'procedure Read(X: int64); begin discard X; end procedure;' + #10 +
     'procedure Bad(); begin var V: int64 := 1; Read(var V); end procedure;',
     ['var argument requires a var parameter']
   );
@@ -98,8 +98,8 @@ end procedure;
 procedure RejectsStaticallyOverlappingExclusiveBorrows();
 begin
   Harness.RejectDeclarations(
-    'type Pair = record A: int64 := 0; end record;'#10
-    'procedure Both(var X: Pair; var Y: int64); begin discard X; discard Y; end procedure;'#10
+    'type Pair = record A: int64 := 0; end record;' + #10 +
+    'procedure Both(var X: Pair; var Y: int64); begin discard X; discard Y; end procedure;' + #10 +
     'procedure Bad(); begin var P: Pair := Pair(); Both(var P, var P.A); end procedure;',
     ['Statically overlapping exclusive borrows']
   );
@@ -109,7 +109,7 @@ end procedure;
 procedure RejectsConcatenatedErrorMessages();
 begin
   Harness.RejectDeclarations(
-    'type E = error A = ''a'' ''b''; end error;',
+    'type E = error A = ''a'' + ''b''; end error;',
     ['Error message must be a single quoted string literal']
   );
 end procedure;
@@ -127,11 +127,11 @@ end procedure;
 procedure LowersAnnotatedSubrangeBoundsFromTheSyntaxTree();
 begin
   Harness.RunSource(
-    'program Ranges;'#10
-    'type Marker = annotation end annotation;'#10
-    'const Limit: int64 := (2 + 3) * 2;'#10
-    '@Marker type Range = int64 range -Limit..Limit - 1;'#10
-    'begin discard cast -10 as Range; discard cast 9 as Range; end; end program;', 0, '', []
+    'program Ranges;' + #10 +
+    'type Marker = annotation end annotation;' + #10 +
+    'const Limit: int64 := (2 + 3) * 2;' + #10 +
+    '@Marker type Range = int64 range -Limit..Limit - 1;' + #10 +
+    'begin discard cast -10 as Range; discard cast 9 as Range; end program;', 0, '', []
   );
 end procedure;
 

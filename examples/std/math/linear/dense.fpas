@@ -79,7 +79,5 @@ begin
   Console.WriteLn(
     $'spring = [{Disp1.ToMillimeters().Unwrap():F1} mm, {Disp2.ToMillimeters().Unwrap():F1} mm]'
   );
-end;
-
 end program;
 

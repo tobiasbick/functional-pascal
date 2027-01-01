@@ -52,7 +52,5 @@ end procedure;
 begin
   Check();
   Console.WriteLn('ok');
-end;
-
 end program;
 

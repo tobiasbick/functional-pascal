@@ -25,7 +25,7 @@ begin
   Assert.IsTrue(
     G.AdvanceTime(var State, Time.FromMilliseconds(-1)) is Error(G.GameError.TimeReversed)
   );
-  const Paused: G.Report of string := G.AdvanceClock(var State, 20000000000).Unwrap();
+  const Paused: G.Report of [string] := G.AdvanceClock(var State, 20000000000).Unwrap();
   Assert.Equal(0, Paused.Steps);
   Assert.Equal(25000000, Paused.RemainderNs);
   Assert.Equal(1.0, G.Describe(State).Fraction);
@@ -37,7 +37,7 @@ begin
   Assert.IsFalse(State.Paused());
   Assert.Equal(0, G.AdvanceClock(var State, 90000000000).Unwrap().Steps);
   G.SetPaused(var State, false);
-  const Resumed: G.Report of string := G.AdvanceClock(var State, 90025000000).Unwrap();
+  const Resumed: G.Report of [string] := G.AdvanceClock(var State, 90025000000).Unwrap();
   Assert.Equal(1, Resumed.Steps);
   Assert.Equal(0, Resumed.RemainderNs);
   Assert.Equal(1, Resumed.Effects.Length());
@@ -84,7 +84,7 @@ begin
   discard G.Step(var State).Unwrap();
   Assert.Equal(1.0, G.Describe(State).Fraction);
   Assert.Equal(2, State.StepNumber());
-  const After: G.Report of string := G.AdvanceClock(var State, 4000000000).Unwrap();
+  const After: G.Report of [string] := G.AdvanceClock(var State, 4000000000).Unwrap();
   Assert.Equal(1, After.Steps);
   Assert.Equal(0, After.Debt);
   Assert.Equal(25000000, After.RemainderNs);
@@ -121,13 +121,13 @@ begin
   G.SetPaused(var State, true);
   Assert.IsFalse(G.AdvanceTime(var State, Zero).Unwrap().Overloaded);
   G.SetPaused(var State, false);
-  const Resume: G.Report of string := G.AdvanceClock(var State, 1000000000).Unwrap();
+  const Resume: G.Report of [string] := G.AdvanceClock(var State, 1000000000).Unwrap();
   Assert.Equal(7, Resume.Debt);
   Assert.IsFalse(Resume.Overloaded);
   Assert.IsTrue(G.AdvanceTime(var State, Zero).Unwrap().Overloaded);
 
   discard G.Step(var State).Unwrap();
-  const After: G.Report of string := G.AdvanceTime(var State, Zero).Unwrap();
+  const After: G.Report of [string] := G.AdvanceTime(var State, Zero).Unwrap();
   Assert.Equal(4, After.Debt);
   Assert.IsFalse(After.Overloaded);
   Assert.IsTrue(G.AdvanceTime(var State, Zero).Unwrap().Overloaded);

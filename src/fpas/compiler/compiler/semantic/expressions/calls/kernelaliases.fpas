@@ -30,7 +30,7 @@ begin
   ];
 end function;
 
-function Index(UnitData: Model.UnitSemantics; Step: Model.PlaceStep): option of int64;
+function Index(UnitData: Model.UnitSemantics; Step: Model.PlaceStep): option of [int64];
 begin
   return Constants.Ordinal(UnitData, Model.NodeAt(UnitData, Step.NodeId).LastChild);
 end function;
@@ -40,7 +40,7 @@ function Overlap(
   UnitData: Model.UnitSemantics;
   Left: Model.Place;
   Right: Model.Place
-): option of boolean;
+): option of [boolean];
 begin
   if Left.Root <> Right.Root then
     return Some(false);
@@ -58,8 +58,8 @@ begin
         return Some(false);
       end if;
     else
-      const First: option of int64 := Index(UnitData, A);
-      const Second: option of int64 := Index(UnitData, B);
+      const First: option of [int64] := Index(UnitData, A);
+      const Second: option of [int64] := Index(UnitData, B);
       if (First = None) or (Second = None) then
         Dynamic := true;
       elsif First <> Second then

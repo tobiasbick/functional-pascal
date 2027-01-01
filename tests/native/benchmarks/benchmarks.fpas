@@ -204,7 +204,8 @@ begin
   const Sides: array of string := Strings.Split(Order, #10);
   Assert.Equal(Sides[0].Length(), Sides[1].Length());
   Assert.Equal(
-    'baseline'#10'measured'#10'measured'#10'baseline'#10'baseline'#10'measured'#10,
+    'baseline' + #10 + 'measured' + #10 + 'measured' + #10 + 'baseline' + #10 + 'baseline' + #10 +
+    'measured' + #10,
     Order
   );
   const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();

@@ -101,7 +101,7 @@ public type Msg = enum
 end enum;
 
 // Result of applying a gallery message.
-public type Transition = Mvu.Transition of (State, Msg, boolean);
+public type Transition = Mvu.Transition of [State, Msg, boolean];
 
 // Return Value in decimal notation.
 public function Num(Value: int64): string;

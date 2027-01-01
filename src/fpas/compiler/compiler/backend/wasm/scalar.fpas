@@ -96,9 +96,7 @@ begin
 
   if Step.Kind = Op.KernelConvert then
     return Emit(
-      Out, Graph, Step with
-        Kind := Op.Convert;
-      end with, Functions
+      Out, Graph, Step with (Kind := Op.Convert), Functions
     );
   end if;
 

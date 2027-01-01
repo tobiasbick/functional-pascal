@@ -11,7 +11,8 @@ Choose a tab with an optional glyph. Supply an ID, a list of segments, the selec
 ```pascal fragment=gui-view
   const Sample: View := View.PillTabs(
     'tabs', [Nav.Segment(Caption := 'Account'), Nav.Segment(Caption := 'Billing')], 0,
-    function(Value: int64): string begin
+    function(Value: int64): string;
+    begin
       return 'changed';
     end function
   );

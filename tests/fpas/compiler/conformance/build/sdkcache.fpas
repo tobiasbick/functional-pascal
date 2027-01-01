@@ -72,14 +72,14 @@ begin
   const Home: string := Work.Directory;
   Harness.Write(
     Home, 'demo.fpas',
-    'program StdBundleDemo; uses Std.Console as Console; uses Std.Text.Strings as Strings;'#10
-    'begin if Strings.StartsWith(''ok'', ''o'') then Console.WriteLn(''ok'');'#10
-    'else Console.WriteLn(''patched''); end if; end; end program;'
+    'program StdBundleDemo; uses Std.Console as Console; uses Std.Text.Strings as Strings;' + #10 +
+    'begin if Strings.StartsWith(''ok'', ''o'') then Console.WriteLn(''ok'');' + #10 +
+    'else Console.WriteLn(''patched''); end if; end program;'
   );
   discard Harness.Compiler(
     Home, ['build', '--cache-dir', 'fresh-cache', 'demo.fpas', 'demo.exe'], 0
   );
-  Harness.Run(Home, 'demo.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Home, 'demo.exe', [], 0, 'ok' + #10, []);
 
   // Only the program needs a local cache entry. The SDK supplies the standard units.
   const DemoCache: string := Artifacts.LocationFor(
@@ -109,7 +109,7 @@ begin
     ['--std-root', CustomStd, 'build', '--cache-dir', 'custom-cache', 'demo.fpas', 'demo2.exe'],
     0
   );
-  Harness.Run(Home, 'demo2.exe', [], 0, 'patched'#10, []);
+  Harness.Run(Home, 'demo2.exe', [], 0, 'patched' + #10, []);
   const CustomStringsCache: string := Artifacts.LocationFor(
     Harness.Join(Home, 'custom-cache'),
     CustomStrings,
@@ -134,7 +134,7 @@ begin
   Harness.Write(
     Home,
     'main.fpas',
-    'program Main; uses Std.Demo as Demo; begin null; end; end program;'
+    'program Main; uses Std.Demo as Demo; begin null; end program;'
   );
 
   const Args: array of string := ['--std-root', Sdk, 'main.fpas'];
@@ -199,7 +199,7 @@ begin
   );
   Harness.Write(
     Home, 'app.fpas', 'program App; uses Std.Demo as Demo; ' +
-      'begin if Demo.Value() <> 17 then panic(''wrong value''); end if; end; end program;'
+      'begin if Demo.Value() <> 17 then panic(''wrong value''); end if; end program;'
   );
   return [
     'build', '--json', '--release', '--std-root', Harness.Join(Home, 'sdk'),
@@ -309,7 +309,7 @@ begin
   end;
 
   var Output: array of uint8 := [];
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   var Closed: boolean := false;
   while (Status is None) or not Closed do
     case Child.WaitNext(Running, 30000).Unwrap() of
@@ -363,7 +363,7 @@ begin
   );
   Harness.Write(
     Home, 'demo.fpas', 'program Demo; uses Std.Unused as U; ' +
-      'begin if U.Value() <> 23 then panic(''wrong value''); end if; end; end program;'
+      'begin if U.Value() <> 23 then panic(''wrong value''); end if; end program;'
   );
   discard Harness.Compiler(Home, ['--std-root', Sdk, 'build', 'demo.fpas', 'demo.exe'], 0);
   Harness.Run(Home, 'demo.exe', [], 0, '', []);
@@ -422,7 +422,7 @@ begin
   Assert.IsTrue(FpLib.OpenUnit(Lib, 'Std.Support.Helper') is Some(_));
   Harness.Write(
     Sdk, 'main.fpas',
-    'program Main; uses Std.Support as Hidden; begin null; end; end program;'
+    'program Main; uses Std.Support as Hidden; begin null; end program;'
   );
   const Checked: Harness.Execution := Harness.Compiler(
     Sdk,
@@ -448,7 +448,7 @@ begin
   Harness.Write(
     Home,
     'main.fpas',
-    'program Main; uses Std.Demo as Demo; begin null; end; end program;'
+    'program Main; uses Std.Demo as Demo; begin null; end program;'
   );
   discard Harness.Compiler(Home, ['--std-root', Sdk, 'runtime', 'std-lib', 'sdk/std.fplib'], 0);
 

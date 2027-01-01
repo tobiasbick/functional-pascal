@@ -94,16 +94,16 @@ end record;
 
 // Center Size on a drawable of Width by Height pixels with camera Eye.
 // Return None for a suspended drawable or invalid dimensions or zoom.
-public function Fit(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
-ensures (Value: option of Viewport): (Value is None) or Value.Unwrap().IsValid();
+public function Fit(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of [Viewport];
+ensures (Value: option of [Viewport]): (Value is None) or Value.Unwrap().IsValid();
 begin
   return Geometry.Fit(Size, Width, Height, Eye);
 end function;
 
 // Fill the drawable of Width by Height pixels with Size at a uniform fractional scale.
 // Return None for a suspended drawable or invalid dimensions or zoom.
-public function Cover(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
-ensures (Value: option of Viewport): (Value is None) or Value.Unwrap().IsValid();
+public function Cover(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of [Viewport];
+ensures (Value: option of [Viewport]): (Value is None) or Value.Unwrap().IsValid();
 begin
   return Geometry.Cover(Size, Width, Height, Eye);
 end function;
@@ -115,21 +115,21 @@ public function Resolve(
   Width: int32;
   Height: int32;
   Eye: Camera
-): option of Viewport;
-ensures (Value: option of Viewport): (Value is None) or Value.Unwrap().IsValid();
+): option of [Viewport];
+ensures (Value: option of [Viewport]): (Value is None) or Value.Unwrap().IsValid();
 begin
   return Geometry.Resolve(Mode, Size, Width, Height, Eye);
 end function;
 
 // Return the visible drawable bounds of World in View, subject to grid Clip.
-public function Project(View: Viewport; World: Rect; Clip: option of Rect): option of Rect;
-ensures (Value: option of Rect): (Value is None) or ((Value.Unwrap().Width > 0)
+public function Project(View: Viewport; World: Rect; Clip: option of [Rect]): option of [Rect];
+ensures (Value: option of [Rect]): (Value is None) or ((Value.Unwrap().Width > 0)
   and (Value.Unwrap().Height > 0));
 begin
   return Geometry.Project(View, World, Clip);
 end function;
 
-type Outcome = result of (boolean, GraphicsError);
+type Outcome = result of [boolean, GraphicsError];
 
 function Start(
   Owner: Window.Handle;
@@ -139,7 +139,7 @@ function Start(
 ): Outcome;
 begin
   const Session: Driver.Context := Scope.Borrow(Presenter);
-  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  using const Block: C.Block of [Canvas.State] := C.Allocate(1);
   const Context: Canvas.Context := Canvas.Context(
     Session := Session,
     Data := Block.Address(),
@@ -157,8 +157,8 @@ end function;
 public function WithRenderer(
   Owner: Window.Handle;
   Settings: Options;
-  Body: function(HostWindow: Window.Handle; View: Renderer): result of (boolean, GraphicsError)
-): result of (boolean, GraphicsError);
+  Body: function(HostWindow: Window.Handle; View: Renderer): result of [boolean, GraphicsError]
+): result of [boolean, GraphicsError];
 begin
   if not Settings.IsValid() then
     return Error(GraphicsError.InvalidOptions);
@@ -167,7 +167,8 @@ begin
   return try Model.Checked(
     Scope.Run(
       Owner, Vulkan.Options(VSync := Settings.VSync),
-      function(HostWindow: Window.Handle; Presenter: Scope.Presenter): Outcome begin
+      function(HostWindow: Window.Handle; Presenter: Scope.Presenter): Outcome;
+      begin
         return Start(HostWindow, Presenter, Settings, Body);
       end function
     )
@@ -196,16 +197,16 @@ public function UploadWithFilter(
   View: Renderer;
   Source: Image;
   Sampling: Filter
-): result of (Texture, GraphicsError);
-ensures (Value: result of (Texture, GraphicsError)): not Value.IsOk() or Source.Supports(Sampling);
+): result of [Texture, GraphicsError];
+ensures (Value: result of [Texture, GraphicsError]): not Value.IsOk() or Source.Supports(Sampling);
 begin
   discard try Check(View);
   return Textures.Upload(View.Context, Source, Sampling);
 end function;
 
 // Upload a color image Source to View with nearest sampling. Return its texture ID or an error.
-public function Upload(View: Renderer; Source: Image): result of (Texture, GraphicsError);
-ensures (Value: result of (Texture, GraphicsError)): not Value.IsOk() or Source.Supports(
+public function Upload(View: Renderer; Source: Image): result of [Texture, GraphicsError];
+ensures (Value: result of [Texture, GraphicsError]): not Value.IsOk() or Source.Supports(
   Filter.Nearest
 );
 begin
@@ -213,7 +214,7 @@ begin
 end function;
 
 // Invalidate Key in View. Return true on success and retire memory after the last submission.
-public function ReleaseTexture(View: Renderer; Key: Texture): result of (boolean, GraphicsError);
+public function ReleaseTexture(View: Renderer; Key: Texture): result of [boolean, GraphicsError];
 ensures (Value: Outcome): not (Value is Ok(false));
 begin
   discard try Check(View);
@@ -221,8 +222,8 @@ begin
 end function;
 
 // Draw Description on View and return the presentation result and submission statistics.
-public function Draw(View: Renderer; Description: Frame): result of (Report, GraphicsError);
-ensures (Value: result of (Report, GraphicsError)): not Value.IsOk()
+public function Draw(View: Renderer; Description: Frame): result of [Report, GraphicsError];
+ensures (Value: result of [Report, GraphicsError]): not Value.IsOk()
   or ((Value.Unwrap().Status = Status.Presented) = (Value.Unwrap().View is Some(_)));
 begin
   discard try Check(View);
@@ -243,9 +244,9 @@ end function;
 public function DrawWithOverlay(
   View: Renderer;
   Description: Frame;
-  Overlay: option of VulkanApi.UiDrawList
-): result of (Report, GraphicsError);
-ensures (Value: result of (Report, GraphicsError)): not Value.IsOk()
+  Overlay: option of [VulkanApi.UiDrawList]
+): result of [Report, GraphicsError];
+ensures (Value: result of [Report, GraphicsError]): not Value.IsOk()
   or ((Value.Unwrap().Status = Status.Presented) = (Value.Unwrap().View is Some(_)));
 begin
   discard try Check(View);

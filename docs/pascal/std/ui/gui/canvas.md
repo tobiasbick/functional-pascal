@@ -15,7 +15,8 @@ Precise pointer positions and drag handles make the board a desktop task.
       Id := 'format',
       Label := 'Text format',
       Content := Art.Item.Canvas(Board.Item.Formatting(Board.Format())),
-      Changed := function(Value: Art.Event): string begin
+      Changed := function(Value: Art.Event): string;
+      begin
         return 'format action';
       end function
     )

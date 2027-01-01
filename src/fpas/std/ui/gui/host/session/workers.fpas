@@ -7,7 +7,9 @@ uses Std.Interop.C as C;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Mvu.Jobs as Jobs;
 
-library Browser 'cui';
+library Browser
+  base 'cui';
+end library;
 
 // Exchange the pinned Value for work Id and Generation. Operation selects submission or reply.
 procedure Send(
@@ -29,29 +31,29 @@ begin
   return Poll(4, 0) <> 0;
 end function;
 
-type Response of TMsg = record
+type Response of [TMsg] = record
   public Generation: int64;
   public Final: boolean;
-  public Value: option of TMsg;
+  public Value: option of [TMsg];
 end record;
 
-procedure Post of T(Operation: int32; Generation: int64; Id: string; Value: T);
+procedure Post of [T](Operation: int32; Generation: int64; Id: string; Value: T);
 begin
-  using const Pin: C.Pinned of T := C.Pin(Value);
+  using const Pin: C.Pinned of [T] := C.Pin(Value);
   Send(Operation, Generation, Id, Pin.Handle());
 end procedure;
 
-function Read of T(): T;
+function Read of [T](): T;
 begin
   const Handle: cpointer of C.Untyped := Receive(10);
-  using const Pin: C.Pinned of T := C.Pinned(Context := Handle);
+  using const Pin: C.Pinned of [T] := C.Pinned(Context := Handle);
   return C.Recall(Pin.Handle());
 end function;
 
-procedure Perform of TMsg(Work: Mvu.Job of TMsg);
+procedure Perform of [TMsg](Work: Mvu.Job of [TMsg]);
   procedure Progress(Value: TMsg);
   begin
-    const Item: Response of TMsg := Response(
+    const Item: Response of [TMsg] := Response(
       Generation := Work.Generation,
       Final := false,
       Value := Some(Value)
@@ -65,11 +67,11 @@ procedure Perform of TMsg(Work: Mvu.Job of TMsg);
   end procedure;
 
 begin
-  const Result: option of TMsg := Mvu.RunWithReplies(Work, Progress);
+  const Result: option of [TMsg] := Mvu.RunWithReplies(Work, Progress);
   if Jobs.Yielded() then
     return;
   end if;
-  const Item: Response of TMsg := Response(
+  const Item: Response of [TMsg] := Response(
     Generation := Work.Generation,
     Final := true,
     Value := Result
@@ -77,19 +79,19 @@ begin
   Post(9, Work.Generation, Work.Id, Item);
 end procedure;
 
-function JobOf of TMsg(Run: Jobs.WorkRun of TMsg): Mvu.Job of TMsg;
+function JobOf of [TMsg](Run: Jobs.WorkRun of [TMsg]): Mvu.Job of [TMsg];
 begin
   return Mvu.Job(Id := Run.Id, Generation := Run.Generation, Execute := Run.Execute);
 end function;
 
 // Run one worker entry. Retain the checked job across indexed replies in the isolated
 // worker copy of State. TModel, TMsg and THost identify the model, message and host request.
-public procedure Execute of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost)
+public procedure Execute of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost]
 );
 begin
   if not Jobs.Yielded() then
-    const Work: Mvu.Job of TMsg := Read();
+    const Work: Mvu.Job of [TMsg] := Read();
     State.Runs := [
       Jobs.WorkRun(
         Id := Work.Id, Generation := Work.Generation,
@@ -104,11 +106,11 @@ end procedure;
 
 // Stop cancelled generations, acknowledge termination and submit newly claimed work.
 // State owns the model TModel, messages TMsg and host requests THost.
-public procedure Sync of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost)
+public procedure Sync of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost]
 );
 begin
-  for Run: Jobs.WorkRun of TMsg in State.Runs do
+  for Run: Jobs.WorkRun of [TMsg] in State.Runs do
     if Run.Phase = Jobs.WorkPhase.Cancelled then
       discard Poll(7, Run.Generation);
       discard Mvu.Complete(var State, JobOf(Run), None);
@@ -119,7 +121,7 @@ begin
     case Mvu.TakeWork(var State) of
       when None:
         return;
-      when Some(const Work: Mvu.Job of TMsg):
+      when Some(const Work: Mvu.Job of [TMsg]):
         const Index: int64 := Jobs.Find(State.Runs, Work.Generation);
         const Operation: int32 := if State.Runs[Index].Source then
           6
@@ -133,20 +135,20 @@ end procedure;
 
 // Admit one saved reply into State. Report whether another presentation is due.
 // TModel, TMsg and THost identify the model, message and host request types.
-public function Admit of (TModel, TMsg, THost)(
-  var State: Mvu.Session of (TModel, TMsg, boolean, THost)
+public function Admit of [TModel, TMsg, THost](
+  var State: Mvu.Session of [TModel, TMsg, boolean, THost]
 ): boolean;
 begin
   if Poll(12, 0) = 0 then
     return false;
   end if;
-  const Item: Response of TMsg := Read();
+  const Item: Response of [TMsg] := Read();
   const Index: int64 := Jobs.Find(State.Runs, Item.Generation);
   if Index < 0 then
     discard Poll(11, Item.Generation);
     return false;
   end if;
-  const Work: Mvu.Job of TMsg := JobOf(State.Runs[Index]);
+  const Work: Mvu.Job of [TMsg] := JobOf(State.Runs[Index]);
   const Status: Mvu.Admission := if Item.Final then
     Mvu.Complete(var State, Work, Item.Value)
   else

@@ -27,7 +27,7 @@ end procedure;
 @Test.Fact
 procedure ReadsScalarFieldsBeyondOneWord();
 begin
-  var Declarations: string := 'program Fields;'#10;
+  var Declarations: string := 'program Fields;' + #10;
   var Checks: string := '';
   for Count: int64 in [64, 65, 129] do
     var Fields: string := '';
@@ -41,19 +41,20 @@ begin
       Values := Values + $'F{I} := {I}';
     end for;
 
-    Declarations := Declarations + $'type Row{Count} = record' + #10 + Fields + 'end record;'#10 +
+    Declarations := Declarations + $'type Row{Count} = record' + #10 + Fields + 'end record;' +
+      #10 +
       $'var Current{Count}: Row{Count} := Row{Count}({Values});' + #10;
     Checks := Checks +
       $'if Current{Count}.F{Count} <> {Count} then panic(''Wrong field {Count}''); end if;' + #10;
   end for;
 
-  Verify(Declarations + 'begin'#10 + Checks + 'end;'#10'end program;'#10);
+  Verify(Declarations + 'begin' + #10 + Checks + 'end program;' + #10);
 end procedure;
 
 @Test.Fact
 procedure PreservesWideSnapshotsAndEquality();
 begin
-  var Declarations: string := 'program Fields;'#10;
+  var Declarations: string := 'program Fields;' + #10;
   var Checks: string := '';
   for Count: int64 in [64, 65, 129] do
     var Fields: string := '';
@@ -65,7 +66,7 @@ begin
         'array of int64'
       else
         'int64'
-      end if) + ';'#10;
+      end if) + ';' + #10;
       if I > 0 then
         Values := Values + ', ';
       end if;
@@ -78,7 +79,8 @@ begin
     end for;
 
     const Last: string := $'F{Count - 1}';
-    Declarations := Declarations + $'type Row{Count} = record' + #10 + Fields + 'end record;'#10 +
+    Declarations := Declarations + $'type Row{Count} = record' + #10 + Fields + 'end record;' +
+      #10 +
       $'function Make{Count}(Seed: int64): Row{Count}; begin return Row{Count}({Values}); end function;' +
       #10;
     Checks := Checks +
@@ -88,7 +90,7 @@ begin
       $' then panic(''Wrong snapshot {Count}''); end if; end;' + #10;
   end for;
 
-  Verify(Declarations + 'begin'#10 + Checks + 'end;'#10'end program;'#10);
+  Verify(Declarations + 'begin' + #10 + Checks + 'end program;' + #10);
 end procedure;
 
 @Test.Fact
@@ -102,7 +104,7 @@ begin
       'Guard'
     else
       'int64'
-    end if) + ';'#10;
+    end if) + ';' + #10;
     if I > 0 then
       Values := Values + ', ';
     end if;
@@ -115,14 +117,14 @@ begin
   end for;
 
   Verify(
-    'program Fields;'#10'var Freed: array of int64 := [];'#10 +
-    'type Guard = record Id: int64; release procedure Drop(Self: Guard);'#10 +
-    'begin Freed := Freed + [Self.Id]; end procedure; end record;'#10 +
-    'type Box = record'#10 + Fields + 'end record;'#10 +
-    'procedure Run(); begin using const Item: Box := Box(' + Values + ');'#10 +
-    'if Item.F128.Id <> 128 then panic(''Wrong owner''); end if; end procedure;'#10 +
-    'begin Run(); if Freed <> [128, 64, 63, 0] then panic(''Wrong release order''); end if;'#10 +
-    'end; end program;'#10
+    'program Fields;' + #10 + 'var Freed: array of int64 := [];' + #10 +
+    'type Guard = record Id: int64; release procedure Drop(Self: Guard);' + #10 +
+    'begin Freed := Freed + [Self.Id]; end procedure; end record;' + #10 +
+    'type Box = record' + #10 + Fields + 'end record;' + #10 +
+    'procedure Run(); begin using const Item: Box := Box(' + Values + ');' + #10 +
+    'if Item.F128.Id <> 128 then panic(''Wrong owner''); end if; end procedure;' + #10 +
+    'begin Run(); if Freed <> [128, 64, 63, 0] then panic(''Wrong release order''); end if;' + #10 +
+    'end program;' + #10
   );
 end procedure;
 
@@ -135,17 +137,18 @@ begin
     Sum := Sum + $' + A{I}[0]';
   end for;
 
-  return 'function Make(Seed: int64): function(): int64; begin'#10 +
-    Locals + 'return function(): int64 begin return ' + Sum + '; end function;'#10 +
-    'end function;'#10;
+  return 'function Make(Seed: int64): function(): int64; begin' + #10 +
+    Locals + 'return function(): int64; begin return ' + Sum + '; end function;' + #10 +
+    'end function;' + #10;
 end function;
 
 @Test.Fact
 procedure KeepsWideClosureAliveAcrossReturn();
 begin
   Verify(
-    'program Captures;'#10 + WideClosure() + 'begin const Sum: function(): int64 := Make(1);'#10 +
-    'if Sum() <> 65 * 34 then panic(''Wrong sum''); end if; end; end program;'#10
+    'program Captures;' + #10 + WideClosure() + 'begin const Sum: function(): int64 := Make(1);' +
+    #10 +
+    'if Sum() <> 65 * 34 then panic(''Wrong sum''); end if; end program;' + #10
   );
 end procedure;
 
@@ -164,8 +167,8 @@ begin
   );
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program App; uses Lib as Lib; begin const Sum: function(): int64 := Lib.Make(2);'#10 +
-    'if Sum() <> 65 * 35 then panic(''Wrong sum''); end if; end; end program;'
+    'program App; uses Lib as Lib; begin const Sum: function(): int64 := Lib.Make(2);' + #10 +
+    'if Sum() <> 65 * 35 then panic(''Wrong sum''); end if; end program;'
   );
   const Args: array of string := [
     'build',
@@ -198,11 +201,12 @@ begin
   end for;
 
   Verify(
-    'program Variants;'#10'type Item = enum Data(' + Fields +
-    'Tail: array of int64); Empty; end enum;'#10 +
-    'function Make(N: int64): Item; begin return Item.Data(' + Values + '[N]); end function;'#10 +
-    'begin const Value: Item := Make(4); if (Value <> Make(4)) or (Value = Make(5)) then'#10 +
-    'panic(''Wrong payload''); end if; end; end program;'#10
+    'program Variants;' + #10 + 'type Item = enum Data(' + Fields +
+    'Tail: array of int64); Empty; end enum;' + #10 +
+    'function Make(N: int64): Item; begin return Item.Data(' + Values + '[N]); end function;' +
+    #10 +
+    'begin const Value: Item := Make(4); if (Value <> Make(4)) or (Value = Make(5)) then' + #10 +
+    'panic(''Wrong payload''); end if; end program;' + #10
   );
 end procedure;
 

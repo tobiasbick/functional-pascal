@@ -28,7 +28,5 @@ begin
       panic('no write progress');
     end if;
   end if;
-end;
-
 end program;
 

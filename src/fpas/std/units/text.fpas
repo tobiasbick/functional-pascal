@@ -521,7 +521,7 @@ public function FormatLength(
   Value: Units.Length;
   Unit: Units.LengthUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + LengthSymbol(Unit));
@@ -532,7 +532,7 @@ public function FormatMass(
   Value: Units.Mass;
   Unit: Units.MassUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + MassSymbol(Unit));
@@ -554,7 +554,7 @@ public function FormatElectricCurrent(
   Value: Units.ElectricCurrent;
   Unit: Units.ElectricCurrentUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + ElectricCurrentSymbol(Unit));
@@ -565,7 +565,7 @@ public function FormatTemperature(
   Value: Units.Temperature;
   Unit: Units.TemperatureUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + TemperatureSymbol(Unit));
@@ -576,7 +576,7 @@ public function FormatTemperatureDifference(
   Value: Units.TemperatureDifference;
   Unit: Units.TemperatureUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + TemperatureSymbol(Unit));
@@ -587,7 +587,7 @@ public function FormatAmountOfSubstance(
   Value: Units.AmountOfSubstance;
   Unit: Units.AmountOfSubstanceUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + AmountOfSubstanceSymbol(Unit));
@@ -598,7 +598,7 @@ public function FormatLuminousIntensity(
   Value: Units.LuminousIntensity;
   Unit: Units.LuminousIntensityUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + LuminousIntensitySymbol(Unit));
@@ -609,7 +609,7 @@ public function FormatArea(
   Value: Units.Area;
   Unit: Units.AreaUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + AreaSymbol(Unit));
@@ -620,7 +620,7 @@ public function FormatVolume(
   Value: Units.Volume;
   Unit: Units.VolumeUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + VolumeSymbol(Unit));
@@ -631,7 +631,7 @@ public function FormatAngle(
   Value: Units.Angle;
   Unit: Units.AngleUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + AngleSymbol(Unit));
@@ -642,7 +642,7 @@ public function FormatCycles(
   Value: Units.Cycles;
   Unit: Units.CyclesUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + CyclesSymbol(Unit));
@@ -653,7 +653,7 @@ public function FormatSpeed(
   Value: Units.Speed;
   Unit: Units.SpeedUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + SpeedSymbol(Unit));
@@ -664,7 +664,7 @@ public function FormatAcceleration(
   Value: Units.Acceleration;
   Unit: Units.AccelerationUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + AccelerationSymbol(Unit));
@@ -675,7 +675,7 @@ public function FormatFrequency(
   Value: Units.Frequency;
   Unit: Units.FrequencyUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + FrequencySymbol(Unit));
@@ -686,7 +686,7 @@ public function FormatDensity(
   Value: Units.Density;
   Unit: Units.DensityUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + DensitySymbol(Unit));
@@ -697,7 +697,7 @@ public function FormatForce(
   Value: Units.Force;
   Unit: Units.ForceUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + ForceSymbol(Unit));
@@ -708,7 +708,7 @@ public function FormatPressure(
   Value: Units.Pressure;
   Unit: Units.PressureUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + PressureSymbol(Unit));
@@ -719,7 +719,7 @@ public function FormatEnergy(
   Value: Units.Energy;
   Unit: Units.EnergyUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + EnergySymbol(Unit));
@@ -730,7 +730,7 @@ public function FormatTorque(
   Value: Units.Torque;
   Unit: Units.TorqueUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + TorqueSymbol(Unit));
@@ -741,7 +741,7 @@ public function FormatPower(
   Value: Units.Power;
   Unit: Units.PowerUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + PowerSymbol(Unit));
@@ -752,7 +752,7 @@ public function FormatElectricCharge(
   Value: Units.ElectricCharge;
   Unit: Units.ElectricChargeUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + ElectricChargeSymbol(Unit));
@@ -763,7 +763,7 @@ public function FormatVoltage(
   Value: Units.Voltage;
   Unit: Units.VoltageUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + VoltageSymbol(Unit));
@@ -774,7 +774,7 @@ public function FormatResistance(
   Value: Units.Resistance;
   Unit: Units.ResistanceUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + ResistanceSymbol(Unit));
@@ -785,7 +785,7 @@ public function FormatCapacitance(
   Value: Units.Capacitance;
   Unit: Units.CapacitanceUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + CapacitanceSymbol(Unit));
@@ -796,7 +796,7 @@ public function FormatMolarMass(
   Value: Units.MolarMass;
   Unit: Units.MolarMassUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + MolarMassSymbol(Unit));
@@ -807,7 +807,7 @@ public function FormatAmountConcentration(
   Value: Units.AmountConcentration;
   Unit: Units.AmountConcentrationUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + AmountConcentrationSymbol(Unit));
@@ -818,13 +818,13 @@ public function FormatMassConcentration(
   Value: Units.MassConcentration;
   Unit: Units.MassConcentrationUnit;
   Style: Format.RealStyle
-): result of (string, Units.UnitError);
+): result of [string, Units.UnitError];
 begin
   const Scaled: float64 := try Value.ToUnit(Unit);
   return Ok(Format.Float64(Scaled, Style) + ' ' + MassConcentrationSymbol(Unit));
 end function;
 
-function Converted of T(Value: result of (T, Units.UnitError)): result of (T, UnitParseError);
+function Converted of [T](Value: result of [T, Units.UnitError]): result of [T, UnitParseError];
 begin
   return case Value of
     when Ok(const Quantity: T): Ok(Quantity);
@@ -832,12 +832,12 @@ begin
   end case;
 end function;
 
-function ParseQuantity of (U, T)(
+function ParseQuantity of [U, T](
   Text: string;
   Expected: string;
-  Match: function(Symbol: string): option of U;
-  Convert: function(Value: float64; Unit: U): result of (T, Units.UnitError)
-): result of (T, UnitParseError);
+  Match: function(Symbol: string): option of [U];
+  Convert: function(Value: float64; Unit: U): result of [T, Units.UnitError]
+): result of [T, UnitParseError];
 begin
   const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
   case Match(Parts.SymbolText) of
@@ -854,19 +854,19 @@ begin
 end function;
 
 // Parse Text in `<number> <symbol>` form as a length quantity.
-public function ParseLength(Text: string): result of (Units.Length, UnitParseError);
+public function ParseLength(Text: string): result of [Units.Length, UnitParseError];
 begin
   return ParseQuantity(Text, 'length', Symbols.MatchLengthUnit, Units.Length.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative mass quantity.
-public function ParseMass(Text: string): result of (Units.Mass, UnitParseError);
+public function ParseMass(Text: string): result of [Units.Mass, UnitParseError];
 begin
   return ParseQuantity(Text, 'mass', Symbols.MatchMassUnit, Units.Mass.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a duration quantity with exact nanosecond rounding.
-public function ParseDuration(Text: string): result of (Units.Duration, UnitParseError);
+public function ParseDuration(Text: string): result of [Units.Duration, UnitParseError];
 begin
   const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
   case Symbols.MatchDurationUnit(Parts.SymbolText) of
@@ -880,7 +880,7 @@ end function;
 // Parse Text in `<number> <symbol>` form as an electric-current quantity.
 public function ParseElectricCurrent(
   Text: string
-): result of (Units.ElectricCurrent, UnitParseError);
+): result of [Units.ElectricCurrent, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -891,7 +891,7 @@ begin
 end function;
 
 // Parse Text in `<number> <symbol>` form as an absolute temperature quantity.
-public function ParseTemperature(Text: string): result of (Units.Temperature, UnitParseError);
+public function ParseTemperature(Text: string): result of [Units.Temperature, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -904,7 +904,7 @@ end function;
 // Parse Text in `<number> <symbol>` form as a signed temperature-difference quantity.
 public function ParseTemperatureDifference(
   Text: string
-): result of (Units.TemperatureDifference, UnitParseError);
+): result of [Units.TemperatureDifference, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -917,7 +917,7 @@ end function;
 // Parse Text in `<number> <symbol>` form as a nonnegative amount-of-substance quantity.
 public function ParseAmountOfSubstance(
   Text: string
-): result of (Units.AmountOfSubstance, UnitParseError);
+): result of [Units.AmountOfSubstance, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -930,7 +930,7 @@ end function;
 // Parse Text in `<number> <symbol>` form as a nonnegative luminous-intensity quantity.
 public function ParseLuminousIntensity(
   Text: string
-): result of (Units.LuminousIntensity, UnitParseError);
+): result of [Units.LuminousIntensity, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -941,37 +941,37 @@ begin
 end function;
 
 // Parse Text in `<number> <symbol>` form as an area quantity.
-public function ParseArea(Text: string): result of (Units.Area, UnitParseError);
+public function ParseArea(Text: string): result of [Units.Area, UnitParseError];
 begin
   return ParseQuantity(Text, 'area', Symbols.MatchAreaUnit, Units.Area.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a volume quantity.
-public function ParseVolume(Text: string): result of (Units.Volume, UnitParseError);
+public function ParseVolume(Text: string): result of [Units.Volume, UnitParseError];
 begin
   return ParseQuantity(Text, 'volume', Symbols.MatchVolumeUnit, Units.Volume.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a plane-angle quantity.
-public function ParseAngle(Text: string): result of (Units.Angle, UnitParseError);
+public function ParseAngle(Text: string): result of [Units.Angle, UnitParseError];
 begin
   return ParseQuantity(Text, 'angle', Symbols.MatchAngleUnit, Units.Angle.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative cycle-count quantity.
-public function ParseCycles(Text: string): result of (Units.Cycles, UnitParseError);
+public function ParseCycles(Text: string): result of [Units.Cycles, UnitParseError];
 begin
   return ParseQuantity(Text, 'cycles', Symbols.MatchCyclesUnit, Units.Cycles.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a speed quantity.
-public function ParseSpeed(Text: string): result of (Units.Speed, UnitParseError);
+public function ParseSpeed(Text: string): result of [Units.Speed, UnitParseError];
 begin
   return ParseQuantity(Text, 'speed', Symbols.MatchSpeedUnit, Units.Speed.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a linear-acceleration quantity.
-public function ParseAcceleration(Text: string): result of (Units.Acceleration, UnitParseError);
+public function ParseAcceleration(Text: string): result of [Units.Acceleration, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -982,49 +982,49 @@ begin
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative frequency quantity.
-public function ParseFrequency(Text: string): result of (Units.Frequency, UnitParseError);
+public function ParseFrequency(Text: string): result of [Units.Frequency, UnitParseError];
 begin
   return ParseQuantity(Text, 'frequency', Symbols.MatchFrequencyUnit, Units.Frequency.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative mass-density quantity.
-public function ParseDensity(Text: string): result of (Units.Density, UnitParseError);
+public function ParseDensity(Text: string): result of [Units.Density, UnitParseError];
 begin
   return ParseQuantity(Text, 'density', Symbols.MatchDensityUnit, Units.Density.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a force quantity.
-public function ParseForce(Text: string): result of (Units.Force, UnitParseError);
+public function ParseForce(Text: string): result of [Units.Force, UnitParseError];
 begin
   return ParseQuantity(Text, 'force', Symbols.MatchForceUnit, Units.Force.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a pressure quantity.
-public function ParsePressure(Text: string): result of (Units.Pressure, UnitParseError);
+public function ParsePressure(Text: string): result of [Units.Pressure, UnitParseError];
 begin
   return ParseQuantity(Text, 'pressure', Symbols.MatchPressureUnit, Units.Pressure.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as an energy quantity.
-public function ParseEnergy(Text: string): result of (Units.Energy, UnitParseError);
+public function ParseEnergy(Text: string): result of [Units.Energy, UnitParseError];
 begin
   return ParseQuantity(Text, 'energy', Symbols.MatchEnergyUnit, Units.Energy.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a torque quantity.
-public function ParseTorque(Text: string): result of (Units.Torque, UnitParseError);
+public function ParseTorque(Text: string): result of [Units.Torque, UnitParseError];
 begin
   return ParseQuantity(Text, 'torque', Symbols.MatchTorqueUnit, Units.Torque.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a power quantity.
-public function ParsePower(Text: string): result of (Units.Power, UnitParseError);
+public function ParsePower(Text: string): result of [Units.Power, UnitParseError];
 begin
   return ParseQuantity(Text, 'power', Symbols.MatchPowerUnit, Units.Power.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as an electric-charge quantity.
-public function ParseElectricCharge(Text: string): result of (Units.ElectricCharge, UnitParseError);
+public function ParseElectricCharge(Text: string): result of [Units.ElectricCharge, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -1035,19 +1035,19 @@ begin
 end function;
 
 // Parse Text in `<number> <symbol>` form as a voltage quantity.
-public function ParseVoltage(Text: string): result of (Units.Voltage, UnitParseError);
+public function ParseVoltage(Text: string): result of [Units.Voltage, UnitParseError];
 begin
   return ParseQuantity(Text, 'voltage', Symbols.MatchVoltageUnit, Units.Voltage.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative resistance quantity.
-public function ParseResistance(Text: string): result of (Units.Resistance, UnitParseError);
+public function ParseResistance(Text: string): result of [Units.Resistance, UnitParseError];
 begin
   return ParseQuantity(Text, 'resistance', Symbols.MatchResistanceUnit, Units.Resistance.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative capacitance quantity.
-public function ParseCapacitance(Text: string): result of (Units.Capacitance, UnitParseError);
+public function ParseCapacitance(Text: string): result of [Units.Capacitance, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -1058,7 +1058,7 @@ begin
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative molar-mass quantity.
-public function ParseMolarMass(Text: string): result of (Units.MolarMass, UnitParseError);
+public function ParseMolarMass(Text: string): result of [Units.MolarMass, UnitParseError];
 begin
   return ParseQuantity(Text, 'molar mass', Symbols.MatchMolarMassUnit, Units.MolarMass.FromUnit);
 end function;
@@ -1066,7 +1066,7 @@ end function;
 // Parse Text in `<number> <symbol>` form as a nonnegative amount-concentration quantity.
 public function ParseAmountConcentration(
   Text: string
-): result of (Units.AmountConcentration, UnitParseError);
+): result of [Units.AmountConcentration, UnitParseError];
 begin
   return ParseQuantity(
     Text,
@@ -1079,7 +1079,7 @@ end function;
 // Parse Text in `<number> <symbol>` form as a nonnegative mass-concentration quantity.
 public function ParseMassConcentration(
   Text: string
-): result of (Units.MassConcentration, UnitParseError);
+): result of [Units.MassConcentration, UnitParseError];
 begin
   return ParseQuantity(
     Text,

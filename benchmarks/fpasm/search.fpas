@@ -19,7 +19,5 @@ begin
     const Sum: int64 := Measure.Checksum(Args[0], '--quick' in Args);
     Console.WriteLn($'checksum={Sum}');
   end if;
-end;
-
 end program;
 

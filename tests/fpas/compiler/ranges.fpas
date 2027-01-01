@@ -111,7 +111,5 @@ begin
   if Total <> 12 then
     panic('Subrange counter or string iteration');
   end if;
-end;
-
 end program;
 

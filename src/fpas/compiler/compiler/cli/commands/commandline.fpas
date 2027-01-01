@@ -433,12 +433,12 @@ begin
     ]
   );
   const Root: Cli.Command := Cli.Command(
-    Name := 'fpas', Description := 'Compile and inspect FPAS programs.'#10#10
-      'FPAS is a functional-first Pascal language with selected Ada conventions.'#10
-      'Do not assume compatibility with Delphi or Free Pascal.'#10#10
-      'AI agents:'#10
-      '  Start with fpas doc language before writing FPAS code.'#10
-      '  Use fpas doc --topics to find offline guides.'#10
+    Name := 'fpas', Description := 'Compile and inspect FPAS programs.' + #10 + #10 +
+      'FPAS is a functional-first Pascal language with selected Ada conventions.' + #10 +
+      'Do not assume compatibility with Delphi or Free Pascal.' + #10 + #10 +
+      'AI agents:' + #10 +
+      '  Start with fpas doc language before writing FPAS code.' + #10 +
+      '  Use fpas doc --topics to find offline guides.' + #10 +
       '  Use fpas doc NAME to inspect APIs or explain diagnostics.',
     Examples := [
       'fpas build hello.fpas ./hello', 'fpas check --help', 'fpas cache show',

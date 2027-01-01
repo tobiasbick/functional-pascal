@@ -43,16 +43,16 @@ type Token = record
   end procedure;
 end record;
 
-const GlobalClosure: function(X: int64): int64 := function(X: int64): int64
-  function Step(N: int64): int64;
-  begin
-    return N + 2;
-  end function;
+function AddTwo(N: int64): int64;
+begin
+  return N + 2;
+end function;
 
+const GlobalClosure: function(X: int64): int64 := function(X: int64): int64;
 begin
   var Total: int64 := 0;
   for I: int64 := 1 to X do
-    Total := Total + Step(I);
+    Total := Total + AddTwo(I);
   end for;
 
   return Total;
@@ -97,7 +97,8 @@ function Compose(
   G: escaping function(B: int64): int64
 ): function(C: int64): int64;
 begin
-  return function(X: int64): int64 begin
+  return function(X: int64): int64;
+  begin
     return F(G(X));
   end function;
 end function;
@@ -163,11 +164,10 @@ function FieldNameDoesNotCaptureOuterVar(): int64;
 begin
   var Value: int64 := 99;
   const B: Box := Box(Value := 10);
-  const ReadAndUpdate: function(Delta: int64): int64 := function(Delta: int64): int64 begin
+  const ReadAndUpdate: function(Delta: int64): int64 := function(Delta: int64): int64;
+  begin
     const Built: Box := Box(Value := Delta);
-    const Updated: Box := B with
-      Value := Built.Value + B.Value;
-    end with;
+    const Updated: Box := B with (Value := Built.Value + B.Value);
     return Updated.Value;
   end function;
   Value := Value + 1;
@@ -204,7 +204,7 @@ begin
   const AddThenDouble: function(C: int64): int64 := Compose(DoubleValue, AddTen);
   AssertEq(AddThenDouble(3), 26, 'composed closures');
 
-  // Global closure with nested routine and loop.
+  // Global closure with a named helper and a loop.
   AssertEq(GlobalClosure(3), 12, 'global closure initializer');
 
   // Mutually recursive non-capturing nested routines and multi-level captures.
@@ -214,21 +214,17 @@ begin
 
   // Anonymous closures in main block, arrays and record fields.
   const Factor: int64 := 4;
-  const ScaleFn: function(X: int64): int64 := function(X: int64): int64
-    function Inner(Y: int64): int64;
-    begin
-      return Y * Factor;
-    end function;
-
+  const ScaleFn: function(X: int64): int64 := function(X: int64): int64;
   begin
-    return Inner(X) + 1;
+    return X * Factor + 1;
   end function;
-  AssertEq(ScaleFn(6), 25, 'anonymous closure with nested routine');
+  AssertEq(ScaleFn(6), 25, 'anonymous closure with capture');
 
   const Step: int64 := 3;
   const H: Handler := Handler(
     Transform := ScaleFn,
-    Bump := procedure(var Target: int64) begin
+    Bump := procedure(var Target: int64);
+    begin
       Target := Target + Step;
     end procedure
   );
@@ -239,20 +235,47 @@ begin
   const Ops: array of function(X: int64): int64 := [DoubleValue, MakeAdder(3), ScaleFn];
   AssertEq(Ops[0](5) + Ops[1](5) + Ops[2](5), 10 + 8 + 21, 'array of closures');
 
-  // Immediately-invoked anonymous function and procedure closures.
-  AssertEq(
-    function(A: int64): int64 begin
-      return A + Factor;
-    end function(6), 10, 'iife function'
+  const Composed: function(X: int64): int64 := Compose(
+    function(X: int64): int64;
+    begin
+      return X + Step;
+    end function,
+    function(X: int64): int64;
+    begin
+      return X * Factor;
+    end function
   );
-  procedure(var Target: int64) begin
+  AssertEq(Composed(6), 27, 'closures as consecutive arguments');
+
+  const Actions: array of procedure(var Target: int64) := [
+    procedure(var Target: int64);
+    begin
+      Target := Target + Step;
+    end procedure,
+    procedure(var Target: int64);
+    begin
+      Target := Target * Factor;
+    end procedure
+  ];
+  var ActionResult: int64 := 2;
+  Actions[0](var ActionResult);
+  Actions[1](var ActionResult);
+  AssertEq(ActionResult, 20, 'closures as array elements');
+
+  // A binding supplies the terminator for each closure expression.
+  const AddFactor: function(A: int64): int64 := function(A: int64): int64;
+  begin
+    return A + Factor;
+  end function;
+  const Increment: procedure(var Target: int64) := procedure(var Target: int64);
+  begin
     Target := Target + 2;
-  end procedure(var Counter);
-  AssertEq(Counter, 20, 'iife procedure');
+  end procedure;
+  AssertEq(AddFactor(6), 10, 'bound function');
+  Increment(var Counter);
+  AssertEq(Counter, 20, 'bound procedure');
 
   // Non-capture of field names matching outer var bindings.
   AssertEq(FieldNameDoesNotCaptureOuterVar(), 115, 'field names do not capture outer var');
-end;
-
 end program;
 

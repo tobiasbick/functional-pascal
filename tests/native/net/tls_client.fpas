@@ -20,7 +20,7 @@ uses Std.Time as Time;
 procedure Exchange(At: Net.Endpoint; Identity: string);
 begin
   using const Stream: Tls.TlsStream := Tls.Connect(At, Identity, 5000).Unwrap();
-  const Request: array of uint8 := 'GET / HTTP/1.0'#13#10#13#10.ToUtf8Bytes();
+  const Request: array of uint8 := ('GET / HTTP/1.0' + #13 + #10 + #13 + #10).ToUtf8Bytes();
   if (Tls.Write(Stream, Request, 5000).Unwrap() <> cast Request.Length() as uint64) then
     panic('Incomplete request');
   end if;
@@ -35,7 +35,7 @@ begin
     if Response.Length() > 32000 then
       panic('Unexpected TLS response size');
     end if;
-  until false;
+  end repeat until false;
   const Body: string := Utf8.Decode(Response).Unwrap();
   if not Strings.StartsWith(Body, 'HTTP/1.0 200 ok') then
     panic('Unexpected TLS response');
@@ -49,10 +49,11 @@ end procedure;
 function StartReader(
   Scope: Tasks.Scope;
   Channel: Tls.TlsChannel
-): Tasks.Handle of (array of uint8, Tls.TlsError);
+): Tasks.Handle of [array of uint8, Tls.TlsError];
 begin
-  const Worker: Tasks.Handle of (array of uint8, Tls.TlsError) := Tasks.Start(
-    Scope, function(): result of (array of uint8, Tls.TlsError) begin
+  const Worker: Tasks.Handle of [array of uint8, Tls.TlsError] := Tasks.Start(
+    Scope, function(): result of [array of uint8, Tls.TlsError];
+    begin
       return Channel.Read(1, 4000);
     end function
   );
@@ -71,21 +72,21 @@ function Duplex(
   Scope: Tasks.Scope;
   At: Net.Endpoint;
   Pressure: boolean
-): result of (boolean, Tls.TlsError);
+): result of [boolean, Tls.TlsError];
 begin
   using const Stream: Tls.TlsStream := try Tls.Connect(At, 'localhost', 4000);
   const Channel: Tls.TlsChannel := try Tls.Share(Stream);
   if not (Channel.Read(1, 15) is Error(Tls.TlsError.Timeout)) then
     panic('Expected an idle timeout');
   end if;
-  const Idle: Tasks.Handle of (array of uint8, Tls.TlsError) := StartReader(Scope, Channel);
+  const Idle: Tasks.Handle of [array of uint8, Tls.TlsError] := StartReader(Scope, Channel);
   Tasks.Cancel(Idle);
   if not (Tasks.Join(Idle) is None) then
     panic('The cancelled read completed');
   end if;
-  const Reader: Tasks.Handle of (array of uint8, Tls.TlsError) := StartReader(Scope, Channel);
+  const Reader: Tasks.Handle of [array of uint8, Tls.TlsError] := StartReader(Scope, Channel);
   if not Pressure then
-    discard try Tls.Write(Stream, 'GET / HTTP/1.0'#13#10#13#10.ToUtf8Bytes(), 3000);
+    discard try Tls.Write(Stream, ('GET / HTTP/1.0' + #13 + #10 + #13 + #10).ToUtf8Bytes(), 3000);
     const First: array of uint8 := try Tasks.Join(Reader).Unwrap();
     const Rest: array of uint8 := try Channel.Read(3, 3000);
     return Ok(Utf8.Decode(First + Rest).Unwrap() = 'HTTP');
@@ -93,8 +94,9 @@ begin
 
   // The reverse server stops reading when the client stops draining its replies.
   const Block: array of uint8 := array.CreateFilled(4095, cast 65 as uint8) + [cast 10 as uint8];
-  const Writer: Tasks.Handle of (boolean, Tls.TlsError) := Tasks.Start(
-    Scope, function(): result of (boolean, Tls.TlsError) begin
+  const Writer: Tasks.Handle of [boolean, Tls.TlsError] := Tasks.Start(
+    Scope, function(): result of [boolean, Tls.TlsError];
+    begin
       for Index: int64 := 1 to 8192 do
         discard try Channel.Write(Block, 5000);
       end for;
@@ -125,9 +127,10 @@ end function;
 procedure CheckTruncation(At: Net.Endpoint; Identity: string);
 begin
   using const Stream: Tls.TlsStream := Tls.Connect(At, Identity, 5000).Unwrap();
-  const Message: array of uint8 := 'ping'#10.ToUtf8Bytes();
+  const Message: array of uint8 := ('ping' + #10).ToUtf8Bytes();
   const Deadline: Transfer.Deadline := Transfer.Start(
-    5000, function(): boolean begin
+    5000, function(): boolean;
+    begin
       return false;
     end function
   ).Unwrap();
@@ -143,7 +146,7 @@ begin
     panic('Incomplete request');
   end if;
   var Received: array of uint8 := [0, 0, 0, 0, 0];
-  var Reader: Readers.Reader of (Tls.TlsStream, Tls.TlsError) := Readers.Create(
+  var Reader: Readers.Reader of [Tls.TlsStream, Tls.TlsError] := Readers.Create(
     1,
     None,
     Tls.Pull
@@ -160,7 +163,7 @@ begin
     panic('Missing server response');
   end if;
 
-  if Utf8.Decode(Received).Unwrap() <> 'gnip'#10 then
+  if Utf8.Decode(Received).Unwrap() <> 'gnip' + #10 then
     panic('Unexpected server response');
   end if;
 
@@ -186,7 +189,7 @@ function Produce(
   Block: array of uint8;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 begin
   // Leave the interactive peer time to respond before its output pipe fills.
   discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();
@@ -197,7 +200,7 @@ function Consume(
   Expected: string;
   Info: Http.ResponseHead;
   Data: array of uint8
-): result of (boolean, Http.HttpError);
+): result of [boolean, Http.HttpError];
 begin
   return Ok((Info.Status = 413) and (Data = Expected.ToUtf8Bytes()));
 end function;
@@ -205,7 +208,7 @@ end function;
 procedure HttpsRequest(Port: string; Name: string; Trusted: boolean);
 begin
   const Target: string := 'https://' + Name + ':' + Port + '/';
-  const Reply: result of (Http.Response, Http.HttpError) := Http.Send(
+  const Reply: result of [Http.Response, Http.HttpError] := Http.Send(
     Http.Request(Url := Target), [], Http.Options(TotalTimeoutMs := Some(5000))
   );
   if Trusted then
@@ -226,7 +229,8 @@ begin
     Exchange(At, Args[1]);
   elsif Args[2] in ['duplex', 'pressure'] then
     if not Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Tls.TlsError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Tls.TlsError];
+      begin
         return Duplex(Scope, At, Args[2] = 'pressure');
       end function, 2
     ).Unwrap()
@@ -253,7 +257,5 @@ begin
   end if;
 
   Console.WriteLn('TLS verified');
-end;
-
 end program;
 

@@ -25,7 +25,7 @@ uses Isles.Missions.Storage as Storage;
 uses Isles.Missions.Watch as Watch;
 uses Isles.World as World;
 
-type Command = H.Command of O.Order;
+type Command = H.Command of [O.Order];
 
 // Native settings for one mission.
 public type Options = record
@@ -36,7 +36,7 @@ public type Options = record
   // Close after the recorded actions and the final presentation.
   public Once: boolean;
   // Optional destination for the last committed state.
-  public Save: option of string;
+  public Save: option of [string];
 end record;
 
 function Settings(Turns: boolean; Config: Options): D.Options;
@@ -46,12 +46,12 @@ begin
   else
     'Lamp Relay'
   end if;
-  const Audio: option of A.Options := if Config.Muted then
+  const Audio: option of [A.Options] := if Config.Muted then
     None
   else
     Some(A.Options(MaxStreams := 0))
   end if;
-  const Limit: option of uint64 := if Config.Once then
+  const Limit: option of [uint64] := if Config.Once then
     Some(Time.MonotonicMilliseconds().Unwrap() + 20000)
   else
     None
@@ -95,7 +95,7 @@ begin
   return Items;
 end function;
 
-function Automatic(Event: W.Event; Input: D.Context of Rules.Model): array of Command;
+function Automatic(Event: W.Event; Input: D.Context of [Rules.Model]): array of Command;
 begin
   return if (Event.Kind = W.Kind.Key) and Event.Pressed and (Event.Code = W.Escape) then
     [Command.Close]
@@ -119,16 +119,17 @@ public function Run(
   Land: World.Model;
   Initial: Rules.Session;
   Config: Options
-): result of (D.Report of Rules.Model, D.DesktopError);
+): result of [D.Report of [Rules.Model], D.DesktopError];
 requires (Steps(Initial) <= 128) and (Initial.TurnBased() = World.Hex(Land.Style));
-ensures (Answer: result of (D.Report of Rules.Model, D.DesktopError)): not Answer.IsOk()
+ensures (Answer: result of [D.Report of [Rules.Model], D.DesktopError]): not Answer.IsOk()
   or (Answer.Unwrap().Step >= Initial.StepNumber());
 begin
   const Board: T.Board := Land.Board();
-  var App: D.Application of (Rules.Model, O.Order, O.Bell, Rules.Model) := D.Application(
+  var App: D.Application of [Rules.Model, O.Order, O.Bell, Rules.Model] := D.Application(
     Initial := Initial, Start := Start(Initial, Config.Once), Assets := [Art.Atlas()],
     Route := Controls.Route, Controls := Some(Panel.Controls()), Effect := Bells.Open(),
-    Draw := function(Model: Rules.Model; Port: Graphics.Viewport): S.Scene begin
+    Draw := function(Model: Rules.Model; Port: Graphics.Viewport): S.Scene;
+    begin
       return Chart.Draw(Board, Model);
     end function
   );
@@ -145,7 +146,8 @@ begin
     end if;
     App.Route := Automatic;
     App.Finished := Some(
-      function(Model: Rules.Model; Stats: D.Statistics): boolean begin
+      function(Model: Rules.Model; Stats: D.Statistics): boolean;
+      begin
         return (Stats.Steps >= Minimum) and (Stats.Steps >= Pending)
           and (Stats.DisplayedStep = Some(Initial.StepNumber() + Stats.Steps)) and Arrived(Model);
       end function
@@ -155,7 +157,8 @@ begin
   if Config.Save is Some(_) then
     const Path: string := Config.Save.Unwrap();
     App.Save := Some(
-      function(Saved: Rules.Save): boolean begin
+      function(Saved: Rules.Save): boolean;
+      begin
         return Storage.Store(Path, Saved);
       end function
     );
@@ -181,7 +184,7 @@ begin
 end procedure;
 
 // Print device counters in Result and return whether the scene and controls agree.
-public function Report(Result: D.Report of Rules.Model): boolean;
+public function Report(Result: D.Report of [Rules.Model]): boolean;
 begin
   const Stats: D.Statistics := Result.Counters;
   const Sound: D.AudioStatistics := Stats.Audio;

@@ -59,7 +59,7 @@ begin
 end function;
 
 // Return the scalar encoding of Spelling in the required TypeName, or None for an invalid literal.
-public function Encode(Spelling: string; TypeName: string): option of array of uint8;
+public function Encode(Spelling: string; TypeName: string): option of [array of uint8];
 begin
   if not Scalar(TypeName) or (Spelling = '') then
     return None;

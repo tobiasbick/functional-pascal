@@ -1,6 +1,6 @@
 # `Std.Ui.Gui.Views`
 
-A `View of TMsg` describes a desktop screen from the committed
+A `View of [TMsg]` describes a desktop screen from the committed
 [MVU model](../mvu.md). Build a new view when the model changes. The view is
 plain FPAS data and can be created and inspected without a native window.
 See the [constructor index](README.md#find-a-view) for an example of each node.

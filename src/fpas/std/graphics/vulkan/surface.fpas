@@ -40,14 +40,14 @@ type QueryFormats = cpointer of function(
   Physical: uint64;
   Surface: uint64;
   var Count: uint32;
-  Output: option of cpointer of Format
+  Output: option of [cpointer of Format]
 ): int32;
 
 type QueryModes = cpointer of function(
   Physical: uint64;
   Surface: uint64;
   var Count: uint32;
-  Output: option of cpointer of uint32
+  Output: option of [cpointer of uint32]
 ): int32;
 
 // Supported swapchain parameters for one surface configuration.
@@ -73,7 +73,7 @@ end record;
 function ChooseFormat(
   Session: Driver.Context;
   Physical: uint64
-): result of (Format, Model.VulkanError);
+): result of [Format, Model.VulkanError];
 begin
   const Name: string := 'vkGetPhysicalDeviceSurfaceFormatsKHR';
   const Read: QueryFormats := C.Assume(try Driver.Instance(Session, Name));
@@ -89,7 +89,7 @@ begin
       break;
     end if;
 
-    using const Values: C.Block of Format := C.Allocate(cast Count as int64);
+    using const Values: C.Block of [Format] := C.Allocate(cast Count as int64);
     const Status: int32 := Read(Physical, Surface, var Count, Some(Values.Address()));
     if Status = 5 then
       continue;
@@ -104,7 +104,7 @@ begin
     if (Count = 1) and (First.Value = 0) then
       return Ok(Format(Value := 50, Space := First.Space));
     end if;
-    var Candidate: option of Format := None;
+    var Candidate: option of [Format] := None;
     for I: int64 := 0 to (cast Count as int64) - 1 do
       const Pair: Format := Values.Load(I);
       if ((Pair.Value = 50) or (Pair.Value = 43)) and (Pair.Space = 0) then
@@ -129,7 +129,7 @@ end function;
 function Immediate(
   Session: Driver.Context;
   Physical: uint64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Name: string := 'vkGetPhysicalDeviceSurfacePresentModesKHR';
   const Read: QueryModes := C.Assume(try Driver.Instance(Session, Name));
@@ -145,7 +145,7 @@ begin
       break;
     end if;
 
-    using const Modes: C.Block of uint32 := C.Allocate(cast Count as int64);
+    using const Modes: C.Block of [uint32] := C.Allocate(cast Count as int64);
     const Status: int32 := Read(Physical, Surface, var Count, Some(Modes.Address()));
     if Status = 5 then
       continue;
@@ -178,7 +178,7 @@ end function;
 public function Select(
   Session: Driver.Context;
   Physical: uint64
-): result of (Selection, Model.VulkanError);
+): result of [Selection, Model.VulkanError];
 begin
   const Name: string := 'vkGetPhysicalDeviceSurfaceCapabilitiesKHR';
   const Read: QueryCaps := C.Assume(try Driver.Instance(Session, Name));

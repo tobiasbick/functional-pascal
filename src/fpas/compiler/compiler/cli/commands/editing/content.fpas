@@ -26,7 +26,7 @@ public type Source = record
 end record;
 
 // Read a regular UTF-8 file at Path and index complete lines.
-public function Read(Path: string): result of (Source, string);
+public function Read(Path: string): result of [Source, string];
 begin
   if (Path = '') or (#0 in Path) then
     return Error('Expected a file path.');
@@ -37,7 +37,7 @@ begin
       'Choose a regular file under the working directory outside .git without links or parent traversal.'
     );
   end if;
-  const Resolved: result of (string, Fs.IoError) := Paths.Absolute(Path);
+  const Resolved: result of [string, Fs.IoError] := Paths.Absolute(Path);
   if Resolved is Error(_) then
     return Error('Cannot resolve ' + Path);
   end if;
@@ -56,7 +56,7 @@ begin
       if (cast 0 as uint8 in Bytes) or (Utf8.Decode(Bytes) is Error(_)) then
         return Error('Expected UTF-8 text in ' + Full);
       end if;
-      var Starts: List.Buffer of int64 := List.Empty();
+      var Starts: List.Buffer of [int64] := List.Empty();
       var At: int64 := 0;
       var Ending: string := #10;
       while At < Bytes.Length() do
@@ -105,7 +105,7 @@ public function Lines(
   File: Source;
   Selection: string;
   Value: string
-): result of (Edits.Edit, string);
+): result of [Edits.Edit, string];
 begin
   const Parts: array of string := S.Split(Selection, ':');
   if Parts.Length() <> 2 then
@@ -116,7 +116,7 @@ begin
   if (First < 1) or (Last < First) or (Last >= File.Starts.Length()) then
     return Error('Invalid or out-of-bounds line range: ' + Selection);
   end if;
-  var Body: string := S.Replace(S.Replace(Value, #13#10, #10), #13, #10);
+  var Body: string := S.Replace(S.Replace(Value, #13 + #10, #10), #13, #10);
   const Tail: int64 := File.Starts[Last] - 1;
   if (Body <> '') and not S.EndsWith(
     Body,
@@ -130,7 +130,7 @@ begin
 end function;
 
 // Locate the only occurrence of Needle in File, including overlapping candidates. Replace it with Value.
-public function Exact(File: Source; Needle: string; Value: string): result of (Edits.Edit, string);
+public function Exact(File: Source; Needle: string; Value: string): result of [Edits.Edit, string];
 begin
   if Needle = '' then
     return Error('Use nonempty text with --replace.');

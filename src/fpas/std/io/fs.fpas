@@ -40,13 +40,13 @@ public type IoDiagnostic = record
   // Portable error tag.
   public Cause: IoError;
   // Original Win32 error or POSIX errno, if available.
-  public NativeCode: option of uint64;
+  public NativeCode: option of [uint64];
 end record;
 
 // Add operation and path context to an error without repeating the operation.
 public function Describe(Operation: string; Path: string; Cause: IoError): IoDiagnostic;
 begin
-  const NativeCode: option of uint64 := case Native.ErrorCode(Cause) of
+  const NativeCode: option of [uint64] := case Native.ErrorCode(Cause) of
     when Ok(const Code: uint64): if Code = 0 then
         None
       else
@@ -99,7 +99,7 @@ public type EntryAttributes = record
   // Hidden flag or a POSIX name that starts with a dot.
   public Hidden: boolean;
   // Whether any POSIX execute permission bit is set, when available.
-  public Executable: option of boolean;
+  public Executable: option of [boolean];
   // Whether a native symbolic link requires a directory target.
   public DirectoryLink: boolean;
 end record;
@@ -113,20 +113,20 @@ public type EntryInfo = record
   // Portable attributes of the entry.
   public Attributes: EntryAttributes;
   // Identity of the entry, when the filesystem supplies it.
-  public Identity: option of FileIdentity;
+  public Identity: option of [FileIdentity];
   // Number of hard links reported by the filesystem. Zero means unavailable.
   public LinkCount: uint64;
   // Last file data modification time, when available.
-  public ModifiedAt: option of FileTime;
+  public ModifiedAt: option of [FileTime];
   // Last access time, when available.
-  public AccessedAt: option of FileTime;
+  public AccessedAt: option of [FileTime];
   // Last metadata change time, when available.
-  public ChangedAt: option of FileTime;
+  public ChangedAt: option of [FileTime];
   // Creation time, when available.
-  public CreatedAt: option of FileTime;
+  public CreatedAt: option of [FileTime];
 end record;
 
-function DecodeTime(Raw: array of uint64; At: int64): option of FileTime;
+function DecodeTime(Raw: array of uint64; At: int64): option of [FileTime];
 begin
   if Raw[At] = 0 then
     return None;
@@ -149,12 +149,12 @@ begin
     else EntryKind.Other;
   end case;
   const Flags: uint64 := Raw[2];
-  const Execute: option of boolean := if Flags[2] then
+  const Execute: option of [boolean] := if Flags[2] then
     Some(Flags[3])
   else
     None
   end if;
-  const Identity: option of FileIdentity := if Raw[3] <> 0 then
+  const Identity: option of [FileIdentity] := if Raw[3] <> 0 then
     Some(FileIdentity(Volume := Raw[4], Low := Raw[5], High := Raw[6]))
   else
     None
@@ -173,19 +173,19 @@ begin
 end function;
 
 // Inspect the final directory entry at Path, including the symbolic link itself.
-public function Stat(Path: string): result of (EntryInfo, IoError);
+public function Stat(Path: string): result of [EntryInfo, IoError];
 begin
   return Ok(DecodeStat(try Native.Stat(Path, false)));
 end function;
 
 // Follow symbolic links at Path and inspect the resolved target.
-public function StatTarget(Path: string): result of (EntryInfo, IoError);
+public function StatTarget(Path: string): result of [EntryInfo, IoError];
 begin
   return Ok(DecodeStat(try Native.Stat(Path, true)));
 end function;
 
 // Inspect the final entry below Base, including a symbolic link itself.
-public function StatAt(Base: Native.Reader; Relative: string): result of (EntryInfo, IoError);
+public function StatAt(Base: Native.Reader; Relative: string): result of [EntryInfo, IoError];
 begin
   return Ok(DecodeStat(try Native.RootStat(Base, Relative)));
 end function;
@@ -214,7 +214,7 @@ public function SetTime(
   Field: TimeField;
   Value: FileTime;
   FollowLink: boolean
-): result of (boolean, IoError);
+): result of [boolean, IoError];
 begin
   if Value.Nanoseconds >= 1000000000 then
     return Error(IoError.Limit);
@@ -238,7 +238,7 @@ public function SetAttribute(
   Field: Attribute;
   Enabled: boolean;
   FollowLink: boolean
-): result of (boolean, IoError);
+): result of [boolean, IoError];
 begin
   const Mode: uint64 := case Field of
     when Attribute.ReadOnly: 2;
@@ -255,7 +255,7 @@ begin
 end function;
 
 // Return whether an entry exists at `Path`. Absence is `Ok(false)` and other I/O errors propagate.
-public function Exists(Path: string): result of (boolean, IoError);
+public function Exists(Path: string): result of [boolean, IoError];
 begin
   case Native.Stat(Path, false) of
     when Ok(_):
@@ -268,13 +268,13 @@ begin
 end function;
 
 // Read the regular file at `Path` and return its raw bytes or an I/O error.
-public function ReadBytes(Path: string): result of (array of uint8, IoError);
+public function ReadBytes(Path: string): result of [array of uint8, IoError];
 begin
   return Native.ReadBytes(Path);
 end function;
 
 // Write or replace the file at `Path` with `Data`. Return the byte count or an I/O error.
-public function WriteBytes(Path: string; Data: array of uint8): result of (uint64, IoError);
+public function WriteBytes(Path: string; Data: array of uint8): result of [uint64, IoError];
 begin
   return Native.WriteBytes(Path, Data);
 end function;

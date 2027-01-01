@@ -50,13 +50,13 @@ end record;
 // The sites of a workspace.
 public type Bodies = record
   // Direct calls to generic functions with ordinary callback parameters.
-  public Applications: ArrayList.Buffer of Application := ArrayList.Empty();
+  public Applications: ArrayList.Buffer of [Application] := ArrayList.Empty();
   // Sites that no type parameter affects.
-  public Plain: ArrayList.Buffer of Site := ArrayList.Empty();
+  public Plain: ArrayList.Buffer of [Site] := ArrayList.Empty();
   // Sites in each generic routine, method, or field default.
-  public Generic: Maps.Table of (int64, ArrayList.Buffer of Site) := Maps.Empty(Maps.HashInt64);
+  public Generic: Maps.Table of [int64, ArrayList.Buffer of [Site]] := Maps.Empty(Maps.HashInt64);
   // Enclosing generic declaration of each nested routine and closure.
-  public Roots: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public Roots: Maps.Table of [int64, int64] := Maps.Empty(Maps.HashInt64);
 end record;
 
 // The declaration and the contract clause that enclose a syntax node.
@@ -114,8 +114,8 @@ begin
     Owner := At.Owner, UnitId := UnitId,
     ContractAt := At.ContractAt, Act := Act
   );
-  var Items: ArrayList.Buffer of Site := case Maps.TryGet(Found.Generic, At.Root) of
-    when Some(const Earlier: ArrayList.Buffer of Site): Earlier;
+  var Items: ArrayList.Buffer of [Site] := case Maps.TryGet(Found.Generic, At.Root) of
+    when Some(const Earlier: ArrayList.Buffer of [Site]): Earlier;
     when None: ArrayList.Empty();
   end case;
   ArrayList.Append(var Items, Item);
@@ -135,9 +135,7 @@ function Enter(
 ): Place;
 begin
   if Node.Tag in [Nodes.Kind.Precondition, Nodes.Kind.Postcondition] then
-    return Outer with
-      ContractAt := Model.NodeAt(UnitData, Node.LastChild).StartByte;
-    end with;
+    return Outer with (ContractAt := Model.NodeAt(UnitData, Node.LastChild).StartByte);
   end if;
 
   const SymbolId: int64 := Model.DeclarationAt(UnitData, Id);

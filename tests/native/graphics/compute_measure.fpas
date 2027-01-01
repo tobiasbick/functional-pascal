@@ -81,7 +81,7 @@ function MeasureCount(
   Session: Driver.Context;
   Limits: ComputeDevice.Limits;
   Count: int64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Width: uint32 := 400;
   const Height: uint32 := 400;
@@ -91,7 +91,7 @@ begin
   const Runs: int64 := 15;
   const Groups: uint32 := try Compute.DispatchGroups(Count, 64, Count * 32, Limits);
 
-  using const SimBlock: C.Block of Particles.SimulatorHandles := C.Allocate(1);
+  using const SimBlock: C.Block of [Particles.SimulatorHandles] := C.Allocate(1);
   using const Sim: Particles.Simulator := Particles.Simulator(
     Session := Session,
     Handles := SimBlock.Address(),
@@ -200,7 +200,7 @@ end function;
 function RunAll(
   Session: Driver.Context;
   Limits: ComputeDevice.Limits
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   Console.WriteLn(
     $'DeviceType={Limits.DeviceType} MaxStorage={Limits.MaxStorageBufferRange} MaxWG={Limits.MaxWorkGroupSizeX} TsBits={Limits.TimestampValidBits} TsPeriodNs={Limits.TimestampPeriodNs}'
@@ -214,14 +214,12 @@ begin
 end function;
 
 begin
-  const Status: result of (boolean, Model.VulkanError) := ComputeDevice.WithDevice(true, RunAll);
+  const Status: result of [boolean, Model.VulkanError] := ComputeDevice.WithDevice(true, RunAll);
   case Status of
     when Ok(_):
       Console.WriteLn('Compute particle benchmark complete');
     when Error(_):
       discard Status.Unwrap();
   end case;
-end;
-
 end program;
 

@@ -26,7 +26,7 @@ public type Card = record
   // Bottom left corner.
   public D: G.Vertex;
   // Optional picking region in the same coordinate system.
-  public Target: option of S.Region := None;
+  public Target: option of [S.Region] := None;
 end record;
 
 // Convert a non-repeating, unclipped sprite from an atlas of Width by Height texels.
@@ -90,19 +90,13 @@ begin
   );
   return Card(
     Asset := Item.Asset, Foot := Foot, Part := Part, A := A,
-    B := A with
-      X := Right + Wind;
-      U := C.U;
-    end with, C := C,
-    D := C with
-      X := Left;
-      U := A.U;
-    end with
+    B := A with (X := Right + Wind, U := C.U), C := C,
+    D := C with (X := Left, U := A.U)
   );
 end function;
 
 // Append both triangles of Item to Faces in winding order.
-public procedure Paint(var Faces: List.Buffer of S.Face; Item: Card);
+public procedure Paint(var Faces: List.Buffer of [S.Face]; Item: Card);
 requires (Item.Asset <> '') and (Faces.Count <= List.MaxLength - 2);
 begin
   List.Append(var Faces, S.Face(Asset := Item.Asset, A := Item.A, B := Item.B, C := Item.C));
@@ -118,12 +112,10 @@ function OnGround(
 ): G.Vertex;
 begin
   const H: float64 := Foot - cast V.Y as float64;
-  return V with
-    X := V.X + cast (Slant * H) as float32;
-    Y := cast (Foot - Rise * H) as float32;
-    Tint := Tint;
-    Sheen := 0.0;
-  end with;
+  return V with (
+    X := V.X + cast (Slant * H) as float32, Y := cast (Foot - Rise *
+      H) as float32, Tint := Tint, Sheen := 0.0
+  );
 end function;
 
 // Project the alpha silhouette of Item from its Foot onto the ground.
@@ -149,13 +141,13 @@ end function;
 
 // Append Items from back to front to Faces. Return targets in that same order for picking.
 public function Composite(
-  var Faces: List.Buffer of S.Face;
+  var Faces: List.Buffer of [S.Face];
   Items: array of Card
 ): array of S.Region;
 requires Items.Length() <= (List.MaxLength - Faces.Count) div 2;
 ensures (Hits: array of S.Region): Hits.Length() <= Items.Length();
 begin
-  var Hits: List.Buffer of S.Region := List.Empty();
+  var Hits: List.Buffer of [S.Region] := List.Empty();
   for Item: Card in Arrays.SortBy(Items, Before) do
     Paint(var Faces, Item);
     if Item.Target is Some(_) then

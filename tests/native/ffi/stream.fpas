@@ -16,18 +16,18 @@ type State = opaque;
 @C.Layout
 type FfiStream = record
   // Pointer to the next input byte.
-  public NextIn: option of cpointer of uint8;
+  public NextIn: option of [cpointer of uint8];
   // Number of input bytes available.
   public AvailIn: uint32;
   TotalIn: C.ULong;
   // Pointer to the next available output byte.
-  public NextOut: option of cpointer of uint8;
+  public NextOut: option of [cpointer of uint8];
   // Number of output bytes available.
   public AvailOut: uint32;
   // Number of output bytes written.
   public TotalOut: C.ULong;
-  Message: option of cpointer of C.Char;
-  Internal: option of cpointer of State;
+  Message: option of [cpointer of C.Char];
+  Internal: option of [cpointer of State];
   // Stream marker supplied by C.
   public Tag: array of uint8 length 3;
   Mode: int32;
@@ -53,9 +53,9 @@ function Run(
 function Close(Stream: cpointer of FfiStream): int32 external StreamLibrary name 'ffi_stream_end';
 
 begin
-  using const Input: C.Block of uint8 := C.Allocate(64);
-  using const Output: C.Block of uint8 := C.Allocate(64);
-  using const Stream: C.Block of FfiStream := C.Allocate(1);
+  using const Input: C.Block of [uint8] := C.Allocate(64);
+  using const Output: C.Block of [uint8] := C.Allocate(64);
+  using const Stream: C.Block of [FfiStream] := C.Allocate(1);
 
   for Index: int64 := 0 to Input.Count() - 1 do
     Input.Store(Index, cast (Index mod 26 + 97) as uint8);
@@ -66,12 +66,14 @@ begin
   end if;
 
   Stream.Store(
-    0, Stream.Load(0) with
-      NextIn := Some(Input.Address());
-      AvailIn := cast Input.Count() as uint32;
-      NextOut := Some(Output.Address());
-      AvailOut := cast Output.Count() as uint32;
-    end with
+    0,
+    Stream.Load(0) with (
+      NextIn := Some(
+        Input.Address()
+      ), AvailIn := cast Input.Count() as uint32, NextOut := Some(
+        Output.Address()
+      ), AvailOut := cast Output.Count() as uint32
+    )
   );
 
   if Run(Stream.Address(), Flush.Finish) <> 1 then
@@ -90,7 +92,5 @@ begin
   end for;
 
   Console.WriteLn(Text);
-end;
-
 end program;
 

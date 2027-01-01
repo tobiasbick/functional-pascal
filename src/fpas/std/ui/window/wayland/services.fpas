@@ -29,7 +29,7 @@ const ErrAgain: int32 := 11;
 @C.Layout
 type PointerBits = union
   public Address: uint64;
-  public Handle: option of cpointer of C.Untyped;
+  public Handle: option of [cpointer of C.Untyped];
 end union;
 
 @C.Layout
@@ -44,15 +44,15 @@ end record;
 @C.Layout
 type WlCursor = record
   public ImageCount: uint32;
-  public Images: option of cpointer of option of cpointer of WlCursorImage;
-  public Name: option of cpointer of C.Char;
+  public Images: option of [cpointer of option of [cpointer of WlCursorImage]];
+  public Name: option of [cpointer of C.Char];
 end record;
 
 @C.SaveError
 function Flush(Display: uint64): int32 external Native name 'wl_display_flush';
 
 function CursorThemeLoad(
-  Name: option of string;
+  Name: option of [string];
   Size: int32;
   Shm: uint64
 ): uint64 external CursorLib name 'wl_cursor_theme_load';
@@ -62,13 +62,13 @@ procedure CursorThemeDestroy(Theme: uint64) external CursorLib name 'wl_cursor_t
 function CursorThemeGet(
   Theme: uint64;
   Name: string
-): option of cpointer of WlCursor external CursorLib name 'wl_cursor_theme_get_cursor';
+): option of [cpointer of WlCursor] external CursorLib name 'wl_cursor_theme_get_cursor';
 
 function CursorImageBuffer(
   Image: cpointer of WlCursorImage
 ): uint64 external CursorLib name 'wl_cursor_image_get_buffer';
 
-function FlushDisplay(Data: Storage.View): result of (boolean, Model.WindowError);
+function FlushDisplay(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const Display: uint64 := C.Load(Data.Instance);
   if Display = 0 then
@@ -119,15 +119,15 @@ begin
   end case;
 end function;
 
-function LookupCursor(Theme: uint64; Shape: Model.Cursor): option of cpointer of WlCursorImage;
+function LookupCursor(Theme: uint64; Shape: Model.Cursor): option of [cpointer of WlCursorImage];
 begin
   const Names: array of string := CursorNames(Shape);
   for Name: string in Names do
-    const Found: option of cpointer of WlCursor := CursorThemeGet(Theme, Name);
+    const Found: option of [cpointer of WlCursor] := CursorThemeGet(Theme, Name);
     if Found is Some(_) then
       const Entry: WlCursor := C.Load(Found.Unwrap());
       if (Entry.ImageCount > 0) and (Entry.Images is Some(_)) then
-        const First: option of cpointer of WlCursorImage := C.Load(Entry.Images.Unwrap());
+        const First: option of [cpointer of WlCursorImage] := C.Load(Entry.Images.Unwrap());
         if First is Some(_) then
           return First;
         end if;
@@ -221,7 +221,10 @@ begin
     return false;
   end if;
 
-  const ImageFound: option of cpointer of WlCursorImage := LookupCursor(Theme, C.Load(Data.Cursor));
+  const ImageFound: option of [cpointer of WlCursorImage] := LookupCursor(
+    Theme,
+    C.Load(Data.Cursor)
+  );
   if ImageFound is None then
     return false;
   end if;
@@ -294,7 +297,7 @@ begin
 end procedure;
 
 // Minimize the Wayland toplevel in Data.
-public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Minimize(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const Top: uint64 := C.Load(Data.Wayland.Top);
   if Top = 0 then
@@ -306,7 +309,7 @@ begin
 end function;
 
 // Maximize the Wayland toplevel in Data.
-public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Maximize(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const Top: uint64 := C.Load(Data.Wayland.Top);
   if Top = 0 then
@@ -318,7 +321,7 @@ begin
 end function;
 
 // Restore the Wayland toplevel in Data from maximized or fullscreen state.
-public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
+public function Restore(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const Top: uint64 := C.Load(Data.Wayland.Top);
   if Top = 0 then
@@ -341,7 +344,7 @@ public function SetPosition(
   Data: Storage.View;
   X: int32;
   Y: int32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   discard Data;
   discard X;
@@ -354,7 +357,7 @@ public function SetSize(
   Data: Storage.View;
   Width: int32;
   Height: int32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
     return Error(Model.WindowError.InvalidOptions);
@@ -386,7 +389,7 @@ begin
 end function;
 
 // Read the compositor-known placement and desktop state for Data.
-public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
+public function PlacementOf(Data: Storage.View): result of [Model.Placement, Model.WindowError];
 begin
   return Ok(
     Model.Placement(
@@ -404,7 +407,7 @@ end function;
 public function SetCursor(
   Data: Storage.View;
   Shape: Model.Cursor
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   C.Store(Data.Cursor, Shape);
   if not ApplyCursor(Data) then
@@ -418,7 +421,7 @@ end function;
 public function SetTextInputRect(
   Data: Storage.View;
   Area: Model.CaretRect
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   if C.Load(Data.Wayland.TextInput) = 0 then
     return Error(Model.WindowError.Unsupported);
@@ -444,7 +447,7 @@ end function;
 public function BeginMove(
   Data: Storage.View;
   Serial: uint32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 begin
   const Top: uint64 := C.Load(Data.Wayland.Top);
   if Top = 0 then
@@ -472,7 +475,7 @@ end function;
 // Return the borrowed native Wayland display handle for Data.
 public function NativeHandle(
   Data: Storage.View
-): result of (Model.NativeDisplay, Model.WindowError);
+): result of [Model.NativeDisplay, Model.WindowError];
 begin
   const Display: uint64 := C.Load(Data.Instance);
   if Display = 0 then

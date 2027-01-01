@@ -15,7 +15,8 @@ Collect search text and filters.
       Fields := [G.Field(Name := 'Team', Values := ['Engine', 'Docs'])],
       Value := G.Filters(Masks := [1])
     ),
-    function(Value: G.Filters): string begin
+    function(Value: G.Filters): string;
+    begin
       return Value.Search;
     end function
   );

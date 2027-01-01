@@ -47,13 +47,13 @@ type Model = record
   public Search: Slice;
 end record;
 
-type SliceTransition = Mvu.Transition of (Slice, Edit, boolean);
+type SliceTransition = Mvu.Transition of [Slice, Edit, boolean];
 
-type Transition = Mvu.Transition of (Model, Message, boolean);
+type Transition = Mvu.Transition of [Model, Message, boolean];
 
-type SliceView = Views.View of Edit;
+type SliceView = Views.View of [Edit];
 
-type Screen = Views.View of Message;
+type Screen = Views.View of [Message];
 
 function Notes(Value: Edit): Message;
 begin
@@ -91,7 +91,7 @@ begin
 end function;
 
 function UpdateSlice(State: Slice; Action: Edit; Path: string): SliceTransition;
-  function Read(Emit: procedure(Value: Edit)): option of Edit;
+  function Read(Emit: procedure(Value: Edit)): option of [Edit];
   begin
     Emit(Edit.Status('Reading file…'));
     case File.ReadText(Path) of
@@ -106,46 +106,31 @@ begin
   case Action of
     when Edit.SetText(const Value: string):
       return SliceTransition(
-        Model := State with
-          Value := Value;
-        end with
+        Model := State with (Value := Value)
       );
     when Edit.SetWrap(const Value: boolean):
       return SliceTransition(
-        Model := State with
-          Wrap := Value;
-        end with
+        Model := State with (Wrap := Value)
       );
     when Edit.SetSize(const Value: float64):
       return SliceTransition(
-        Model := State with
-          Size := Value;
-        end with
+        Model := State with (Size := Value)
       );
     when Edit.SelectTab(const Value: int64):
       return SliceTransition(
-        Model := State with
-          Tab := Value;
-        end with
+        Model := State with (Tab := Value)
       );
     when Edit.Status(const Value: string):
       return SliceTransition(
-        Model := State with
-          Status := Value;
-        end with
+        Model := State with (Status := Value)
       );
     when Edit.Loaded(const Value: string):
       return SliceTransition(
-        Model := State with
-          Value := Value;
-          Status := 'File loaded.';
-        end with
+        Model := State with (Value := Value, Status := 'File loaded.')
       );
     when Edit.Load:
       return SliceTransition(
-        Model := State with
-          Status := 'Queued';
-        end with,
+        Model := State with (Status := 'Queued'),
         Commands := [Mvu.Command.StartStream('read', Read)]
       );
   end case;
@@ -155,7 +140,7 @@ function Update(State: Model; Action: Message): Transition;
 begin
   case Action of
     when Message.Select(const PageId: Page):
-      const Focus: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(
+      const Focus: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(
         Mvu.HostAction.Focus(
           if PageId = Page.Notes then
             'notes/editor'
@@ -165,30 +150,24 @@ begin
         )
       );
       return Transition(
-        Model := State with
-          Active := PageId;
-        end with, Commands := [Mvu.Command.Host(Focus)]
+        Model := State with (Active := PageId), Commands := [Mvu.Command.Host(Focus)]
       );
     when Message.NotesEdit(const Value: Edit):
-      const Child: Mvu.Transition of (Slice, Message, boolean) := Composition.MapTransition(
+      const Child: Mvu.Transition of [Slice, Message, boolean] := Composition.MapTransition(
         UpdateSlice(State.Notes, Value, State.Source), Notes, Keep, 'notes'
       );
       return Transition(
-        Model := State with
-          Notes := Child.Model;
-        end with, Commands := Child.Commands
+        Model := State with (Notes := Child.Model), Commands := Child.Commands
       );
     when Message.SearchEdit(const Value: Edit):
-      const Child: Mvu.Transition of (Slice, Message, boolean) := Composition.MapTransition(
+      const Child: Mvu.Transition of [Slice, Message, boolean] := Composition.MapTransition(
         UpdateSlice(State.Search, Value, State.Source), Search, Keep, 'search'
       );
       return Transition(
-        Model := State with
-          Search := Child.Model;
-        end with, Commands := Child.Commands
+        Model := State with (Search := Child.Model), Commands := Child.Commands
       );
     when Message.Close:
-      const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+      const Request: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(Mvu.HostAction.Close);
       return Transition(Model := State, Commands := [Mvu.Command.Host(Request)]);
   end case;
 end function;
@@ -253,7 +232,7 @@ begin
   return Screen.Row([Sidebar, Screen.Card('Desktop slices', Content)]);
 end function;
 
-procedure Notify(Committed: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(Committed: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   null;
 end procedure;
@@ -280,7 +259,5 @@ begin
     when Error(_):
       panic('Cannot run a desktop window.');
   end case;
-end;
-
 end program;
 

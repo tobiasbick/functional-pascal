@@ -20,7 +20,7 @@ uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Window as W;
 
 // Host control command emitted by a GUI overlay update.
-public type Command of TAction = enum
+public type Command of [TAction] = enum
   // Queue a deterministic game action for the next simulation step.
   GameAction(Input: TAction);
   // Pause or resume the simulation clock while keeping the overlay interactive.
@@ -30,35 +30,35 @@ public type Command of TAction = enum
 end enum;
 
 // Overlay model update paired with zero or more host control commands.
-public type Transition of (TUiModel, TAction) = record
+public type Transition of [TUiModel, TAction] = record
   // Next committed overlay UI state.
   public Model: TUiModel;
   // Ordered commands applied to the game host.
-  public Commands: array of Command of TAction := [];
+  public Commands: array of Command of [TAction] := [];
 end record;
 
 // Outcome of routing one window event through an active GUI overlay.
-public type RouteOutcome of TAction = record
+public type RouteOutcome of [TAction] = record
   // True when the overlay consumed the event before Std.Game.Ui and App.Route.
   public Consumed: boolean := false;
   // True when the overlay requires a redraw pass.
   public NeedsRedraw: boolean := false;
   // Host commands emitted synchronously during routing.
-  public Commands: array of Command of TAction := [];
+  public Commands: array of Command of [TAction] := [];
 end record;
 
 // Result of building one overlay draw list before the combined game+UI Vulkan pass.
-public type PreparedFrame of TAction = record
+public type PreparedFrame of [TAction] = record
   // Borrowed Vulkan UI draw list valid until the next overlay frame, or None when empty.
-  public DrawList: option of Vulkan.UiDrawList := None;
+  public DrawList: option of [Vulkan.UiDrawList] := None;
   // Commands emitted by widget activations during the immediate-mode CUI pass.
-  public Commands: array of Command of TAction := [];
+  public Commands: array of Command of [TAction] := [];
   // True when widget updates require an immediate follow-up redraw pass.
   public FollowUpRedraw: boolean := false;
 end record;
 
 // Live overlay runtime bound to the game renderer's shared Vulkan UiLayer.
-public type Instance of (TModel, TAction) = record
+public type Instance of [TModel, TAction] = record
   // Route Event against the last presented overlay DisplayedFrame before game controls or world.
   public Route: function(
     Event: W.Event;
@@ -66,24 +66,24 @@ public type Instance of (TModel, TAction) = record
     GameModel: TModel;
     Paused: boolean;
     NowMs: uint64
-  ): RouteOutcome of TAction;
+  ): RouteOutcome of [TAction];
   // Fire due overlay timers and animation ticks even while the game is paused.
   public Pump: function(
     GameModel: TModel;
     Paused: boolean;
     NowMs: uint64
-  ): array of Command of TAction;
+  ): array of Command of [TAction];
   // Return whether the overlay needs a combined presentation pass.
   public NeedsRedraw: function(): boolean;
   // Return the earliest overlay wakeup deadline in monotonic milliseconds, or None when idle.
-  public NextDeadlineMs: function(NowMs: uint64): option of uint64;
+  public NextDeadlineMs: function(NowMs: uint64): option of [uint64];
   // Build the overlay CUI frame for Surface without committing DisplayedFrame yet.
   public PrepareFrame: function(
     GameModel: TModel;
     Paused: boolean;
     Surface: W.Snapshot;
     NowMs: uint64
-  ): result of (PreparedFrame of TAction, string);
+  ): result of [PreparedFrame of [TAction], string];
   // Atomically publish the pending DisplayedFrame and apply platform commands after Presented.
   public CommitPresented: procedure(Owner: W.Handle);
   // Release CUI textures, context, platform bridge, and texture callbacks in reverse order.
@@ -91,7 +91,7 @@ public type Instance of (TModel, TAction) = record
 end record;
 
 // Typed specification for creating a CUI overlay binding on Std.Game.Desktop.
-public type Spec of (TModel, TAction, TUiModel, TUiMsg) = record
+public type Spec of [TModel, TAction, TUiModel, TUiMsg] = record
   // Initial overlay UI state.
   public Initial: TUiModel;
   // Update overlay UI state from a UI message and emit host commands.
@@ -100,44 +100,48 @@ public type Spec of (TModel, TAction, TUiModel, TUiMsg) = record
     Message: TUiMsg;
     GameModel: TModel;
     Paused: boolean
-  ): Transition of (TUiModel, TAction);
+  ): Transition of [TUiModel, TAction];
   // Describe the overlay widget tree for the current UI state and game snapshot.
-  public Describe: function(Ui: TUiModel; GameModel: TModel; Paused: boolean): Views.View of TUiMsg;
+  public Describe: function(
+    Ui: TUiModel;
+    GameModel: TModel;
+    Paused: boolean
+  ): Views.View of [TUiMsg];
   // Optional overlay subscriptions such as timers and primary shortcuts.
-  public Subscribe: option of function(Ui: TUiModel): GuiEvents.Subscriptions of TUiMsg := None;
+  public Subscribe: option of [function(Ui: TUiModel): GuiEvents.Subscriptions of [TUiMsg]] := None;
   // Optional root content padding in logical points.
-  public Padding: option of float32 := None;
+  public Padding: option of [float32] := None;
   // Disable overlay animations when true.
   public ReducedMotion: boolean := false;
 end record;
 
 // Type-erased GUI overlay binding attached to Std.Game.Desktop.Application.
 // Leaves CUI completely unloaded when Application.Overlay is None.
-public type Binding of (TModel, TAction) = record
+public type Binding of [TModel, TAction] = record
   // Open a live overlay Instance bound to Layer and InitialSurface, or None on setup failure.
   public Open: function(
     Layer: Vulkan.UiLayer;
     InitialSurface: W.Snapshot;
     NowMs: uint64
-  ): option of Instance of (TModel, TAction);
+  ): option of [Instance of [TModel, TAction]];
 end record;
 
-type OverlayState of (TUiModel, TUiMsg) = record
+type OverlayState of [TUiModel, TUiMsg] = record
   Ui: Core.Context;
   Bridge: Platform.State;
   TexBridge: HostVulkan.TextureBridge;
   Buffers: Editors.Table;
   Router: Router.State;
-  Events: EventState.State of TUiMsg;
+  Events: EventState.State of [TUiMsg];
   Model: TUiModel;
-  Selected: GuiEvents.Subscriptions of TUiMsg;
+  Selected: GuiEvents.Subscriptions of [TUiMsg];
   FrameNumber: int64 := 0;
   LastFrameMs: uint64 := 0;
   HasLastFrame: boolean := false;
   NeedsRedraw: boolean := true;
   PointerCaptured: boolean := false;
   PointerOverGui: boolean := false;
-  PendingDisplayed: option of Router.DisplayedFrame := None;
+  PendingDisplayed: option of [Router.DisplayedFrame] := None;
   PendingCommands: Platform.PendingCommands := Platform.PendingCommands();
   LastWidth: int32 := 0;
   LastHeight: int32 := 0;
@@ -162,14 +166,14 @@ begin
   return cast Pixel as float32 / Scale;
 end function;
 
-procedure ApplyMessages of (TModel, TAction, TUiModel, TUiMsg)(
-  var State: OverlayState of (TUiModel, TUiMsg);
+procedure ApplyMessages of [TModel, TAction, TUiModel, TUiMsg](
+  var State: OverlayState of [TUiModel, TUiMsg];
   Messages: array of TUiMsg;
-  Config: Spec of (TModel, TAction, TUiModel, TUiMsg);
+  Config: Spec of [TModel, TAction, TUiModel, TUiMsg];
   GameModel: TModel;
   Paused: boolean;
   NowMs: uint64;
-  var OutCommands: array of Command of TAction
+  var OutCommands: array of Command of [TAction]
 );
 begin
   if Messages.Length() = 0 then
@@ -181,16 +185,16 @@ begin
     Message: TUiMsg;
     GameModel: TModel;
     Paused: boolean
-  ): Transition of (TUiModel, TAction) := Config.Update;
-  var CommandBuf: ArrayList.Buffer of Command of TAction := ArrayList.Empty();
-  for Cmd: Command of TAction in OutCommands do
+  ): Transition of [TUiModel, TAction] := Config.Update;
+  var CommandBuf: ArrayList.Buffer of [Command of [TAction]] := ArrayList.Empty();
+  for Cmd: Command of [TAction] in OutCommands do
     ArrayList.Append(var CommandBuf, Cmd);
   end for;
 
   for Msg: TUiMsg in Messages do
-    const Step: Transition of (TUiModel, TAction) := UpdateFn(State.Model, Msg, GameModel, Paused);
+    const Step: Transition of [TUiModel, TAction] := UpdateFn(State.Model, Msg, GameModel, Paused);
     State.Model := Step.Model;
-    for Cmd: Command of TAction in Step.Commands do
+    for Cmd: Command of [TAction] in Step.Commands do
       ArrayList.Append(var CommandBuf, Cmd);
     end for;
 
@@ -200,8 +204,8 @@ begin
   OutCommands := ArrayList.Finish(CommandBuf);
 
   case Config.Subscribe of
-    when Some(const SubFn: function(Ui: TUiModel): GuiEvents.Subscriptions of TUiMsg):
-      const UpdatedSubs: GuiEvents.Subscriptions of TUiMsg := SubFn(State.Model);
+    when Some(const SubFn: function(Ui: TUiModel): GuiEvents.Subscriptions of [TUiMsg]):
+      const UpdatedSubs: GuiEvents.Subscriptions of [TUiMsg] := SubFn(State.Model);
       State.Selected := UpdatedSubs;
       discard EventState.Arm(var State.Events, UpdatedSubs.Timers, NowMs);
     when None:
@@ -239,22 +243,22 @@ begin
   end if;
 end function;
 
-function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
-  Box: Mailboxes.Mailbox of OverlayState of (TUiModel, TUiMsg);
-  Config: Spec of (TModel, TAction, TUiModel, TUiMsg)
-): Instance of (TModel, TAction);
+function MakeInstance of [TModel, TAction, TUiModel, TUiMsg](
+  Box: Mailboxes.Mailbox of [OverlayState of [TUiModel, TUiMsg]];
+  Config: Spec of [TModel, TAction, TUiModel, TUiMsg]
+): Instance of [TModel, TAction];
   function RouteEvent(
     Event: W.Event;
     Surface: W.Snapshot;
     GameModel: TModel;
     Paused: boolean;
     NowMs: uint64
-  ): RouteOutcome of TAction;
+  ): RouteOutcome of [TAction];
   begin
-    var Out: RouteOutcome of TAction := RouteOutcome();
+    var Out: RouteOutcome of [TAction] := RouteOutcome();
     case Mailboxes.Receive(Box, 0) of
-      when Mailboxes.Delivery.Received(const Current: OverlayState of (TUiModel, TUiMsg)):
-        var State: OverlayState of (TUiModel, TUiMsg) := Current;
+      when Mailboxes.Delivery.Received(const Current: OverlayState of [TUiModel, TUiMsg]):
+        var State: OverlayState of [TUiModel, TUiMsg] := Current;
         const Scale: float32 := EffectiveScale(Event.Dpi, Surface.Scale);
         case Event.Kind of
           when W.Kind.Motion:
@@ -389,19 +393,19 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
     GameModel: TModel;
     Paused: boolean;
     NowMs: uint64
-  ): array of Command of TAction;
+  ): array of Command of [TAction];
   begin
-    var OutCommands: array of Command of TAction := [];
+    var OutCommands: array of Command of [TAction] := [];
     case Mailboxes.Receive(Box, 0) of
-      when Mailboxes.Delivery.Received(const Current: OverlayState of (TUiModel, TUiMsg)):
-        var State: OverlayState of (TUiModel, TUiMsg) := Current;
-        const TimerWait: option of uint64 := EventState.WaitMs(State.Events, NowMs);
+      when Mailboxes.Delivery.Received(const Current: OverlayState of [TUiModel, TUiMsg]):
+        var State: OverlayState of [TUiModel, TUiMsg] := Current;
+        const TimerWait: option of [uint64] := EventState.WaitMs(State.Events, NowMs);
         if (TimerWait is Some(_)) and (TimerWait.Unwrap() = 0) then
           const Signals: EventState.Input := EventState.Input(
             Focused := State.Events.Focused,
             Viewport := State.Events.Viewport
           );
-          const SelectedSubs: GuiEvents.Subscriptions of TUiMsg := State.Selected;
+          const SelectedSubs: GuiEvents.Subscriptions of [TUiMsg] := State.Selected;
           const Fired: array of TUiMsg := EventState.Collect(
             var State.Events,
             SelectedSubs,
@@ -434,7 +438,7 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
   function CheckNeedsRedraw(): boolean;
   begin
     case Mailboxes.Receive(Box, 0) of
-      when Mailboxes.Delivery.Received(const Current: OverlayState of (TUiModel, TUiMsg)):
+      when Mailboxes.Delivery.Received(const Current: OverlayState of [TUiModel, TUiMsg]):
         const Need: boolean := Current.NeedsRedraw or Core.NeedsRedraw(Current.Ui)
           or (Current.Router.Queue.Length() > 0);
         discard Mailboxes.Offer(Box, Current);
@@ -444,11 +448,11 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
     end case;
   end function;
 
-  function NextDeadline(NowMs: uint64): option of uint64;
+  function NextDeadline(NowMs: uint64): option of [uint64];
   begin
     case Mailboxes.Receive(Box, 0) of
-      when Mailboxes.Delivery.Received(const Current: OverlayState of (TUiModel, TUiMsg)):
-        var Result: option of uint64 := None;
+      when Mailboxes.Delivery.Received(const Current: OverlayState of [TUiModel, TUiMsg]):
+        var Result: option of [uint64] := None;
         if Current.NeedsRedraw or (Current.Router.Queue.Length() > 0) then
           Result := Some(NowMs);
         else
@@ -498,11 +502,11 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
     Paused: boolean;
     Surface: W.Snapshot;
     NowMs: uint64
-  ): result of (PreparedFrame of TAction, string);
+  ): result of [PreparedFrame of [TAction], string];
   begin
     case Mailboxes.Receive(Box, 0) of
-      when Mailboxes.Delivery.Received(const Current: OverlayState of (TUiModel, TUiMsg)):
-        var State: OverlayState of (TUiModel, TUiMsg) := Current;
+      when Mailboxes.Delivery.Received(const Current: OverlayState of [TUiModel, TUiMsg]):
+        var State: OverlayState of [TUiModel, TUiMsg] := Current;
         if (Surface.Width <= 0) or (Surface.Height <= 0) then
           discard Mailboxes.Offer(Box, State);
           return Ok(PreparedFrame());
@@ -517,7 +521,7 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
 
         const UiCtx: Core.Context := State.Ui;
         const Bridge: Platform.State := State.Bridge;
-        const Shortcuts: array of GuiEvents.PrimaryShortcut of TUiMsg := State.Selected.Shortcuts;
+        const Shortcuts: array of GuiEvents.PrimaryShortcut of [TUiMsg] := State.Selected.Shortcuts;
         const Batch: Router.Batch := Router.TakeBatch(var State.Router);
         Router.ApplyPreFrame(UiCtx, var State.Router, Batch.PreFrame);
 
@@ -533,7 +537,7 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
 
         Core.SetViewport(UiCtx, LogicalW, LogicalH, Scale);
         Core.BeginFrame(UiCtx, Dt);
-        const Dispatched: Router.DispatchResult of TUiMsg := Router.DispatchEvents(
+        const Dispatched: Router.DispatchResult of [TUiMsg] := Router.DispatchEvents(
           UiCtx,
           var State.Router,
           Batch.Dispatch,
@@ -544,9 +548,9 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
           Ui: TUiModel;
           GameModel: TModel;
           Paused: boolean
-        ): Views.View of TUiMsg := Config.Describe;
-        const Tree: Views.View of TUiMsg := DescribeFn(State.Model, GameModel, Paused);
-        const Painted: result of (array of TUiMsg, Render.PaintError) := Render.Paint(
+        ): Views.View of [TUiMsg] := Config.Describe;
+        const Tree: Views.View of [TUiMsg] := DescribeFn(State.Model, GameModel, Paused);
+        const Painted: result of [array of TUiMsg, Render.PaintError] := Render.Paint(
           UiCtx,
           Tree,
           var State.Buffers,
@@ -573,7 +577,7 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
             end if;
         end case;
 
-        var OutCommands: array of Command of TAction := [];
+        var OutCommands: array of Command of [TAction] := [];
         ApplyMessages(
           var State,
           PaintMessages,
@@ -598,7 +602,7 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
           )
         );
 
-        const DrawListOpt: option of Vulkan.UiDrawList := case Core.GetDrawData(State.Ui) of
+        const DrawListOpt: option of [Vulkan.UiDrawList] := case Core.GetDrawData(State.Ui) of
           when Some(const DataPtr: cpointer of Core.DrawData): Some(
             HostVulkan.ToDrawList(C.Load(DataPtr))
           );
@@ -620,8 +624,8 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
   procedure CommitOverlayPresented(Owner: W.Handle);
   begin
     case Mailboxes.Receive(Box, 0) of
-      when Mailboxes.Delivery.Received(const Current: OverlayState of (TUiModel, TUiMsg)):
-        var State: OverlayState of (TUiModel, TUiMsg) := Current;
+      when Mailboxes.Delivery.Received(const Current: OverlayState of [TUiModel, TUiMsg]):
+        var State: OverlayState of [TUiModel, TUiMsg] := Current;
         case State.PendingDisplayed of
           when Some(const Snapshot: Router.DisplayedFrame):
             State.Router.Displayed := Snapshot;
@@ -641,7 +645,7 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
   procedure CloseOverlay();
   begin
     case Mailboxes.Receive(Box, 0) of
-      when Mailboxes.Delivery.Received(const FinalState: OverlayState of (TUiModel, TUiMsg)):
+      when Mailboxes.Delivery.Received(const FinalState: OverlayState of [TUiModel, TUiMsg]):
         var CleanupBuffers: Editors.Table := FinalState.Buffers;
         Editors.ReleaseTextures(FinalState.Ui, var CleanupBuffers);
         Editors.Sweep(var CleanupBuffers, 0);
@@ -662,20 +666,20 @@ begin
     GameModel: TModel;
     Paused: boolean;
     NowMs: uint64
-  ): RouteOutcome of TAction := RouteEvent;
+  ): RouteOutcome of [TAction] := RouteEvent;
   const PumpFn: function(
     GameModel: TModel;
     Paused: boolean;
     NowMs: uint64
-  ): array of Command of TAction := PumpOverlay;
+  ): array of Command of [TAction] := PumpOverlay;
   const NeedFn: function(): boolean := CheckNeedsRedraw;
-  const DeadFn: function(NowMs: uint64): option of uint64 := NextDeadline;
+  const DeadFn: function(NowMs: uint64): option of [uint64] := NextDeadline;
   const PrepFn: function(
     GameModel: TModel;
     Paused: boolean;
     Surface: W.Snapshot;
     NowMs: uint64
-  ): result of (PreparedFrame of TAction, string) := PrepareOverlayFrame;
+  ): result of [PreparedFrame of [TAction], string] := PrepareOverlayFrame;
   const CommitFn: procedure(Owner: W.Handle) := CommitOverlayPresented;
   const CloseFn: procedure() := CloseOverlay;
   return Instance(
@@ -690,31 +694,31 @@ begin
 end function;
 
 // Bind a typed GUI overlay to a Std.Game.Desktop.Application without adding CUI state to TModel.
-public function Bind of (TModel, TAction, TUiModel, TUiMsg)(
-  Config: Spec of (TModel, TAction, TUiModel, TUiMsg)
-): Binding of (TModel, TAction);
+public function Bind of [TModel, TAction, TUiModel, TUiMsg](
+  Config: Spec of [TModel, TAction, TUiModel, TUiMsg]
+): Binding of [TModel, TAction];
   function OpenInstance(
     Layer: Vulkan.UiLayer;
     InitialSurface: W.Snapshot;
     NowMs: uint64
-  ): option of Instance of (TModel, TAction);
+  ): option of [Instance of [TModel, TAction]];
   begin
-    const TexOpt: option of HostVulkan.TextureBridge := HostVulkan.OpenTextureCallbacks(Layer);
+    const TexOpt: option of [HostVulkan.TextureBridge] := HostVulkan.OpenTextureCallbacks(Layer);
     if TexOpt is None then
       return None;
     end if;
 
     const TexBridge: HostVulkan.TextureBridge := TexOpt.Unwrap();
-    const BridgeOpt: option of Platform.State := Platform.Open();
+    const BridgeOpt: option of [Platform.State] := Platform.Open();
     if BridgeOpt is None then
       HostVulkan.CloseTextureCallbacks(TexBridge);
       return None;
     end if;
 
     const Bridge: Platform.State := BridgeOpt.Unwrap();
-    using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+    using const Desc: C.Block of [Core.ContextDesc] := C.Allocate(1);
     Desc.Store(0, Core.ContextDesc());
-    const UiOpt: option of Core.Context := Core.Create(Some(Desc.Address()));
+    const UiOpt: option of [Core.Context] := Core.Create(Some(Desc.Address()));
     if UiOpt is None then
       Platform.Dispose(Bridge);
       HostVulkan.CloseTextureCallbacks(TexBridge);
@@ -725,19 +729,19 @@ public function Bind of (TModel, TAction, TUiModel, TUiMsg)(
     Platform.BindWithRenderer(Ui, Bridge, TexBridge.Iface);
     Core.SetReducedMotion(Ui, Config.ReducedMotion);
 
-    var EvState: EventState.State of TUiMsg := EventState.State(
+    var EvState: EventState.State of [TUiMsg] := EventState.State(
       Focused := InitialSurface.Focused
     );
-    var SelectedSubs: GuiEvents.Subscriptions of TUiMsg := GuiEvents.Subscriptions();
+    var SelectedSubs: GuiEvents.Subscriptions of [TUiMsg] := GuiEvents.Subscriptions();
     case Config.Subscribe of
-      when Some(const SubFn: function(Ui: TUiModel): GuiEvents.Subscriptions of TUiMsg):
+      when Some(const SubFn: function(Ui: TUiModel): GuiEvents.Subscriptions of [TUiMsg]):
         SelectedSubs := SubFn(Config.Initial);
         discard EventState.Arm(var EvState, SelectedSubs.Timers, NowMs);
       when None:
         null;
     end case;
 
-    const Box: Mailboxes.Mailbox of OverlayState of (TUiModel, TUiMsg) := Mailboxes.Open(1);
+    const Box: Mailboxes.Mailbox of [OverlayState of [TUiModel, TUiMsg]] := Mailboxes.Open(1);
     discard Mailboxes.Offer(
       Box,
       OverlayState(
@@ -762,7 +766,7 @@ begin
     Layer: Vulkan.UiLayer;
     InitialSurface: W.Snapshot;
     NowMs: uint64
-  ): option of Instance of (TModel, TAction) := OpenInstance;
+  ): option of [Instance of [TModel, TAction]] := OpenInstance;
   return Binding(Open := OpenFn);
 end function;
 

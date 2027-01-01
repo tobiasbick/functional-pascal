@@ -12,9 +12,9 @@ uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Mvu.Runner as Runner;
 
 // An owner operation for application actions of type T.
-public type Command of T = enum
+public type Command of [T] = enum
   // Queue Item with its original step and sequence number.
-  Input(Item: Game.Action of T);
+  Input(Item: Game.Action of [T]);
   // Request one explicit update with live effects.
   Step;
   // Commit one turn, then interpolate its view for DurationNs at intervals of IntervalNs.
@@ -56,7 +56,7 @@ public type HostError = error
 end error;
 
 // The work committed by one owner pass. T is the application's effect type.
-public type Pass of T = record
+public type Pass of [T] = record
   // Number of completed steps.
   public Steps: int64 := 0;
   // Pending actions at the boundary, after collecting worker reports and before stepping.
@@ -64,13 +64,13 @@ public type Pass of T = record
   // Measured nanoseconds for the simulation pass. Zero for idle passes or an unavailable clock.
   public UpdateNs: uint64 := 0;
   // Ordered effects for inspection, including historical effects.
-  public Effects: array of Game.Effect of T := [];
+  public Effects: array of Game.Effect of [T] := [];
   // True when this pass replays an earlier step.
   public Historical: boolean := false;
   // Whether a new frame is due. Drawing does not consume effects.
   public Draw: boolean := false;
   // Earliest absolute monotonic nanosecond deadline, or None to wait for an event.
-  public DeadlineNs: option of uint64 := None;
+  public DeadlineNs: option of [uint64] := None;
   // A required action is still outstanding. Its worker will wake the owner.
   public Waiting: boolean := false;
   // Whole ticks left after a timed update.
@@ -87,12 +87,15 @@ end record;
 
 // Return the new live effects of Batch in order and advance Destination before any I/O.
 // T is the application's effect type. Historical effects advance the cursor silently.
-public function TakeLive of T(var Destination: Cursor; Batch: Pass of T): array of Game.Effect of T;
-ensures (Items: array of Game.Effect of T): not Batch.Historical or (Items.Length() = 0);
+public function TakeLive of [T](
+  var Destination: Cursor;
+  Batch: Pass of [T]
+): array of Game.Effect of [T];
+ensures (Items: array of Game.Effect of [T]): not Batch.Historical or (Items.Length() = 0);
 begin
   var Start: int64 := Batch.Effects.Length();
   for Index: int64 := 0 to Batch.Effects.Length() - 1 do
-    const Item: Game.Effect of T := Batch.Effects[Index];
+    const Item: Game.Effect of [T] := Batch.Effects[Index];
     if (Item.Step > Destination.Step) or ((Item.Step = Destination.Step) and (Item.Sequence >
       Destination.Sequence))
     then
@@ -104,7 +107,7 @@ begin
   if Start = Batch.Effects.Length() then
     return [];
   end if;
-  const Last: Game.Effect of T := Batch.Effects[Batch.Effects.Length() - 1];
+  const Last: Game.Effect of [T] := Batch.Effects[Batch.Effects.Length() - 1];
   Destination := Cursor(Step := Last.Step, Sequence := Last.Sequence);
   if Batch.Historical then
     return [];
@@ -115,38 +118,39 @@ begin
   end if;
   const Offset: int64 := Start;
   return array.Generate(
-    Batch.Effects.Length() - Offset, function(Index: int64): Game.Effect of T begin
+    Batch.Effects.Length() - Offset, function(Index: int64): Game.Effect of [T];
+    begin
       return Batch.Effects[Offset + Index];
     end function
   );
 end function;
 
-type Message of T = enum
-  Send(Value: Command of T);
+type Message of [T] = enum
+  Send(Value: Command of [T]);
   Pump(SampleNs: uint64; Waiting: boolean);
 end enum;
 
-type Model of (TModel, TAction, TEffect, TFrame) = record
-  GameState: Game.Session of (TModel, TAction, TEffect, TFrame);
-  Pending: Queue.Queue of Turns.Order := Queue.Empty();
+type Model of [TModel, TAction, TEffect, TFrame] = record
+  GameState: Game.Session of [TModel, TAction, TEffect, TFrame];
+  Pending: Queue.Queue of [Turns.Order] := Queue.Empty();
   Animation: Turns.Motion := Turns.Motion();
   Screen: Schedule.Screen := Schedule.Screen();
   Paused: boolean;
-  Output: Pass of TEffect := Pass();
-  Failure: option of HostError := None;
+  Output: Pass of [TEffect] := Pass();
+  Failure: option of [HostError] := None;
 end record;
 
 // Owner-side MVU state for a TModel simulation, TAction input, TEffect output and TFrame view.
 // Keep the host inside its thread scope and close it on the owner thread.
-public type Session of (TModel, TAction, TEffect, TFrame) = record
-  State: Mvu.Session of (Model of (TModel, TAction, TEffect, TFrame), Message of TAction, boolean, boolean);
-  Work: Runner.Runner of Message of TAction;
+public type Session of [TModel, TAction, TEffect, TFrame] = record
+  State: Mvu.Session of [Model of [TModel, TAction, TEffect, TFrame], Message of [TAction], boolean, boolean];
+  Work: Runner.Runner of [Message of [TAction]];
   Limit: int64;
 
   // Return the committed simulation snapshot of Self without device or worker state.
   public function Snapshot(
-    Self: Session of (TModel, TAction, TEffect, TFrame)
-  ): Game.Session of (TModel, TAction, TEffect, TFrame);
+    Self: Session of [TModel, TAction, TEffect, TFrame]
+  ): Game.Session of [TModel, TAction, TEffect, TFrame];
   begin
     return Self.State.Current.GameState;
   end function;
@@ -154,9 +158,9 @@ public type Session of (TModel, TAction, TEffect, TFrame) = record
   // Return the committed checkpoint of Self with the application pause independent of visibility.
   // A required worker must finish before the application can save its input.
   public function Capture(
-    Self: Session of (TModel, TAction, TEffect, TFrame)
-  ): option of Game.Checkpoint of (TModel, TAction);
-  ensures (Saved: option of Game.Checkpoint of (TModel, TAction)): (Saved is None)
+    Self: Session of [TModel, TAction, TEffect, TFrame]
+  ): option of [Game.Checkpoint of [TModel, TAction]];
+  ensures (Saved: option of [Game.Checkpoint of [TModel, TAction]]): (Saved is None)
     or (Saved.Unwrap().Step = Self.Snapshot().StepNumber());
   begin
     if Runner.HasWork(Self.Work) or (Mvu.Snapshot(Self.State).Work.Length() > 0) then
@@ -164,39 +168,38 @@ public type Session of (TModel, TAction, TEffect, TFrame) = record
     end if;
 
     return Some(
-      Self.Snapshot().Capture() with
-        Paused := Self.State.Current.Paused;
-      end with
+      Self.Snapshot().Capture() with (Paused := Self.State.Current.Paused)
     );
   end function;
 
   // Return the frame at the last scheduled display sample of Self without advancing time.
-  public function Describe(Self: Session of (TModel, TAction, TEffect, TFrame)): TFrame;
+  public function Describe(Self: Session of [TModel, TAction, TEffect, TFrame]): TFrame;
   begin
     return Turns.Describe(Self.Snapshot(), Self.State.Current.Animation);
   end function;
 
   // Return whether Self is displaying the transition of an already committed turn.
-  public function Animating(Self: Session of (TModel, TAction, TEffect, TFrame)): boolean;
+  public function Animating(Self: Session of [TModel, TAction, TEffect, TFrame]): boolean;
   begin
     return Self.State.Current.Animation.Move.Duration <> 0;
   end function;
 
   // Return whether Self still accepts commands.
-  public function IsOpen(Self: Session of (TModel, TAction, TEffect, TFrame)): boolean;
+  public function IsOpen(Self: Session of [TModel, TAction, TEffect, TFrame]): boolean;
   begin
     return Self.State.Open;
   end function;
 end record;
 
-function ComputeAction of T(
+function ComputeAction of [T](
   Target: int64;
   Sequence: int64;
   Compute: escaping function(): T
-): function(): Message of T;
+): function(): Message of [T];
 begin
-  return function(): Message of T begin
-    const Item: Game.Action of T := Game.Action(
+  return function(): Message of [T];
+  begin
+    const Item: Game.Action of [T] := Game.Action(
       Target := Target,
       Sequence := Sequence,
       Value := Compute()
@@ -205,19 +208,19 @@ begin
   end function;
 end function;
 
-procedure Advance of (TModel, TAction, TEffect, TFrame)(
-  var Next: Model of (TModel, TAction, TEffect, TFrame);
+procedure Advance of [TModel, TAction, TEffect, TFrame](
+  var Next: Model of [TModel, TAction, TEffect, TFrame];
   SampleNs: uint64;
   Waiting: boolean
 );
 begin
-  var Result: Pass of TEffect := Pass(Waiting := Waiting);
-  var Tick: option of uint64 := None;
+  var Result: Pass of [TEffect] := Pass(Waiting := Waiting);
+  var Tick: option of [uint64] := None;
   if not Waiting and not Next.GameState.Paused() and (Next.Animation.Move.Duration = 0) then
     case Queue.PopFront(var Next.Pending) of
       when Some(const Order: Turns.Order):
         case Game.Step(var Next.GameState) of
-          when Ok(const Effects: array of Game.Effect of TEffect):
+          when Ok(const Effects: array of Game.Effect of [TEffect]):
             Result := Pass(Steps := 1, Effects := Effects, Historical := Order.Historical);
             if Order.Duration > 0 then
               Next.Animation := Turns.Motion(Move := Order);
@@ -234,7 +237,7 @@ begin
       // A manual step resets the baseline. Start it again without consuming more debt.
       if Result.Steps = 0 then
         case Game.AdvanceClock(var Next.GameState, SampleNs) of
-          when Ok(const Report: Game.Report of TEffect):
+          when Ok(const Report: Game.Report of [TEffect]):
             Result := Pass(
               Steps := Report.Steps,
               Effects := Report.Effects,
@@ -273,20 +276,20 @@ begin
   Next.Output := Result;
 end procedure;
 
-function Update of (TModel, TAction, TEffect, TFrame)(
-  Previous: Model of (TModel, TAction, TEffect, TFrame);
-  Item: Message of TAction
-): Mvu.Transition of (Model of (TModel, TAction, TEffect, TFrame), Message of TAction, boolean);
+function Update of [TModel, TAction, TEffect, TFrame](
+  Previous: Model of [TModel, TAction, TEffect, TFrame];
+  Item: Message of [TAction]
+): Mvu.Transition of [Model of [TModel, TAction, TEffect, TFrame], Message of [TAction], boolean];
 begin
-  var Next: Model of (TModel, TAction, TEffect, TFrame) := Previous;
+  var Next: Model of [TModel, TAction, TEffect, TFrame] := Previous;
   Next.Failure := None;
-  var Commands: array of Mvu.Command of (Message of TAction, boolean) := [];
+  var Commands: array of Mvu.Command of [Message of [TAction], boolean] := [];
   case Item of
     when Message.Pump(const Sample: uint64, const Waiting: boolean):
       Advance(var Next, Sample, Waiting);
-    when Message.Send(const Request: Command of TAction):
+    when Message.Send(const Request: Command of [TAction]):
       case Request of
-        when Command.Input(const Action: Game.Action of TAction):
+        when Command.Input(const Action: Game.Action of [TAction]):
           const Status: Game.Admission := Game.QueueAction(var Next.GameState, Action);
           if Status <> Game.Admission.Accepted then
             Next.Failure := Some(HostError.Rejected(Status));
@@ -342,9 +345,9 @@ begin
   return Mvu.Transition(Model := Next, Commands := Commands);
 end function;
 
-procedure Notify of (TModel, TAction, TEffect, TFrame)(
-  State: Model of (TModel, TAction, TEffect, TFrame);
-  Request: Mvu.HostRequest of boolean
+procedure Notify of [TModel, TAction, TEffect, TFrame](
+  State: Model of [TModel, TAction, TEffect, TFrame];
+  Request: Mvu.HostRequest of [boolean]
 );
 begin
   // MVU closes admission before delivering the close notification.
@@ -353,26 +356,26 @@ end procedure;
 
 // Attach Initial to Within on its owner thread. Reserve Limit slots for application jobs.
 // Wake signals the owner after a report. TModel, TAction, TEffect and TFrame describe the game.
-public function Open of (TModel, TAction, TEffect, TFrame)(
+public function Open of [TModel, TAction, TEffect, TFrame](
   Within: Threads.Scope;
-  Initial: Game.Session of (TModel, TAction, TEffect, TFrame);
+  Initial: Game.Session of [TModel, TAction, TEffect, TFrame];
   Limit: int64;
-  Wake: option of procedure()
-): Session of (TModel, TAction, TEffect, TFrame);
+  Wake: option of [procedure()]
+): Session of [TModel, TAction, TEffect, TFrame];
 requires (Limit >= 1) and (Limit <= 256);
-ensures (Value: Session of (TModel, TAction, TEffect, TFrame)): Value.IsOpen();
+ensures (Value: Session of [TModel, TAction, TEffect, TFrame]): Value.IsOpen();
 begin
-  const InitialModel: Model of (TModel, TAction, TEffect, TFrame) := Model(
+  const InitialModel: Model of [TModel, TAction, TEffect, TFrame] := Model(
     GameState := Initial,
     Paused := Initial.Paused()
   );
-  const State: Mvu.Session of (Model of (TModel, TAction, TEffect, TFrame), Message of TAction, boolean, boolean) := Mvu.Start(
+  const State: Mvu.Session of [Model of [TModel, TAction, TEffect, TFrame], Message of [TAction], boolean, boolean] := Mvu.Start(
     InitialModel,
     Update,
     Notify,
     Limit
   );
-  const Work: Runner.Runner of Message of TAction := Runner.Open(
+  const Work: Runner.Runner of [Message of [TAction]] := Runner.Open(
     Threads.TaskScope(Within),
     Limit,
     Wake
@@ -394,11 +397,11 @@ end function;
 
 // Dispatch Request for State on the owner thread. Return true on acceptance or the rejection.
 // TModel, TAction, TEffect and TFrame identify the model, action, effect and frame types.
-public function Send of (TModel, TAction, TEffect, TFrame)(
-  var State: Session of (TModel, TAction, TEffect, TFrame);
-  Request: Command of TAction
-): result of (boolean, HostError);
-ensures (Value: result of (boolean, HostError)): not (Value is Ok(false));
+public function Send of [TModel, TAction, TEffect, TFrame](
+  var State: Session of [TModel, TAction, TEffect, TFrame];
+  Request: Command of [TAction]
+): result of [boolean, HostError];
+ensures (Value: result of [boolean, HostError]): not (Value is Ok(false));
 begin
   if not State.IsOpen() then
     return Error(HostError.Closed);
@@ -431,11 +434,11 @@ end function;
 
 // Drain State and advance at SampleNs. Return the committed TEffect batch and next deadline.
 // TModel, TAction and TFrame identify the model, action and view of the game.
-public function Pump of (TModel, TAction, TEffect, TFrame)(
-  var State: Session of (TModel, TAction, TEffect, TFrame);
+public function Pump of [TModel, TAction, TEffect, TFrame](
+  var State: Session of [TModel, TAction, TEffect, TFrame];
   SampleNs: uint64
-): result of (Pass of TEffect, HostError);
-ensures (Value: result of (Pass of TEffect, HostError)): not Value.IsOk()
+): result of [Pass of [TEffect], HostError];
+ensures (Value: result of [Pass of [TEffect], HostError]): not Value.IsOk()
   or (Value.Unwrap().Steps >= 0);
 begin
   if not State.IsOpen() then
@@ -444,7 +447,7 @@ begin
 
   repeat
     Runner.Pump(var State.Work, var State.State);
-    const Status: Mvu.Step of boolean := Mvu.Advance(var State.State);
+    const Status: Mvu.Step of [boolean] := Mvu.Advance(var State.State);
     if Status is Mvu.Step.Idle then
       break;
     end if;
@@ -452,20 +455,20 @@ begin
     if (Status is Mvu.Step.Updated) and (State.State.Current.Failure is Some(_)) then
       return Error(State.State.Current.Failure.Unwrap());
     end if;
-  until false;
+  end repeat until false;
 
   const Waiting: boolean := Runner.HasWork(State.Work);
   const Queued: int64 := State.Snapshot().Pending();
-  const Before: result of (uint64, Time.IoError) := Time.MonotonicNanoseconds();
+  const Before: result of [uint64, Time.IoError] := Time.MonotonicNanoseconds();
   Mvu.Dispatch(var State.State, Message.Pump(SampleNs, Waiting));
   if State.State.Current.Failure is Some(_) then
     return Error(State.State.Current.Failure.Unwrap());
   end if;
 
-  var Output: Pass of TEffect := State.State.Current.Output;
+  var Output: Pass of [TEffect] := State.State.Current.Output;
   Output.Queued := Queued;
   if (Output.Steps > 0) and Before.IsOk() then
-    const After: result of (uint64, Time.IoError) := Time.MonotonicNanoseconds();
+    const After: result of [uint64, Time.IoError] := Time.MonotonicNanoseconds();
     if After.IsOk() and (After.Unwrap() >= Before.Unwrap()) then
       Output.UpdateNs := After.Unwrap() - Before.Unwrap();
     end if;
@@ -476,8 +479,8 @@ end function;
 
 // Wait up to TimeoutMs for a worker report on State without a native event loop.
 // Return true if a report is ready. TModel, TAction, TEffect and TFrame identify the game.
-public function Wait of (TModel, TAction, TEffect, TFrame)(
-  var State: Session of (TModel, TAction, TEffect, TFrame);
+public function Wait of [TModel, TAction, TEffect, TFrame](
+  var State: Session of [TModel, TAction, TEffect, TFrame];
   TimeoutMs: uint64
 ): boolean;
 ensures (Ready: boolean): not Ready or State.IsOpen();
@@ -487,8 +490,8 @@ end function;
 
 // Stop admission to State, cancel outstanding jobs and join all workers. Safe to repeat.
 // TModel, TAction, TEffect and TFrame identify the model, action, effect and frame types.
-public procedure Close of (TModel, TAction, TEffect, TFrame)(
-  var State: Session of (TModel, TAction, TEffect, TFrame)
+public procedure Close of [TModel, TAction, TEffect, TFrame](
+  var State: Session of [TModel, TAction, TEffect, TFrame]
 );
 ensures not State.IsOpen() and not Runner.HasWork(State.Work);
 begin

@@ -390,7 +390,8 @@ begin
     RowBands
   end if;
   const Rows: array of array of uint8 := array.GenerateParallel(
-    Height, function(Slot: int64): array of uint8 begin
+    Height, function(Slot: int64): array of uint8;
+    begin
       return RenderRow(P, Colors, Width, MidX, MidY, Scale, RowAt(Slot, Height, Bands));
     end function
   );

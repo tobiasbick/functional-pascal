@@ -6,7 +6,7 @@ uses Std.Collections.Native as Native;
 
 // Return the value of type V for Key in Items, or None when Key is absent.
 // K is the Equatable key type.
-public function TryGet of (K, V)(Items: dict of K to V; Key: K): option of V;
+public function TryGet of [K, V](Items: dict of K to V; Key: K): option of [V];
 where K: Equatable;
 begin
   return Native.Dictionary_Lookup(Items, Key);
@@ -14,7 +14,7 @@ end function;
 
 // Remove Key from Items and return whether it was present.
 // K is the Equatable key type and V is the value type.
-public function Remove of (K, V)(var Items: dict of K to V; Key: K): boolean;
+public function Remove of [K, V](var Items: dict of K to V; Key: K): boolean;
 where K: Equatable;
 begin
   const Previous: int64 := Items.Length();
@@ -23,7 +23,7 @@ begin
 end function;
 
 // Return the keys of type K in insertion order. V is the dictionary's value type.
-public function Keys of (K, V)(Items: dict of K to V): array of K;
+public function Keys of [K, V](Items: dict of K to V): array of K;
 where K: Equatable;
 ensures (Output: array of K): Output.Length() = Items.Length();
 begin
@@ -43,7 +43,7 @@ begin
 end function;
 
 // Return the values of type V in insertion order. K is the Equatable key type.
-public function Values of (K, V)(Items: dict of K to V): array of V;
+public function Values of [K, V](Items: dict of K to V): array of V;
 where K: Equatable;
 ensures (Output: array of V): Output.Length() = Items.Length();
 begin

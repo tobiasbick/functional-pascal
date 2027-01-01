@@ -31,9 +31,9 @@ end record;
 // Port publication and completion signals for one scripted server.
 public type Channels = record
   // Published once the listener is available.
-  public Ports: Mailboxes.Mailbox of uint16;
+  public Ports: Mailboxes.Mailbox of [uint16];
   // Sent after a client has completed a timeout test.
-  public Stop: Mailboxes.Mailbox of boolean;
+  public Stop: Mailboxes.Mailbox of [boolean];
 end record;
 
 // Reply script and its coordination handles.
@@ -117,7 +117,7 @@ begin
 end procedure;
 
 // Listen on IPv4 loopback and serve all steps.
-public function Serve(Work: Script): result of (boolean, Net.SocketError);
+public function Serve(Work: Script): result of [boolean, Net.SocketError];
 begin
   using const Listener: Net.TcpListener := try Net.ListenTcp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -141,17 +141,18 @@ begin
 end function;
 
 // Wait for a scripted server and verify that it served every expected request.
-public procedure CheckFinished(Worker: Tasks.Handle of (boolean, Net.SocketError));
+public procedure CheckFinished(Worker: Tasks.Handle of [boolean, Net.SocketError]);
 begin
-  const Expected: option of result of (boolean, Net.SocketError) := Some(Ok(true));
+  const Expected: option of [result of [boolean, Net.SocketError]] := Some(Ok(true));
   Assert.Equal(Expected, Tasks.Join(Worker));
 end procedure;
 
-function Run(Scope: Tasks.Scope; TestCase: Scenario): result of (boolean, Net.SocketError);
+function Run(Scope: Tasks.Scope; TestCase: Scenario): result of [boolean, Net.SocketError];
 begin
   const Signals: Channels := NewChannels();
-  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
-    Scope, function(): result of (boolean, Net.SocketError) begin
+  const Worker: Tasks.Handle of [boolean, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [boolean, Net.SocketError];
+    begin
       return Serve(Script(Steps := TestCase.Steps, Signals := Signals));
     end function
   );
@@ -166,7 +167,8 @@ public procedure Execute(Steps: array of Step; Check: escaping procedure(Port: u
 begin
   Assert.IsTrue(
     Tasks.Run(
-      function(WithinScope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      function(WithinScope: Tasks.Scope): result of [boolean, Net.SocketError];
+      begin
         return Run(WithinScope, Scenario(Steps := Steps, Check := Check));
       end function, 1
     ).Unwrap()

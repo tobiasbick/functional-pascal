@@ -45,7 +45,7 @@ const Minimum: int128 := (cast Math.MinSecond as int128) * Scale;
 const Limit: int128 := ((cast Math.MaxSecond as int128) + 1) * Scale;
 
 // Create an instant from signed Seconds and a nonnegative Nanosecond fraction.
-public function FromUnix(Seconds: int64; Nanosecond: int64): result of (Instant, TimeError);
+public function FromUnix(Seconds: int64; Nanosecond: int64): result of [Instant, TimeError];
 begin
   if (Nanosecond < 0) or (Nanosecond >= Math.NanosecondsPerSecond) then
     return Error(TimeError.InvalidNanosecond);
@@ -66,7 +66,7 @@ begin
 end function;
 
 // Construct the exact elapsed Total in nanoseconds within the signed seconds range.
-public function FromNanoseconds(Total: int128): result of (Duration, TimeError);
+public function FromNanoseconds(Total: int128): result of [Duration, TimeError];
 begin
   if (Total < Minimum) or (Total >= Limit) then
     return Error(TimeError.OutOfRange);
@@ -93,7 +93,7 @@ begin
   return Value.Total;
 end function;
 
-function CheckedDuration(Total: option of int128): result of (Duration, TimeError);
+function CheckedDuration(Total: option of [int128]): result of [Duration, TimeError];
 begin
   case Total of
     when Some(const Value: int128):
@@ -104,19 +104,19 @@ begin
 end function;
 
 // Return the signed sum of Left and Right, or OutOfRange.
-public function AddDuration(Left: Duration; Right: Duration): result of (Duration, TimeError);
+public function AddDuration(Left: Duration; Right: Duration): result of [Duration, TimeError];
 begin
   return CheckedDuration(Integer.CheckedAdd(Left.Total, Right.Total));
 end function;
 
 // Return the signed difference Left minus Right, or OutOfRange.
-public function SubtractDuration(Left: Duration; Right: Duration): result of (Duration, TimeError);
+public function SubtractDuration(Left: Duration; Right: Duration): result of [Duration, TimeError];
 begin
   return CheckedDuration(Integer.CheckedSubtract(Left.Total, Right.Total));
 end function;
 
 // Shift Value by the signed elapsed amount Delta, or return OutOfRange.
-public function Add(Value: Instant; Delta: Duration): result of (Instant, TimeError);
+public function Add(Value: Instant; Delta: Duration): result of [Instant, TimeError];
 begin
   const Start: int128 := EpochNanos(Value);
   if (Delta.Total < Minimum - Start) or (Delta.Total >= Limit - Start) then
@@ -140,7 +140,7 @@ begin
 end function;
 
 // Return the signed duration from Start to Finish, or OutOfRange.
-public function Between(Start: Instant; Finish: Instant): result of (Duration, TimeError);
+public function Between(Start: Instant; Finish: Instant): result of [Duration, TimeError];
 begin
   return FromNanoseconds(EpochNanos(Finish) - EpochNanos(Start));
 end function;
@@ -167,7 +167,7 @@ begin
 end function;
 
 // Read the current UTC instant at the precision provided by the system clock.
-public function Now(): result of (Instant, IoError);
+public function Now(): result of [Instant, IoError];
 begin
   const Nanos: uint64 := try Native.WallClock();
   const UnitScale: uint64 := cast Math.NanosecondsPerSecond as uint64;
@@ -180,7 +180,7 @@ begin
 end function;
 
 // Return the current wall-clock time as whole seconds since 1970-01-01 00:00:00 UTC.
-public function UnixSeconds(): result of (uint64, IoError);
+public function UnixSeconds(): result of [uint64, IoError];
 begin
   const Stamp: Instant := try Now();
   if Stamp.Seconds < 0 then
@@ -191,14 +191,14 @@ begin
 end function;
 
 // Return the process monotonic clock in whole milliseconds for measuring elapsed intervals.
-public function MonotonicMilliseconds(): result of (uint64, IoError);
+public function MonotonicMilliseconds(): result of [uint64, IoError];
 begin
   return Native.Clock();
 end function;
 
 // Read the monotonic clock in nanoseconds from an unspecified origin.
 // Return the timestamp on success or an I/O error if the clock fails.
-public function MonotonicNanoseconds(): result of (uint64, IoError);
+public function MonotonicNanoseconds(): result of [uint64, IoError];
 begin
   return Native.ClockNanoseconds();
 end function;

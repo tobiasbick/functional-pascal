@@ -10,7 +10,9 @@ uses Std.Ui.Gui.Events as Events;
 uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.EventState as EventState;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
 
@@ -26,9 +28,9 @@ procedure InputDrop(
   Y: float32
 ) external Cui name 'cui_input_file_drop';
 
-type Options = Events.Subscriptions of string;
+type Options = Events.Subscriptions of [string];
 
-type Timer = Events.Timer of string;
+type Timer = Events.Timer of [string];
 
 function FocusChanged(Focused: boolean): string;
 begin
@@ -55,19 +57,19 @@ end function;
 
 procedure CheckNativeSignals(Ui: Raw.Context);
 begin
-  var Active: EventState.State of string := EventState.State(Focused := Raw.WindowFocused(Ui));
+  var Active: EventState.State of [string] := EventState.State(Focused := Raw.WindowFocused(Ui));
   const Selected: Options := Options(
     FocusChanged := Some(FocusChanged),
     FilesDropped := Some(FilesDropped),
     CloseRequested := Some('close'),
     ViewportChanged := Some(ViewportChanged)
   );
-  using const First: C.Block of C.Char := C.TextBlock('café.txt');
-  using const Second: C.Block of C.Char := C.TextBlock('space name.txt');
-  using const Malformed: C.Block of C.Char := C.Allocate(2);
+  using const First: C.Block of [C.Char] := C.TextBlock('café.txt');
+  using const Second: C.Block of [C.Char] := C.TextBlock('space name.txt');
+  using const Malformed: C.Block of [C.Char] := C.Allocate(2);
   Malformed.Store(0, C.ToChar(-1));
   Malformed.Store(1, C.ToChar(0));
-  using const Names: C.Block of cpointer of C.Char := C.Allocate(3);
+  using const Names: C.Block of [cpointer of C.Char] := C.Allocate(3);
   Names.Store(0, First.Address());
   Names.Store(1, Malformed.Address());
   Names.Store(2, Second.Address());
@@ -112,7 +114,7 @@ end procedure;
 
 procedure CheckTimers();
 begin
-  var Active: EventState.State of string := EventState.State(Focused := true);
+  var Active: EventState.State of [string] := EventState.State(Focused := true);
   const Selected: Options := Options();
   const Input: EventState.Input := EventState.Input(Focused := true);
   const Fast: Timer := Timer(Id := 'fast', IntervalMs := 10, Tick := 'fast');
@@ -124,9 +126,7 @@ begin
   Assert.IsTrue(EventState.WaitMs(Active, 95) = Some(10));
   Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 95));
   Assert.IsTrue(EventState.WaitMs(Active, 105) = Some(5));
-  const Latest: Timer := Fast with
-    Tick := 'latest';
-  end with;
+  const Latest: Timer := Fast with (Tick := 'latest');
   discard EventState.Arm(var Active, [Latest, Slow], 106).Unwrap();
   Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 109));
   Assert.Equal(['latest'], EventState.Collect(var Active, Selected, Input, 110));
@@ -135,9 +135,7 @@ begin
   Assert.Equal(['slow', 'latest'], EventState.Collect(var Active, Selected, Input, 200));
   Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 200));
 
-  const Rescheduled: Timer := Fast with
-    IntervalMs := 25;
-  end with;
+  const Rescheduled: Timer := Fast with (IntervalMs := 25);
   discard EventState.Arm(var Active, [Rescheduled], 205).Unwrap();
   Assert.IsTrue(EventState.WaitMs(Active, 210) = Some(20));
   Assert.Equal(NoMessages, EventState.Collect(var Active, Selected, Input, 229));
@@ -146,9 +144,7 @@ begin
   Assert.IsTrue(
     EventState.Arm(var Active, [Fast, Fast], 230) is Error(EventState.TimerError.Duplicate('fast'))
   );
-  const Invalid: Timer := Fast with
-    IntervalMs := 0;
-  end with;
+  const Invalid: Timer := Fast with (IntervalMs := 0);
   Assert.IsTrue(
     EventState.Arm(var Active, [Invalid], 230) is Error(EventState.TimerError.Invalid('fast'))
   );

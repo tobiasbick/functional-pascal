@@ -13,7 +13,7 @@ uses Compiler.Source.Files.PathIdentity as Identity;
 public function WriteFileAtomic(
   Destination: string;
   Content: string
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Parent: string := Paths.Parent(Destination, Style);

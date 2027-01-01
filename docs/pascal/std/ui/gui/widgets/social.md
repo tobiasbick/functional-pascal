@@ -12,7 +12,8 @@ Show conversations and media.
   const Sample: View := View.Social(
     Social.Item.Comment(
       Social.Post(Id := 'review', Author := 'Maya', Body := 'Ready for review.'),
-      function(Value: Social.Reaction): string begin
+      function(Value: Social.Reaction): string;
+      begin
         return if Value.Reply then
           'reply'
         elsif Value.Liked then

@@ -178,31 +178,30 @@ end function;
 
 function CrossProbeSource(): string;
 begin
-  return 'program CrossProbe;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Math as Math;'#10
-    'uses Std.Process as Process;'#10
-    'uses Std.Time as Time;'#10
-    '#if target.os = ''windows'''#10
-    'library Host windows ''kernel32.dll''; end library;'#10
-    'function Pid(): uint32 external Host name ''GetCurrentProcessId'';'#10
-    '#elsif target.os = ''linux'''#10
-    'library Host linux ''libc.so.6''; end library;'#10
-    'function Pid(): int32 external Host name ''getpid'';'#10
-    '#elsif target.os = ''freebsd'''#10
-    'library Host freebsd ''libc.so.7''; end library;'#10
-    'function Pid(): int32 external Host name ''getpid'';'#10
-    '#else'#10
-    '#error ''Unsupported target'''#10
-    '#endif'#10
-    'begin'#10
-    '  const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();'#10
-    '  if (cast Pid() as int64 <= 0) or (Math.Floor(3.75) <> 3.0) or (Now = 0) then'#10
-    '    panic(''probe check failed'');'#10
-    '  end if;'#10
-    '  Console.WriteLn(Process.Platform() + ''-ok'');'#10
-    'end;'#10
-    'end program;'#10;
+  return 'program CrossProbe;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Math as Math;' + #10 +
+    'uses Std.Process as Process;' + #10 +
+    'uses Std.Time as Time;' + #10 +
+    '#if target.os = ''windows''' + #10 +
+    'library Host windows ''kernel32.dll''; end library;' + #10 +
+    'function Pid(): uint32 external Host name ''GetCurrentProcessId'';' + #10 +
+    '#elsif target.os = ''linux''' + #10 +
+    'library Host linux ''libc.so.6''; end library;' + #10 +
+    'function Pid(): int32 external Host name ''getpid'';' + #10 +
+    '#elsif target.os = ''freebsd''' + #10 +
+    'library Host freebsd ''libc.so.7''; end library;' + #10 +
+    'function Pid(): int32 external Host name ''getpid'';' + #10 +
+    '#else' + #10 +
+    '#error ''Unsupported target''' + #10 +
+    '#endif' + #10 +
+    'begin' + #10 +
+    '  const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();' + #10 +
+    '  if (cast Pid() as int64 <= 0) or (Math.Floor(3.75) <> 3.0) or (Now = 0) then' + #10 +
+    '    panic(''probe check failed'');' + #10 +
+    '  end if;' + #10 +
+    '  Console.WriteLn(Process.Platform() + ''-ok'');' + #10 +
+    'end program;' + #10;
 end function;
 
 @Test.Fact
@@ -251,7 +250,7 @@ begin
   const SdkDir: string := Harness.Join(Work.Directory, 'relocated');
   discard Dir.CreateAll(Harness.Join(SdkDir, 'runtime')).Unwrap();
   const Relocated: string := Fixture.InstallCompiler(SdkDir);
-  Harness.Write(Work.Directory, 'empty.fpas', 'program Empty; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'empty.fpas', 'program Empty; begin null; end program;');
   const MissingRun: Child.RunOutput := Child.RunWithOptions(
     Relocated,
     [
@@ -286,7 +285,7 @@ begin
   );
   VerifyPeExecutable(WinOut);
   if Process.Platform() = 'windows' then
-    Harness.Run(Work.Directory, 'probe-win.exe', [], 0, 'windows-ok'#10, []);
+    Harness.Run(Work.Directory, 'probe-win.exe', [], 0, 'windows-ok' + #10, []);
   end if;
 
   const LinuxOut: string := Harness.Join(Work.Directory, 'probe-linux');
@@ -300,7 +299,7 @@ begin
   VerifyLinuxElf(LinuxOut, false);
   VerifyLinuxElf(LinuxMath, true);
   if Process.Platform() = 'linux' then
-    Harness.Run(Work.Directory, 'probe-linux', [], 0, 'linux-ok'#10, []);
+    Harness.Run(Work.Directory, 'probe-linux', [], 0, 'linux-ok' + #10, []);
   elsif CanRunWsl() then
     const WslBin: string := WslPath(Work.Directory, 'probe-linux');
     const RunWsl: Child.RunOutput := Child.Run(
@@ -309,7 +308,7 @@ begin
       Child.RunLimits(TimeoutMs := 15000)
     ).Unwrap();
     Assert.Equal(Child.ExitStatus.Exited(0), RunWsl.Status);
-    Assert.Equal('linux-ok'#10, Utf8.Decode(RunWsl.Stdout).Unwrap());
+    Assert.Equal('linux-ok' + #10, Utf8.Decode(RunWsl.Stdout).Unwrap());
   end if;
 
   const FreeBsdOut: string := Harness.Join(Work.Directory, 'probe-freebsd');
@@ -323,7 +322,7 @@ begin
   VerifyFreeBsdElf(FreeBsdOut, false);
   VerifyFreeBsdElf(FreeBsdMath, true);
   if Process.Platform() = 'freebsd' then
-    Harness.Run(Work.Directory, 'probe-freebsd', [], 0, 'freebsd-ok'#10, []);
+    Harness.Run(Work.Directory, 'probe-freebsd', [], 0, 'freebsd-ok' + #10, []);
   end if;
 end procedure;
 
@@ -334,20 +333,20 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'shared.fpas',
-    'unit Shared;'#10
-    'public function Tag(): string;'#10
-    'begin'#10
-    '#if target.os = ''windows'''#10
-    '  return ''win'';'#10
-    '#elsif target.os = ''linux'''#10
-    '  return ''lin'';'#10
-    '#elsif target.os = ''freebsd'''#10
-    '  return ''fbsd'';'#10
-    '#else'#10
-    '  return ''other'';'#10
-    '#endif'#10
-    'end function;'#10
-    'end unit;'#10
+    'unit Shared;' + #10 +
+    'public function Tag(): string;' + #10 +
+    'begin' + #10 +
+    '#if target.os = ''windows''' + #10 +
+    '  return ''win'';' + #10 +
+    '#elsif target.os = ''linux''' + #10 +
+    '  return ''lin'';' + #10 +
+    '#elsif target.os = ''freebsd''' + #10 +
+    '  return ''fbsd'';' + #10 +
+    '#else' + #10 +
+    '  return ''other'';' + #10 +
+    '#endif' + #10 +
+    'end function;' + #10 +
+    'end unit;' + #10
   );
   Harness.Write(
     Work.Directory, 'lib.fpasproj',
@@ -355,8 +354,8 @@ begin
   );
   Harness.Write(
     Work.Directory, 'app.fpas',
-    'program App; uses Shared as Shared; uses Std.Console as Console;'#10
-    'begin Console.WriteLn(Shared.Tag()); end; end program;'#10
+    'program App; uses Shared as Shared; uses Std.Console as Console;' + #10 +
+    'begin Console.WriteLn(Shared.Tag()); end program;' + #10
   );
   Harness.Write(
     Work.Directory, 'app.fpasproj',

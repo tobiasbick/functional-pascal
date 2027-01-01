@@ -150,7 +150,7 @@ end function;
 public function Paint(Color: boolean; Style: string; Text: string): string;
 begin
   return if Color then
-    #27'[' + Style + 'm' + Text + #27'[0m'
+    #27 + '[' + Style + 'm' + Text + #27 + '[0m'
   else
     Text
   end if;
@@ -284,7 +284,7 @@ begin
       '1;31'
     end if, Category
   ) +
-    LabelText + ' ' + Content + #10'  --> ' + Paint(
+    LabelText + ' ' + Content + #10 + '  --> ' + Paint(
     true,
     '36',
     Strings.Slice(Site, 0, Site.Length() - 2)
@@ -332,17 +332,17 @@ begin
     end if;
 
     if Color and (Offset = Issue.StartByte) and (Issue.EndByte > Issue.StartByte) then
-      Builder.Append(var VisibleBuf, #27'[' + Style + 'm');
+      Builder.Append(var VisibleBuf, #27 + '[' + Style + 'm');
     end if;
 
     Builder.Append(var VisibleBuf, Rendered);
     if Color and (Offset + 1 = Issue.EndByte) then
-      Builder.Append(var VisibleBuf, #27'[0m');
+      Builder.Append(var VisibleBuf, #27 + '[0m');
     end if;
   end for;
 
   if Color then
-    Builder.Append(var VisibleBuf, #27'[0m');
+    Builder.Append(var VisibleBuf, #27 + '[0m');
   end if;
 
   const Visible: string := Builder.Finish(VisibleBuf);
@@ -362,8 +362,8 @@ begin
     '^'
   end if;
 
-  return #10'  ' + Paint(Color, '90', Line + ' | ') + Visible +
-    #10'  ' + Margin + Paint(Color, '90', ' | ') + Pad + Paint(Color, Style, Underline);
+  return #10 + '  ' + Paint(Color, '90', Line + ' | ') + Visible +
+    #10 + '  ' + Margin + Paint(Color, '90', ' | ') + Pad + Paint(Color, Style, Underline);
 end function;
 
 function RenderDiagnostic(
@@ -383,8 +383,8 @@ begin
         Message := Strings.Slice(Message, 0, Message.Length() - Suffix.Length()) + '.';
       end if;
 
-      Details := #10'expected: ' + Paint(Color, '32', Wanted) +
-        #10'found:    ' + Paint(Color, '31', Shape.Found);
+      Details := #10 + 'expected: ' + Paint(Color, '32', Wanted) +
+        #10 + 'found:    ' + Paint(Color, '31', Shape.Found);
     when Some(_), None:
       null;
   end case;
@@ -402,13 +402,17 @@ begin
   Report := Report + Details;
   case Issue.Call of
     when Some(const Info: SourceDiagnostics.CallInfo):
-      Report := Report + #10'signature: ' + Info.Signature;
+      Report := Report + #10 + 'signature: ' + Info.Signature;
       if Info.Provided.Length() > 0 then
-        Report := Report + #10'provided:  ' + Strings.Join(Info.Provided, ', ');
+        Report := Report + #10 + 'provided:  ' + Strings.Join(Info.Provided, ', ');
       end if;
 
       if Info.Missing.Length() > 0 then
-        Report := Report + #10'missing:   ' + Paint(Color, '31', Strings.Join(Info.Missing, ', '));
+        Report := Report + #10 + 'missing:   ' + Paint(
+          Color,
+          '31',
+          Strings.Join(Info.Missing, ', ')
+        );
       end if;
     when None:
       null;
@@ -416,7 +420,7 @@ begin
 
   for Note: SourceDiagnostics.RelatedLocation in Issue.Related do
     const SameFile: boolean := CompactNotes and (Note.Source.FilePath = Issue.Source.FilePath);
-    Report := Report + #10'note: ' + TextLocation(Note.Source, not SameFile) + Note.Message;
+    Report := Report + #10 + 'note: ' + TextLocation(Note.Source, not SameFile) + Note.Message;
   end for;
 
   if Issue.Help <> '' then
@@ -515,7 +519,7 @@ begin
   end for;
 
   if LimitReached then
-    Text := Text + #10'note: Stopped at the diagnostic limit.';
+    Text := Text + #10 + 'note: Stopped at the diagnostic limit.';
   end if;
 
   Native.FailWithError(Text);
@@ -589,7 +593,7 @@ function FindSubcommand(
   App: Cli.Application;
   Parents: array of string;
   Word: string
-): option of Cli.Command;
+): option of [Cli.Command];
 begin
   for Child: Cli.Command in App.Subcommands do
     if (Child.Name = Word) and (Child.Parent = Parents) then
@@ -600,7 +604,7 @@ begin
   return None;
 end function;
 
-function FindGlobalOption(App: Cli.Application; Name: string): option of Cli.OptionSpec;
+function FindGlobalOption(App: Cli.Application; Name: string): option of [Cli.OptionSpec];
 begin
   for Switch: Cli.OptionSpec in App.GlobalOptions do
     if (Switch.Name = Name) or (Name in Switch.Aliases) then
@@ -623,7 +627,7 @@ begin
     end if;
 
     if (Word.Length() > 1) and (Word[0] = '-') then
-      const EqualAt: option of int64 := Strings.IndexOf(Word, '=');
+      const EqualAt: option of [int64] := Strings.IndexOf(Word, '=');
       if EqualAt is None then
         case FindGlobalOption(App, Word) of
           when Some(const Switch: Cli.OptionSpec):

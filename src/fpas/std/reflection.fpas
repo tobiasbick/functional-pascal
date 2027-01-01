@@ -105,7 +105,7 @@ public type TypeInfo = record
 
   // Look up `Wanted` among public fields of `Self` by exact name.
   // Return the field descriptor or `None`.
-  public function GetField(Self: TypeInfo; Wanted: string): option of FieldInfo;
+  public function GetField(Self: TypeInfo; Wanted: string): option of [FieldInfo];
   begin
     for Entry: FieldInfo in Self.Fields do
       if Entry.GetName() = Wanted then
@@ -118,7 +118,7 @@ public type TypeInfo = record
 
   // Look up `Wanted` among public methods of `Self` by exact name.
   // Return the method descriptor or `None`.
-  public function GetMethod(Self: TypeInfo; Wanted: string): option of MethodInfo;
+  public function GetMethod(Self: TypeInfo; Wanted: string): option of [MethodInfo];
   begin
     for Entry: MethodInfo in Self.Methods do
       if Entry.GetName() = Wanted then

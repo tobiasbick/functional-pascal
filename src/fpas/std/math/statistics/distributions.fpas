@@ -28,8 +28,8 @@ public type Uniform = record
   public static function Create(
     Lower: float64;
     Upper: float64
-  ): result of (Uniform, DistributionError);
-  ensures (Created: result of (Uniform, DistributionError)): not Created.IsOk()
+  ): result of [Uniform, DistributionError];
+  ensures (Created: result of [Uniform, DistributionError]): not Created.IsOk()
     or (Created.Unwrap().Lower() < Created.Unwrap().Upper());
   begin
     if not (Lower < Upper) then
@@ -126,8 +126,8 @@ public type Normal = record
   public static function Create(
     Mean: float64;
     StdDev: float64
-  ): result of (Normal, DistributionError);
-  ensures (Created: result of (Normal, DistributionError)): not Created.IsOk()
+  ): result of [Normal, DistributionError];
+  ensures (Created: result of [Normal, DistributionError]): not Created.IsOk()
     or (Created.Unwrap().StdDev() > 0.0);
   begin
     if not (StdDev > 0.0) then
@@ -226,8 +226,8 @@ public type Binomial = record
   public static function Create(
     Trials: int64;
     Probability: float64
-  ): result of (Binomial, DistributionError);
-  ensures (Created: result of (Binomial, DistributionError)): not Created.IsOk()
+  ): result of [Binomial, DistributionError];
+  ensures (Created: result of [Binomial, DistributionError]): not Created.IsOk()
     or (Created.Unwrap().Trials() >= 0);
   begin
     if Trials < 0 then
@@ -268,7 +268,7 @@ public type Binomial = record
 
   // Evaluate the natural logarithm of the probability mass P(V = Successes) of Self.
   // Return None when Successes is outside the support of Self.
-  public function LogPmf(Self: Binomial; Successes: int64): option of float64;
+  public function LogPmf(Self: Binomial; Successes: int64): option of [float64];
   begin
     if (Successes < 0) or (Successes > Self.TrialCount) then
       return None;

@@ -36,25 +36,25 @@ public type Channel = enum
 end enum;
 
 // Read/write operations shared by a plain or TLS transport T.
-public type Operations of T = record
+public type Operations of [T] = record
   // Borrow the owner for a streaming request.
-  public Borrow: function(Link: T): result of (Channel, Model.HttpError);
+  public Borrow: function(Link: T): result of [Channel, Model.HttpError];
   // Read at most Count bytes, with empty bytes at end of stream.
   public Pull: function(
     Link: T;
     Count: uint64;
     Budget: Window
-  ): result of (array of uint8, Model.HttpError);
+  ): result of [array of uint8, Model.HttpError];
   // Write a prefix of Data and report its length.
   public Push: function(
     Link: T;
     Data: array of uint8;
     Budget: Window
-  ): result of (uint64, Model.HttpError);
+  ): result of [uint64, Model.HttpError];
 end record;
 
 // Return monotonic milliseconds or a transport failure.
-public function Now(): result of (uint64, Model.HttpError);
+public function Now(): result of [uint64, Model.HttpError];
 begin
   case Time.MonotonicMilliseconds() of
     when Ok(const Ticks: uint64):
@@ -64,7 +64,7 @@ begin
   end case;
 end function;
 
-function AtTime(Limit: Deadline; Ticks: uint64): result of (Window, Model.HttpError);
+function AtTime(Limit: Deadline; Ticks: uint64): result of [Window, Model.HttpError];
 begin
   const Connecting: boolean := Limit.During in [
     Model.Stage.Resolve,
@@ -105,15 +105,15 @@ begin
 end function;
 
 // Select the earliest deadline for Limit. Total wins ties.
-public function Remaining(Limit: Deadline): result of (Window, Model.HttpError);
-ensures (Value: result of (Window, Model.HttpError)): not Value.IsOk()
+public function Remaining(Limit: Deadline): result of [Window, Model.HttpError];
+ensures (Value: result of [Window, Model.HttpError]): not Value.IsOk()
   or (Value.Unwrap().Milliseconds > 0);
 begin
   return AtTime(Limit, try Now());
 end function;
 
 // Check Limit before recording successful transport progress.
-public function Advance(var Limit: Deadline): result of (boolean, Model.HttpError);
+public function Advance(var Limit: Deadline): result of [boolean, Model.HttpError];
 begin
   const Ticks: uint64 := try Now();
   discard try AtTime(Limit, Ticks);
@@ -125,7 +125,7 @@ function PullShared(
   Link: Channel;
   Count: uint64;
   Budget: Window
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   case Link of
     when Channel.PlainTcp(const Socket: Net.TcpChannel):
@@ -139,7 +139,7 @@ function PushShared(
   Link: Channel;
   Data: array of uint8;
   Budget: Window
-): result of (uint64, Model.HttpError);
+): result of [uint64, Model.HttpError];
 begin
   case Link of
     when Channel.PlainTcp(const Socket: Net.TcpChannel):
@@ -149,12 +149,12 @@ begin
   end case;
 end function;
 
-function Identity(Link: Channel): result of (Channel, Model.HttpError);
+function Identity(Link: Channel): result of [Channel, Model.HttpError];
 begin
   return Ok(Link);
 end function;
 
-function BorrowTcp(Link: Net.TcpStream): result of (Channel, Model.HttpError);
+function BorrowTcp(Link: Net.TcpStream): result of [Channel, Model.HttpError];
 begin
   return case Net.ShareTcp(Link) of
     when Ok(const View: Net.TcpChannel): Ok(Channel.PlainTcp(View));
@@ -162,7 +162,7 @@ begin
   end case;
 end function;
 
-function BorrowTls(Link: Tls.TlsStream): result of (Channel, Model.HttpError);
+function BorrowTls(Link: Tls.TlsStream): result of [Channel, Model.HttpError];
 begin
   return case Tls.Share(Link) of
     when Ok(const View: Tls.TlsChannel): Ok(Channel.SecureTls(View));
@@ -171,7 +171,7 @@ begin
 end function;
 
 // Return the operations for a borrowed transport.
-public function Shared(): Operations of Channel;
+public function Shared(): Operations of [Channel];
 begin
   return Operations(Pull := PullShared, Push := PushShared, Borrow := Identity);
 end function;
@@ -180,15 +180,15 @@ function PlainRead(
   Link: Net.TcpStream;
   Count: uint64;
   Budget: Window
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   return PlainInput(Net.Read(Link, Count, Budget.Milliseconds), Budget);
 end function;
 
 function PlainInput(
-  Outcome: result of (array of uint8, Net.SocketError);
+  Outcome: result of [array of uint8, Net.SocketError];
   Budget: Window
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   case Outcome of
     when Ok(const Data: array of uint8):
@@ -208,15 +208,15 @@ function PlainWrite(
   Link: Net.TcpStream;
   Data: array of uint8;
   Budget: Window
-): result of (uint64, Model.HttpError);
+): result of [uint64, Model.HttpError];
 begin
   return PlainOutput(Net.Write(Link, Data, Budget.Milliseconds), Budget);
 end function;
 
 function PlainOutput(
-  Outcome: result of (uint64, Net.SocketError);
+  Outcome: result of [uint64, Net.SocketError];
   Budget: Window
-): result of (uint64, Model.HttpError);
+): result of [uint64, Model.HttpError];
 begin
   case Outcome of
     when Ok(const Count: uint64):
@@ -265,15 +265,15 @@ function SecureRead(
   Link: Tls.TlsStream;
   Count: uint64;
   Budget: Window
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   return SecureInput(Tls.Read(Link, Count, Budget.Milliseconds), Budget);
 end function;
 
 function SecureInput(
-  Outcome: result of (array of uint8, Tls.TlsError);
+  Outcome: result of [array of uint8, Tls.TlsError];
   Budget: Window
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   case Outcome of
     when Ok(const Data: array of uint8):
@@ -287,15 +287,15 @@ function SecureWrite(
   Link: Tls.TlsStream;
   Data: array of uint8;
   Budget: Window
-): result of (uint64, Model.HttpError);
+): result of [uint64, Model.HttpError];
 begin
   return SecureOutput(Tls.Write(Link, Data, Budget.Milliseconds), Budget);
 end function;
 
 function SecureOutput(
-  Outcome: result of (uint64, Tls.TlsError);
+  Outcome: result of [uint64, Tls.TlsError];
   Budget: Window
-): result of (uint64, Model.HttpError);
+): result of [uint64, Model.HttpError];
 begin
   case Outcome of
     when Ok(const Count: uint64):
@@ -306,13 +306,13 @@ begin
 end function;
 
 // Return the operations for an open TCP stream.
-public function Plain(): Operations of Net.TcpStream;
+public function Plain(): Operations of [Net.TcpStream];
 begin
   return Operations(Pull := PlainRead, Push := PlainWrite, Borrow := BorrowTcp);
 end function;
 
 // Return the operations for an authenticated TLS stream.
-public function Secure(): Operations of Tls.TlsStream;
+public function Secure(): Operations of [Tls.TlsStream];
 begin
   return Operations(Pull := SecureRead, Push := SecureWrite, Borrow := BorrowTls);
 end function;

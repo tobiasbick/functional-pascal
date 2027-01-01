@@ -39,7 +39,8 @@ end record;
 function MakeReader(Seed: int64): function(): int64;
 begin
   const Values: array of string := ['FP' + 'AS', 'extra'];
-  return function(): int64 begin
+  return function(): int64;
+  begin
     return Inspect(Values[0], Seed, 2, 3, 4, 5);
   end function;
 end function;
@@ -83,7 +84,5 @@ begin
   end if;
 
   Finish();
-end;
-
 end program;
 

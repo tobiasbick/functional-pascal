@@ -25,15 +25,15 @@ const OffsetFlags: uint64 := 44;
 @C.Layout
 type RawAddress = union
   Bits: uint64;
-  Ptr: option of cpointer of C.Untyped;
+  Ptr: option of [cpointer of C.Untyped];
 end union;
 
-function BitsToOptionalPtr(Bits: uint64): option of cpointer of C.Untyped;
+function BitsToOptionalPtr(Bits: uint64): option of [cpointer of C.Untyped];
 begin
   return RawAddress(Bits := Bits).Ptr;
 end function;
 
-function OptionalPtrToBits(Ptr: option of cpointer of C.Untyped): uint64;
+function OptionalPtrToBits(Ptr: option of [cpointer of C.Untyped]): uint64;
 begin
   return RawAddress(Ptr := Ptr).Bits;
 end function;
@@ -76,10 +76,10 @@ function SetSecurityInfo(
   Handle: cpointer of C.Untyped;
   ObjectType: int32;
   SecurityInfo: uint32;
-  Owner: option of cpointer of C.Untyped;
-  GroupSid: option of cpointer of C.Untyped;
+  Owner: option of [cpointer of C.Untyped];
+  GroupSid: option of [cpointer of C.Untyped];
   Dacl: cpointer of C.Untyped;
-  Sacl: option of cpointer of C.Untyped
+  Sacl: option of [cpointer of C.Untyped]
 ): uint32 external TestSecurity name 'SetSecurityInfo';
 
 const TestPageReadWrite: uint32 := 4;
@@ -89,12 +89,12 @@ const TestInvalidHandleBits: uint64 := 18446744073709551615;
 @C.SaveError
 function WinCreateMap(
   FileHandle: cpointer of C.Untyped;
-  SecurityAttrs: option of cpointer of C.Untyped;
+  SecurityAttrs: option of [cpointer of C.Untyped];
   Protect: uint32;
   MaxSizeHigh: uint32;
   MaxSizeLow: uint32;
-  Name: option of C.WString
-): option of cpointer of C.Untyped external TestKernel32 name 'CreateFileMappingW';
+  Name: option of [C.WString]
+): option of [cpointer of C.Untyped] external TestKernel32 name 'CreateFileMappingW';
 
 @C.SaveError
 function WinMapView(
@@ -103,7 +103,7 @@ function WinMapView(
   OffsetHigh: uint32;
   OffsetLow: uint32;
   BytesToMap: C.Size
-): option of cpointer of C.Untyped external TestKernel32 name 'MapViewOfFile';
+): option of [cpointer of C.Untyped] external TestKernel32 name 'MapViewOfFile';
 
 function WinUnmap(
   BaseAddress: cpointer of C.Untyped
@@ -196,13 +196,13 @@ function PosixShmUnlink(Name: string): int32 external TestLibRt name 'shm_unlink
 function PosixFtruncate(Fd: int32; Length: int64): int32 external TestLibC name 'ftruncate';
 
 function PosixMmap(
-  Addr: option of cpointer of C.Untyped;
+  Addr: option of [cpointer of C.Untyped];
   Length: C.Size;
   Prot: int32;
   Flags: int32;
   Fd: int32;
   Offset: int64
-): option of cpointer of C.Untyped external TestLibC name 'mmap';
+): option of [cpointer of C.Untyped] external TestLibC name 'mmap';
 
 function PosixMunmap(
   Addr: cpointer of C.Untyped;
@@ -411,7 +411,7 @@ begin
     const KernelObject: int32 := 6;
     const DaclInformation: uint32 := 4;
     const Handle: cpointer of C.Untyped := BitsToOptionalPtr(Fixture.HandleBits).Unwrap();
-    using const Acl: C.Block of uint8 := C.Allocate(8);
+    using const Acl: C.Block of [uint8] := C.Allocate(8);
     Assert.IsTrue(InitializeAcl(C.Erase(Acl.Address()), 8, 2) <> 0);
     Assert.Equal(
       cast 0 as uint32,
@@ -559,7 +559,6 @@ begin
     '    using const Peer: Shared.Region := Shared.OpenExisting(Args[1]).Unwrap(); ' +
     '    discard Peer.WriteMessage([cast 7 as uint8, 14, 21, 28], 5000).Unwrap(); ' +
     '  end if; ' +
-    'end; ' +
     'end program;';
   const HelperExe: string := CompileHelper(Work, 'shm_peer', HelperSource);
 

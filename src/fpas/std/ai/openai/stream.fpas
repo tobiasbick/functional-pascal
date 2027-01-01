@@ -17,13 +17,13 @@ uses Std.Text.Json as Json;
 type Progress = record
   Reader: Sse.Reader := Sse.Reader();
   Answer: Answers.State := Answers.State();
-  Failure: option of Model.ApiError := None;
+  Failure: option of [Model.ApiError] := None;
   Done: boolean := false;
 end record;
 
 // HTTP invokes callbacks serially with a value context. One slot carries the parser between calls.
 type Sink = record
-  Slot: Boxes.Mailbox of Progress;
+  Slot: Boxes.Mailbox of [Progress];
   Consume: function(Change: Model.Delta): boolean;
 end record;
 
@@ -41,7 +41,7 @@ function Produce(
   Body: array of uint8;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 begin
   return Ok(Arrays.Slice(Body, cast Offset as int64, cast Limit as int64));
 end function;
@@ -50,7 +50,7 @@ function Feed(
   var Current: Progress;
   Target: Sink;
   Data: array of uint8
-): result of (boolean, Model.ApiError);
+): result of [boolean, Model.ApiError];
 begin
   var Cursor: int64 := 0;
   while Cursor < Data.Length() do
@@ -81,7 +81,7 @@ function Receive(
   Target: Sink;
   Head: Http.ResponseHead;
   Data: array of uint8
-): result of (boolean, Http.HttpError);
+): result of [boolean, Http.HttpError];
 begin
   var Current: Progress := Take(Target);
   if (Head.Status < 200) or (Head.Status >= 300) then
@@ -106,16 +106,16 @@ public function Run(
   Request: Requests.Prepared;
   Format: Model.ResponseFormat;
   Consume: escaping function(Change: Model.Delta): boolean
-): result of (Model.Completion, Model.ApiError);
+): result of [Model.Completion, Model.ApiError];
 requires Request.Body.Length() > 0;
-ensures (Answer: result of (Model.Completion, Model.ApiError)): not Answer.IsOk()
+ensures (Answer: result of [Model.Completion, Model.ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().FinishReason <> '');
 begin
   const Metadata: Http.Request := try Transport.Request(Endpoint, 'chat/completions', 'POST', true);
   const Target: Sink := Sink(Slot := Boxes.Open(1), Consume := Consume);
   discard Boxes.Offer(Target.Slot, Progress());
   const Frame: Http.BodyMode := Http.BodyMode.Fixed(cast Request.Body.Length() as uint64);
-  const Outcome: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+  const Outcome: result of [Http.ResponseHead, Http.HttpError] := Http.Exchange(
     Metadata, Frame, Request.Body, Produce, Target, Receive, Transport.Limits(Endpoint)
   );
   var Final: Progress := Take(Target);

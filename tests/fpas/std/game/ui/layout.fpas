@@ -87,10 +87,7 @@ procedure InvalidTreesAndMetricsFailBeforePublishingAnyControls();
 begin
   const View: G.Viewport := F.View(160, 90);
   const First: U.Control := F.Page().Controls[0];
-  const Wrong: U.Control := First with
-    Id := 'bad';
-    Parent := First.Id;
-  end with;
+  const Wrong: U.Control := First with (Id := 'bad', Parent := First.Id);
   Assert.IsTrue(
     U.Arrange(U.Page(Controls := [First, First]), View, U.State()) is Error(U.UiError.InvalidId(_))
   );
@@ -113,9 +110,7 @@ begin
   );
   Assert.IsTrue(
     U.Arrange(
-      U.Page(), View with
-        Scale := 0;
-      end with, U.State()
+      U.Page(), View with (Scale := 0), U.State()
     ) is Error(U.UiError.InvalidView)
   );
   Assert.IsTrue(
@@ -125,9 +120,7 @@ begin
     U.Arrange(
       U.Page(
         Controls := [
-          First with
-            Box := F.Box(0, 0, 0, 2);
-          end with
+          First with (Box := F.Box(0, 0, 0, 2))
         ]
       ), View, U.State()
     ) is Error(U.UiError.InvalidControl(_))

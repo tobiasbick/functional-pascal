@@ -16,7 +16,7 @@ type Model = record
   // Local input state.
   public Local: I.State;
   // Last successfully presented geometry.
-  public Shown: option of Geo.Layout := None;
+  public Shown: option of [Geo.Layout] := None;
   // Output of the most recent owner dispatch.
   public Output: I.Delivery := I.Delivery();
 end record;
@@ -46,7 +46,7 @@ begin
   end if;
 end procedure;
 
-function Input(var Local: I.State; Shown: option of Geo.Layout; Event: W.Event): I.Delivery;
+function Input(var Local: I.State; Shown: option of [Geo.Layout]; Event: W.Event): I.Delivery;
 begin
   if (Event.Kind = W.Kind.Overflow) or ((Event.Kind = W.Kind.Focus) and not Event.Focused) then
     const Dirty: boolean := (Local.Capture <> '') or (Local.Hover <> '') or (Local.Focus <> '');
@@ -85,10 +85,10 @@ begin
 end function;
 
 // Apply Item to Previous and return the next model. No dispatch advances simulation time.
-function Update(Previous: Model; Item: Message): Mvu.Transition of (Model, Message, boolean);
+function Update(Previous: Model; Item: Message): Mvu.Transition of [Model, Message, boolean];
 begin
   var Local: I.State := Previous.Local;
-  var Shown: option of Geo.Layout := Previous.Shown;
+  var Shown: option of [Geo.Layout] := Previous.Shown;
   var Response: I.Delivery := I.Delivery();
   case Item of
     when Message.Input(const Event: W.Event):
@@ -120,7 +120,7 @@ begin
 end function;
 
 // The model carries the synchronous response. No host Request is needed for State.
-procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   discard State;
   discard Request;
@@ -128,7 +128,7 @@ end procedure;
 
 // An MVU session owned by the window thread, separate from the simulation clock.
 public type Session = record
-  Core: Mvu.Session of (Model, Message, boolean, boolean);
+  Core: Mvu.Session of [Model, Message, boolean, boolean];
 
   // Return the committed UI state of Self for the next view.
   public function Snapshot(Self: Session): I.State;
@@ -137,7 +137,7 @@ public type Session = record
   end function;
 
   // Return the last accepted layout of Self, or None before the first frame.
-  public function Displayed(Self: Session): option of Geo.Layout;
+  public function Displayed(Self: Session): option of [Geo.Layout];
   begin
     return Self.Core.Current.Shown;
   end function;
@@ -152,7 +152,7 @@ public type Session = record
   public static function Start(Initial: I.State): Session;
   ensures (Value: Session): Value.IsOpen() and (Value.Displayed() is None);
   begin
-    const Core: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+    const Core: Mvu.Session of [Model, Message, boolean, boolean] := Mvu.Start(
       Model(Local := Initial), Update, Notify, 1
     );
     return Session(Core := Core);

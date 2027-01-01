@@ -31,11 +31,11 @@ uses Std.Test.Assert as Assert;
 uses Std.Test.Gui as Gui;
 uses Std.Ui.Gui.Views as Views;
 
-type Shot = Gui.Snapshot of string;
+type Shot = Gui.Snapshot of [string];
 
 function Click(var Host: Gui.Driver): array of Shot;
 begin
-  const Tree: Views.View of string := Views.View.Button('save', 'Save', 'saved', true);
+  const Tree: Views.View of [string] := Views.View.Button('save', 'Save', 'saved', true);
   const Initial: Shot := Gui.Step(var Host, Tree, [], 0.016);
   const Area: Gui.Bounds := Gui.Find(Initial, 'save').Unwrap().Area;
   const Point: Gui.Input := Gui.Input.MoveTo(Area.X + Area.Width / 2.0, Area.Y + Area.Height / 2.0);

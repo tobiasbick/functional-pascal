@@ -33,7 +33,5 @@ begin
   end if;
   discard File.AppendText(Process.ExecutablePath() + '.log', Side + #10).Unwrap();
   discard File.WriteText(Args[7], Image).Unwrap();
-end;
-
 end program;
 

@@ -42,16 +42,16 @@ begin
   end if;
 
   Mem.AtomicStoreU64(Base, 8, $ffffffffffffffff);
-  Mem.AtomicStoreU64(Base, 16, 0);
-  // Source order gives Desired the old maximum and Expected the wrapped zero.
+  Mem.AtomicStoreU64(Base, 16, $ffffffffffffffff);
+  // The first addition returns the old maximum. The second returns the wrapped zero.
   const Old: uint64 := Mem.AtomicCompareExchangeU64(
-    Desired := Mem.AtomicFetchAddU64(Base, 8, 1), Offset := 16,
-    Expected := Mem.AtomicFetchAddU64(Base, 8, 1), Base := Base
+    Base := Base, Offset := 16,
+    Expected := Mem.AtomicFetchAddU64(Base, 8, 1), Desired := Mem.AtomicFetchAddU64(Base, 8, 1)
   );
   Mem.AtomicFence();
   Mem.CpuPause();
-  return (Old = 0) and (Mem.AtomicLoadU64(Base, 8) = 1)
-    and (Mem.AtomicExchangeU64(Base, 16, 23) = $ffffffffffffffff)
+  return (Old = $ffffffffffffffff) and (Mem.AtomicLoadU64(Base, 8) = 1)
+    and (Mem.AtomicExchangeU64(Base, 16, 23) = 0)
     and (Mem.AtomicCompareExchangeU64(Base, 16, 99, 1) = 23) and (Mem.AtomicLoadU64(Base, 16) = 23);
 end function;
 
@@ -86,7 +86,5 @@ begin
   if not Correct then
     panic('Incorrect atomic result');
   end if;
-end;
-
 end program;
 

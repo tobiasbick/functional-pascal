@@ -91,7 +91,7 @@ public pure function Add(
   A: array of uint32;
   B: array of uint32;
   Budget: Lim.Limits
-): result of (array of uint32, Lim.BigIntError);
+): result of [array of uint32, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);
@@ -163,7 +163,7 @@ public pure function Subtract(
   A: array of uint32;
   B: array of uint32;
   Budget: Lim.Limits
-): result of (array of uint32, Lim.BigIntError);
+): result of [array of uint32, Lim.BigIntError];
 requires Compare(A, B) >= 0;
 begin
   if not Lim.IsValid(Budget) then
@@ -214,7 +214,7 @@ public pure function MultiplyWord(
   A: array of uint32;
   Factor: uint32;
   Budget: Lim.Limits
-): result of (array of uint32, Lim.BigIntError);
+): result of [array of uint32, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);
@@ -261,7 +261,7 @@ public pure function Multiply(
   A: array of uint32;
   B: array of uint32;
   Budget: Lim.Limits
-): result of (array of uint32, Lim.BigIntError);
+): result of [array of uint32, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);
@@ -332,7 +332,7 @@ public pure function RadixDigits(
   Words: array of uint32;
   Base: uint32;
   Capacity: int64
-): option of array of uint32;
+): option of [array of uint32];
 requires (Base > 1) and (Capacity >= 0);
 begin
   var Active: int64 := Words.Length();
@@ -361,7 +361,7 @@ public pure function DivRemWord(
   A: array of uint32;
   Divisor: uint32;
   Budget: Lim.Limits
-): result of (DivRemWords, Lim.BigIntError);
+): result of [DivRemWords, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);
@@ -404,7 +404,7 @@ public pure function DivRem(
   A: array of uint32;
   B: array of uint32;
   Budget: Lim.Limits
-): result of (DivRemWords, Lim.BigIntError);
+): result of [DivRemWords, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);
@@ -747,7 +747,7 @@ public pure function Gcd(
   A: array of uint32;
   B: array of uint32;
   Budget: Lim.Limits
-): result of (array of uint32, Lim.BigIntError);
+): result of [array of uint32, Lim.BigIntError];
 begin
   if not Lim.IsValid(Budget) then
     return Error(Lim.BigIntError.InvalidLimit);

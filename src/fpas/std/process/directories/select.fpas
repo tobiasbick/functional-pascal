@@ -103,7 +103,7 @@ begin
   end case;
 end function;
 
-function IsValidOutcome(Outcome: result of (string, DirectoryError); Rules: Path.Style): boolean;
+function IsValidOutcome(Outcome: result of [string, DirectoryError]; Rules: Path.Style): boolean;
 begin
   return case Outcome of
     when Ok(const Selected: string): (Selected <> '') and HasValidText(Selected)
@@ -112,7 +112,7 @@ begin
   end case;
 end function;
 
-function ValidateAbsolute(Raw: string; Rules: Path.Style): result of (string, DirectoryError);
+function ValidateAbsolute(Raw: string; Rules: Path.Style): result of [string, DirectoryError];
 begin
   if not HasValidText(Raw) then
     return Error(DirectoryError.InvalidText);
@@ -126,9 +126,9 @@ begin
 end function;
 
 function RecordFailure(
-  Current: option of DirectoryError;
+  Current: option of [DirectoryError];
   Next: DirectoryError
-): option of DirectoryError;
+): option of [DirectoryError];
 begin
   return case Current of
     when Some(_): Current;
@@ -138,15 +138,15 @@ end function;
 
 type StepResult = enum
   // Continue checking fallback candidates with the updated first error.
-  Fallback(ErrorSoFar: option of DirectoryError);
+  Fallback(ErrorSoFar: option of [DirectoryError]);
   // Stop selection and return this validated path or terminal error.
-  Stop(Outcome: result of (string, DirectoryError));
+  Stop(Outcome: result of [string, DirectoryError]);
 end enum;
 
 function ConsiderCandidate(
   Candidate: HostValue;
   Rules: Path.Style;
-  FirstError: option of DirectoryError;
+  FirstError: option of [DirectoryError];
   IgnoreRelative: boolean
 ): StepResult;
 begin
@@ -178,10 +178,10 @@ end function;
 function CombineHomeDriveAndPath(
   Drive: HostValue;
   HomePath: HostValue;
-  FirstError: option of DirectoryError
+  FirstError: option of [DirectoryError]
 ): StepResult;
 begin
-  var Pending: option of DirectoryError := FirstError;
+  var Pending: option of [DirectoryError] := FirstError;
   var DriveText: string := '';
   case Drive of
     when HostValue.Missing:
@@ -229,7 +229,7 @@ begin
   );
 end function;
 
-function FinishFallback(FirstError: option of DirectoryError): result of (string, DirectoryError);
+function FinishFallback(FirstError: option of [DirectoryError]): result of [string, DirectoryError];
 begin
   return case FirstError of
     when Some(const Cause: DirectoryError): Error(Cause);
@@ -240,14 +240,14 @@ end function;
 function SelectChain(
   Candidates: array of HostValue;
   Rules: Path.Style
-): result of (string, DirectoryError);
+): result of [string, DirectoryError];
 begin
-  var FirstError: option of DirectoryError := None;
+  var FirstError: option of [DirectoryError] := None;
   for Candidate: HostValue in Candidates do
     case ConsiderCandidate(Candidate, Rules, FirstError, false) of
-      when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+      when StepResult.Stop(const Outcome: result of [string, DirectoryError]):
         return Outcome;
-      when StepResult.Fallback(const Updated: option of DirectoryError):
+      when StepResult.Fallback(const Updated: option of [DirectoryError]):
         FirstError := Updated;
     end case;
   end for;
@@ -255,7 +255,7 @@ begin
   return FinishFallback(FirstError);
 end function;
 
-function JoinPosixSubdir(Home: string; Subdir: string): result of (string, DirectoryError);
+function JoinPosixSubdir(Home: string; Subdir: string): result of [string, DirectoryError];
 begin
   const Bytes: array of uint8 := Home.ToUtf8Bytes();
   const Separator: string := if (Bytes.Length() > 0) and (Bytes[
@@ -269,27 +269,27 @@ begin
   return ValidateAbsolute(Home + Separator + Subdir, Path.Style.Posix);
 end function;
 
-function SelectWindowsHome(Inputs: WindowsInputs): result of (string, DirectoryError);
+function SelectWindowsHome(Inputs: WindowsInputs): result of [string, DirectoryError];
 begin
-  var FirstError: option of DirectoryError := None;
+  var FirstError: option of [DirectoryError] := None;
   case ConsiderCandidate(Inputs.KnownProfile, Path.Style.Windows, FirstError, false) of
-    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+    when StepResult.Stop(const Outcome: result of [string, DirectoryError]):
       return Outcome;
-    when StepResult.Fallback(const Updated: option of DirectoryError):
+    when StepResult.Fallback(const Updated: option of [DirectoryError]):
       FirstError := Updated;
   end case;
 
   case ConsiderCandidate(Inputs.EnvUserProfile, Path.Style.Windows, FirstError, false) of
-    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+    when StepResult.Stop(const Outcome: result of [string, DirectoryError]):
       return Outcome;
-    when StepResult.Fallback(const Updated: option of DirectoryError):
+    when StepResult.Fallback(const Updated: option of [DirectoryError]):
       FirstError := Updated;
   end case;
 
   case CombineHomeDriveAndPath(Inputs.EnvHomeDrive, Inputs.EnvHomePath, FirstError) of
-    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+    when StepResult.Stop(const Outcome: result of [string, DirectoryError]):
       return Outcome;
-    when StepResult.Fallback(const Updated: option of DirectoryError):
+    when StepResult.Fallback(const Updated: option of [DirectoryError]):
       return FinishFallback(Updated);
   end case;
 end function;
@@ -300,8 +300,8 @@ end function;
 public function SelectWindows(
   Kind: Purpose;
   Inputs: WindowsInputs
-): result of (string, DirectoryError);
-ensures (Outcome: result of (string, DirectoryError)): IsValidOutcome(Outcome, Path.Style.Windows);
+): result of [string, DirectoryError];
+ensures (Outcome: result of [string, DirectoryError]): IsValidOutcome(Outcome, Path.Style.Windows);
 begin
   return case Kind of
     when Purpose.Home: SelectWindowsHome(Inputs);
@@ -328,13 +328,13 @@ function SelectXdg(
   Override: HostValue;
   Subdir: string;
   Inputs: LinuxInputs
-): result of (string, DirectoryError);
+): result of [string, DirectoryError];
 begin
-  var FirstError: option of DirectoryError := None;
+  var FirstError: option of [DirectoryError] := None;
   case ConsiderCandidate(Override, Path.Style.Posix, FirstError, true) of
-    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+    when StepResult.Stop(const Outcome: result of [string, DirectoryError]):
       return Outcome;
-    when StepResult.Fallback(const Updated: option of DirectoryError):
+    when StepResult.Fallback(const Updated: option of [DirectoryError]):
       FirstError := Updated;
   end case;
 
@@ -350,8 +350,8 @@ end function;
 // Missing, empty, and relative XDG override values fall back to `<Home>/<subdir>`.
 // Other invalid text and relative paths fail. Access-denied and native errors are remembered
 // and returned if no later fallback succeeds.
-public function SelectLinux(Kind: Purpose; Inputs: LinuxInputs): result of (string, DirectoryError);
-ensures (Outcome: result of (string, DirectoryError)): IsValidOutcome(Outcome, Path.Style.Posix);
+public function SelectLinux(Kind: Purpose; Inputs: LinuxInputs): result of [string, DirectoryError];
+ensures (Outcome: result of [string, DirectoryError]): IsValidOutcome(Outcome, Path.Style.Posix);
 begin
   return case Kind of
     when Purpose.Home: SelectChain([Inputs.EnvHome, Inputs.PasswdHome], Path.Style.Posix);

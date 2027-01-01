@@ -102,7 +102,7 @@ end function;
 function BuildGlobals(): array of Program.Global;
 begin
   const Entries: array of Globals.Entry := Globals.Entries();
-  var Out: ArrayList.Buffer of Program.Global := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Program.Global] := ArrayList.Empty();
   ArrayList.Reserve(var Out, Entries.Length());
   for Entry: Globals.Entry in Entries do
     ArrayList.Append(
@@ -122,7 +122,7 @@ end function;
 function BuildHostImports(): array of Program.HostImport;
 begin
   const Entries: array of HostImports.Entry := HostImports.Entries();
-  var Out: ArrayList.Buffer of Program.HostImport := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Program.HostImport] := ArrayList.Empty();
   ArrayList.Reserve(var Out, Entries.Length());
   for Entry: HostImports.Entry in Entries do
     ArrayList.Append(
@@ -141,20 +141,20 @@ end function;
 function BuildGraphs(): array of Program.Graph;
 begin
   const Entries: array of Graphs.Entry := Graphs.Entries();
-  var Out: ArrayList.Buffer of Program.Graph := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Program.Graph] := ArrayList.Empty();
   ArrayList.Reserve(var Out, Entries.Length());
   for Entry: Graphs.Entry in Entries do
-    var CapTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    var CapTypes: ArrayList.Buffer of [uint64] := ArrayList.Empty();
     ArrayList.Reserve(var CapTypes, Entry.CaptureTypes.Length());
     for Cap: int64 in Entry.CaptureTypes do
       ArrayList.Append(var CapTypes, cast Cap as uint64);
     end for;
 
-    var Nodes: ArrayList.Buffer of Program.GraphNode := ArrayList.Empty();
+    var Nodes: ArrayList.Buffer of [Program.GraphNode] := ArrayList.Empty();
     ArrayList.Reserve(var Nodes, Entry.Nodes.Length());
     for Node: Graphs.NodeEntry in Entry.Nodes do
-      var Kinds: ArrayList.Buffer of uint64 := ArrayList.Empty();
-      var Indices: ArrayList.Buffer of uint64 := ArrayList.Empty();
+      var Kinds: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+      var Indices: ArrayList.Buffer of [uint64] := ArrayList.Empty();
       ArrayList.Reserve(var Kinds, Node.Arguments.Length());
       ArrayList.Reserve(var Indices, Node.Arguments.Length());
       for Arg: Graphs.GraphArgument in Node.Arguments do
@@ -185,12 +185,12 @@ end function;
 function BuildCLibraries(): array of Program.CLibrary;
 begin
   const Entries: array of CImports.LibraryEntry := CImports.Libraries();
-  var Out: ArrayList.Buffer of Program.CLibrary := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Program.CLibrary] := ArrayList.Empty();
   ArrayList.Reserve(var Out, Entries.Length());
   for Item: CImports.LibraryEntry in Entries do
     const PairCount: int64 := Item.Files.Length() div 2;
-    var OsTags: ArrayList.Buffer of uint64 := ArrayList.Empty();
-    var Files: ArrayList.Buffer of uint64 := ArrayList.Empty();
+    var OsTags: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+    var Files: ArrayList.Buffer of [uint64] := ArrayList.Empty();
     ArrayList.Reserve(var OsTags, PairCount);
     ArrayList.Reserve(var Files, PairCount);
     for I: int64 := 0 to PairCount - 1 do
@@ -214,7 +214,7 @@ end function;
 function BuildCImports(): array of Program.CImport;
 begin
   const Entries: array of CImports.Entry := CImports.Entries();
-  var Out: ArrayList.Buffer of Program.CImport := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Program.CImport] := ArrayList.Empty();
   ArrayList.Reserve(var Out, Entries.Length());
   for Entry: CImports.Entry in Entries do
     ArrayList.Append(

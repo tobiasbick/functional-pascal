@@ -144,7 +144,7 @@ public type Signal = record
   // Sample amplitudes from zero to one.
   public Peaks: array of float32;
   // Played fraction or None for display only.
-  public Progress: option of float32 := None;
+  public Progress: option of [float32] := None;
   // Horizontal extent.
   public Width: L.Extent := L.Extent.Fit;
   // Height in points.
@@ -218,13 +218,13 @@ public type Item = enum
 end enum;
 
 // Motion content with messages of type M and child views of type V.
-public type Scene of (M, V) = record
+public type Scene of [M, V] = record
   // Stable local identity.
   public Id: string;
   // Control or effect.
   public Content: Item;
   // Map input to a message.
-  public Changed: option of function(Value: Event): M := None;
+  public Changed: option of [function(Value: Event): M] := None;
   // Child views for a spotlight.
   public Children: array of V := [];
 end record;

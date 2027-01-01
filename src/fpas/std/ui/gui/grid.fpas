@@ -100,7 +100,7 @@ public type Node = record
   // Indentation level.
   public Depth: int32 := 0;
   // Branch state. None marks a leaf.
-  public Open: option of boolean := None;
+  public Open: option of [boolean] := None;
   // Optional glyph.
   public Icon: string := '';
 end record;

@@ -47,8 +47,9 @@ In expression position, each arm provides a single expression ending with `;`:
 | `ConstName` | Matches a named compile-time `const` (checked at compile time) |
 | `(Expr)` | Parenthesized compile-time constant expression (`+`, `-`, `*`, `div`, `mod`, `shl`, `shr`) |
 | `DistinctType(Constant)` | Matches a distinct integer, string or boolean value |
-| `Some(P)`, `None`, `Ok(P)`, `Error(P)` | Matches `option` / `result` (named field label is `Value`) |
-| `Enum.Variant` / `Enum.Variant(P1, P2)` | Matches enum or error family variants (positional or fully named) |
+| `Some(P)`, `Ok(P)`, `Error(P)` | Matches one positional payload pattern `P` in an `option` or `result` |
+| `None` | Matches an absent `option` value |
+| `Enum.Variant` / `Enum.Variant(P1, P2)` | Matches enum or error family variants in declaration order. Use either positional or fully named fields. |
 
 Patterns can nest, as in `when Ok(Some(const X: int64)):`.
 Use ranges only as whole `case` labels. You can also use distinct integer or string endpoints, as in `when Id(1)..Id(3):`.
@@ -73,15 +74,13 @@ program Shipping;
 uses Std.Console as Console;
 
 begin
-  const Weight: option of int64 := Some(2);
+  const Weight: option of [int64] := Some(2);
   const Label: string := case Weight of
     when Some(const Kg: int64) if Kg > 5: 'heavy';
     when Some(_): 'standard';
     when None: 'unknown';
   end case;
   Console.WriteLn(Label);
-end;
-
 end program;
 
 ```

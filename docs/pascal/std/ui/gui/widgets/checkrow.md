@@ -11,7 +11,8 @@ Add a description or disable an option.
 ```pascal fragment=gui-view
   const Sample: View := View.CheckRow(
     'mail', 'Email notifications', true, Selection.CheckStyle(Description := 'Monthly news'),
-    function(Value: boolean): string begin
+    function(Value: boolean): string;
+    begin
       return 'changed';
     end function
   );

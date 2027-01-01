@@ -32,8 +32,8 @@ public function Control(
   var Output: State;
   Id: Pool.Voice;
   Action: Model.Change
-): result of (boolean, Pcm.AudioError);
-ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+): result of [boolean, Pcm.AudioError];
+ensures (Value: result of [boolean, Pcm.AudioError]): not Value.IsOk() or Value.Unwrap();
 begin
   const Slot: int64 := try Pool.Lookup(Output.Tracks, Id);
   const Done: boolean := try Voices.Control(var Output.Tracks.Slots[Slot], Action);
@@ -56,8 +56,8 @@ public function SetBusGain(
   Group: Model.Bus;
   Gain: float64;
   Frames: int64
-): result of (boolean, Pcm.AudioError);
-ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+): result of [boolean, Pcm.AudioError];
+ensures (Value: result of [boolean, Pcm.AudioError]): not Value.IsOk() or Value.Unwrap();
 begin
   if not Model.ValidRamp(Gain, Frames) then
     return Error(Pcm.AudioError.InvalidOptions);
@@ -78,8 +78,8 @@ begin
 end function;
 
 // Render Frames from Output in stable slot order. Return exactly Frames stereo pairs on success.
-public function Render(var Output: State; Frames: int64): result of (Model.Block, Pcm.AudioError);
-ensures (Value: result of (Model.Block, Pcm.AudioError)): not Value.IsOk()
+public function Render(var Output: State; Frames: int64): result of [Model.Block, Pcm.AudioError];
+ensures (Value: result of [Model.Block, Pcm.AudioError]): not Value.IsOk()
   or (Value.Unwrap().Frames() =
   Frames);
 begin

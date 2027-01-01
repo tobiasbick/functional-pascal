@@ -12,7 +12,7 @@ procedure ValidatesAndCountsOnlyTheSelectedUtf8Bytes();
 begin
   var Prefix: string := '';
   for Width: int64 := 0 to 16 do
-    const Text: string := Prefix + 'ä東🙂'#0;
+    const Text: string := Prefix + 'ä東🙂' + #0;
     const Raw: array of uint8 := Text.ToUtf8Bytes();
     const Surrounded: array of uint8 := [cast 255 as uint8] + Raw + [cast 255 as uint8];
     const Read: string := Utf8.DecodeSlice(Surrounded, 1, Raw.Length()).Unwrap();
@@ -59,9 +59,9 @@ begin
     end for;
   end for;
 
-  const Text: string := '12345678'#0'🙂abc';
+  const Text: string := '12345678' + #0 + '🙂abc';
   Assert.IsTrue(#0 in Text);
-  Assert.IsTrue('8'#0'🙂' in Text);
+  Assert.IsTrue('8' + #0 + '🙂' in Text);
   Assert.IsTrue('abc' in Text);
   Assert.IsFalse('axc' in Text);
   Assert.IsFalse('z' in Text);
@@ -74,8 +74,8 @@ begin
     Assert.IsTrue('aaabaaa' in (Run + 'baaa'));
     Assert.IsFalse('aaabaaa' in (Run + 'baa'));
     Assert.IsTrue('aaaa' in Run);
-    Assert.IsTrue('ä'#0'🙂' in (Prefix + 'ä'#0'🙂' + Run));
-    Assert.IsFalse('ä'#0'🙂' in (Prefix + 'ä'#1'🙂' + Run));
+    Assert.IsTrue('ä' + #0 + '🙂' in (Prefix + 'ä' + #0 + '🙂' + Run));
+    Assert.IsFalse('ä' + #0 + '🙂' in (Prefix + 'ä' + #1 + '🙂' + Run));
     Prefix := Prefix + 'a';
   end for;
 end procedure;
@@ -92,11 +92,14 @@ begin
   Assert.IsFalse(Needle in Run);
   Assert.IsTrue(Needle in (Run + 'cb'));
   Assert.IsFalse(Needle in (Run + 'c'));
-  Assert.IsTrue(('ab'#0'🙂ab'#0'🙂ab'#0'🙂') in (Run + 'ab'#0'🙂ab'#0'🙂ab'#0'🙂'));
+  Assert.IsTrue(
+    ('ab' + #0 + '🙂ab' + #0 + '🙂ab' + #0 + '🙂') in (Run + 'ab' + #0 + '🙂ab' + #0 + '🙂ab' + #0 +
+      '🙂')
+  );
 
   // Compare the runtime byte search with the library prefix table on overlapping candidates.
   for Pattern: string in [
-    'abbb', 'ba', 'a', 'abc', 'aaab', 'ä'#0'🙂', 'abacaba', 'bcbd'
+    'abbb', 'ba', 'a', 'abc', 'aaab', 'ä' + #0 + '🙂', 'abacaba', 'bcbd'
   ] do
     var Repeated: string := Pattern;
     for I: int64 := 1 to 5 do
@@ -118,40 +121,40 @@ procedure CountsAndSlicesAcrossUtf8WordBoundaries();
 begin
   var Prefix: string := '';
   for Width: int64 := 0 to 7 do
-    const Text: string := Prefix + '🙂ä東'#0'β🙂';
+    const Text: string := Prefix + '🙂ä東' + #0 + 'β🙂';
     Assert.Equal(Width + 6, Text.Length());
     Assert.Equal('β', Strings.Slice(Text, Width + 4, 1));
-    Assert.Equal('ä東'#0'β', Strings.Slice(Text, Width + 1, 4));
-    Assert.Equal(Prefix + '🙂ä東'#0'β', Strings.Slice(Text, 0, Width + 5));
+    Assert.Equal('ä東' + #0 + 'β', Strings.Slice(Text, Width + 1, 4));
+    Assert.Equal(Prefix + '🙂ä東' + #0 + 'β', Strings.Slice(Text, 0, Width + 5));
     Assert.Equal(Text, Strings.Trim(#160 + Text + #12288));
     Prefix := Prefix + 'a';
   end for;
 
   Assert.Equal('bcd', Strings.Slice('abcdef', 1, 3));
-  Assert.Equal('', Strings.Trim(#9#160#12288));
+  Assert.Equal('', Strings.Trim(#9 + #160 + #12288));
 end procedure;
 
 @Test.Fact
 procedure SearchesAndSlicesByUnicodeScalar();
 begin
-  const Text: string := '🙂ä'#0'β🙂';
+  const Text: string := '🙂ä' + #0 + 'β🙂';
 
   Assert.IsTrue(Strings.StartsWith(Text, '🙂ä'));
-  Assert.IsTrue(Strings.EndsWith(Text, #0'β🙂'));
+  Assert.IsTrue(Strings.EndsWith(Text, #0 + 'β🙂'));
   Assert.IsTrue(Strings.StartsWith('', ''));
   Assert.IsTrue(Strings.EndsWith(Text, ''));
   Assert.IsFalse(Strings.StartsWith(Text, '🙂Ä'));
   Assert.IsFalse(Strings.EndsWith(Text, '?' + Text));
-  Assert.Equal(Some(1), Strings.IndexOf(Text, 'ä'#0));
+  Assert.Equal(Some(1), Strings.IndexOf(Text, 'ä' + #0));
   Assert.Equal(Some(0), Strings.IndexOf('', ''));
   Assert.Equal(Some(3), Strings.IndexOf('abcXYZ', 'XY'));
   Assert.IsNone(Strings.IndexOf('ä', 'aa'));
-  Assert.IsNone(Strings.IndexOf('e'#769, 'é'));
+  Assert.IsNone(Strings.IndexOf('e' + #769, 'é'));
   Assert.Equal(Some(4), Strings.IndexOf('🙂aaaaaab', 'aaab'));
 
   Assert.Equal(Text, Strings.Slice(Text, 0, Text.Length()));
-  Assert.Equal('ä'#0'β🙂', Strings.Slice(Text, 1, 4));
-  Assert.Equal('ä'#0'β', Strings.Slice(Text, 1, 3));
+  Assert.Equal('ä' + #0 + 'β🙂', Strings.Slice(Text, 1, 4));
+  Assert.Equal('ä' + #0 + 'β', Strings.Slice(Text, 1, 3));
   Assert.Equal('🙂', Strings.Slice(Text, 4, 1));
   Assert.Equal('', Strings.Slice(Text, 5, 0));
 end procedure;
@@ -167,7 +170,7 @@ begin
   Assert.Equal(['', '', 'a'], Strings.Split('ababababa', 'abab'));
   Assert.Equal([''], Strings.Split('', '::'));
   Assert.Equal(Empty, Strings.Split('', ''));
-  Assert.Equal(['🙂', #0, 'e', #769], Strings.Split('🙂'#0'e'#769, ''));
+  Assert.Equal(['🙂', #0, 'e', #769], Strings.Split('🙂' + #0 + 'e' + #769, ''));
   Assert.Equal('', Strings.Join(Empty, '§'));
   Assert.Equal('x§', Strings.Join(['x', ''], '§'));
   Assert.Equal('βα', Strings.Join(['β', 'α'], ''));
@@ -192,23 +195,23 @@ procedure ReplacesNonoverlappingMatchesAndEmptyBoundaries();
 begin
   Assert.Equal('xxa', Strings.Replace('aaaaa', 'aa', 'x'));
   Assert.Equal('β::β', Strings.Replace('β🙂β', '🙂', '::'));
-  Assert.Equal('ab', Strings.Replace('a'#0'b', #0, ''));
+  Assert.Equal('ab', Strings.Replace('a' + #0 + 'b', #0, ''));
   Assert.Equal('test', Strings.Replace('test', 'absent', '?'));
   Assert.Equal('|🙂|β|', Strings.Replace('🙂β', '', '|'));
   Assert.Equal('|', Strings.Replace('', '', '|'));
   Assert.Equal('', Strings.Replace('🙂🙂', '🙂', ''));
   Assert.Equal('xxβxx', Strings.Replace('aaaaβaaaa', 'aa', 'x'));
-  Assert.Equal('|'#0'|e|'#769'|', Strings.Replace(#0'e'#769, '', '|'));
+  Assert.Equal('|' + #0 + '|e|' + #769 + '|', Strings.Replace(#0 + 'e' + #769, '', '|'));
 end procedure;
 
 @Test.Fact
 procedure ReplacesWholeUtf8RangesAndConsecutiveMatches();
 begin
-  const Gap: string := 'ä'#0'This text crosses a buffer boundary🙂';
+  const Gap: string := 'ä' + #0 + 'This text crosses a buffer boundary🙂';
   const Input: string := Gap + 'αα' + Gap + 'α' + Gap;
-  Assert.Equal(Gap + #0#0 + Gap + #0 + Gap, Strings.Replace(Input, 'α', #0));
+  Assert.Equal(Gap + #0 + #0 + Gap + #0 + Gap, Strings.Replace(Input, 'α', #0));
   Assert.Equal(Gap + Gap + Gap, Strings.Replace(Input, 'α', ''));
-  Assert.Equal('中🙂中e中'#769'中'#0'中', Strings.Replace('🙂e'#769#0, '', '中'));
+  Assert.Equal('中🙂中e中' + #769 + '中' + #0 + '中', Strings.Replace('🙂e' + #769 + #0, '', '中'));
 
   var Many: string := 'aa';
   var Expected: string := 'βx';
@@ -224,22 +227,22 @@ end procedure;
 @Test.Fact
 procedure TrimsUnicodeWhitespaceAndFoldsOnlyAsciiCase();
 begin
-  Assert.Equal('é β', Strings.Trim(#160#9'é β'#8239#12288));
-  Assert.Equal('', Strings.Trim(#9#11#12#133#5760#8202#8232#8287));
-  Assert.Equal('é'#12288, Strings.TrimStart(#160'é'#12288));
-  Assert.Equal(#160'é', Strings.TrimEnd(#160'é'#12288));
-  Assert.Equal(#8203'é'#8203, Strings.Trim(#8203'é'#8203));
-  Assert.Equal('β#x', Strings.TrimCharacters('🙂#β#x'#0, '#🙂'#0));
+  Assert.Equal('é β', Strings.Trim(#160 + #9 + 'é β' + #8239 + #12288));
+  Assert.Equal('', Strings.Trim(#9 + #11 + #12 + #133 + #5760 + #8202 + #8232 + #8287));
+  Assert.Equal('é' + #12288, Strings.TrimStart(#160 + 'é' + #12288));
+  Assert.Equal(#160 + 'é', Strings.TrimEnd(#160 + 'é' + #12288));
+  Assert.Equal(#8203 + 'é' + #8203, Strings.Trim(#8203 + 'é' + #8203));
+  Assert.Equal('β#x', Strings.TrimCharacters('🙂#β#x' + #0, '#🙂' + #0));
   Assert.Equal(' β ', Strings.TrimCharacters(' β ', ''));
-  Assert.Equal('aÄ🙂z'#0, Strings.LowerAscii('AÄ🙂Z'#0));
+  Assert.Equal('aÄ🙂z' + #0, Strings.LowerAscii('AÄ🙂Z' + #0));
 end procedure;
 
 @Test.Fact
 procedure UppercasesOnlyAsciiLetters();
 begin
-  const Actual: string := Strings.UpperAscii('aä🙂z'#0'ß');
+  const Actual: string := Strings.UpperAscii('aä🙂z' + #0 + 'ß');
 
-  Assert.Equal('Aä🙂Z'#0'ß', Actual);
+  Assert.Equal('Aä🙂Z' + #0 + 'ß', Actual);
   Assert.Equal('`AZ{', Strings.UpperAscii('`az{'));
   Assert.Equal('', Strings.UpperAscii(''));
 end procedure;
@@ -248,9 +251,10 @@ end procedure;
 procedure TransformsScalarsInOrder();
 begin
   Assert.Equal(
-    '[e]['#769'][🙂]',
+    '[e][' + #769 + '][🙂]',
     Strings.Map(
-      'e'#769'🙂', function(Scalar: string): string begin
+      'e' + #769 + '🙂', function(Scalar: string): string;
+      begin
         return '[' + Scalar + ']';
       end function
     )
@@ -258,7 +262,8 @@ begin
   Assert.Equal(
     'ä🙂',
     Strings.Filter(
-      'xäx🙂x', function(Scalar: string): boolean begin
+      'xäx🙂x', function(Scalar: string): boolean;
+      begin
         return Scalar <> 'x';
       end function
     )
@@ -266,7 +271,8 @@ begin
   Assert.Equal(
     ':|🙂|β|x',
     Strings.Fold(
-      '🙂βx', ':', function(State: string; Scalar: string): string begin
+      '🙂βx', ':', function(State: string; Scalar: string): string;
+      begin
         return State + '|' + Scalar;
       end function
     )
@@ -274,7 +280,8 @@ begin
   Assert.Equal(
     7,
     Strings.Fold(
-      '', 7, function(State: int64; Scalar: string): int64 begin
+      '', 7, function(State: int64; Scalar: string): int64;
+      begin
         return State + Scalar.Length();
       end function
     )
@@ -285,7 +292,7 @@ end procedure;
 procedure ScalarAccessSurvivesDirectionChangesAndSharedReads();
 begin
   const Points: array of int64 := [0, 65, 228, 26481, 128512, 769];
-  var Buffer: string := #0'Aä東😀'#769;
+  var Buffer: string := #0 + 'Aä東😀' + #769;
   for I: int64 := 1 to 7 do
     Buffer := Buffer + Buffer;
   end for;
@@ -300,7 +307,8 @@ begin
     Assert.Equal(Points[I mod 6], cast Text[I] as int64);
   end for;
   const Reads: array of int64 := array.GenerateParallel(
-    4096, function(I: int64): int64 begin
+    4096, function(I: int64): int64;
+    begin
       return cast Text[(I * 71) mod Text.Length()] as int64;
     end function
   );
@@ -309,8 +317,8 @@ begin
   end for;
 
   Assert.Equal(Buffer, Text);
-  Assert.IsTrue(Strings.StartsWith(Text, #0'Aä東'));
-  Assert.IsTrue(Strings.EndsWith(Text, '東😀'#769));
+  Assert.IsTrue(Strings.StartsWith(Text, #0 + 'Aä東'));
+  Assert.IsTrue(Strings.EndsWith(Text, '東😀' + #769));
   Assert.IsFalse(Strings.StartsWith('A', 'AA'));
 end procedure;
 

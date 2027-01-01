@@ -28,13 +28,13 @@ end function;
 
 // Draw S in Width cells. Use Ink for the heading, live search result and key hints.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   S: Local.State;
   Width: int64;
   Ink: Tui.Style;
   Lift: escaping function(Value: Local.Message): M
-): Views.View of M;
-  function Field(Id: string; Label: string; Columns: int64; Rows: int64): Views.View of M;
+): Views.View of [M];
+  function Field(Id: string; Label: string; Columns: int64; Rows: int64): Views.View of [M];
   begin
     const Draft: Editor.State := Local.Field(S, Id);
     const Edit: M := Lift(Local.Message.Edit(Id));
@@ -44,7 +44,7 @@ public function Content of M(
 
     // Clicks on any value row start the editor. Only the label is a Tab stop.
     const Lines: array of string := Strings.Split(Draft.Text, #10);
-    var Items: array of Views.View of M := [
+    var Items: array of Views.View of [M] := [
       Views.View.Link(Id, Label, Edit, Tui.Style(Bold := true))
     ];
     for I: int64 := 0 to Rows - 1 do

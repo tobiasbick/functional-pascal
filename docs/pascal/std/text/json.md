@@ -1,7 +1,7 @@
 # Std.Text.Json
 
 Import with `uses Std.Text.Json as Json;`. `Json.Parse(Bytes)` reads
-one UTF-8 document and returns `result of (JsonDocument, ParseError)`.
+one UTF-8 document and returns `result of [JsonDocument, ParseError]`.
 The parser accepts an initial UTF-8 BOM and up to 256 nested arrays or objects.
 It rejects malformed UTF-8, unpaired surrogate escapes, duplicate object keys,
 and trailing content.
@@ -68,8 +68,6 @@ begin
   const Value: Writer.Value := Writer.Object([Count, Ready]).Unwrap();
   const Doc: Json.JsonDocument := Json.Parse(Writer.Finish(Value).ToUtf8Bytes()).Unwrap();
   Console.WriteLn(Json.Serialize(Doc));
-end;
-
 end program;
 
 ```

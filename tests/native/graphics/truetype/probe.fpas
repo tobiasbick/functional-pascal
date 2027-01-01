@@ -39,7 +39,7 @@ begin
     Search.Open(Path, 'tree', Bounds) is Error(T.FontError.IncompleteSearch),
     'Wrong family after reopen'
   );
-  Require(Search.Open(Path, 'caf'#233, Bounds).IsOk(), 'Valid replacement not accepted');
+  Require(Search.Open(Path, 'caf' + #233, Bounds).IsOk(), 'Valid replacement not accepted');
   discard File.Delete(Path).Unwrap();
   Require(
     Search.Open(Path, 'tree', Bounds) is Error(T.FontError.IoFailure(Fs.IoError.NotFound)),
@@ -76,7 +76,5 @@ begin
   CheckReplacement();
   CheckQuadratic();
   Console.WriteLn('TrueType checks passed');
-end;
-
 end program;
 

@@ -73,7 +73,7 @@ function CloseGesture(Id: int64): int32 external User name 'CloseGestureInfoHand
 // Enable two-finger pan with inertia and native zoom for window Id.
 public procedure EnableGestures(Id: uint64);
 begin
-  using const Items: C.Block of Config := C.Allocate(2);
+  using const Items: C.Block of [Config] := C.Allocate(2);
   Items.Store(0, Config(Kind := 3, Want := 1));
   Items.Store(1, Config(Kind := 4, Want := 17));
   discard Configure(Id, 0, 2, Items.Address(), 12);
@@ -185,7 +185,7 @@ function MessageTime(): int32 external User name 'GetMessageTime';
 function DragQueryFileW(
   Drop: uint64;
   Index: uint32;
-  Buffer: option of cpointer of uint16;
+  Buffer: option of [cpointer of uint16];
   Chars: uint32
 ): uint32 external Shell name 'DragQueryFileW';
 
@@ -437,13 +437,13 @@ begin
   C.Store(Data.LastPointerY, Where.Y);
 
   const Count: uint32 := DragQueryFileW(Drop, $ffffffff, None, 0);
-  var Items: ArrayList.Buffer of string := ArrayList.Empty();
+  var Items: ArrayList.Buffer of [string] := ArrayList.Empty();
   if Count > 0 then
     ArrayList.Reserve(var Items, cast Count as int64);
     for I: uint32 := 0 to Count - 1 do
       const Chars: uint32 := DragQueryFileW(Drop, I, None, 0);
       if Chars > 0 then
-        using const Buffer: C.Block of uint16 := C.Allocate(cast Chars as int64 + 1);
+        using const Buffer: C.Block of [uint16] := C.Allocate(cast Chars as int64 + 1);
         const Written: uint32 := DragQueryFileW(Drop, I, Some(Buffer.Address()), Chars + 1);
         if Written > 0 then
           var Exceeded: boolean := false;

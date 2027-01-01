@@ -23,7 +23,7 @@ uses Gallery.Pages.Selection.State as SelectionState;
 uses Gallery.Pages.Selection.View as Selection;
 uses Gallery.Pages.Text.View as Text;
 
-type AppView = Views.View of G.Msg;
+type AppView = Views.View of [G.Msg];
 
 function MapLayout(Value: Layout.Message): G.Msg;
 begin
@@ -76,21 +76,24 @@ begin
     when 'Actions':
       return Actions.Content(
         S.Actions, Ink,
-        function(Value: ActionsState.Message): G.Msg begin
+        function(Value: ActionsState.Message): G.Msg;
+        begin
           return G.Msg.Command(Value);
         end function
       );
     when 'Inputs':
       return Inputs.Content(
         S.Inputs, Width, Ink,
-        function(Value: InputsState.Message): G.Msg begin
+        function(Value: InputsState.Message): G.Msg;
+        begin
           return G.Msg.Inputs(Value);
         end function
       );
     when 'Selection':
       return Selection.Content(
         S.Selection, Width, Ink,
-        function(Value: SelectionState.Message): G.Msg begin
+        function(Value: SelectionState.Message): G.Msg;
+        begin
           return G.Msg.Selection(Value);
         end function
       );
@@ -99,21 +102,24 @@ begin
     when 'Data':
       return Table.Content(
         S.Table, Width, Ink,
-        function(Value: TableState.Message): G.Msg begin
+        function(Value: TableState.Message): G.Msg;
+        begin
           return G.Msg.Table(Value);
         end function
       );
     when 'Dialogs':
       return Dialogs.Content(
         S.Dialogs, Width, Ink,
-        function(Value: DialogsState.Message): G.Msg begin
+        function(Value: DialogsState.Message): G.Msg;
+        begin
           return G.Msg.Dialogs(Value);
         end function
       );
     when 'Feedback':
       return Feedback.Content(
         S.Feedback, Ink,
-        function(Value: FeedbackState.Message): G.Msg begin
+        function(Value: FeedbackState.Message): G.Msg;
+        begin
           return G.Msg.Feedback(Value);
         end function
       );

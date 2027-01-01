@@ -70,7 +70,7 @@ begin
   end case;
 end function;
 
-function WriteAtomic(Path: string; Data: array of uint8): result of (boolean, string);
+function WriteAtomic(Path: string; Data: array of uint8): result of [boolean, string];
 begin
   const Parent: string := Paths.Parent(Path, Paths.NativeStyle());
   if Parent <> '' then

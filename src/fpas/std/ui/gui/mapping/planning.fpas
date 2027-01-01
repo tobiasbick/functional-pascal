@@ -6,11 +6,11 @@ uses Std.Ui.Gui.Mapping.Handlers as H;
 uses Std.Ui.Gui.Planning as P;
 
 // Lift messages from Input through Lift and translate cards through Draw.
-public function Convert of (A, B, X, Y)(
-  Input: P.Item of (A, X);
+public function Convert of [A, B, X, Y](
+  Input: P.Item of [A, X];
   Draw: escaping function(V: X): Y;
   Lift: escaping function(M: A): B
-): P.Item of (B, Y);
+): P.Item of [B, Y];
 begin
   case Input of
     when P.Item.Kanban(const Style: P.Board, const Build: function(

@@ -15,7 +15,7 @@ type Rewriter = record
   // Types of the values that the pass adds after the original values.
   public Added: int64 := 0;
   public FirstNew: int64 := 0;
-  public Output: ArrayList.Buffer of Ssa.Instruction;
+  public Output: ArrayList.Buffer of [Ssa.Instruction];
 end record;
 
 // Report whether TypeId is an enumeration whose values hold only an ordinal.
@@ -110,9 +110,9 @@ begin
     end for;
   end for;
 
-  const EmptyOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  const EmptyOps: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
   var State: Rewriter := Rewriter(FirstNew := Count, Output := EmptyOps);
-  var Blocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  var Blocks: ArrayList.Buffer of [Ssa.Block] := ArrayList.Empty();
   for Body: Ssa.Block in Graph.Blocks do
     var BlockHasCompare: boolean := false;
     for Step: Ssa.Instruction in Body.Operations do

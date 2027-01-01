@@ -103,9 +103,7 @@ begin
       Compound.CopyRegister(Part.Operand, Val.ResultType)
     end if;
     Parts := Parts + [
-      Part with
-        Operand := Operand;
-      end with
+      Part with (Operand := Operand)
     ];
     Layout := Part.Layout;
   end for;

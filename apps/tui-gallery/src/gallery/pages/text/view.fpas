@@ -22,14 +22,14 @@ end enum;
 // Show wrapping and styled text at Width cells.
 // Compact limits wrapping to 30 cells, Light and Color label the appearance buttons, and Ink styles headings.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   Compact: boolean;
   Light: boolean;
   Color: int64;
   Width: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   const Size: int64 := if Compact then
     Int.Min(30, Width)
@@ -37,14 +37,14 @@ begin
     Width
   end if;
   const Sample: string := 'Build complete. Read the report for the full list of changes and the results of each check.';
-  const Wrapped: array of Views.View of M := Lines.Wrap(Sample, Size);
+  const Wrapped: array of Views.View of [M] := Lines.Wrap(Sample, Size);
   return Views.View.Column(
     [
       Views.View.Text('Typography', Ink),
       Views.View.Text('Build report', Tui.Style(Bold := true)),
       Views.View.Text('reports/latest.txt', Tui.Style(Underlined := true)),
       Views.View.Text(' PASS ', Tui.Style(Inverse := true)),
-      Views.View.Text(#10'Word wrap · ' + Catalog.Num(Size) + ' cells', Ink)
+      Views.View.Text(#10 + 'Word wrap · ' + Catalog.Num(Size) + ' cells', Ink)
     ] + Wrapped + [
       Views.View.Text('', Ink),
       Views.View.Link(
@@ -54,7 +54,7 @@ begin
           'Wrap at 30 cells'
         end if, Lift(Message.Wrap), Ink
       ),
-      Views.View.Text(#10'Appearance', Ink),
+      Views.View.Text(#10 + 'Appearance', Ink),
       Views.View.Row(
         [
           Views.View.Button(

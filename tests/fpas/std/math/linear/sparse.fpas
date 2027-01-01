@@ -7,7 +7,10 @@ uses Std.Math.Linear.Sparse as Sparse;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-procedure ExpectError of T(Expected: Sparse.SparseError; Actual: result of (T, Sparse.SparseError));
+procedure ExpectError of [T](
+  Expected: Sparse.SparseError;
+  Actual: result of [T, Sparse.SparseError]
+);
 begin
   case Actual of
     when Ok(_):

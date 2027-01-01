@@ -106,9 +106,9 @@ public function SelectMap(
   Data: array of uint8;
   Table: D.Span;
   Glyphs: int64
-): result of (M.Mapping, B.FontError);
+): result of [M.Mapping, B.FontError];
 requires R.Fits(Table.At, Table.Size, Data.Length()) and (Table.Size >= 4) and (Glyphs > 0);
-ensures (Result: result of (M.Mapping, B.FontError)): not Result.IsOk() or (Result.Unwrap().Count >
+ensures (Result: result of [M.Mapping, B.FontError]): not Result.IsOk() or (Result.Unwrap().Count >
   0);
 begin
   const Records: int64 := R.U16(Data, Table.At + 2);

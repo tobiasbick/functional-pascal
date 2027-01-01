@@ -113,7 +113,8 @@ begin
 
   const Needle: string := Strings.LowerAscii(Query);
   return Arrays.Filter(
-    Data.Order, function(Id: int64): boolean begin
+    Data.Order, function(Id: int64): boolean;
+    begin
       const Item: Person := Data.Items[Id];
       return (Strings.IndexOf(Strings.LowerAscii(Item.Name), Needle) <> None)
         or (Strings.IndexOf(Strings.LowerAscii(Item.Team), Needle) <> None);
@@ -127,14 +128,16 @@ begin
   if Data.Items.Length() = 0 then
     Data.Items := array.Generate(Count, Make);
     Data.Order := array.Generate(
-      Count, function(I: int64): int64 begin
+      Count, function(I: int64): int64;
+      begin
         return I;
       end function
     );
   end if;
   const Items: array of Person := Data.Items;
   Data.Order := Arrays.SortBy(
-    Data.Order, function(A: int64; B: int64): boolean begin
+    Data.Order, function(A: int64; B: int64): boolean;
+    begin
       const X: Person := Items[
         if Descending then
           B

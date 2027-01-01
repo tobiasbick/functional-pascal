@@ -48,7 +48,7 @@ end procedure;
 
 const MaxTailBytes: int64 := 16777216;
 
-function ReadTail(Path: string; Offset: int64): result of (array of uint8, Fs.IoError);
+function ReadTail(Path: string; Offset: int64): result of [array of uint8, Fs.IoError];
 begin
   using const Input: Files.Reader := try Files.OpenRead(Path);
   const Total: uint64 := try Files.Size(Input);
@@ -137,7 +137,7 @@ end procedure;
 procedure Collect(Running: Child.Handle; Events: string; TimeoutMs: uint64);
 begin
   const Started: uint64 := Clock.Clock().Unwrap();
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   var Closed: boolean := false;
   var Published: int64 := 0;
   var Failed: boolean := false;
@@ -150,7 +150,10 @@ begin
       ErrorEvent('Debugger session exceeded --timeout-ms', 124);
       return;
     end if;
-    const Observed: result of (option of Child.Event, Child.IoError) := Child.WaitNext(Running, 25);
+    const Observed: result of [option of [Child.Event], Child.IoError] := Child.WaitNext(
+      Running,
+      25
+    );
     ReadEvents(Events, var Published, var Failed);
     case Observed of
       when Ok(Some(Child.Event.Stdout(const Data: array of uint8))):
@@ -186,7 +189,7 @@ begin
   end case;
 end procedure;
 
-function Script(Commands: array of string; CommandFile: string): option of string;
+function Script(Commands: array of string; CommandFile: string): option of [string];
 begin
   if CommandFile <> '' then
     case Files.ReadText(CommandFile) of
@@ -198,7 +201,7 @@ begin
   end if;
 
   if Commands.Length() = 0 then
-    return Some('stack'#10'locals'#10'continue'#10);
+    return Some('stack' + #10 + 'locals' + #10 + 'continue' + #10);
   end if;
   var Text: Builder.Buffer := Builder.Empty();
   for Command: string in Commands do
@@ -219,7 +222,7 @@ function Launch(
   Events: string;
   Work: string;
   TimeoutMs: uint64
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   using const Running: Clock.Handle := try Child.StartWithOptions(
     ProgramPath, Arguments, Child.StartOptions(
@@ -286,7 +289,7 @@ public procedure Execute(
 begin
   const Input: string := Words[0];
   const Style: Paths.Style := Paths.NativeStyle();
-  var Project: option of Workspace.Snapshot := None;
+  var Project: option of [Workspace.Snapshot] := None;
   var Seed: Inputs.Snapshot := Inputs.Snapshot();
   if EventsUi.Structured() then
     Diagnostics.OnError := CliDiagnostics.ReportFailure;

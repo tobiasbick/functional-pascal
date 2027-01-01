@@ -43,8 +43,6 @@ begin
   Console.WriteLn(
     $'v_orb={OrbitSpeed.ToMetersPerSecond():F2} m/s v_esc={Escape.ToMetersPerSecond():F2} m/s'
   );
-end;
-
 end program;
 
 ```
@@ -58,7 +56,7 @@ v_orb=7545.95 m/s v_esc=10671.58 m/s
 ## Shared error model
 
 All public `Std.Physics.*` units re-export `PhysicsError` from the private `Std.Physics.Model` unit.
-Routines return `result of (T, PhysicsError)` for recoverable domain, singularity, and range failures.
+Routines return `result of [T, PhysicsError]` for recoverable domain, singularity, and range failures.
 Intermediate calculations use `float128` before checked conversion back to `float64`.
 
 | `PhysicsError` variant | Meaning |

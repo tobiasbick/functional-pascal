@@ -7,27 +7,33 @@ uses Std.Collections.Iterators as Iterators;
 uses Std.Collections.Sequences as Sequences;
 
 // Transform the T in Source to U. Return None without calling Transform when Source is absent.
-public function Map of (T, U)(Source: option of T; Transform: function(Item: T): U): option of U;
-ensures (Output: option of U): (Output is Some(_)) = (Source is Some(_));
+public function Map of [T, U](
+  Source: option of [T];
+  Transform: function(Item: T): U
+): option of [U];
+ensures (Output: option of [U]): (Output is Some(_)) = (Source is Some(_));
 begin
   const Item: T := try Source;
   return Some(Transform(Item));
 end function;
 
 // Return Next applied to the T in Source, or None without calling Next. The new payload has type U.
-public function AndThen of (T, U)(
-  Source: option of T;
-  Next: function(Item: T): option of U
-): option of U;
-ensures (Output: option of U): (Source is Some(_)) or (Output is None);
+public function AndThen of [T, U](
+  Source: option of [T];
+  Next: function(Item: T): option of [U]
+): option of [U];
+ensures (Output: option of [U]): (Source is Some(_)) or (Output is None);
 begin
   const Item: T := try Source;
   return Next(Item);
 end function;
 
 // Return Source with its T value if present. Call Fallback only for None.
-public function OrElse of T(Source: option of T; Fallback: function(): option of T): option of T;
-ensures (Output: option of T): (Source is None) or (Output is Some(_));
+public function OrElse of [T](
+  Source: option of [T];
+  Fallback: function(): option of [T]
+): option of [T];
+ensures (Output: option of [T]): (Source is None) or (Output is Some(_));
 begin
   if Source is Some(_) then
     return Source;
@@ -37,11 +43,11 @@ begin
 end function;
 
 // Pair the T in Left with the U in Right. Return None if either argument is absent.
-public function Zip of (T, U)(
-  Left: option of T;
-  Right: option of U
-): option of Sequences.Pair of (T, U);
-ensures (Output: option of Sequences.Pair of (T, U)): (Output is Some(_)) = ((Left is Some(_))
+public function Zip of [T, U](
+  Left: option of [T];
+  Right: option of [U]
+): option of [Sequences.Pair of [T, U]];
+ensures (Output: option of [Sequences.Pair of [T, U]]): (Output is Some(_)) = ((Left is Some(_))
   and (Right is Some(_)));
 begin
   const A: T := try Left;
@@ -50,10 +56,10 @@ begin
 end function;
 
 // Read a copy of Source. Return all present T values in order or stop at the first None.
-public function Collect of T(Source: Iterators.Cursor of option of T): option of array of T;
+public function Collect of [T](Source: Iterators.Cursor of [option of [T]]): option of [array of T];
 begin
-  var Items: List.Buffer of T := List.Empty();
-  for Wrapped: option of T in Source do
+  var Items: List.Buffer of [T] := List.Empty();
+  for Wrapped: option of [T] in Source do
     const Item: T := try Wrapped;
     List.Append(var Items, Item);
   end for;
@@ -62,12 +68,12 @@ begin
 end function;
 
 // Apply Transform to each T from a copy of Source. Return the U values in order or stop at None.
-public function Traverse of (T, U)(
-  Source: Iterators.Cursor of T;
-  Transform: function(Item: T): option of U
-): option of array of U;
+public function Traverse of [T, U](
+  Source: Iterators.Cursor of [T];
+  Transform: function(Item: T): option of [U]
+): option of [array of U];
 begin
-  var Items: List.Buffer of U := List.Empty();
+  var Items: List.Buffer of [U] := List.Empty();
   for Item: T in Source do
     const Value: U := try Transform(Item);
     List.Append(var Items, Value);

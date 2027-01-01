@@ -39,7 +39,7 @@ begin
   end for;
 
   Assert.Equal(1, Receipts);
-  Harness.Run(Directory, Image, ['--quick'], 0, 'checksum=832040'#10, []);
+  Harness.Run(Directory, Image, ['--quick'], 0, 'checksum=832040' + #10, []);
 end procedure;
 
 @Test.Fact

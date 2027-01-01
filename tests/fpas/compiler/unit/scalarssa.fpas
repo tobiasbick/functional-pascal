@@ -239,9 +239,7 @@ begin
       Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
       Ssa.Block(Operations := Steps, Terminator := Op.TermReturn, Operand := 0)
     ]
-  ) with
-    ValueTraced := [false, true];
-  end with;
+  ) with (ValueTraced := [false, true]);
 
   const Graph: Ssa.Graph := Build.Construct(Source);
   Assert.Equal('', Verify.Check(Graph));

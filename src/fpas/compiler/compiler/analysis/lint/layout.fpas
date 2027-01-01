@@ -22,7 +22,7 @@ end record;
 
 type Directory = record
   public Path: string;
-  public Entries: Maps.Table of (string, DirectoryItem);
+  public Entries: Maps.Table of [string, DirectoryItem];
 end record;
 
 function CodeLines(Bytes: array of uint8): int64;
@@ -46,7 +46,7 @@ begin
 end function;
 
 procedure NoteDirectories(
-  var Directories: Maps.Table of (string, Directory);
+  var Directories: Maps.Table of [string, Directory];
   var Walked: dict of string to boolean;
   Root: string;
   RootKey: string;
@@ -90,8 +90,8 @@ public function Find(
   Limits: Lint.Limits
 ): array of Lint.Finding;
 begin
-  var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
-  var Directories: Maps.Table of (string, Directory) := Maps.Empty(Maps.HashText);
+  var Findings: ArrayList.Buffer of [Lint.Finding] := ArrayList.Empty();
+  var Directories: Maps.Table of [string, Directory] := Maps.Empty(Maps.HashText);
   var Walked: dict of string to boolean := [:];
   const Root: string := Paths.Absolute(
     if ContextRoot = '' then
@@ -162,21 +162,23 @@ begin
     end for;
   end for;
 
-  for Row: Maps.Entry of (string, Directory) in Maps.Entries(Directories) do
+  for Row: Maps.Entry of [string, Directory] in Maps.Entries(Directories) do
     const Folder: Directory := Row.Value;
     const Count: int64 := Maps.Length(Folder.Entries);
     if Count > Limits.DirectoryEntries then
-      const Ordered: array of Maps.Entry of (string, DirectoryItem) := Arrays.SortBy(
+      const Ordered: array of Maps.Entry of [string, DirectoryItem] := Arrays.SortBy(
         Maps.Entries(Folder.Entries),
         function(
-          Left: Maps.Entry of (string, DirectoryItem);
-          Right: Maps.Entry of (string, DirectoryItem)
-        ): boolean begin
+          Left: Maps.Entry of [string, DirectoryItem];
+          Right: Maps.Entry of [string, DirectoryItem]
+        ): boolean;
+        begin
           return Left.Key < Right.Key;
         end function
       );
       const Notes: array of Lint.Note := array.Generate(
-        Count, function(Index: int64): Lint.Note begin
+        Count, function(Index: int64): Lint.Note;
+        begin
           const Item: DirectoryItem := Ordered[Index].Value;
           return Lint.Note(
             Site := Item.Site,

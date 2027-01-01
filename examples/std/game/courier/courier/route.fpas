@@ -50,13 +50,13 @@ end record;
 // Apply the orders in Tick to Current, move between the two markers and report ground contact.
 public function Update(
   Current: Walker;
-  Tick: Game.Tick of Action
-): Game.Transition of (Walker, Feet.Contact);
-ensures (Next: Game.Transition of (Walker, Feet.Contact)): (Next.Model.X >= 160)
+  Tick: Game.Tick of [Action]
+): Game.Transition of [Walker, Feet.Contact];
+ensures (Next: Game.Transition of [Walker, Feet.Contact]): (Next.Model.X >= 160)
   and (Next.Model.X <= 416) and (Next.Effects.Length() <= 1);
 begin
   var Next: Walker := Current;
-  for Item: Game.Action of Action in Tick.Actions do
+  for Item: Game.Action of [Action] in Tick.Actions do
     case Item.Value of
       when Action.West:
         Next.Speed := -2;
@@ -104,8 +104,8 @@ begin
 end function;
 
 // Start the walk at the western marker. Use explicit steps for Turns and 20 Hz otherwise.
-public function Start(Turns: boolean): Game.Session of (Walker, Action, Feet.Contact, Picture);
-ensures (State: Game.Session of (Walker, Action, Feet.Contact, Picture)): State.StepNumber() = 0;
+public function Start(Turns: boolean): Game.Session of [Walker, Action, Feet.Contact, Picture];
+ensures (State: Game.Session of [Walker, Action, Feet.Contact, Picture]): State.StepNumber() = 0;
 begin
   const Mode: Game.Mode := if Turns then
     Game.Mode.TurnBased

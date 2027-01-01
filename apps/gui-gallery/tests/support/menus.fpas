@@ -14,7 +14,7 @@ uses Tests.Support.Host as Host;
 
 type Input = Gui.Input;
 
-type Shot = Gui.Snapshot of Model.Message;
+type Shot = Gui.Snapshot of [Model.Message];
 
 const Original: array of boolean := [true, false, true, false, false, true, false, false];
 const WithoutRust: array of boolean := [true, false, false, false, false, true, false, false];
@@ -144,7 +144,8 @@ begin
     end if)
   );
   const Trace: Host.Presentation := Gui.Run(
-    1080.0, 1100.0, function(var Driver: Gui.Driver): Host.Presentation begin
+    1080.0, 1100.0, function(var Driver: Gui.Driver): Host.Presentation;
+    begin
       const Page: int64 := if Chat then
         21
       else

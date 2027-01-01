@@ -86,7 +86,7 @@ uses Std.Console as Console;
 uses Std.Execution.Tasks as Tasks;
 uses Std.Net.Sockets as Net;
 
-function Exchange(Scope: Tasks.Scope): result of (boolean, Net.SocketError);
+function Exchange(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
 begin
   using const Owner: Net.UdpSocket := try Net.BindUdp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -96,8 +96,9 @@ begin
     Port := try Net.UdpLocalPort(Owner)
   );
   const Channel: Net.UdpChannel := try Net.ShareUdp(Owner);
-  const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
-    Scope, function(): result of (Net.Datagram, Net.SocketError) begin
+  const Reader: Tasks.Handle of [Net.Datagram, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [Net.Datagram, Net.SocketError];
+    begin
       return Channel.ReceiveFrom(1, 2000);
     end function
   );
@@ -110,8 +111,6 @@ begin
   if Tasks.Run(Exchange, 1).Unwrap() then
     Console.WriteLn('Received from the same socket');
   end if;
-end;
-
 end program;
 
 ```
@@ -148,8 +147,6 @@ begin
   if Tcp.LocalPort(Server).Unwrap() > 0 then
     Console.WriteLn('TCP listener open');
   end if;
-end;
-
 end program;
 
 ```
@@ -180,8 +177,6 @@ begin
   if Packet.Truncated then
     Console.WriteLn('Received a datagram prefix');
   end if;
-end;
-
 end program;
 
 ```

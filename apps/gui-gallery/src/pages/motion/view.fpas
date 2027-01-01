@@ -12,7 +12,7 @@ uses Pages.Motion.State as D;
 uses Shared.People as People;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of D.Action;
+type View = Gui.View of [D.Action];
 
 const Column: L.BoxOptions := L.BoxOptions(Width := L.Extent.Grow(1.0), Gap := 10.0);
 const Small: L.Extent := L.Extent.Fixed(300.0);

@@ -37,7 +37,7 @@ type Plan = record
   Port: uint16;
 end record;
 
-function Prepare(Url: string; Key: string; Config: Model.Options): result of (Plan, Http.HttpError);
+function Prepare(Url: string; Key: string; Config: Model.Options): result of [Plan, Http.HttpError];
 begin
   const At: Target.Destination := try Upgrade.Destination(Url);
   const Via: Proxy.Route := try Proxy.Resolve(At, Config.Proxy);
@@ -71,7 +71,7 @@ function Secure(
   Pipes: Duplex.Channels;
   Config: Model.Options;
   Wait: Transport.Window
-): result of (result of (Model.Message, Model.Failure), Tls.TlsError);
+): result of [result of [Model.Message, Model.Failure], Tls.TlsError];
 begin
   using const Link: Tls.TlsStream := try Tls.Upgrade(Raw, Spec.Origin.Host, Wait.Milliseconds);
   const View: Tls.TlsChannel := try Tls.Share(Link);
@@ -86,7 +86,7 @@ function Attempt(
   Wait: Transport.Window;
   Pipes: Duplex.Channels;
   Config: Model.Options
-): result of (result of (Model.Message, Model.Failure), Net.SocketError);
+): result of [result of [Model.Message, Model.Failure], Net.SocketError];
 begin
   using const Raw: Net.TcpStream := try Net.ConnectTcp(At, Wait.Milliseconds);
   var Clock: Transport.Deadline := Spec.Clock;
@@ -98,7 +98,7 @@ begin
   end if;
 
   case Spec.Via of
-    when Proxy.Route.HttpsTunnel(_, const Auth: option of string):
+    when Proxy.Route.HttpsTunnel(_, const Auth: option of [string]):
       case Proxy.EstablishTunnel(Raw, Spec.Origin, Auth, Clock.Limits.MaxHeaderBytes, var Clock) of
         when Error(const Cause: Http.HttpError):
           return Ok(Error(Model.Failure.Transport(Cause)));
@@ -115,7 +115,7 @@ begin
       return Ok(Error(Model.Failure.Transport(Cause)));
     when Ok(const Budget: Transport.Window):
       case Secure(Raw, Spec, var Clock, Pipes, Config, Budget) of
-        when Ok(const Outcome: result of (Model.Message, Model.Failure)):
+        when Ok(const Outcome: result of [Model.Message, Model.Failure]):
           return Ok(Outcome);
         when Error(const Cause: Tls.TlsError):
           return Ok(
@@ -142,10 +142,10 @@ public function Run(
   Url: string;
   Config: Model.Options;
   Pipes: Duplex.Channels
-): result of (Model.Message, Model.Failure);
+): result of [Model.Message, Model.Failure];
 begin
   using const Cleanup: Guard := Guard(Pipes := Pipes);
-  const Nonce: result of (array of uint8, Random.RandomError) := Random.RandomBytes(16);
+  const Nonce: result of [array of uint8, Random.RandomError] := Random.RandomBytes(16);
   if not Nonce.IsOk() then
     return Error(Model.Failure.Random);
   end if;
@@ -163,7 +163,7 @@ begin
           when Ok(const Budget: Transport.Window):
             const At: Net.Endpoint := Net.Endpoint(Address := Address, Port := Spec.Port);
             case Attempt(At, Spec, Budget, Pipes, Config) of
-              when Ok(const Outcome: result of (Model.Message, Model.Failure)):
+              when Ok(const Outcome: result of [Model.Message, Model.Failure]):
                 return Outcome;
               when Error(const Problem: Net.SocketError):
                 if Problem = Net.SocketError.Timeout then

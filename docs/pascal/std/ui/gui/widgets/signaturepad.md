@@ -10,7 +10,8 @@ Draw freehand strokes.
 
 ```pascal fragment=gui-view
   const Sample: View := View.SignaturePad(
-    'signature', Cap.Pad(Height := 180.0), function(E: Cap.Ink): string begin
+    'signature', Cap.Pad(Height := 180.0), function(E: Cap.Ink): string;
+    begin
       return 'changed';
     end function
   );

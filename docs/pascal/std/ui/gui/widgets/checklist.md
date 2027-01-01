@@ -13,7 +13,8 @@ Complete onboarding steps.
     'setup',
     [X.Step(Title := 'Choose a name', Action := 'Choose')],
     X.ListStyle(),
-    function(Edit: X.StepEvent): string begin
+    function(Edit: X.StepEvent): string;
+    begin
       return 'step';
     end function,
     true

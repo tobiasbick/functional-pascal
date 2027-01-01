@@ -188,7 +188,7 @@ type InstanceInfo = record
   Tag: uint32;
   Next: uint64;
   Flags: uint32;
-  App: option of cpointer of ApplicationInfo;
+  App: option of [cpointer of ApplicationInfo];
   LayerCount: uint32;
   Layers: uint64;
   ExtCount: uint32;
@@ -202,7 +202,7 @@ type QueueCreate = record
   Flags: uint32;
   Family: uint32;
   Count: uint32;
-  Priorities: option of cpointer of float32;
+  Priorities: option of [cpointer of float32];
 end record;
 
 @C.Layout
@@ -211,7 +211,7 @@ type DeviceCreate = record
   Next: uint64;
   Flags: uint32;
   QueueCount: uint32;
-  Queues: option of cpointer of QueueCreate;
+  Queues: option of [cpointer of QueueCreate];
   LayerCount: uint32;
   Layers: uint64;
   ExtCount: uint32;
@@ -228,13 +228,13 @@ type CreateInstance = cpointer of function(
 type QueryDevices = cpointer of function(
   Instance: uint64;
   var Count: uint32;
-  Items: option of cpointer of uint64
+  Items: option of [cpointer of uint64]
 ): int32;
 
 type QueryQueues = cpointer of procedure(
   Physical: uint64;
   var Count: uint32;
-  Items: option of cpointer of QueueInfo
+  Items: option of [cpointer of QueueInfo]
 );
 
 type ReadProperties = cpointer of procedure(Physical: uint64; Output: cpointer of RawProperties);
@@ -276,7 +276,7 @@ type GetQueue = cpointer of procedure(
   var Queue: uint64
 );
 
-function OpenComputeResources(Data: Driver.View): result of (boolean, Model.VulkanError);
+function OpenComputeResources(Data: Driver.View): result of [boolean, Model.VulkanError];
 begin
   discard try Driver.Cached(Data, Data.Commands.WaitForFences, 'vkWaitForFences');
   discard try Driver.Cached(Data, Data.Commands.ResetFences, 'vkResetFences');
@@ -345,7 +345,7 @@ end function;
 public function QueryLimits(
   Session: Driver.Context;
   Family: uint32
-): result of (Limits, Model.VulkanError);
+): result of [Limits, Model.VulkanError];
 begin
   const Physical: uint64 := C.Load(Session.Data.Physical);
   if Physical = 0 then
@@ -363,14 +363,14 @@ begin
     return Error(Model.VulkanError.InvalidReply('vkGetPhysicalDeviceQueueFamilyProperties'));
   end if;
 
-  using const Families: C.Block of QueueInfo := C.Allocate(cast Count as int64);
+  using const Families: C.Block of [QueueInfo] := C.Allocate(cast Count as int64);
   QueryQ(Physical, var Count, Some(Families.Address()));
   const Info: QueueInfo := Families.Load(cast Family as int64);
   if (Info.Count = 0) or ((Info.Flags and 2) = 0) then
     return Error(Model.VulkanError.Unsupported('queue family lacks compute support'));
   end if;
 
-  using const Props: C.Block of RawProperties := C.Allocate(1);
+  using const Props: C.Block of [RawProperties] := C.Allocate(1);
   ReadProps(Physical, Props.Address());
   return Ok(DecodeLimits(Props.Address(), Family, Info));
 end function;
@@ -391,7 +391,7 @@ function FindQueue(
   Session: Driver.Context;
   Physical: uint64;
   RequireGraphics: boolean
-): result of (option of uint32, Model.VulkanError);
+): result of [option of [uint32], Model.VulkanError];
 begin
   const QueryQ: QueryQueues := C.Assume(
     try Driver.Instance(Session, 'vkGetPhysicalDeviceQueueFamilyProperties')
@@ -402,14 +402,14 @@ begin
     return Ok(None);
   end if;
 
-  using const Families: C.Block of QueueInfo := C.Allocate(cast Count as int64);
+  using const Families: C.Block of [QueueInfo] := C.Allocate(cast Count as int64);
   QueryQ(Physical, var Count, Some(Families.Address()));
   const Need: uint32 := if RequireGraphics then
     3
   else
     2
   end if;
-  var Fallback: option of uint32 := None;
+  var Fallback: option of [uint32] := None;
   for I: int64 := 0 to (cast Count as int64) - 1 do
     const Q: QueueInfo := Families.Load(I);
     if (Q.Count > 0) and ((Q.Flags and Need) = Need) then
@@ -430,10 +430,10 @@ end function;
 function OpenHeadless(
   Session: Driver.Context;
   RequireGraphics: boolean
-): result of (Limits, Model.VulkanError);
+): result of [Limits, Model.VulkanError];
 begin
   const CreateInst: CreateInstance := C.Assume(try Driver.Instance(Session, 'vkCreateInstance'));
-  using const AppBlock: C.Block of ApplicationInfo := C.Allocate(1);
+  using const AppBlock: C.Block of [ApplicationInfo] := C.Allocate(1);
   AppBlock.Store(0, ApplicationInfo(Tag := 0, ApiVersion := $400000));
   var InstInfo: InstanceInfo := InstanceInfo(Tag := 1, App := Some(AppBlock.Address()));
   var Inst: uint64 := 0;
@@ -457,7 +457,7 @@ begin
   const ReadProps: ReadProperties := C.Assume(
     try Driver.Instance(Session, 'vkGetPhysicalDeviceProperties')
   );
-  using const Props: C.Block of RawProperties := C.Allocate(1);
+  using const Props: C.Block of [RawProperties] := C.Allocate(1);
   for Attempt: int64 := 0 to 3 do
     var DevCount: uint32 := 0;
     discard try Driver.Checked(
@@ -469,7 +469,7 @@ begin
       return Error(Model.VulkanError.NoDevice('no Vulkan physical device'));
     end if;
 
-    using const Devices: C.Block of uint64 := C.Allocate(cast DevCount as int64);
+    using const Devices: C.Block of [uint64] := C.Allocate(cast DevCount as int64);
     const Status: int32 := EnumDevs(Inst, var DevCount, Some(Devices.Address()));
     if Status = 5 then
       continue;
@@ -482,7 +482,7 @@ begin
 
     for I: int64 := 0 to (cast DevCount as int64) - 1 do
       const Candidate: uint64 := Devices.Load(I);
-      const Found: option of uint32 := try FindQueue(Session, Candidate, RequireGraphics);
+      const Found: option of [uint32] := try FindQueue(Session, Candidate, RequireGraphics);
       if Found is None then
         continue;
       end if;
@@ -521,9 +521,9 @@ begin
   const GetProc: Driver.Resolver := C.Assume(
     try Driver.Instance(Session, 'vkGetDeviceProcAddr')
   );
-  using const Priority: C.Block of float32 := C.Allocate(1);
+  using const Priority: C.Block of [float32] := C.Allocate(1);
   Priority.Store(0, cast 1.0 as float32);
-  using const QueueReq: C.Block of QueueCreate := C.Allocate(1);
+  using const QueueReq: C.Block of [QueueCreate] := C.Allocate(1);
   QueueReq.Store(
     0,
     QueueCreate(
@@ -566,18 +566,18 @@ begin
   return QueryLimits(Session, PickedFamily);
 end function;
 
-function RunLoaded of T(
+function RunLoaded of [T](
   Loader: C.Library;
   RequireGraphics: boolean;
-  Body: function(Context: Driver.Context; Info: Limits): result of (T, Model.VulkanError)
-): result of (T, Model.VulkanError);
+  Body: function(Context: Driver.Context; Info: Limits): result of [T, Model.VulkanError]
+): result of [T, Model.VulkanError];
 begin
-  const Address: option of cpointer of C.Untyped := Loader.Find('vkGetInstanceProcAddr');
+  const Address: option of [cpointer of C.Untyped] := Loader.Find('vkGetInstanceProcAddr');
   if Address is None then
     return Error(Model.VulkanError.MissingCommand('vkGetInstanceProcAddr'));
   end if;
   const Root: Driver.Resolver := C.Assume(Address.Unwrap());
-  using const Memory: C.Block of Driver.State := C.Allocate(1);
+  using const Memory: C.Block of [Driver.State] := C.Allocate(1);
   // Window pointer is unused in headless mode.
   const DummyWindow: cpointer of C.Untyped := C.Assume(C.Erase(Memory.Address()));
   const Context: Driver.Context := Driver.Context(
@@ -590,10 +590,10 @@ begin
   return Body(Context, Info);
 end function;
 
-function LoadHeadless of T(
+function LoadHeadless of [T](
   RequireGraphics: boolean;
-  Body: function(Context: Driver.Context; Info: Limits): result of (T, Model.VulkanError)
-): result of (result of (T, Model.VulkanError), C.LoadError);
+  Body: function(Context: Driver.Context; Info: Limits): result of [T, Model.VulkanError]
+): result of [result of [T, Model.VulkanError], C.LoadError];
 begin
 #if target.os = 'windows'
   using const Loader: C.Library := try C.Open('vulkan-1.dll');
@@ -604,13 +604,13 @@ begin
 end function;
 
 // Open a scoped headless Vulkan compute device (without requiring a window or surface) and run Body.
-public function WithDevice of T(
+public function WithDevice of [T](
   RequireGraphics: boolean;
-  Body: function(Context: Driver.Context; Info: Limits): result of (T, Model.VulkanError)
-): result of (T, Model.VulkanError);
+  Body: function(Context: Driver.Context; Info: Limits): result of [T, Model.VulkanError]
+): result of [T, Model.VulkanError];
 begin
   return case LoadHeadless(RequireGraphics, Body) of
-    when Ok(const Answer: result of (T, Model.VulkanError)): Answer;
+    when Ok(const Answer: result of [T, Model.VulkanError]): Answer;
     when Error(_): Error(Model.VulkanError.MissingLoader);
   end case;
 end function;

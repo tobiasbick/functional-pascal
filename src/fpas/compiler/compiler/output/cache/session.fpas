@@ -40,7 +40,7 @@ function Image(
   Captured: dict of string to array of uint8
 ): ProgramImage;
 begin
-  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
+  var Paths: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Path: string in Captured do
     ArrayList.Append(var Paths, Path);
   end for;
@@ -80,7 +80,7 @@ end procedure;
 public function Prepare(
   Input: string;
   Exe: string;
-  Project: option of Workspace.Snapshot;
+  Project: option of [Workspace.Snapshot];
   Seed: Inputs.Snapshot;
   OutputPath: string;
   Selection: Mode;
@@ -129,9 +129,7 @@ begin
       and Cache.Fresh(Saved, Context, Exe) and Cache.Owns(Saved.Image, OwnerId):
       RestoreExecutable(OutputPath, Saved.Image);
       Inputs.OnReuse(Saved.Files);
-      return Image(Saved.Image, Saved.Files) with
-        Reused := true;
-      end with;
+      return Image(Saved.Image, Saved.Files) with (Reused := true);
     when Some(_), None:
       null;
   end case;

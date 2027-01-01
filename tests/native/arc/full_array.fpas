@@ -9,7 +9,7 @@ type Writer = record
   // Active chunk of at most 16 numbers.
   public Pending: array of int64 := [];
   // Completed chunks in order.
-  public Chunks: List.Buffer of array of int64 := List.Empty();
+  public Chunks: List.Buffer of [array of int64] := List.Empty();
 end record;
 
 procedure Append(var Output: Writer; Value: int64);
@@ -34,7 +34,5 @@ begin
   end if;
 
   Console.WriteLn('chunks-ok');
-end;
-
 end program;
 

@@ -84,7 +84,7 @@ public type Table = record
   // Number of interned types, including the unknown type.
   public Count: int64 := 0;
   // Canonical identity includes all component types, bounds, modes and names.
-  public Keys: Maps.Table of (TypeInfo, int64) := Maps.Empty(HashShape);
+  public Keys: Maps.Table of [TypeInfo, int64] := Maps.Empty(HashShape);
   // Scalar IDs follow first-use order within this table.
   public Scalars: dict of string to int64 := [:];
 end record;

@@ -112,7 +112,7 @@ begin
   C.Store(Data.Wayland.Full, false);
   C.Store(Data.Wayland.Resizing, false);
   C.Store(Data.Wayland.Active, false);
-  const States: option of cpointer of Protocol.Values := Client.At(Args, 2).ArrayValue;
+  const States: option of [cpointer of Protocol.Values] := Client.At(Args, 2).ArrayValue;
   if States is None then
     return;
   end if;

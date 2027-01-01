@@ -12,7 +12,7 @@ public type HashError = error
 end error;
 
 // Compute SHA-256 and return the 32 digest bytes in standard order.
-public function Sha256(Data: array of uint8): result of (array of uint8, HashError);
+public function Sha256(Data: array of uint8): result of [array of uint8, HashError];
 begin
   case Native.DigestBytes(Data) of
     when Ok(const Digest: array of uint8):
@@ -23,7 +23,7 @@ begin
 end function;
 
 // Compute SHA-256 of a regular file in blocks and return the 32 digest bytes.
-public function Sha256File(Path: string): result of (array of uint8, Fs.IoError);
+public function Sha256File(Path: string): result of [array of uint8, Fs.IoError];
 begin
   const Digest: array of uint8 := try Native.Digest(Path);
   return Ok(Arrays.Slice(Digest, 8, 32));

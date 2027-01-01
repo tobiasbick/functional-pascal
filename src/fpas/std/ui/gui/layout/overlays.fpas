@@ -13,21 +13,21 @@ uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // Draw Child in Frame with Draw, Scope and Buffers. Use Id, Title and Style for the Open dialog. Send Dismiss when it closes.
-public procedure Dialog of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Dialog of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   var Buffers: Editors.Table;
   Draw: procedure(
-    var State: Widgets.FrameState of TMsg;
+    var State: Widgets.FrameState of [TMsg];
     var Table: Editors.Table;
     Path: string;
-    View: Views.View of TMsg
+    View: Views.View of [TMsg]
   );
   Id: string;
   Title: string;
   Style: Nav.DialogStyle;
   Open: boolean;
-  Child: Views.View of TMsg;
+  Child: Views.View of [TMsg];
   Dismiss: TMsg
 );
 begin
@@ -46,21 +46,21 @@ begin
 end procedure;
 
 // Use Draw and Buffers to render Child in Frame under Scope. Use Id, Title and Style for the Open sheet and send Dismiss on close.
-public procedure Sheet of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Sheet of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   var Buffers: Editors.Table;
   Draw: procedure(
-    var State: Widgets.FrameState of TMsg;
+    var State: Widgets.FrameState of [TMsg];
     var Table: Editors.Table;
     Path: string;
-    View: Views.View of TMsg
+    View: Views.View of [TMsg]
   );
   Id: string;
   Title: string;
   Style: Nav.SheetStyle;
   Open: boolean;
-  Child: Views.View of TMsg;
+  Child: Views.View of [TMsg];
   Dismiss: TMsg
 );
 begin
@@ -76,20 +76,20 @@ begin
 end procedure;
 
 // Draw PlainDialog in Frame under Scope with Buffers and Draw. Use Id,Title,Open,Child,Dismiss for this view.
-public procedure PlainDialog of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure PlainDialog of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   var Buffers: Editors.Table;
   Draw: procedure(
-    var State: Widgets.FrameState of TMsg;
+    var State: Widgets.FrameState of [TMsg];
     var Table: Editors.Table;
     Path: string;
-    View: Views.View of TMsg
+    View: Views.View of [TMsg]
   );
   Id: string;
   Title: string;
   Open: boolean;
-  Child: Views.View of TMsg;
+  Child: Views.View of [TMsg];
   Dismiss: TMsg
 );
 begin
@@ -102,19 +102,19 @@ begin
 end procedure;
 
 // Draw Popover in Frame under Scope with Buffers and Draw. Use Id,Width,Child for this view.
-public procedure Popover of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Popover of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   var Buffers: Editors.Table;
   Draw: procedure(
-    var State: Widgets.FrameState of TMsg;
+    var State: Widgets.FrameState of [TMsg];
     var Table: Editors.Table;
     Path: string;
-    View: Views.View of TMsg
+    View: Views.View of [TMsg]
   );
   Id: string;
   Width: float32;
-  Child: Views.View of TMsg
+  Child: Views.View of [TMsg]
 );
 begin
   if Buttons.BeginPopover(var Frame, Id, Width, false) then
@@ -124,21 +124,21 @@ begin
 end procedure;
 
 // Draw DialogFooter in Frame under Scope with Buffers and Draw. Use Children for this view.
-public procedure DialogFooter of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure DialogFooter of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   var Buffers: Editors.Table;
   Draw: procedure(
-    var State: Widgets.FrameState of TMsg;
+    var State: Widgets.FrameState of [TMsg];
     var Table: Editors.Table;
     Path: string;
-    View: Views.View of TMsg
+    View: Views.View of [TMsg]
   );
-  Children: array of Views.View of TMsg
+  Children: array of Views.View of [TMsg]
 );
 begin
   Navigation.BeginFooter(Frame.Ui);
-  for Child: Views.View of TMsg in Children do
+  for Child: Views.View of [TMsg] in Children do
     Draw(var Frame, var Buffers, Scope, Child);
   end for;
 

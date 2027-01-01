@@ -18,7 +18,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'app.fpas',
-    'program Main; uses Std.Marker as Marker; uses Std.Process as Process; begin Process.SetExitCode(Marker.Value()); end; end program;'
+    'program Main; uses Std.Marker as Marker; uses Std.Process as Process; begin Process.SetExitCode(Marker.Value()); end program;'
   );
   for Name: string in ['first', 'second'] do
     discard Dir.Create(Harness.Join(Work.Directory, Name)).Unwrap();
@@ -37,8 +37,9 @@ begin
       '12'
     end if;
     Harness.Write(
-      Work.Directory, Name + '/marker.fpas', 'unit Std.Marker;'#10 +
-        '// Return the ' + Name + ' marker.'#10'public function Value(): uint8; begin return ' +
+      Work.Directory, Name + '/marker.fpas', 'unit Std.Marker;' + #10 +
+        '// Return the ' + Name + ' marker.' + #10 +
+        'public function Value(): uint8; begin return ' +
         Code + '; end function; end unit;'
     );
   end for;
@@ -89,7 +90,7 @@ begin
     '{"version":1,"kind":"units","name":"core","standard":true,"namespaces":["Std.Marker"],"exports":["Std.Marker"]}'
   );
   Harness.Write(Work.Directory, 'marker.fpas', 'unit Std.Marker; end unit;');
-  Harness.Write(Work.Directory, 'plain.fpas', 'program Plain; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'plain.fpas', 'program Plain; begin null; end program;');
   discard Link.CreateSymbolic(
     Harness.Join(Work.Directory, 'std.workspace'), 'manifest', Link.TargetKind.File
   ).Unwrap();
@@ -113,7 +114,7 @@ procedure StdRootRejectsDirectoryInPlaceOfManifest();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'std.workspace')).Unwrap();
-  Harness.Write(Work.Directory, 'plain.fpas', 'program Plain; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'plain.fpas', 'program Plain; begin null; end program;');
 
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -173,7 +174,7 @@ begin
   for Name: string in ['one', 'two'] do
     Harness.Write(
       Work.Directory, Name + '.fpas',
-      'program Main; uses Std.Marker as Marker; uses Std.Process as Process; begin Process.SetExitCode(Marker.Value()); end; end program;'
+      'program Main; uses Std.Marker as Marker; uses Std.Process as Process; begin Process.SetExitCode(Marker.Value()); end program;'
     );
     Harness.Write(
       Work.Directory, Name + '.fpasproj',
@@ -226,7 +227,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'variants')).Unwrap();
   for Source: string in ['app.fpas', 'variants/APP.fpas'] do
-    Harness.Write(Work.Directory, Source, 'program Main; begin null; end; end program;');
+    Harness.Write(Work.Directory, Source, 'program Main; begin null; end program;');
   end for;
 
   Harness.Write(
@@ -252,7 +253,7 @@ procedure FailedWorkspaceBuildPreservesTargetsAndReusesUnchangedPrograms();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   for Name: string in ['app', 'other'] do
-    Harness.Write(Work.Directory, Name + '.fpas', 'program Main; begin null; end; end program;');
+    Harness.Write(Work.Directory, Name + '.fpas', 'program Main; begin null; end program;');
     Harness.Write(
       Work.Directory, Name + '.fpasproj',
       '{"version":1,"kind":"program","name":"' + Name + '","entry":"' + Name + '.fpas"}'
@@ -278,14 +279,14 @@ begin
   Harness.Write(
     Work.Directory,
     'app.fpas',
-    'program Main; begin panic(''updated''); end; end program;'
+    'program Main; begin panic(''updated''); end program;'
   );
-  Harness.Write(Work.Directory, 'other.fpas', 'program Broken; begin Missing; end; end program;');
+  Harness.Write(Work.Directory, 'other.fpas', 'program Broken; begin Missing; end program;');
   const Rejected: Harness.Execution := Harness.Compiler(Work.Directory, Cmd, 1);
   Assert.ContainsText('other.fpas', Rejected.Output);
   Assert.Equal(Original, File.ReadBytes(ProgramPath).Unwrap());
 
-  Harness.Write(Work.Directory, 'other.fpas', 'program Main; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'other.fpas', 'program Main; begin null; end program;');
   const Changed: Harness.Execution := Harness.Compiler(Work.Directory, Cmd, 0);
   Harness.ExpectText(Changed.Output, ['"status":"built"', '"status":"reused"']);
   Assert.NotEqual(Original, File.ReadBytes(ProgramPath).Unwrap());

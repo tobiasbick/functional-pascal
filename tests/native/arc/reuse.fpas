@@ -111,7 +111,7 @@ end procedure;
 procedure CheckWeak();
 begin
   var Items: array of int64 := [11, 12, 13];
-  const Watch: Memory.Weak of array of int64 := Memory.Weaken(Items);
+  const Watch: Memory.Weak of [array of int64] := Memory.Weaken(Items);
   Items := [Items[1], Items[2], Items[0]];
   case Memory.Target(Watch) of
     when Some(_):
@@ -140,7 +140,5 @@ begin
   CheckPayloads();
   CheckWeak();
   Console.WriteLn('reuse-ok');
-end;
-
 end program;
 

@@ -227,17 +227,17 @@ begin
   return true;
 end function;
 
-function BufferFrom of T(Items: array of T): ArrayList.Buffer of T;
+function BufferFrom of [T](Items: array of T): ArrayList.Buffer of [T];
 begin
-  var Out: ArrayList.Buffer of T := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [T] := ArrayList.Empty();
   ArrayList.InsertAll(var Out, 0, Items);
   return Out;
 end function;
 
 function AddValue(
-  var ValueTypes: ArrayList.Buffer of uint64;
-  var ValueRoles: ArrayList.Buffer of uint64;
-  var ValueTraced: ArrayList.Buffer of boolean;
+  var ValueTypes: ArrayList.Buffer of [uint64];
+  var ValueRoles: ArrayList.Buffer of [uint64];
+  var ValueTraced: ArrayList.Buffer of [boolean];
   LikeId: int64
 ): int64;
 begin
@@ -260,14 +260,14 @@ procedure Split(
   Position: int64;
   Reads: array of Ssa.Instruction;
   var Output: Ssa.Graph;
-  var ValueTypes: ArrayList.Buffer of uint64;
-  var ValueRoles: ArrayList.Buffer of uint64;
-  var ValueTraced: ArrayList.Buffer of boolean
+  var ValueTypes: ArrayList.Buffer of [uint64];
+  var ValueRoles: ArrayList.Buffer of [uint64];
+  var ValueTraced: ArrayList.Buffer of [boolean]
 );
 begin
   const Param: int64 := Graph.Blocks[Target].Parameters[Position];
   const First: int64 := ArrayList.Length(ValueTypes);
-  var ParamsBuf: ArrayList.Buffer of int64 := BufferFrom(Output.Blocks[Target].Parameters);
+  var ParamsBuf: ArrayList.Buffer of [int64] := BufferFrom(Output.Blocks[Target].Parameters);
   for Read: Ssa.Instruction in Reads do
     ArrayList.Append(
       var ParamsBuf,
@@ -289,14 +289,14 @@ begin
       end if;
     end for;
 
-    var OpsBuf: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+    var OpsBuf: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
     var OpsChanged: boolean := false;
     for E: int64 := 0 to Body.Edges.Length() - 1 do
       if Body.Edges[E].Target <> Target then
         continue;
       end if;
       const Id: int64 := Body.Edges[E].Arguments[Position];
-      var ArgsBuf: ArrayList.Buffer of int64 := BufferFrom(Output.Blocks[B].Edges[E].Arguments);
+      var ArgsBuf: ArrayList.Buffer of [int64] := BufferFrom(Output.Blocks[B].Edges[E].Arguments);
       const Def: Ssa.Instruction := Graph.Blocks[Scratch.GetIdx(DefBlock, Id)].Operations[
         Scratch.GetIdx(DefIndex, Id)
       ];
@@ -374,9 +374,9 @@ begin
   end for;
 
   var Output: Ssa.Graph := Graph;
-  var ValueTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  var ValueRoles: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  var ValueTraced: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var ValueTypes: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+  var ValueRoles: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+  var ValueTraced: ArrayList.Buffer of [boolean] := ArrayList.Empty();
   for B: int64 := 1 to Graph.Blocks.Length() - 1 do
     const Params: array of int64 := Graph.Blocks[B].Parameters;
     for P: int64 := 0 to Params.Length() - 1 do

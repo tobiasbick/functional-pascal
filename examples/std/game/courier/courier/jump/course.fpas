@@ -59,7 +59,7 @@ begin
   end if;
 end function;
 
-function Classify(Position: T.Cell; Tile: T.Tile): option of P.Surface;
+function Classify(Position: T.Cell; Tile: T.Tile): option of [P.Surface];
 begin
   return if (Position.Y = 0) and (Tile.Terrain = 1) then
     Some(P.Surface.Solid)

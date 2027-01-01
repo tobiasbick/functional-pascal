@@ -88,7 +88,7 @@ begin
 
   var Output: array of uint8 := [];
   var Requested: boolean := false;
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   for Step: int64 := 1 to 20 do
     case Child.WaitNext(Running, 5000).Unwrap() of
       when Some(Child.Event.Stdout(const Bytes: array of uint8)):

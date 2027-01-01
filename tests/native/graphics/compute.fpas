@@ -167,7 +167,7 @@ end procedure;
 function CheckDevice(
   Session: Driver.Context;
   Limits: ComputeDevice.Limits
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   Require(Limits.MaxStorageBufferRange >= 16384, 'Unexpectedly small maxStorageBufferRange');
   Require(Limits.MaxWorkGroupSizeX >= 64, 'Unexpectedly small maxComputeWorkGroupSize[0]');
@@ -181,7 +181,7 @@ begin
   // Corrupted SPIR-V must fail validation before Vulkan pipeline creation.
   var Broken: S.Words := Shaders.AddOffset(64);
   Broken[0] := 0;
-  using const BadPipeBlock: C.Block of Compute.PipelineHandles := C.Allocate(1);
+  using const BadPipeBlock: C.Block of [Compute.PipelineHandles] := C.Allocate(1);
   using const BadPipe: Compute.Pipeline := Compute.Pipeline(
     Data := Session.Data,
     Handles := BadPipeBlock.Address(),
@@ -189,7 +189,7 @@ begin
     TimestampPeriodNs := 0.0,
     TimestampValidBits := 0
   );
-  const BadStatus: result of (boolean, Model.VulkanError) := Compute.OpenPipeline(
+  const BadStatus: result of [boolean, Model.VulkanError] := Compute.OpenPipeline(
     Session.Data, BadPipe.Handles, Limits, Broken, Shaders.Kernel.AddOffset, 64, 8, 1
   );
   Require(
@@ -243,7 +243,7 @@ begin
   const Initial: array of Particles.Particle := Particles.Generate(Count, 42, 400, 400);
   const Groups: uint32 := try Compute.DispatchGroups(Count, 64, Count * 32, Limits);
 
-  using const SimBlock: C.Block of Particles.SimulatorHandles := C.Allocate(1);
+  using const SimBlock: C.Block of [Particles.SimulatorHandles] := C.Allocate(1);
   using const Sim: Particles.Simulator := Particles.Simulator(
     Session := Session,
     Handles := SimBlock.Address(),
@@ -381,7 +381,7 @@ begin
   CheckShaders();
   CheckDispatchLimits();
   CheckParticleSoa();
-  const Ran: result of (boolean, Model.VulkanError) := ComputeDevice.WithDevice(true, CheckDevice);
+  const Ran: result of [boolean, Model.VulkanError] := ComputeDevice.WithDevice(true, CheckDevice);
   case Ran of
     when Ok(_):
       Console.WriteLn('Vulkan compute checks passed');
@@ -390,7 +390,5 @@ begin
     when Error(_):
       discard Ran.Unwrap();
   end case;
-end;
-
 end program;
 

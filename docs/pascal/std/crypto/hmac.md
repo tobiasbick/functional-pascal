@@ -35,8 +35,6 @@ begin
   if Hmac.Verify(State, Tag).Unwrap() then
     Console.WriteLn('verified');
   end if;
-end;
-
 end program;
 
 ```

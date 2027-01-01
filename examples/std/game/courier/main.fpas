@@ -27,11 +27,11 @@ uses Courier.Route as Route;
 uses Courier.Trace as Trace;
 uses Courier.View as View;
 
-type Command = Host.Command of Route.Action;
+type Command = Host.Command of [Route.Action];
 
-type App = Desktop.Application of (Route.Walker, Route.Action, Feet.Contact, Route.Picture);
+type App = Desktop.Application of [Route.Walker, Route.Action, Feet.Contact, Route.Picture];
 
-function Bind(Code: int32; Pressed: boolean): option of Route.Action;
+function Bind(Code: int32; Pressed: boolean): option of [Route.Action];
 begin
   if (Code <> W.Left) and (Code <> W.Right) then
     return None;
@@ -48,7 +48,7 @@ begin
   end if;
 end function;
 
-function Step(State: Desktop.Context of Route.Walker): array of Command;
+function Step(State: Desktop.Context of [Route.Walker]): array of Command;
 begin
   if State.Paused then
     return [];
@@ -61,7 +61,7 @@ begin
   end if;
 end function;
 
-function Click(Event: W.Event; State: Desktop.Context of Route.Walker): array of Command;
+function Click(Event: W.Event; State: Desktop.Context of [Route.Walker]): array of Command;
 begin
   if State.Paused or (State.Display is None) then
     return [];
@@ -71,7 +71,7 @@ begin
     return Step(State);
   end if;
 
-  const Point: option of G.Point := Display.Pick(Event.X, Event.Y);
+  const Point: option of [G.Point] := Display.Pick(Event.X, Event.Y);
   if Point is None then
     return [];
   end if;
@@ -90,7 +90,7 @@ begin
   end if;
 end function;
 
-function Input(Event: W.Event; State: Desktop.Context of Route.Walker): array of Command;
+function Input(Event: W.Event; State: Desktop.Context of [Route.Walker]): array of Command;
 begin
   if (Event.Kind = W.Kind.Overflow) or ((Event.Kind = W.Kind.Focus) and not Event.Focused) then
     return [
@@ -128,7 +128,7 @@ begin
     end case;
   end if;
 
-  const Mapped: option of Game.Action of Route.Action := Game.MapKey(
+  const Mapped: option of [Game.Action of [Route.Action]] := Game.MapKey(
     State.Step + 1, State.Sequence, Event.Code, Event.Pressed, Bind
   );
   return if Mapped is Some(_) then
@@ -167,13 +167,14 @@ begin
     end if;
   end if;
 
-  var Finished: option of function(
+  var Finished: option of [function(
     Model: Route.Walker;
     Counters: Desktop.Statistics
-  ): boolean := None;
+  ): boolean] := None;
   if Once then
     Finished := Some(
-      function(Model: Route.Walker; Counters: Desktop.Statistics): boolean begin
+      function(Model: Route.Walker; Counters: Desktop.Statistics): boolean;
+      begin
         if Counters.Frames = 0 then
           return false;
         end if;
@@ -201,7 +202,8 @@ begin
     Assets := [Art.Load(), Atlas.Load()],
     Start := Start,
     Route := Input,
-    Draw := function(Picture: Route.Picture; Port: G.Viewport): S.Scene begin
+    Draw := function(Picture: Route.Picture; Port: G.Viewport): S.Scene;
+    begin
       return View.Draw(Picture, Walk, Zoom, Port);
     end function,
     Effect := Feet.Sounds(),
@@ -275,12 +277,12 @@ begin
       Id := Args[Index + 1];
     end if;
   end for;
-  const Sound: option of A.Options := if '--mute' in Args then
+  const Sound: option of [A.Options] := if '--mute' in Args then
     None
   else
     Some(A.Options(OutputId := Id, MaxStreams := 0))
   end if;
-  const Limit: option of uint64 := if Once then
+  const Limit: option of [uint64] := if Once then
     Some(Time.MonotonicMilliseconds().Unwrap() + 10000)
   else
     None
@@ -315,7 +317,7 @@ begin
   );
   const Once: boolean := '--once' in Args;
   case Desktop.Run(Play.Build(Once, Zoom), Options(Args, Once)) of
-    when Ok(const Answer: Desktop.Report of Runner.State):
+    when Ok(const Answer: Desktop.Report of [Runner.State]):
       const Model: Runner.State := Answer.Model;
       const X: int32 := Course.Pixel(Model.Motion.Body.Bounds.X + 40);
       const Y: int32 := Course.Pixel(Model.Motion.Body.Bounds.Bottom());
@@ -344,7 +346,7 @@ begin
   const Once: boolean := Wake or Replay or Animate or ('--once' in Args);
   const Demo: App := Build(Turns, Once, Wake, Replay, Animate, Skip, Zoom);
   case Desktop.Run(Demo, Options(Args, Once)) of
-    when Ok(const Answer: Desktop.Report of Route.Walker):
+    when Ok(const Answer: Desktop.Report of [Route.Walker]):
       Console.WriteLn(
         $'{Protocol(Answer.Counters.Desktop)} steps {Answer.Step} position {Answer.Model.X} contacts {Answer.Model.Steps}'
       );
@@ -379,7 +381,5 @@ begin
     'Night Mail | Arrows or click turn | Space pauses | Enter steps | S skips | R redraws | Esc closes'
   );
   RunRoute(Args, Zoom);
-end;
-
 end program;
 

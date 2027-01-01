@@ -313,11 +313,11 @@ begin
     Codes.ExpectedSyntax,
     'parse'
   );
-  return Issue with
+  return Issue with (
     Expected := Some(
       Diagnostics.Expectation(Kind := 'token', Expected := [Spelling], Found := Found)
-    );
-  end with;
+    )
+  );
 end function;
 
 // Report whether the source Word is reserved syntax.
@@ -327,7 +327,7 @@ begin
 end function;
 
 // Return Text when it is a valid identifier. Return None for reserved names or invalid spelling.
-public function IdentifierKey(Text: string): option of string;
+public function IdentifierKey(Text: string): option of [string];
 begin
   const Bytes: array of uint8 := Text.ToUtf8Bytes();
   if (Bytes.Length() = 0) or (Identifiers.Past(Bytes, 0) <> Bytes.Length()) then

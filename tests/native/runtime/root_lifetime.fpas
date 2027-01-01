@@ -52,7 +52,5 @@ begin
   if Total <> 122 then
     panic('Lost a live array across an ARC commit');
   end if;
-end;
-
 end program;
 

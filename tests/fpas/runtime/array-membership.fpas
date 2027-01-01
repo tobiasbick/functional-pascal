@@ -4,7 +4,7 @@ program ArrayMembership;
 
 uses Std.Interop.C as C;
 
-procedure Verify of T(Fill: T; Last: T; Match: T; Missing: T);
+procedure Verify of [T](Fill: T; Last: T; Match: T; Missing: T);
 where T: Equatable;
 begin
   var Items: array of T := array.CreateFilled(65, Fill);
@@ -43,7 +43,5 @@ begin
   end if;
 
   Verify(C.FromFloat64(0.0), C.NaN64(), C.NaN64(), C.Infinity64(false));
-end;
-
 end program;
 

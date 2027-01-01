@@ -17,8 +17,8 @@ end error;
 type FakeSource = record
   Ready: Atomics.I64;
   Registrations: Atomics.I64;
-  Target: Mailboxes.Mailbox of Mailboxes.Mailbox of int64;
-  TokenSlot: Mailboxes.Mailbox of int64;
+  Target: Mailboxes.Mailbox of [Mailboxes.Mailbox of [int64]];
+  TokenSlot: Mailboxes.Mailbox of [int64];
 end record;
 
 function MakeSource(): FakeSource;
@@ -34,10 +34,12 @@ end function;
 function AsWaitSource(Src: FakeSource): Tasks.WaitSource;
 begin
   return Tasks.WaitSource(
-    PollReady := function(): boolean begin
+    PollReady := function(): boolean;
+    begin
       return Atomics.LoadI64(Src.Ready) <> 0;
     end function,
-    Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+    Register := function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
+    begin
       discard Atomics.FetchAddI64(Src.Registrations, 1);
       if Atomics.LoadI64(Src.Ready) <> 0 then
         return true;
@@ -49,7 +51,8 @@ begin
       discard Mailboxes.Offer(Src.TokenSlot, Token);
       return Atomics.LoadI64(Src.Ready) <> 0;
     end function,
-    Unregister := procedure(Token: int64) begin
+    Unregister := procedure(Token: int64);
+    begin
       discard Mailboxes.Receive(Src.Target, 0);
       discard Mailboxes.Receive(Src.TokenSlot, 0);
       discard Atomics.FetchAddI64(Src.Registrations, -1);
@@ -97,10 +100,12 @@ begin
   const B: FakeSource := MakeSource();
   const C: FakeSource := MakeSource();
   const DualTriggerC: Tasks.WaitSource := Tasks.WaitSource(
-    PollReady := function(): boolean begin
+    PollReady := function(): boolean;
+    begin
       return Atomics.LoadI64(C.Ready) <> 0;
     end function,
-    Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+    Register := function(Notify: Mailboxes.Mailbox of [int64]; Token: int64): boolean;
+    begin
       discard Atomics.FetchAddI64(C.Registrations, 1);
       // Both C (2) and A (0) become ready simultaneously during registration.
       Atomics.StoreI64(C.Ready, 1);
@@ -108,7 +113,8 @@ begin
       discard Mailboxes.Offer(Notify, Token);
       return true;
     end function,
-    Unregister := procedure(Token: int64) begin
+    Unregister := procedure(Token: int64);
+    begin
       discard Atomics.FetchAddI64(C.Registrations, -1);
     end procedure
   );
@@ -124,20 +130,23 @@ end procedure;
 procedure RunRaceCases(Limit: int64);
 begin
   const SiblingRanAfterWin: Atomics.I64 := Atomics.NewI64(0);
-  const Res: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+  const Res: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
       // 1. Empty race
-      const Empty: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(Scope, []);
+      const Empty: Tasks.RaceOutcome of [int64, Fault] := Tasks.Race(Scope, []);
       Assert.IsTrue(Empty is Tasks.RaceOutcome.Empty);
 
       // 2. First success wins and slow/pending sibling is cancelled and joined before return.
-      const Win: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+      const Win: Tasks.RaceOutcome of [int64, Fault] := Tasks.Race(
         Scope,
         [
-          function(): result of (int64, Fault) begin
+          function(): result of [int64, Fault];
+          begin
             return Ok(42);
           end function,
-          function(): result of (int64, Fault) begin
+          function(): result of [int64, Fault];
+          begin
             discard Timers.Sleep(Time.FromSeconds(30));
             Atomics.StoreI64(SiblingRanAfterWin, 1);
             return Ok(99);
@@ -149,27 +158,31 @@ begin
 
       // 3. Expected error returned first wins.
       if Limit > 1 then
-        const FailWin: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+        const FailWin: Tasks.RaceOutcome of [int64, Fault] := Tasks.Race(
           Scope,
           [
-            function(): result of (int64, Fault) begin
+            function(): result of [int64, Fault];
+            begin
               discard Timers.Sleep(Time.FromSeconds(30));
               return Ok(1);
             end function,
-            function(): result of (int64, Fault) begin
+            function(): result of [int64, Fault];
+            begin
               return Error(Fault.Boom);
             end function
           ]
         );
         Assert.IsTrue(FailWin is Tasks.RaceOutcome.Finished(1, Error(Fault.Boom)));
       else
-        const FailFirst: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+        const FailFirst: Tasks.RaceOutcome of [int64, Fault] := Tasks.Race(
           Scope,
           [
-            function(): result of (int64, Fault) begin
+            function(): result of [int64, Fault];
+            begin
               return Error(Fault.Boom);
             end function,
-            function(): result of (int64, Fault) begin
+            function(): result of [int64, Fault];
+            begin
               discard Timers.Sleep(Time.FromSeconds(30));
               return Ok(1);
             end function
@@ -179,19 +192,21 @@ begin
       end if;
 
       // 4. Simultaneous completion: verify valid winning outcome and all siblings joined.
-      const Tie: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+      const Tie: Tasks.RaceOutcome of [int64, Fault] := Tasks.Race(
         Scope,
         [
-          function(): result of (int64, Fault) begin
+          function(): result of [int64, Fault];
+          begin
             return Ok(10);
           end function,
-          function(): result of (int64, Fault) begin
+          function(): result of [int64, Fault];
+          begin
             return Ok(20);
           end function
         ]
       );
       case Tie of
-        when Tasks.RaceOutcome.Finished(const Index: int64, const Value: result of (int64, Fault)):
+        when Tasks.RaceOutcome.Finished(const Index: int64, const Value: result of [int64, Fault]):
           if Limit = 1 then
             Assert.Equal(cast 0 as int64, Index);
           else
@@ -221,19 +236,22 @@ end procedure;
 @Test.Fact
 procedure RaceCancelsAlreadySleepingSiblingPromptlyMultiWorker();
 begin
-  const Started: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Started: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   const SiblingRanAfterWin: Atomics.I64 := Atomics.NewI64(0);
-  const Res: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const Win: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+  const Res: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const Win: Tasks.RaceOutcome of [int64, Fault] := Tasks.Race(
         Scope,
         [
-          function(): result of (int64, Fault) begin
+          function(): result of [int64, Fault];
+          begin
             Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(_));
             discard Timers.Sleep(Time.FromMilliseconds(20));
             return Ok(42);
           end function,
-          function(): result of (int64, Fault) begin
+          function(): result of [int64, Fault];
+          begin
             discard Mailboxes.Offer(Started, 1);
             discard Timers.Sleep(Time.FromSeconds(30));
             Atomics.StoreI64(SiblingRanAfterWin, 1);
@@ -262,22 +280,26 @@ end record;
 @Test.Fact
 procedure RaceCallerCancellationCancelsAndJoinsSiblings();
 begin
-  const Started: Mailboxes.Mailbox of int64 := Mailboxes.Open(2);
+  const Started: Mailboxes.Mailbox of [int64] := Mailboxes.Open(2);
   const Cleaned: Atomics.I64 := Atomics.NewI64(0);
-  const Res: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const Racer: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+  const Res: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const Racer: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Tasks.Race(
             Scope,
             [
-              function(): result of (int64, Fault) begin
+              function(): result of [int64, Fault];
+              begin
                 using const G: FlagGuard := FlagGuard(Flag := Cleaned);
                 discard Mailboxes.Offer(Started, 0);
                 discard Timers.Sleep(Time.FromSeconds(30));
                 return Ok(0);
               end function,
-              function(): result of (int64, Fault) begin
+              function(): result of [int64, Fault];
+              begin
                 using const G: FlagGuard := FlagGuard(Flag := Cleaned);
                 discard Mailboxes.Offer(Started, 1);
                 discard Timers.Sleep(Time.FromSeconds(30));

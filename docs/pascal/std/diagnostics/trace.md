@@ -26,7 +26,7 @@ Both types keep their integer fields private.
 
 - `Trace`: the `TraceId` shared by a root span and all descendants.
 - `Span`: the `SpanId` for the current span.
-- `ParentSpan`: `option of SpanId` (`None` for a root span, `Some(Parent.Span)` for a child).
+- `ParentSpan`: `option of [SpanId]` (`None` for a root span, `Some(Parent.Span)` for a child).
 
 `Outcome` records how a span ended:
 

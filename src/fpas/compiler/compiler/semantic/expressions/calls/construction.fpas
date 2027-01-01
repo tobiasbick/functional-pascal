@@ -262,9 +262,11 @@ begin
     return;
   end if;
   const Item: Binding.Argument := Args[0];
-  if not (Item.Name in ['', 'Value']) or Item.Borrowed then
+  if (Item.Name <> '') or Item.Borrowed then
     const Start: int64 := Model.NodeAt(UnitData, Item.NodeId).StartByte;
-    Model.TokenProblem(Codes.VariantPayload, var UnitData, Start, 'The payload field is Value');
+    Model.TokenProblem(
+      Codes.VariantPayload, var UnitData, Start, Name + ' requires one positional value argument.'
+    );
     return;
   end if;
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Output);

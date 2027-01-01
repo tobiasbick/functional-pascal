@@ -77,11 +77,7 @@ end function;
 function LiteralText(Tree: Syntax.Pool; ArgId: int64): array of uint8;
 begin
   const Item: Nodes.Node := Syntax.Read(Tree, ArgId);
-  if Item.Tag <> Nodes.Kind.Literal then
-    Origin.FailAt(Item.StartByte, 'Text needs a string literal');
-  end if;
-
-  case Val.DecodeText(Item.StartByte) of
+  case Syntax.ConstantText(Tree, ArgId, Origin.Document()) of
     when Some(const Bytes: array of uint8):
       if (Bytes.Length() = 0) or (cast 0 as uint8 in Bytes) then
         Origin.FailAt(Item.StartByte, 'Text needs a nonempty string literal without NUL');

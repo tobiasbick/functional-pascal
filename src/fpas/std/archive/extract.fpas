@@ -70,11 +70,11 @@ public type Session = record
   // Collision tracker across extracted entries and parent directories.
   Registry: ArchivePaths.Registry;
   // Created relative file paths in creation order for targeted rollback.
-  CreatedFiles: ArrayList.Buffer of string;
+  CreatedFiles: ArrayList.Buffer of [string];
   // Created relative directory paths in creation order for reverse rollback.
-  CreatedDirs: ArrayList.Buffer of string;
+  CreatedDirs: ArrayList.Buffer of [string];
   // Relative directory paths already created or verified in the staging root.
-  KnownDirs: HashMap.Table of (string, boolean);
+  KnownDirs: HashMap.Table of [string, boolean];
   // Number of extracted entries counted against Limits.MaxEntries.
   EntryCount: uint64;
   // Cumulative expanded bytes written across committed and active files.
@@ -82,7 +82,7 @@ public type Session = record
   // Monotonic counter used to allocate unique part filenames.
   NextPartId: uint64;
   // Currently open streaming file entry, if any.
-  Active: option of ActiveFile;
+  Active: option of [ActiveFile];
   // True once Commit or Rollback has finalized the session.
   Closed: boolean;
 end record;
@@ -106,7 +106,7 @@ begin
 end function;
 
 // Convert an Fs.IoError result into an ExtractError result.
-function MapIo of T(Outcome: result of (T, Fs.IoError)): result of (T, ExtractError);
+function MapIo of [T](Outcome: result of [T, Fs.IoError]): result of [T, ExtractError];
 begin
   case Outcome of
     when Ok(const Value: T):
@@ -118,7 +118,7 @@ end function;
 
 // Create a private sibling staging directory, verify containment with OpenRoot, and keep it
 // so the Session owns explicit targeted cleanup.
-function CreateAndKeepStage(StageParent: string): result of (string, Fs.IoError);
+function CreateAndKeepStage(StageParent: string): result of [string, Fs.IoError];
 begin
   using const Staging: Temp.Entry := try Temp.CreateDirectory(StageParent, '.fpas-extract-');
   const StagePath: string := try Temp.Path(Staging);
@@ -135,7 +135,7 @@ public function CreateStageWithPolicy(
   Destination: string;
   Limits: ExtractLimits;
   Policy: ArchivePaths.PathPolicy
-): result of (Session, ExtractError);
+): result of [Session, ExtractError];
 requires (Limits.Paths.MaxPathBytes > 0) and (Limits.Paths.MaxPathDepth > 0)
   and (Limits.Paths.MaxSegmentBytes > 0);
 begin
@@ -193,7 +193,7 @@ end function;
 public function CreateStage(
   Destination: string;
   Limits: ExtractLimits
-): result of (Session, ExtractError);
+): result of [Session, ExtractError];
 requires (Limits.Paths.MaxPathBytes > 0) and (Limits.Paths.MaxPathDepth > 0)
   and (Limits.Paths.MaxSegmentBytes > 0);
 begin
@@ -205,7 +205,7 @@ function ValidateAndRegister(
   var S: Session;
   RawPath: string;
   IsDirectory: boolean
-): result of (ArchivePaths.ValidatedPath, ExtractError);
+): result of [ArchivePaths.ValidatedPath, ExtractError];
 begin
   var Valid: ArchivePaths.ValidatedPath := ArchivePaths.ValidatedPath(
     Canonical := '',
@@ -250,7 +250,7 @@ function EnsureDirectoriesInRoot(
   var S: Session;
   Segments: array of string;
   DirCount: int64
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   using const Root: File.Root := try File.OpenRoot(S.StagePath);
   var Prefix: string := '';
@@ -288,7 +288,7 @@ function EnsureDirectoriesAtStage(
   var S: Session;
   Segments: array of string;
   DirCount: int64
-): result of (boolean, ExtractError);
+): result of [boolean, ExtractError];
 begin
   case EnsureDirectoriesInRoot(var S, Segments, DirCount) of
     when Ok(true):
@@ -306,7 +306,7 @@ function StageWriteAndMove(
   PartName: string;
   TargetPath: string;
   Data: array of uint8
-): result of (uint64, Fs.IoError);
+): result of [uint64, Fs.IoError];
 begin
   using const Root: File.Root := try File.OpenRoot(StagePath);
   var Written: uint64 := 0;
@@ -346,7 +346,7 @@ end function;
 function CreateEmptyPartAtStage(
   StagePath: string;
   PartName: string
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   using const Root: File.Root := try File.OpenRoot(StagePath);
   using const Writer: File.Writer := try File.OpenWriteAt(Root, PartName, File.WriteMode.CreateNew);
@@ -358,7 +358,7 @@ function AppendPartAtStage(
   StagePath: string;
   PartName: string;
   Data: array of uint8
-): result of (uint64, Fs.IoError);
+): result of [uint64, Fs.IoError];
 begin
   using const Root: File.Root := try File.OpenRoot(StagePath);
   using const Writer: File.Writer := try File.OpenWriteAt(Root, PartName, File.WriteMode.Append);
@@ -370,7 +370,7 @@ function SyncAndMovePartAtStage(
   StagePath: string;
   PartName: string;
   TargetPath: string
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   using const Root: File.Root := try File.OpenRoot(StagePath);
   begin
@@ -382,7 +382,7 @@ begin
 end function;
 
 // Delete a staging part file inside StagePath, treating NotFound as already removed.
-function DeletePartAtStage(StagePath: string; PartName: string): result of (boolean, Fs.IoError);
+function DeletePartAtStage(StagePath: string; PartName: string): result of [boolean, Fs.IoError];
 begin
   using const Root: File.Root := try File.OpenRoot(StagePath);
   case File.DeleteAt(Root, PartName) of
@@ -396,7 +396,7 @@ begin
 end function;
 
 // Validate, register, and create a directory entry inside the session's staging directory.
-public function EnsureDirectory(var S: Session; RawPath: string): result of (boolean, ExtractError);
+public function EnsureDirectory(var S: Session; RawPath: string): result of [boolean, ExtractError];
 begin
   if S.Closed or (S.Active is Some(_)) then
     return Error(ExtractError.UnsupportedEntry);
@@ -417,7 +417,7 @@ public function WriteFileBytes(
   var S: Session;
   RawPath: string;
   Data: array of uint8
-): result of (boolean, ExtractError);
+): result of [boolean, ExtractError];
 begin
   if S.Closed or (S.Active is Some(_)) then
     return Error(ExtractError.UnsupportedEntry);
@@ -448,7 +448,7 @@ begin
 end function;
 
 // Begin streaming a regular file entry into a new temporary part file inside the staging root.
-public function BeginFile(var S: Session; RawPath: string): result of (boolean, ExtractError);
+public function BeginFile(var S: Session; RawPath: string): result of [boolean, ExtractError];
 begin
   if S.Closed or (S.Active is Some(_)) then
     return Error(ExtractError.UnsupportedEntry);
@@ -473,7 +473,7 @@ end function;
 public function WriteFileChunk(
   var S: Session;
   Data: array of uint8
-): result of (uint64, ExtractError);
+): result of [uint64, ExtractError];
 begin
   if S.Closed then
     return Error(ExtractError.UnsupportedEntry);
@@ -502,16 +502,14 @@ begin
 
   const Written: uint64 := try MapIo(AppendPartAtStage(S.StagePath, Active.PartName, Data));
   S.Active := Some(
-    Active with
-      BytesWritten := Active.BytesWritten + Written;
-    end with
+    Active with (BytesWritten := Active.BytesWritten + Written)
   );
   S.TotalBytes := S.TotalBytes + Written;
   return Ok(Written);
 end function;
 
 // Synchronize and atomically move the active streaming part file into its target path.
-public function CommitFile(var S: Session): result of (uint64, ExtractError);
+public function CommitFile(var S: Session): result of [uint64, ExtractError];
 begin
   if S.Closed then
     return Error(ExtractError.UnsupportedEntry);
@@ -533,7 +531,7 @@ begin
 end function;
 
 // Delete the active streaming part file without publishing it and subtract its bytes.
-public function AbortFile(var S: Session): result of (boolean, ExtractError);
+public function AbortFile(var S: Session): result of [boolean, ExtractError];
 begin
   if S.Closed then
     return Error(ExtractError.UnsupportedEntry);
@@ -547,7 +545,7 @@ begin
       return Ok(true);
   end case;
 
-  var Failure: option of ExtractError := None;
+  var Failure: option of [ExtractError] := None;
   case DeletePartAtStage(S.StagePath, Active.PartName) of
     when Ok(_):
       null;
@@ -566,7 +564,7 @@ begin
 end function;
 
 // Atomically publish the verified staging directory to S.Destination.
-public function Commit(var S: Session): result of (string, ExtractError);
+public function Commit(var S: Session): result of [string, ExtractError];
 begin
   if S.Closed or (S.Active is Some(_)) then
     return Error(ExtractError.UnsupportedEntry);
@@ -588,9 +586,9 @@ begin
 end function;
 
 // Delete created entries under Root in reverse order and return the first cleanup error.
-function CleanupUnderRoot(var S: Session; Root: File.Root): option of ExtractError;
+function CleanupUnderRoot(var S: Session; Root: File.Root): option of [ExtractError];
 begin
-  var FirstFailure: option of ExtractError := None;
+  var FirstFailure: option of [ExtractError] := None;
   case S.Active of
     when Some(const Active: ActiveFile):
       case File.DeleteAt(Root, Active.PartName) of
@@ -645,7 +643,7 @@ begin
 end function;
 
 // Open S.StagePath and remove all created entries under it.
-function CleanupStageContents(var S: Session): result of (option of ExtractError, Fs.IoError);
+function CleanupStageContents(var S: Session): result of [option of [ExtractError], Fs.IoError];
 begin
   using const Root: File.Root := try File.OpenRoot(S.StagePath);
   return Ok(CleanupUnderRoot(var S, Root));
@@ -653,15 +651,15 @@ end function;
 
 // Remove only entries created by this extraction session in reverse order, then remove the empty
 // staging directory. Reports IncompleteCleanup if any removal fails and leaves Destination absent.
-public function Rollback(var S: Session): result of (boolean, ExtractError);
+public function Rollback(var S: Session): result of [boolean, ExtractError];
 begin
   if S.Closed then
     return Ok(true);
   end if;
 
-  var FirstFailure: option of ExtractError := None;
+  var FirstFailure: option of [ExtractError] := None;
   case CleanupStageContents(var S) of
-    when Ok(const CleanupErr: option of ExtractError):
+    when Ok(const CleanupErr: option of [ExtractError]):
       FirstFailure := CleanupErr;
     when Error(const Cause: Fs.IoError):
       FirstFailure := Some(ExtractError.IncompleteCleanup(S.StagePath, Cause));

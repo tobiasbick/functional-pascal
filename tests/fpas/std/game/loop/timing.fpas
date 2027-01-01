@@ -17,7 +17,7 @@ begin
   Assert.Equal(0, State.Pending());
   Assert.IsFalse(State.Paused());
 
-  const Pass: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(125)).Unwrap();
+  const Pass: G.Report of [string] := G.AdvanceTime(var State, Time.FromMilliseconds(125)).Unwrap();
   Assert.Equal(2, Pass.Steps);
   Assert.Equal(2, State.Model());
   Assert.Equal(2, State.StepNumber());
@@ -59,7 +59,10 @@ end procedure;
 procedure LimitsEachPassWithoutDroppingDebtOrExtrapolating();
 begin
   var State: Counter.Session := Counter.Open(G.Options());
-  const First: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(625)).Unwrap();
+  const First: G.Report of [string] := G.AdvanceTime(
+    var State,
+    Time.FromMilliseconds(625)
+  ).Unwrap();
   Assert.Equal(5, First.Steps);
   Assert.Equal(7, First.Debt);
   Assert.Equal(25000000, First.RemainderNs);
@@ -67,12 +70,12 @@ begin
   Assert.IsFalse(First.Overloaded);
   Assert.Equal(Counter.Frame(Previous := 4, Current := 5, Fraction := 1.0), G.Describe(State));
 
-  const Second: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(0)).Unwrap();
+  const Second: G.Report of [string] := G.AdvanceTime(var State, Time.FromMilliseconds(0)).Unwrap();
   Assert.Equal(5, Second.Steps);
   Assert.Equal(2, Second.Debt);
   Assert.IsTrue(Second.Overloaded);
   Assert.Equal(1.0, Second.Fraction);
-  const Last: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(0)).Unwrap();
+  const Last: G.Report of [string] := G.AdvanceTime(var State, Time.FromMilliseconds(0)).Unwrap();
   Assert.Equal(2, Last.Steps);
   Assert.Equal(0, Last.Debt);
   Assert.Equal(25000000, Last.RemainderNs);
@@ -85,19 +88,19 @@ end procedure;
 procedure PreservesSubnanosecondTickFractionsAtSixtyHertz();
 begin
   var State: Counter.Session := Counter.Open(G.Options(Mode := G.Mode.RealTime(60, 60)));
-  const Early: G.Report of string := G.AdvanceTime(
+  const Early: G.Report of [string] := G.AdvanceTime(
     var State,
     Time.Duration(Total := 16666666)
   ).Unwrap();
   Assert.Equal(0, Early.Steps);
   Assert.Equal(16666666, Early.RemainderNs);
   Assert.IsTrue(Early.Fraction < 1.0);
-  const First: G.Report of string := G.AdvanceTime(var State, Time.Duration(Total := 1)).Unwrap();
+  const First: G.Report of [string] := G.AdvanceTime(var State, Time.Duration(Total := 1)).Unwrap();
   Assert.Equal(1, First.Steps);
   Assert.Equal(0, First.RemainderNs);
   Assert.IsTrue(First.Fraction > 0.0);
 
-  const Rest: G.Report of string := G.AdvanceTime(
+  const Rest: G.Report of [string] := G.AdvanceTime(
     var State,
     Time.Duration(Total := 983333333)
   ).Unwrap();
@@ -114,7 +117,7 @@ begin
   const Huge: Time.Duration := Time.Duration(Total := (cast 1 as int128) shl 126);
   Assert.IsTrue(G.AdvanceTime(var State, Huge) is Error(G.GameError.StepOverflow));
   Assert.Equal(0, State.StepNumber());
-  const Limit: G.Report of string := G.AdvanceTime(
+  const Limit: G.Report of [string] := G.AdvanceTime(
     var State,
     Time.FromSeconds(9223372036854775807)
   ).Unwrap();
@@ -123,7 +126,7 @@ begin
   Assert.IsTrue(G.AdvanceTime(var State, Time.FromSeconds(1)) is Error(G.GameError.StepOverflow));
   Assert.Equal(1, State.StepNumber());
 
-  const Last: G.Report of string := G.AdvanceTime(var State, Time.FromMilliseconds(999)).Unwrap();
+  const Last: G.Report of [string] := G.AdvanceTime(var State, Time.FromMilliseconds(999)).Unwrap();
   Assert.Equal(9223372036854775805, Last.Debt);
   Assert.Equal(999000000, Last.RemainderNs);
   Assert.IsTrue(
@@ -145,7 +148,7 @@ begin
         (I * 1000003) mod 17000000
       end if;
       Elapsed := Elapsed + Interval;
-      const Pass: G.Report of string := G.AdvanceTime(
+      const Pass: G.Report of [string] := G.AdvanceTime(
         var State,
         Time.Duration(Total := cast Interval as int128)
       ).Unwrap();

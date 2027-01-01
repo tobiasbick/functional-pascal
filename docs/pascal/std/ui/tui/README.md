@@ -9,7 +9,7 @@ Test the full workflow with the keyboard before adding mouse actions.
 ## Example context
 
 The [checked fragments](../../../program-structure/build/documentation-examples.md) import `Std.Ui.Tui` as `Tui` and `Std.Ui.Tui.Views` as `Views`.
-The test declares `type View = Views.View of string;`. Return `Sample` from a terminal view that sends string messages.
+The test declares `type View = Views.View of [string];`. Return `Sample` from a terminal view that sends string messages.
 Use the message type of your application for the final view.
 
 | Task | Reference |

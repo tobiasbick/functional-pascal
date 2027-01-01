@@ -4,7 +4,5 @@ program IntegerSlash;
 
 begin
   discard 1 / 2;
-end;
-
 end program;
 

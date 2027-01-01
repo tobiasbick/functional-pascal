@@ -286,9 +286,9 @@ begin
   Emit(Out, $20, Temp + 1);
   Buffer.Byte(Out, $6A);
   Access(Out, $36, 0);
-  Append(Out, ''#10);
+  Append(Out, '' + #10);
   Buffer.Byte(Out, $05);
-  Append(Out, '[truncated]'#10);
+  Append(Out, '[truncated]' + #10);
   Buffer.Byte(Out, $0B);
 end procedure;
 

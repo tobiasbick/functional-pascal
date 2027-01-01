@@ -12,8 +12,8 @@ uses Std.Io.Streams.Transfer as Transfer;
 uses Std.Process as Process;
 uses Std.Time as Time;
 
-type Source of H = constraint
-  function Read(Self: Source of H; Input: H; var Target: array of uint8): int64;
+type Source of [H] = constraint
+  function Read(Self: Source of [H]; Input: H; var Target: array of uint8): int64;
 end constraint;
 
 function CopyBlock(
@@ -56,7 +56,7 @@ begin
   );
 end function;
 
-type FileOps = record is Source of File.Reader
+type FileOps = record is Source of [File.Reader]
   // Borrow Input, fill Target and return the byte count for this implementation of Source.
   public function Read(Self: FileOps; Input: File.Reader; var Target: array of uint8): int64;
   begin
@@ -64,7 +64,7 @@ type FileOps = record is Source of File.Reader
   end function;
 end record;
 
-type PipeOps = record is Source of Pipes.Handle
+type PipeOps = record is Source of [Pipes.Handle]
   // Borrow Input, fill Target and return the byte count for this implementation of Source.
   public function Read(Self: PipeOps; Input: Pipes.Handle; var Target: array of uint8): int64;
   begin
@@ -72,13 +72,13 @@ type PipeOps = record is Source of Pipes.Handle
   end function;
 end record;
 
-function Constrained of (H, R)(Input: H; var Target: array of uint8; Ops: R): int64;
-where R: Source of H;
+function Constrained of [H, R](Input: H; var Target: array of uint8; Ops: R): int64;
+where R: Source of [H];
 begin
   return Ops.Read(Input, var Target);
 end function;
 
-function Callback of H(
+function Callback of [H](
   Input: H;
   var Target: array of uint8;
   Read: function(Input: H; var Target: array of uint8): int64
@@ -98,7 +98,7 @@ function PullFile(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, Fs.IoError);
+): result of [Transfer.ReadStep, Fs.IoError];
 begin
   const Data: array of uint8 := try File.ReadChunk(Input, cast Count as uint64);
   return Ok(Transfer.ReadStep.Data(CopyBlock(Data, var Target, Offset, Count)));
@@ -110,7 +110,7 @@ function PullPipe(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, Fs.IoError);
+): result of [Transfer.ReadStep, Fs.IoError];
 begin
   const Data: array of uint8 := try Pipes.Read(Input, cast Count as uint64, WaitMs);
   return Ok(Transfer.ReadStep.Data(CopyBlock(Data, var Target, Offset, Count)));
@@ -223,7 +223,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

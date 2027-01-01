@@ -17,9 +17,9 @@ type Key = Console.Key;
 procedure VisibleFocus(S: H.Session; Id: string);
 begin
   Assert.Equal(Id, H.Focus(S));
-  const Frame: Frames.Frame of G.Msg := Head.Snapshot(S).Picture;
+  const Frame: Frames.Frame of [G.Msg] := Head.Snapshot(S).Picture;
   var Count: int64 := 0;
-  for Target: Frames.Control of G.Msg in Frames.Controls(Frame) do
+  for Target: Frames.Control of [G.Msg] in Frames.Controls(Frame) do
     if Target.Focused then
       Assert.Equal(Id, Target.Id);
       Assert.IsTrue(Target.Enabled);

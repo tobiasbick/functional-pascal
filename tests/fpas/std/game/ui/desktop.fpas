@@ -17,9 +17,9 @@ uses Std.Ui.Window as W;
 uses Tests.Fpas.Std.Game.Counter as Counter;
 uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
 
-type Example = D.Application of (int64, string, string, Counter.Frame);
+type Example = D.Application of [int64, string, string, Counter.Frame];
 
-function Route(Event: W.Event; Input: D.Context of int64): array of H.Command of string;
+function Route(Event: W.Event; Input: D.Context of [int64]): array of H.Command of [string];
 begin
   return [];
 end function;
@@ -29,7 +29,7 @@ begin
   return S.Scene();
 end function;
 
-function Effect(Item: Game.Effect of string): option of D.Cue;
+function Effect(Item: Game.Effect of [string]): option of [D.Cue];
 begin
   return None;
 end function;
@@ -56,14 +56,14 @@ function Handle(
   Local: U.State;
   Model: int64;
   Display: S.Display
-): U.Reply of string;
+): U.Reply of [string];
 begin
   return U.Reply();
 end function;
 
 function Demo(): Example;
 begin
-  const Bind: U.Binding of (int64, string) := U.Binding(View := Show, Update := Handle);
+  const Bind: U.Binding of [int64, string] := U.Binding(View := Show, Update := Handle);
   return D.Application(
     Initial := Counter.Open(Game.Options(Mode := Game.Mode.TurnBased)),
     Route := Route,
@@ -71,7 +71,8 @@ begin
     Effect := Effect,
     Controls := Some(Bind),
     Finished := Some(
-      function(Model: int64; Stats: D.Statistics): boolean begin
+      function(Model: int64; Stats: D.Statistics): boolean;
+      begin
         return Stats.Frames > 0;
       end function
     )
@@ -81,19 +82,13 @@ end function;
 @Test.Fact
 procedure TheDesktopOwnsTheUiAtlasAndChecksForNameCollisionsBeforeOpeningAWindow();
 begin
-  const Conflict: Example := Demo() with
-    Assets := [U.Bitmap.Atlas()];
-  end with;
+  const Conflict: Example := Demo() with (Assets := [U.Bitmap.Atlas()]);
   const Options: D.Options := D.Options(Window := W.Options(Width := 0));
   Assert.IsTrue(
     D.Run(Conflict, Options) is Error(D.DesktopError.Scene(S.SceneError.InvalidAsset(_)))
   );
-  const Letters: S.Asset := U.Bitmap.Atlas() with
-    Name := 'letters';
-  end with;
-  const Duplicate: Example := Demo() with
-    Assets := [Letters, Letters];
-  end with;
+  const Letters: S.Asset := U.Bitmap.Atlas() with (Name := 'letters');
+  const Duplicate: Example := Demo() with (Assets := [Letters, Letters]);
   Assert.IsTrue(
     D.Run(Duplicate, Options) is Error(D.DesktopError.Scene(S.SceneError.InvalidAsset('letters')))
   );
@@ -119,20 +114,16 @@ begin
     Graphics := G.Options(Size := G.Grid(Width := 160, Height := 90)),
     Workers := 1, DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 35000)
   );
-  const Broken: U.Binding of (int64, string) := Demo().Controls.Unwrap() with
-    Initial := U.State(Modal := 'missing');
-  end with;
-  const Bad: Example := Demo() with
-    Controls := Some(Broken);
-  end with;
+  const Broken: U.Binding of [int64, string] := Demo().Controls.Unwrap() with (
+    Initial := U.State(
+      Modal := 'missing'
+    )
+  );
+  const Bad: Example := Demo() with (Controls := Some(Broken));
   Assert.IsTrue(D.Run(Bad, Settings) is Error(D.DesktopError.Controls(U.UiError.InvalidDialog(_))));
-  const Tiny: D.Options := Settings with
-    Graphics := Settings.Graphics with
-      MaxCommands := 1;
-    end with;
-  end with;
+  const Tiny: D.Options := Settings with (Graphics := Settings.Graphics with (MaxCommands := 1));
   Assert.IsTrue(D.Run(Demo(), Tiny) is Error(D.DesktopError.Controls(U.UiError.TooLarge)));
-  const Report: D.Report of int64 := D.Run(Demo(), Settings).Unwrap();
+  const Report: D.Report of [int64] := D.Run(Demo(), Settings).Unwrap();
   const Stats: D.Statistics := Report.Counters;
   Assert.Equal(0, Report.Step);
   Assert.Equal(0, Stats.Steps);
@@ -170,18 +161,20 @@ begin
     Graphics := G.Options(Size := G.Grid(Width := 160, Height := 90)),
     Workers := 1, DeadlineMs := Some(Time.MonotonicMilliseconds().Unwrap() + 35000)
   );
-  const Bind: U.Binding of (int64, string) := Demo().Controls.Unwrap() with
-    PauseDialog := 'pause';
-  end with;
+  const Bind: U.Binding of [int64, string] := Demo().Controls.Unwrap() with (
+    PauseDialog := 'pause'
+  );
   for Restore: boolean in [false, true] do
-    var App: Example := Demo() with
-      Controls := Some(Bind);
-      Start := [H.Command.Pause(true), H.Command.Step];
-    end with;
+    var App: Example := Demo() with (
+      Controls := Some(Bind), Start := [
+        H.Command.Pause(true),
+        H.Command.Step
+      ]
+    );
     if Restore then
-      const Saved: Game.Checkpoint of (int64, string) := App.Initial.Capture() with
-        Paused := true;
-      end with;
+      const Saved: Game.Checkpoint of [int64, string] := App.Initial.Capture() with (
+        Paused := true
+      );
       App.Initial := Game.Restore(App.Initial, Saved).Unwrap();
       App.Start := [H.Command.Step];
     end if;

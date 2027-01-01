@@ -66,7 +66,7 @@ end function;
 function ValidateMeasuredMass(
   Value: float64;
   Uncertainty: float64
-): result of (boolean, ChemistryError);
+): result of [boolean, ChemistryError];
 begin
   if (not Model.IsFiniteFloat64(Value)) or (not Model.IsFiniteFloat64(Uncertainty)) then
     return Error(Model.ChemistryError.OutOfRange);
@@ -91,7 +91,7 @@ function ValidateAtomicWeight(
   AtomicNumber: int64;
   Symbol: string;
   Weight: Elements.StandardAtomicWeight
-): result of (boolean, ChemistryError);
+): result of [boolean, ChemistryError];
 begin
   return case Weight of
     when Elements.StandardAtomicWeight.Missing: Error(
@@ -119,7 +119,7 @@ end function;
 function FindOverride(
   Overrides: array of WeightOverride;
   AtomicNumber: int64
-): option of WeightOverride;
+): option of [WeightOverride];
 begin
   for I: int64 := 0 to Overrides.Length() - 1 do
     if Overrides[I].AtomicNumber = AtomicNumber then
@@ -137,7 +137,7 @@ function FinalizeResult(
   UpperRel: float64;
   HasInterval: boolean;
   RelStdU: float64
-): result of (MolarMassResult, ChemistryError);
+): result of [MolarMassResult, ChemistryError];
 begin
   if (not Model.IsFiniteFloat64(NominalRel)) or (not Model.IsFiniteFloat64(LowerRel))
     or (not Model.IsFiniteFloat64(UpperRel))
@@ -155,7 +155,7 @@ begin
 
   const SafeLower: float64 := Math.Min(LowerRel, NominalRel);
   const SafeUpper: float64 := Math.Max(UpperRel, NominalRel);
-  const BoundsResult: result of (Statistics.MeasurementInterval, Statistics.StatsError) := Statistics.MeasurementInterval.Create(
+  const BoundsResult: result of [Statistics.MeasurementInterval, Statistics.StatsError] := Statistics.MeasurementInterval.Create(
     SafeLower,
     SafeUpper
   );
@@ -214,7 +214,7 @@ end procedure;
 function IsotopicWeight(
   Selected: array of Isotopes.Isotope;
   Element: Elements.Element
-): result of (WeightOverride, ChemistryError);
+): result of [WeightOverride, ChemistryError];
 begin
   var Index: int64 := -1;
   for I: int64 := 0 to Selected.Length() - 1 do
@@ -263,8 +263,8 @@ function CalculateMass(
   Composition: Formula.ParsedFormula;
   Overrides: array of WeightOverride;
   OverrideEdition: string;
-  Selected: option of array of Isotopes.Isotope
-): result of (MolarMassResult, ChemistryError);
+  Selected: option of [array of Isotopes.Isotope]
+): result of [MolarMassResult, ChemistryError];
 begin
   if Composition.Elements.Length() = 0 then
     return Error(EmptyCompositionError());
@@ -434,8 +434,8 @@ end function;
 // element lacks a standard atomic weight, or OutOfRange on non-finite results.
 public function Calculate(
   Composition: Formula.ParsedFormula
-): result of (MolarMassResult, ChemistryError);
-ensures (Output: result of (MolarMassResult, ChemistryError)): not Output.IsOk()
+): result of [MolarMassResult, ChemistryError];
+ensures (Output: result of [MolarMassResult, ChemistryError]): not Output.IsOk()
   or ((Output.Unwrap().NominalRelativeMass > 0.0)
   and (Output.Unwrap().RelativeStandardUncertainty >= 0.0)
   and (Output.Unwrap().MolarMassStandardUncertaintyKgPerMol >= 0.0)
@@ -454,8 +454,8 @@ public function CalculateWithOverrides(
   Composition: Formula.ParsedFormula;
   Overrides: array of WeightOverride;
   OverrideEdition: string
-): result of (MolarMassResult, ChemistryError);
-ensures (Output: result of (MolarMassResult, ChemistryError)): not Output.IsOk()
+): result of [MolarMassResult, ChemistryError];
+ensures (Output: result of [MolarMassResult, ChemistryError]): not Output.IsOk()
   or ((Output.Unwrap().NominalRelativeMass > 0.0)
   and (Output.Unwrap().RelativeStandardUncertainty >= 0.0)
   and (Output.Unwrap().MolarMassStandardUncertaintyKgPerMol >= 0.0)
@@ -470,8 +470,8 @@ end function;
 public function CalculateFromIsotopes(
   Composition: Formula.ParsedFormula;
   SelectedIsotopes: array of Isotopes.Isotope
-): result of (MolarMassResult, ChemistryError);
-ensures (Output: result of (MolarMassResult, ChemistryError)): not Output.IsOk()
+): result of [MolarMassResult, ChemistryError];
+ensures (Output: result of [MolarMassResult, ChemistryError]): not Output.IsOk()
   or ((Output.Unwrap().NominalRelativeMass > 0.0)
   and (Output.Unwrap().RelativeStandardUncertainty >= 0.0)
   and (Output.Unwrap().MolarMassStandardUncertaintyKgPerMol >= 0.0)

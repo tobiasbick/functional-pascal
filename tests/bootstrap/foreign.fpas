@@ -19,7 +19,9 @@ library Memory
   macos 'libSystem.dylib';
 end library;
 
-library Console 'console';
+library Console
+  base 'console';
+end library;
 
 type Buffer = opaque;
 
@@ -28,7 +30,7 @@ function HostId(): uint32 external Host name 'GetCurrentProcessId';
 #elsif target.os = 'linux' or target.os = 'macos' or target.os = 'freebsd'
 function HostId(): int32 external Host name 'getpid';
 #endif
-function HeapAlloc(Size: uint64): option of cpointer of Buffer external Memory name 'malloc';
+function HeapAlloc(Size: uint64): option of [cpointer of Buffer] external Memory name 'malloc';
 
 procedure HeapFree(Block: cpointer of Buffer) external Memory name 'free';
 
@@ -82,7 +84,5 @@ begin
     (cast Numbers.Truncate(NearbyInteger(9007199254740992.0)) as int64) + 1
   );
   #endif
-end;
-
 end program;
 

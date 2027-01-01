@@ -17,14 +17,14 @@ type TaskErr = error
   Failed;
 end error;
 
-function MakeIntBox(Initial: int64): Mailboxes.Mailbox of int64;
+function MakeIntBox(Initial: int64): Mailboxes.Mailbox of [int64];
 begin
-  const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Box: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   discard Mailboxes.Send(Box, Initial);
   return Box;
 end function;
 
-function NextInt(Box: Mailboxes.Mailbox of int64): int64;
+function NextInt(Box: Mailboxes.Mailbox of [int64]): int64;
 begin
   case Mailboxes.Receive(Box, 5000) of
     when Mailboxes.Delivery.Received(const Current: int64):
@@ -36,14 +36,14 @@ begin
   end case;
 end function;
 
-function MakeU64SeqBox(Initial: uint64): Mailboxes.Mailbox of uint64;
+function MakeU64SeqBox(Initial: uint64): Mailboxes.Mailbox of [uint64];
 begin
-  const Box: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const Box: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
   discard Mailboxes.Send(Box, Initial);
   return Box;
 end function;
 
-function NextStep(Box: Mailboxes.Mailbox of uint64; Values: array of uint64): uint64;
+function NextStep(Box: Mailboxes.Mailbox of [uint64]; Values: array of uint64): uint64;
 begin
   case Mailboxes.Receive(Box, 5000) of
     when Mailboxes.Delivery.Received(const Index: uint64):
@@ -65,22 +65,23 @@ begin
   return Time.FromUnix(1767323045, 0).Unwrap();
 end function;
 
-function FixedWall(): result of (Time.Instant, Time.IoError);
+function FixedWall(): result of [Time.Instant, Time.IoError];
 begin
   return Ok(FixedInstant());
 end function;
 
-function FixedMono(): result of (uint64, Time.IoError);
+function FixedMono(): result of [uint64, Time.IoError];
 begin
   return Ok(1000);
 end function;
 
 function SequenceRandom(
-  Counter: Mailboxes.Mailbox of int64;
+  Counter: Mailboxes.Mailbox of [int64];
   Entries: array of array of uint8
-): function(Count: int64): result of (array of uint8, Random.RandomError);
+): function(Count: int64): result of [array of uint8, Random.RandomError];
 begin
-  return function(Count: int64): result of (array of uint8, Random.RandomError) begin
+  return function(Count: int64): result of [array of uint8, Random.RandomError];
+  begin
     const Index: int64 := NextInt(Counter);
     if Index >= Entries.Length() then
       return Error(Random.RandomError.Unavailable);
@@ -131,7 +132,7 @@ end function;
 function FindEnded(
   Items: array of Trace.SpanRecord;
   Target: Trace.SpanId
-): option of Trace.SpanRecord;
+): option of [Trace.SpanRecord];
 begin
   const TargetHex: string := Trace.FormatSpanId(Target);
   for Item: Trace.SpanRecord in Items do
@@ -257,7 +258,7 @@ end procedure;
 procedure NestedSpansRetainTraceAndRecordParent();
 begin
   const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(16).Unwrap();
-  const Counter: Mailboxes.Mailbox of int64 := MakeIntBox(0);
+  const Counter: Mailboxes.Mailbox of [int64] := MakeIntBox(0);
   const Tracer: Trace.Tracer := Trace.NewTracerWith(
     Rec,
     FixedWall,
@@ -315,20 +316,22 @@ end procedure;
 procedure WallClockJumpUsesMonotonicDuration();
 begin
   const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(8).Unwrap();
-  const WallStep: Mailboxes.Mailbox of int64 := MakeIntBox(0);
-  const MonoStep: Mailboxes.Mailbox of uint64 := MakeU64SeqBox(0);
+  const WallStep: Mailboxes.Mailbox of [int64] := MakeIntBox(0);
+  const MonoStep: Mailboxes.Mailbox of [uint64] := MakeU64SeqBox(0);
   const StartInstant: Time.Instant := FixedInstant();
   const EarlierInstant: Time.Instant := Time.FromUnix(1767323045 - 3600, 0).Unwrap();
   const Tracer: Trace.Tracer := Trace.NewTracerWith(
     Rec,
-    function(): result of (Time.Instant, Time.IoError) begin
+    function(): result of [Time.Instant, Time.IoError];
+    begin
       if NextInt(WallStep) = 0 then
         return Ok(StartInstant);
       end if;
 
       return Ok(EarlierInstant);
     end function,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(NextStep(MonoStep, [100000, 142000]));
     end function,
     Random.RandomBytes
@@ -446,11 +449,13 @@ begin
     Log.FormatKind.Text,
     4096,
     false,
-    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+    function(Data: array of uint8): result of [uint64, Fs.IoError];
+    begin
       discard Data;
       return Error(Fs.IoError.Other);
     end function,
-    function(): result of (boolean, Fs.IoError) begin
+    function(): result of [boolean, Fs.IoError];
+    begin
       return Ok(true);
     end function
   ).Unwrap();
@@ -479,7 +484,7 @@ begin
   const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(8).Unwrap();
   const Zero16: array of uint8 := array.CreateFilled(16, cast 0 as uint8);
   const Zero8: array of uint8 := array.CreateFilled(8, cast 0 as uint8);
-  const RetryCounter: Mailboxes.Mailbox of int64 := MakeIntBox(0);
+  const RetryCounter: Mailboxes.Mailbox of [int64] := MakeIntBox(0);
   const RetryTracer: Trace.Tracer := Trace.NewTracerWith(
     Rec,
     FixedWall,
@@ -498,7 +503,8 @@ begin
     Rec,
     FixedWall,
     FixedMono,
-    function(Count: int64): result of (array of uint8, Random.RandomError) begin
+    function(Count: int64): result of [array of uint8, Random.RandomError];
+    begin
       return Ok(array.CreateFilled(Count, cast 0 as uint8));
     end function
   );
@@ -514,14 +520,16 @@ begin
   const Tracer: Trace.Tracer := Trace.NewTracerWith(Rec, FixedWall, FixedMono, Random.RandomBytes);
   using const Root: Trace.ActiveSpan := Trace.Start(Tracer, 'concurrent-root', None).Unwrap();
   const RootCtx: Trace.Context := Trace.ContextOf(Root);
-  const SiblingContexts: Mailboxes.Mailbox of Trace.Context := Mailboxes.Open(4);
-  const UnrelatedContexts: Mailboxes.Mailbox of Trace.Context := Mailboxes.Open(2);
+  const SiblingContexts: Mailboxes.Mailbox of [Trace.Context] := Mailboxes.Open(4);
+  const UnrelatedContexts: Mailboxes.Mailbox of [Trace.Context] := Mailboxes.Open(2);
 
-  const RunOutcome: result of (boolean, TaskErr) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, TaskErr) begin
-      const T1: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+  const RunOutcome: result of [boolean, TaskErr] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, TaskErr];
+    begin
+      const T1: Tasks.Handle of [boolean, TaskErr] := Tasks.Start(
         Scope,
-        function(): result of (boolean, TaskErr) begin
+        function(): result of [boolean, TaskErr];
+        begin
           using const S: Trace.ActiveSpan := Trace.Start(
             Tracer,
             'sibling-1',
@@ -532,9 +540,10 @@ begin
           return Ok(true);
         end function
       );
-      const T2: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+      const T2: Tasks.Handle of [boolean, TaskErr] := Tasks.Start(
         Scope,
-        function(): result of (boolean, TaskErr) begin
+        function(): result of [boolean, TaskErr];
+        begin
           using const S: Trace.ActiveSpan := Trace.Start(
             Tracer,
             'sibling-2',
@@ -545,9 +554,10 @@ begin
           return Ok(true);
         end function
       );
-      const T3: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+      const T3: Tasks.Handle of [boolean, TaskErr] := Tasks.Start(
         Scope,
-        function(): result of (boolean, TaskErr) begin
+        function(): result of [boolean, TaskErr];
+        begin
           using const S: Trace.ActiveSpan := Trace.Start(
             Tracer,
             'sibling-3',
@@ -558,9 +568,10 @@ begin
           return Ok(true);
         end function
       );
-      const Other: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+      const Other: Tasks.Handle of [boolean, TaskErr] := Tasks.Start(
         Scope,
-        function(): result of (boolean, TaskErr) begin
+        function(): result of [boolean, TaskErr];
+        begin
           using const S: Trace.ActiveSpan := Trace.Start(Tracer, 'unrelated', None).Unwrap();
           discard Mailboxes.Send(UnrelatedContexts, Trace.ContextOf(S));
           discard Trace.Finish(S, Trace.Outcome.Succeeded).Unwrap();
@@ -619,13 +630,15 @@ procedure CancelledTaskScopeRecordsUnfinished();
 begin
   const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(16).Unwrap();
   const Tracer: Trace.Tracer := Trace.NewTracerWith(Rec, FixedWall, FixedMono, Random.RandomBytes);
-  const StartedBox: Mailboxes.Mailbox of Trace.Context := Mailboxes.Open(1);
-  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const RunOutcome: result of (boolean, TaskErr) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, TaskErr) begin
-      const Worker: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+  const StartedBox: Mailboxes.Mailbox of [Trace.Context] := Mailboxes.Open(1);
+  const Gate: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const RunOutcome: result of [boolean, TaskErr] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, TaskErr];
+    begin
+      const Worker: Tasks.Handle of [boolean, TaskErr] := Tasks.Start(
         Scope,
-        function(): result of (boolean, TaskErr) begin
+        function(): result of [boolean, TaskErr];
+        begin
           using const S: Trace.ActiveSpan := Trace.Start(Tracer, 'cancelled-work', None).Unwrap();
           discard Mailboxes.Send(StartedBox, Trace.ContextOf(S));
           discard Mailboxes.Receive(Gate, 60000);
@@ -640,7 +653,7 @@ begin
       end case;
 
       Tasks.Cancel(Worker);
-      const Joined: option of result of (boolean, TaskErr) := Tasks.Join(Worker);
+      const Joined: option of [result of [boolean, TaskErr]] := Tasks.Join(Worker);
       Assert.IsTrue(Joined is None);
       return Ok(true);
     end function,
@@ -666,12 +679,13 @@ begin
   ).Unwrap();
   const BaseLogger: Log.Logger := Log.NewLoggerWithClock(Log.Severity.Info, Dest, FixedWall);
   const Rec: Trace.Recorder := Trace.LogRecorder(BaseLogger, 'app.trace');
-  const RandStep: Mailboxes.Mailbox of int64 := MakeIntBox(0);
-  const MonoStep: Mailboxes.Mailbox of uint64 := MakeU64SeqBox(0);
+  const RandStep: Mailboxes.Mailbox of [int64] := MakeIntBox(0);
+  const MonoStep: Mailboxes.Mailbox of [uint64] := MakeU64SeqBox(0);
   const Tracer: Trace.Tracer := Trace.NewTracerWith(
     Rec,
     FixedWall,
-    function(): result of (uint64, Time.IoError) begin
+    function(): result of [uint64, Time.IoError];
+    begin
       return Ok(NextStep(MonoStep, [1000, 2000, 17000, 43000]));
     end function,
     SequenceRandom(RandStep, [SampleTraceBytes(), SampleSpanBytesA(), SampleSpanBytesB()])
@@ -694,20 +708,30 @@ procedure LogIntegrationMatchesByteForByte();
 begin
   var JsonOut: string := '';
   EmitFixedLogSample(Log.FormatKind.JsonLines, var JsonOut);
-  const ExpectedJson: string := '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.start","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{"span.name":"req"}}'#10 +
-    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.start","traceId":"0123456789abcdeffedcba9876543210","spanId":"8899aabbccddeeff","fields":{"span.name":"query","span.parent":"0011223344556677"}}'#10 +
-    '{"time":"2026-01-02T03:04:05Z","severity":"error","category":"app.trace","message":"span.end","traceId":"0123456789abcdeffedcba9876543210","spanId":"8899aabbccddeeff","fields":{"span.name":"query","span.parent":"0011223344556677","span.durationNs":15000,"span.status":"failed","span.reason":"db"}}'#10 +
-    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.http","message":"handled","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{}}'#10 +
-    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.end","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{"span.name":"req","span.durationNs":42000,"span.status":"ok"}}'#10;
+  const ExpectedJson: string := '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.start","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{"span.name":"req"}}' +
+    #10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.start","traceId":"0123456789abcdeffedcba9876543210","spanId":"8899aabbccddeeff","fields":{"span.name":"query","span.parent":"0011223344556677"}}' +
+    #10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"error","category":"app.trace","message":"span.end","traceId":"0123456789abcdeffedcba9876543210","spanId":"8899aabbccddeeff","fields":{"span.name":"query","span.parent":"0011223344556677","span.durationNs":15000,"span.status":"failed","span.reason":"db"}}' +
+    #10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.http","message":"handled","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{}}' +
+    #10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.end","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{"span.name":"req","span.durationNs":42000,"span.status":"ok"}}' +
+    #10;
   Assert.Equal(ExpectedJson, JsonOut);
 
   var TextOut: string := '';
   EmitFixedLogSample(Log.FormatKind.Text, var TextOut);
-  const ExpectedText: string := '2026-01-02T03:04:05Z INFO app.trace "span.start" trace=0123456789abcdeffedcba9876543210 span=0011223344556677 | span.name="req"'#10 +
-    '2026-01-02T03:04:05Z INFO app.trace "span.start" trace=0123456789abcdeffedcba9876543210 span=8899aabbccddeeff | span.name="query" span.parent="0011223344556677"'#10 +
-    '2026-01-02T03:04:05Z ERROR app.trace "span.end" trace=0123456789abcdeffedcba9876543210 span=8899aabbccddeeff | span.name="query" span.parent="0011223344556677" span.durationNs=15000 span.status="failed" span.reason="db"'#10 +
-    '2026-01-02T03:04:05Z INFO app.http "handled" trace=0123456789abcdeffedcba9876543210 span=0011223344556677'#10 +
-    '2026-01-02T03:04:05Z INFO app.trace "span.end" trace=0123456789abcdeffedcba9876543210 span=0011223344556677 | span.name="req" span.durationNs=42000 span.status="ok"'#10;
+  const ExpectedText: string := '2026-01-02T03:04:05Z INFO app.trace "span.start" trace=0123456789abcdeffedcba9876543210 span=0011223344556677 | span.name="req"' +
+    #10 +
+    '2026-01-02T03:04:05Z INFO app.trace "span.start" trace=0123456789abcdeffedcba9876543210 span=8899aabbccddeeff | span.name="query" span.parent="0011223344556677"' +
+    #10 +
+    '2026-01-02T03:04:05Z ERROR app.trace "span.end" trace=0123456789abcdeffedcba9876543210 span=8899aabbccddeeff | span.name="query" span.parent="0011223344556677" span.durationNs=15000 span.status="failed" span.reason="db"' +
+    #10 +
+    '2026-01-02T03:04:05Z INFO app.http "handled" trace=0123456789abcdeffedcba9876543210 span=0011223344556677' +
+    #10 +
+    '2026-01-02T03:04:05Z INFO app.trace "span.end" trace=0123456789abcdeffedcba9876543210 span=0011223344556677 | span.name="req" span.durationNs=42000 span.status="ok"' +
+    #10;
   Assert.Equal(ExpectedText, TextOut);
 end procedure;
 

@@ -14,9 +14,9 @@ uses Pages.Social.State as Model;
 
 type Msg = Model.Message;
 
-type View = Gui.View of Msg;
+type View = Gui.View of [Msg];
 
-type Item = S.Item of (Msg, View);
+type Item = S.Item of [Msg, View];
 
 const Row: L.BoxOptions := L.BoxOptions(
   Flow := L.Flow.Row,
@@ -89,7 +89,8 @@ begin
         end if,
         Edited := I = 2,
         Value := State.Posts[I]
-      ), function(V: S.Reaction): Msg begin
+      ), function(V: S.Reaction): Msg;
+      begin
         return Msg.React(I, V);
       end function
     )
@@ -172,12 +173,7 @@ begin
   const White: L.Color := L.Color.Rgba(255, 255, 255, 255);
   if City then
     return View.Container(
-      Box with
-        Background := Colors[4 + I];
-        Padding := 20.0;
-        Gap := 4.0;
-        Radius := 25.0;
-      end with, [
+      Box with (Background := Colors[4 + I], Padding := 20.0, Gap := 4.0, Radius := 25.0), [
         View.StyledText(
           D.Cities[I],
           Nav.TextStyle(Typeface := Nav.Font.Display, Points := 22.0, Color := White)
@@ -195,12 +191,7 @@ begin
   end if;
 
   return View.Container(
-    Box with
-      Background := Colors[I];
-      Padding := 28.0;
-      Gap := 8.0;
-      Radius := 16.0;
-    end with, [
+    Box with (Background := Colors[I], Padding := 28.0, Gap := 8.0, Radius := 16.0), [
       View.StyledText(
         D.Titles[I],
         Nav.TextStyle(Typeface := Nav.Font.Display, Points := 24.0, Color := White)
@@ -255,20 +246,16 @@ begin
         Item.Carousel(
           S.Tour(Id := 'tour', Index := State.Slide, Height := 200.0, Advance := 6.0),
           [Panel(0, false), Panel(1, false), Panel(2, false), Panel(3, false)],
-          function(V: int32): Msg begin
+          function(V: int32): Msg;
+          begin
             return Msg.Show(V);
           end function
         )
       ),
       View.Container(
-        Row with
-          Wrap := true;
-        end with, [
+        Row with (Wrap := true), [
           View.Container(
-            Column with
-              Width := L.Extent.Grow(3.0);
-              MinWidth := 280.0;
-            end with, [
+            Column with (Width := L.Extent.Grow(3.0), MinWidth := 280.0), [
               Section(
                 'Image viewer',
                 'Wheel to zoom around the pointer, drag to pan, double-click for 100%.'
@@ -276,7 +263,8 @@ begin
               View.Social(
                 Item.ImageViewer(
                   S.Viewer(Id := 'viewer', Picture := Day, Height := Height, Value := State.Camera),
-                  function(V: S.Camera): Msg begin
+                  function(V: S.Camera): Msg;
+                  begin
                     return Msg.Zoom(V);
                   end function
                 )
@@ -284,10 +272,7 @@ begin
             ]
           ),
           View.Container(
-            Column with
-              Width := L.Extent.Grow(2.0);
-              MinWidth := 240.0;
-            end with, [
+            Column with (Width := L.Extent.Grow(2.0), MinWidth := 240.0), [
               Section('Cropper', 'Drag the corners; the square keeps its shape.'),
               View.Social(
                 Item.Cropper(
@@ -298,7 +283,8 @@ begin
                     Value := State.Crop,
                     Aspect := 1.0
                   ),
-                  function(V: S.Region): Msg begin
+                  function(V: S.Region): Msg;
+                  begin
                     return Msg.Cut(V);
                   end function
                 )
@@ -322,7 +308,8 @@ begin
                     Aspect := 1.6,
                     Position := State.Split
                   ),
-                  function(V: float32): Msg begin
+                  function(V: float32): Msg;
+                  begin
                     return Msg.Divide(V);
                   end function
                 )
@@ -330,15 +317,14 @@ begin
             ]
           ),
           View.Container(
-            Column with
-              Align := L.Alignment.Center;
-            end with, [
+            Column with (Align := L.Alignment.Center), [
               Section('Card stack', 'Flick the top card away, left or right.'),
               View.Social(
                 Item.CardStack(
                   Deck,
                   [Panel(K, true), Panel((K + 1) mod 5, true), Panel((K + 2) mod 5, true)],
-                  function(V: int32): Msg begin
+                  function(V: int32): Msg;
+                  begin
                     return Msg.Flick(V);
                   end function
                 )

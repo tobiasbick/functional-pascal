@@ -128,51 +128,51 @@ public type Bounds = Display.Bounds;
 public type WindowError = Model.WindowError;
 
 // Open a window on the calling thread from Settings or return a window error.
-public function Open(Settings: Options): result of (Handle, WindowError);
+public function Open(Settings: Options): result of [Handle, WindowError];
 begin
   return Host.Open(Settings);
 end function;
 
 // Read the current drawable pixels, scale and focus of Owner on its creating thread.
-public function Inspect(Owner: Handle): result of (Snapshot, WindowError);
-ensures (Outcome: result of (Snapshot, WindowError)): not Outcome.IsOk() or (Outcome.Unwrap().Dpi >
+public function Inspect(Owner: Handle): result of [Snapshot, WindowError];
+ensures (Outcome: result of [Snapshot, WindowError]): not Outcome.IsOk() or (Outcome.Unwrap().Dpi >
   0);
 begin
   return Host.Inspect(Owner);
 end function;
 
 // Set the caption of Owner to Title without embedded NUL. Return true on success.
-public function SetTitle(Owner: Handle; Title: string): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function SetTitle(Owner: Handle; Title: string): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetTitle(Owner, Title);
 end function;
 
 // Minimize Owner on its creating thread. Return true on success.
-public function Minimize(Owner: Handle): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function Minimize(Owner: Handle): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.Minimize(Owner);
 end function;
 
 // Maximize Owner on its creating thread. Return true on success.
-public function Maximize(Owner: Handle): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function Maximize(Owner: Handle): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.Maximize(Owner);
 end function;
 
 // Restore Owner from minimized, maximized, or fullscreen state. Return true on success.
-public function Restore(Owner: Handle): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function Restore(Owner: Handle): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.Restore(Owner);
 end function;
 
 // Move Owner to desktop coordinates (X, Y) when supported by the compositor. Return true on
 // success.
-public function SetPosition(Owner: Handle; X: int32; Y: int32): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function SetPosition(Owner: Handle; X: int32; Y: int32): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetPosition(Owner, X, Y);
 end function;
@@ -182,31 +182,31 @@ public function SetSize(
   Owner: Handle;
   Width: int32;
   Height: int32
-): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetSize(Owner, Width, Height);
 end function;
 
 // Read the saved placement and current desktop state of Owner.
-public function PlacementOf(Owner: Handle): result of (Placement, WindowError);
-ensures (Outcome: result of (Placement, WindowError)): not Outcome.IsOk()
+public function PlacementOf(Owner: Handle): result of [Placement, WindowError];
+ensures (Outcome: result of [Placement, WindowError]): not Outcome.IsOk()
   or ((Outcome.Unwrap().Width >= 0) and (Outcome.Unwrap().Height >= 0));
 begin
   return Host.PlacementOf(Owner);
 end function;
 
 // Set the pointer cursor Shape for Owner. Return true on success.
-public function SetCursor(Owner: Handle; Shape: Cursor): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function SetCursor(Owner: Handle; Shape: Cursor): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetCursor(Owner, Shape);
 end function;
 
 // Report the caret rectangle Area in client logical points to the desktop input method.
-public function SetTextInputRect(Owner: Handle; Area: CaretRect): result of (boolean, WindowError);
+public function SetTextInputRect(Owner: Handle; Area: CaretRect): result of [boolean, WindowError];
 requires (Area.Width >= 0.0) and (Area.Height >= 0.0);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetTextInputRect(Owner, Area);
 end function;
@@ -214,30 +214,30 @@ end function;
 // Publish the focused editor to Owner. Pass None on blur. Return false on invalid offsets.
 public function SetDocument(
   Owner: Handle;
-  Value: option of Document
-): result of (boolean, WindowError);
+  Value: option of [Document]
+): result of [boolean, WindowError];
 begin
   return Host.SetDocument(Owner, Value);
 end function;
 
 // Begin an interactive window move for Owner using the pointer press Serial or timestamp.
-public function BeginMove(Owner: Handle; Serial: uint32): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function BeginMove(Owner: Handle; Serial: uint32): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.BeginMove(Owner, Serial);
 end function;
 
 // Return the borrowed native desktop handle of Owner. Valid only while Owner remains open.
-public function NativeHandle(Owner: Handle): result of (NativeDisplay, WindowError);
+public function NativeHandle(Owner: Handle): result of [NativeDisplay, WindowError];
 begin
   return Host.NativeHandle(Owner);
 end function;
 
 // Claim exclusive software pixel presentation on Owner for the duration of Body.
-public function WithSoftware of T(
+public function WithSoftware of [T](
   Owner: Handle;
   Body: function(HostWindow: Handle; Surface: SoftwarePresenter): T
-): result of (T, WindowError);
+): result of [T, WindowError];
 begin
   return Host.WithSoftware(Owner, Body);
 end function;
@@ -250,8 +250,8 @@ public function PresentPixels(
   Height: int32;
   Stride: int32;
   Revision: uint64;
-  Damage: option of DamageRect
-): result of (PresentStatus, WindowError);
+  Damage: option of [DamageRect]
+): result of [PresentStatus, WindowError];
 requires (Width > 0) and (Height > 0) and (Stride >= Width * 4);
 begin
   return Host.PresentPixels(Surface, Pixels, Width, Height, Stride, Revision, Damage);
@@ -264,22 +264,22 @@ begin
 end function;
 
 // Copy the cached clipboard snapshot of Owner without blocking.
-public function Clipboard(Owner: Handle): result of (ClipboardSnapshot, WindowError);
-ensures (Outcome: result of (ClipboardSnapshot, WindowError)): not Outcome.IsOk()
+public function Clipboard(Owner: Handle): result of [ClipboardSnapshot, WindowError];
+ensures (Outcome: result of [ClipboardSnapshot, WindowError]): not Outcome.IsOk()
   or (Outcome.Unwrap().Status = ClipboardStatus.Ready) or (Outcome.Unwrap().Text = '');
 begin
   return Host.ClipboardSnapshot(Owner);
 end function;
 
 // Start or return a clipboard text transfer for Owner and return its selection generation.
-public function RequestClipboard(Owner: Handle): result of (uint64, WindowError);
+public function RequestClipboard(Owner: Handle): result of [uint64, WindowError];
 begin
   return Host.RequestClipboard(Owner);
 end function;
 
 // Publish UTF-8 Text without embedded NUL to the clipboard for Owner. Return true on success.
-public function SetClipboard(Owner: Handle; Text: string): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function SetClipboard(Owner: Handle; Text: string): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetClipboard(Owner, Text);
 end function;
@@ -287,9 +287,9 @@ end function;
 // Install or clear the synchronous caption hit-test callback for Owner.
 public function SetCaptionHitTest(
   Owner: Handle;
-  Callback: option of CaptionHitTest
-): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+  Callback: option of [CaptionHitTest]
+): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetCaptionHitTest(Owner, Callback);
 end function;
@@ -297,44 +297,44 @@ end function;
 // Install or clear the synchronous live redraw callback for Owner.
 public function SetLiveRedraw(
   Owner: Handle;
-  Callback: option of LiveRedraw
-): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+  Callback: option of [LiveRedraw]
+): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.SetLiveRedraw(Owner, Callback);
 end function;
 
 // Take the next event of Owner or return None if the queue is empty.
-public function Poll(Owner: Handle): result of (option of Event, WindowError);
+public function Poll(Owner: Handle): result of [option of [Event], WindowError];
 begin
   return Host.Poll(Owner);
 end function;
 
 // Block on Owner until input or Deadline in absolute monotonic milliseconds.
 // Return true if Poll can read an event or false if Deadline expired.
-public function Wait(Owner: Handle; Deadline: option of uint64): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): (Deadline is Some(_)) or not (Outcome is
+public function Wait(Owner: Handle; Deadline: option of [uint64]): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): (Deadline is Some(_)) or not (Outcome is
   Ok(false));
 begin
   return Host.Wait(Owner, Deadline);
 end function;
 
 // Return a token to wake Owner. Join all users of the token before releasing Owner.
-public function WakeToken(Owner: Handle): result of (Token, WindowError);
+public function WakeToken(Owner: Handle): result of [Token, WindowError];
 begin
   return Host.WakeToken(Owner);
 end function;
 
 // Signal Target from a producer after publishing work. Return true on success.
-public function Wake(Target: Token): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function Wake(Target: Token): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   return Host.Wake(Target);
 end function;
 
 // Schedule one redraw of Owner. Return true even if a redraw is already pending.
-public function RequestRedraw(Owner: Handle): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function RequestRedraw(Owner: Handle): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   const Data: Storage.View := try Host.Borrow(Owner);
   Storage.Redraw(Data);
@@ -342,8 +342,8 @@ begin
 end function;
 
 // Request an orderly close of Owner. Return true once the request is pending.
-public function RequestClose(Owner: Handle): result of (boolean, WindowError);
-ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+public function RequestClose(Owner: Handle): result of [boolean, WindowError];
+ensures (Outcome: result of [boolean, WindowError]): not (Outcome is Ok(false));
 begin
   const Data: Storage.View := try Host.Borrow(Owner);
   Storage.RequestClose(Data);
@@ -351,7 +351,7 @@ begin
 end function;
 
 // Enumerate outputs for Owner. Refresh the list after each topology event.
-public function Displays(Owner: Handle): result of (array of Output, WindowError);
+public function Displays(Owner: Handle): result of [array of Output, WindowError];
 begin
   const Data: Storage.View := try Host.Borrow(Owner);
 #if target.os = 'windows'
@@ -362,8 +362,8 @@ begin
 end function;
 
 // Submit Request on Owner and return its ID. Poll delivers one final mode event per ID.
-public function RequestMode(Owner: Handle; Request: ModeRequest): result of (uint64, WindowError);
-ensures (Value: result of (uint64, WindowError)): not (Value is Ok(0));
+public function RequestMode(Owner: Handle; Request: ModeRequest): result of [uint64, WindowError];
+ensures (Value: result of [uint64, WindowError]): not (Value is Ok(0));
 begin
   const Data: Storage.View := try Host.Borrow(Owner);
   return Modes.RequestMode(Data, Request);

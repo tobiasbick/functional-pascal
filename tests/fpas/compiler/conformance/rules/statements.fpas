@@ -16,7 +16,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
 @Test.InlineData('5 := 3;', 'Only var bindings can be assigned')
 @Test.InlineData('Bump(var 5);', 'Only var bindings can be passed as var arguments')
 @Test.InlineData(
-  'const F: function(): option of int64 := Some;',
+  'const F: function(): option of [int64] := Some;',
   'Payload constructor expects a single value parameter'
 )
 @Test.InlineData(
@@ -28,7 +28,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'Array factory element type does not match its result'
 )
 @Test.InlineData(
-  'const F: function(V: Res): option of Res := Some;',
+  'const F: function(V: Res): option of [Res] := Some;',
   'Cannot use a resource payload constructor as a callable value'
 )
 @Test.InlineData(
@@ -40,17 +40,17 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'Some callable needs an option return type'
 )
 @Test.InlineData(
-  'const F: function(V: int64): option of string := Some;',
+  'const F: function(V: int64): option of [string] := Some;',
   'Payload constructor parameter type does not match its return type'
 )
 @Test.InlineData('const X: int64 := if 1 then 1 else 2 end if;', 'if needs a boolean condition')
 @Test.InlineData('const X: int64 := if true then 1 end if;', 'Expected else')
 @Test.InlineData(
-  'const X: result of (int64, Bad) := Ok(''a'');',
+  'const X: result of [int64, Bad] := Ok(''a'');',
   'Result payload has a different type'
 )
 @Test.InlineData(
-  'using const R: Res := MakeRes(); discard R with Id := 1; end with;',
+  'using const R: Res := MakeRes(); discard R with ( Id := 1 ) ;',
   'with cannot copy a resource record'
 )
 @Test.InlineData('var X: int64 := 1; X.Foo := 2;', 'Unknown member Foo')
@@ -88,11 +88,11 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'Cannot instantiate Gen with a resource type: Cannot return a scoped or borrowed resource'
 )
 @Test.InlineData(
-  'const X: option of int64 := Some;',
+  'const X: option of [int64] := Some;',
   'Payload constructor value needs an expected callable type'
 )
 @Test.InlineData(
-  'using const B: C.Block of int64 := C.AllocateTrailing(3);',
+  'using const B: C.Block of [int64] := C.AllocateTrailing(3);',
   'C.AllocateTrailing needs a record with a flexible array'
 )
 procedure RejectsStatement(Statements: string; Message: string);

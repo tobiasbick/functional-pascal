@@ -23,17 +23,17 @@ uses Compiler.Workspace.Files as Files;
 uses Compiler.Workspace.ProjectModel as ProjectModel;
 uses Compiler.Workspace.Store as Workspace;
 
-function BuildDriverSource(Sdk: Workspace.Snapshot): result of (string, string);
+function BuildDriverSource(Sdk: Workspace.Snapshot): result of [string, string];
 begin
   var Source: Builder.Buffer := Builder.Empty();
-  Builder.Append(var Source, 'program StdArchive;'#10);
+  Builder.Append(var Source, 'program StdArchive;' + #10);
   var Count: int64 := 0;
   for Project: ProjectModel.ProjectSpec in Sdk.StandardProjects do
     if Project.Path in Sdk.StandardRoots then
       for Exported: string in Project.Exports do
         Builder.Append(
           var Source,
-          'uses ' + Exported + ' as U' + Format.Int64(Count, Format.Radix.Decimal) + ';'#10
+          'uses ' + Exported + ' as U' + Format.Int64(Count, Format.Radix.Decimal) + ';' + #10
         );
         Count := Count + 1;
       end for;
@@ -44,7 +44,7 @@ begin
     return Error('The standard library has no exported units.');
   end if;
 
-  Builder.Append(var Source, 'begin'#10'  null;'#10'end;'#10'end program;'#10);
+  Builder.Append(var Source, 'begin' + #10 + '  null;' + #10 + 'end program;' + #10);
   return Ok(Builder.Finish(Source));
 end function;
 
@@ -53,7 +53,7 @@ end function;
 public function WithDriver(
   StandardRoot: string;
   Sdk: Workspace.Snapshot
-): result of (Workspace.Snapshot, string);
+): result of [Workspace.Snapshot, string];
 requires StandardRoot <> '';
 begin
   Native.RequireRuntime();
@@ -66,12 +66,7 @@ begin
     Kind := ProjectModel.ProjectKind.ProgramProject, Entry := Path
   );
   return Ok(
-    Sdk with
-      Context := Path;
-      Roots := [Path];
-      Projects := [Project];
-      Sources := Sources;
-    end with
+    Sdk with (Context := Path, Roots := [Path], Projects := [Project], Sources := Sources)
   );
 end function;
 
@@ -88,11 +83,11 @@ public function Compile(
   StandardRoot: string;
   DriverPath: string;
   var World: Model.WorkspaceSemantics
-): result of (dict of string to Compiled, string);
+): result of [dict of string to Compiled, string];
 requires (StandardRoot <> '') and (DriverPath <> '');
 begin
-  var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
-  var Digests: ArrayList.Buffer of string := ArrayList.Empty();
+  var Prefixes: ArrayList.Buffer of [string] := ArrayList.Empty();
+  var Digests: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Seen: dict of string to boolean := [:];
   for UnitData: Model.UnitSemantics in World.Units do
     if UnitData.Source.Heading.Kind <> Nodes.FileKind.UnitFile then
@@ -122,7 +117,7 @@ begin
   var Code: dict of string to Compiled := [:];
   for I: int64 := 0 to Built.Length() - 1 do
     if Built[I].Concrete.Routines.Length() > 0 then
-      var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+      var Keys: ArrayList.Buffer of [string] := ArrayList.Empty();
       for Routine: UnitObject.RoutineObject in Built[I].Concrete.Routines do
         if Strings.StartsWith(Routine.Name, 'g:') then
           ArrayList.Append(var Keys, Routine.Name);

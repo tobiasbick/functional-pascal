@@ -60,7 +60,5 @@ begin
   if (Words[69].ToUtf8Bytes()[0] <> 65) or (Changed[69].ToUtf8Bytes()[0] <> 90) then
     panic('Array assignment lost an aliased reference');
   end if;
-end;
-
 end program;
 

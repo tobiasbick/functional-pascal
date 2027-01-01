@@ -13,11 +13,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -32,7 +34,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -181,7 +183,7 @@ begin
   );
   Click(Spotlight, 45.0, 45.0, false, [21, 21]);
   Reject(Node(Mo.Item.TabBar(Tabs, 2, L.Extent.Fill, false)));
-  Reject(Node(Mo.Item.Shimmer('a'#0'b', Mo.Effect())));
+  Reject(Node(Mo.Item.Shimmer('a' + #0 + 'b', Mo.Effect())));
   Reject(Node(Mo.Item.Rotate([], 2.0, Mo.Effect())));
   Reject(Node(Mo.Item.Loader(Mo.Shape.Grid, -1.0, L.Color.Default)));
   Reject(Node(Mo.Item.Waveform(Mo.Signal(Peaks := [1.1]))));

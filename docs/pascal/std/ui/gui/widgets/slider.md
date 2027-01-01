@@ -10,7 +10,8 @@ Let the user adjust a bounded quantity. Pass the ID, lower bound, upper bound, c
 
 ```pascal fragment=gui-view
   const Sample: View := View.Slider(
-    'volume', 0.0, 100.0, 65.0, function(Value: float64): string begin
+    'volume', 0.0, 100.0, 65.0, function(Value: float64): string;
+    begin
       return if Value = 0.0 then
         'mute'
       else

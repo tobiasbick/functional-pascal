@@ -21,10 +21,10 @@ uses Std.Net.Tls as Tls;
 // Return the slot to the pool when the worker exits or is cancelled.
 type SlotGuard = record
   Within: Tasks.Scope;
-  Ref: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError);
+  Ref: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError];
   ConnId: uint64;
   Key: string;
-  Commands: Mailboxes.Mailbox of Pool.Job;
+  Commands: Mailboxes.Mailbox of [Pool.Job];
 
   release procedure Close(Self: SlotGuard);
   begin
@@ -43,8 +43,8 @@ end record;
 
 // Wake the caller when a job finishes or the worker is cancelled.
 type JobGuard = record
-  UpBox: Mailboxes.Mailbox of array of uint8;
-  DownBox: Mailboxes.Mailbox of Pool.DownloadEvent;
+  UpBox: Mailboxes.Mailbox of [array of uint8];
+  DownBox: Mailboxes.Mailbox of [Pool.DownloadEvent];
 
   release procedure Close(Self: JobGuard);
   begin
@@ -57,7 +57,7 @@ function PullUploadChunk(
   Source: Pool.Job;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   const Need: Pool.DownloadEvent := Pool.DownloadEvent.Need(Offset, Limit);
   if not (Mailboxes.Send(Source.DownBox, Need) is Mailboxes.Admission.Accepted) then
@@ -76,7 +76,7 @@ function PushDownloadChunk(
   Sink: Pool.Job;
   Info: Model.ResponseHead;
   Data: array of uint8
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   case Mailboxes.Send(Sink.DownBox, Pool.DownloadEvent.Data(Data)) of
     when Mailboxes.Admission.Accepted:
@@ -87,7 +87,7 @@ begin
 end function;
 
 function FailJob(
-  DownBox: Mailboxes.Mailbox of Pool.DownloadEvent;
+  DownBox: Mailboxes.Mailbox of [Pool.DownloadEvent];
   Cause: Model.HttpError;
   Written: boolean;
   Reused: boolean
@@ -98,17 +98,18 @@ begin
   return false;
 end function;
 
-function RunJobOnLink of T(
+function RunJobOnLink of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   Task: Pool.Job;
   Reused: boolean
 ): boolean;
 begin
   using const Cleanup: JobGuard := JobGuard(UpBox := Task.UpBox, DownBox := Task.DownBox);
   if not (Task.UploadEvents is None) then
-    const Kept: result of (boolean, Model.HttpError) := Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Model.HttpError) begin
+    const Kept: result of [boolean, Model.HttpError] := Tasks.Run(
+      function(Scope: Tasks.Scope): result of [boolean, Model.HttpError];
+      begin
         return Ok(Transfer(Some(Scope), Link, Ops, Task, Reused));
       end function, 2
     );
@@ -118,10 +119,10 @@ begin
   return Transfer(None, Link, Ops, Task, Reused);
 end function;
 
-function Transfer of T(
-  Within: option of Tasks.Scope;
+function Transfer of [T](
+  Within: option of [Tasks.Scope];
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   Task: Pool.Job;
   Reused: boolean
 ): boolean;
@@ -143,7 +144,7 @@ begin
       return FailJob(Task.DownBox, Cause, false, Reused);
   end case;
 
-  const Hooks: Model.Callbacks of (Pool.Job, Pool.Job) := Model.Callbacks(
+  const Hooks: Model.Callbacks of [Pool.Job, Pool.Job] := Model.Callbacks(
     Produce := PullUploadChunk,
     Consume := Some(PushDownloadChunk)
   );
@@ -234,15 +235,15 @@ begin
   end case;
 end function;
 
-procedure ServeLoop of T(
+procedure ServeLoop of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   FirstJob: Pool.Job;
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  CmdBox: Mailboxes.Mailbox of [Pool.Job];
   MaxIdleTimeMs: uint64;
-  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
+  Coordinator: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError]
 );
 begin
   var CurrentJob: Pool.Job := FirstJob;
@@ -275,10 +276,10 @@ function PlainAttempt(
   FirstJob: Pool.Job;
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  CmdBox: Mailboxes.Mailbox of [Pool.Job];
   MaxIdleTimeMs: uint64;
-  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
-): result of (boolean, Net.SocketError);
+  Coordinator: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError]
+): result of [boolean, Net.SocketError];
 begin
   using const Link: Net.TcpStream := try Net.ConnectTcp(At, TimeoutMs);
   ServeLoop(Link, Transport.Plain(), FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator);
@@ -292,10 +293,10 @@ function TlsAttempt(
   FirstJob: Pool.Job;
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  CmdBox: Mailboxes.Mailbox of [Pool.Job];
   MaxIdleTimeMs: uint64;
-  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
-): result of (boolean, Tls.TlsError);
+  Coordinator: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError]
+): result of [boolean, Tls.TlsError];
 begin
   using const Link: Tls.TlsStream := try Tls.Connect(At, Host, TimeoutMs);
   ServeLoop(Link, Transport.Secure(), FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator);
@@ -309,10 +310,10 @@ function UpgradeAndServe(
   FirstJob: Pool.Job;
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  CmdBox: Mailboxes.Mailbox of [Pool.Job];
   MaxIdleTimeMs: uint64;
-  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
-): result of (boolean, Tls.TlsError);
+  Coordinator: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError]
+): result of [boolean, Tls.TlsError];
 begin
   using const Link: Tls.TlsStream := try Tls.Upgrade(Raw, Host, TimeoutMs);
   ServeLoop(Link, Transport.Secure(), FirstJob, ConnId, Key, CmdBox, MaxIdleTimeMs, Coordinator);
@@ -322,16 +323,16 @@ end function;
 function TunnelThroughProxy(
   At: Net.Endpoint;
   AtTarget: Target.Destination;
-  Auth: option of string;
+  Auth: option of [string];
   Wait: Transport.Window;
   var Clock: Transport.Deadline;
   FirstJob: Pool.Job;
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  CmdBox: Mailboxes.Mailbox of [Pool.Job];
   MaxIdleTimeMs: uint64;
-  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
-): result of (result of (boolean, Model.HttpError), Net.SocketError);
+  Coordinator: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError]
+): result of [result of [boolean, Model.HttpError], Net.SocketError];
 begin
   using const Raw: Net.TcpStream := try Net.ConnectTcp(At, Wait.Milliseconds);
   case Proxy.EstablishTunnel(Raw, AtTarget, Auth, FirstJob.Limits.MaxHeaderBytes, var Clock) of
@@ -340,7 +341,7 @@ begin
     when Error(const Cause: Model.HttpError):
       return Ok(Error(Cause));
   end case;
-  const UpgradeRes: result of (Transport.Window, Model.HttpError) := Transport.Remaining(Clock);
+  const UpgradeRes: result of [Transport.Window, Model.HttpError] := Transport.Remaining(Clock);
   if not UpgradeRes.IsOk() then
     case UpgradeRes of
       when Error(const Cause: Model.HttpError):
@@ -367,10 +368,10 @@ function DialAndServe(
   FirstJob: Pool.Job;
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  CmdBox: Mailboxes.Mailbox of [Pool.Job];
   MaxIdleTimeMs: uint64;
-  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError)
-): result of (boolean, Model.HttpError);
+  Coordinator: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError]
+): result of [boolean, Model.HttpError];
 begin
   const DialTarget: Target.Destination := Proxy.DialTarget(AtTarget, Via);
   var Clock: Transport.Deadline := Transport.Deadline(
@@ -436,12 +437,12 @@ begin
               return Error(Wait.Failure);
             end if;
         end case;
-      when Proxy.Route.HttpsTunnel(_, const Auth: option of string):
+      when Proxy.Route.HttpsTunnel(_, const Auth: option of [string]):
         case TunnelThroughProxy(
           At, AtTarget, Auth, Wait, var Clock, FirstJob, ConnId, Key, CmdBox,
           MaxIdleTimeMs, Coordinator
         ) of
-          when Ok(const Outcome: result of (boolean, Model.HttpError)):
+          when Ok(const Outcome: result of [boolean, Model.HttpError]):
             return Outcome;
           when Error(const Failure: Net.SocketError):
             if Failure = Net.SocketError.Timeout then
@@ -461,11 +462,11 @@ public function Run(
   Via: Proxy.Route;
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Pool.Job;
+  CmdBox: Mailboxes.Mailbox of [Pool.Job];
   MaxIdleTimeMs: uint64;
-  Coordinator: Actors.Ref of (Pool.PoolRequest, boolean, Model.HttpError);
+  Coordinator: Actors.Ref of [Pool.PoolRequest, boolean, Model.HttpError];
   Within: Tasks.Scope
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   using const Guard: SlotGuard := SlotGuard(
     Within := Within,

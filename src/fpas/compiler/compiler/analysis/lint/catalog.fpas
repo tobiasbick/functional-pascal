@@ -17,9 +17,9 @@ public type Surface = record
   // Count of all top-level routines and methods in the unit.
   public Count: int64 := 0;
   // Public routine sites in declaration order.
-  public PublicRoutines: ArrayList.Buffer of Lint.Note;
+  public PublicRoutines: ArrayList.Buffer of [Lint.Note];
   // Number of public routines in each declaration group and the widest group.
-  public Groups: Maps.Table of (string, int64);
+  public Groups: Maps.Table of [string, int64];
   public LargestGroup: int64 := 0;
 end record;
 
@@ -35,7 +35,7 @@ end record;
 // Lint sources with a direct lookup from unit IDs.
 public type Catalog = record
   // Dense rows used by the project layout and architecture rules.
-  public Files: ArrayList.Buffer of SourceData;
+  public Files: ArrayList.Buffer of [SourceData];
   // File index for each analyzed unit, or -1 for SDK and other excluded units.
   public UnitFiles: array of int64;
 end record;
@@ -119,7 +119,7 @@ begin
   for Path: string in Sources do
     Ids[Identity.Key(Path)] := Path;
   end for;
-  var ResultRows: ArrayList.Buffer of SourceData := ArrayList.Empty();
+  var ResultRows: ArrayList.Buffer of [SourceData] := ArrayList.Empty();
   var UnitFiles: array of int64 := array.CreateFilled(World.Units.Length(), -1);
   for I: int64 := 0 to World.Units.Length() - 1 do
     const Item: Model.UnitSemantics := World.Units[I];

@@ -174,7 +174,7 @@ procedure ShareSlots(
   Graph: Ssa.Graph;
   First: uint64;
   Count: uint64;
-  var Reversed: ArrayList.Buffer of Ssa.Instruction
+  var Reversed: ArrayList.Buffer of [Ssa.Instruction]
 );
 begin
   var Index: uint64 := First;
@@ -196,10 +196,10 @@ procedure Rewrite(
   Prog: Program.Module;
   C: Context;
   Graphs: array of Ssa.Graph;
-  ReadOnly: ArrayList.Buffer of array of boolean;
+  ReadOnly: ArrayList.Buffer of [array of boolean];
   Step: Ssa.Instruction;
   Live: Mem.Address;
-  var Reversed: ArrayList.Buffer of Ssa.Instruction
+  var Reversed: ArrayList.Buffer of [Ssa.Instruction]
 );
 begin
   var Updated: Ssa.Instruction := Step;
@@ -267,7 +267,7 @@ end procedure;
 procedure RewriteEnd(
   C: Context;
   Body: Ssa.Block;
-  var Reversed: ArrayList.Buffer of Ssa.Instruction
+  var Reversed: ArrayList.Buffer of [Ssa.Instruction]
 );
 begin
   if (Body.Operand >= 0) and Scratch.GetBool(C.May, Body.Operand)
@@ -294,12 +294,12 @@ function RewriteBlocks(
   Prog: Program.Module;
   C: Context;
   Graphs: array of Ssa.Graph;
-  ReadOnly: ArrayList.Buffer of array of boolean
+  ReadOnly: ArrayList.Buffer of [array of boolean]
 ): Ssa.Graph;
 begin
   const Live: Mem.Address := Scratch.NewU64(C.Words);
-  const EmptyOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
-  var Blocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  const EmptyOps: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
+  var Blocks: ArrayList.Buffer of [Ssa.Block] := ArrayList.Empty();
   for B: int64 := 0 to C.Graph.Blocks.Length() - 1 do
     var Body: Ssa.Block := C.Graph.Blocks[B];
     Scratch.BitCopy(Live, 0, C.LiveOut, B * C.Words, C.Words);
@@ -307,7 +307,7 @@ begin
       Scratch.BitSet(Live, 0, Body.Operand);
     end if;
 
-    var Reversed: ArrayList.Buffer of Ssa.Instruction := EmptyOps;
+    var Reversed: ArrayList.Buffer of [Ssa.Instruction] := EmptyOps;
     RewriteEnd(C, Body, var Reversed);
     for I: int64 := Body.Operations.Length() - 1 downto 0 do
       const Step: Ssa.Instruction := Body.Operations[I];
@@ -323,9 +323,10 @@ begin
 
     const RevLen: int64 := ArrayList.Length(Reversed);
     if RevLen > 0 then
-      const Items: ArrayList.Buffer of Ssa.Instruction := Reversed;
+      const Items: ArrayList.Buffer of [Ssa.Instruction] := Reversed;
       Body.Operations := array.Generate(
-        RevLen, function(I: int64): Ssa.Instruction begin
+        RevLen, function(I: int64): Ssa.Instruction;
+        begin
           return ArrayList.Get(Items, RevLen - I - 1);
         end function
       );
@@ -344,7 +345,7 @@ function OptimizeGraph(
   Prog: Program.Module;
   SourceGraph: Ssa.Graph;
   Graphs: array of Ssa.Graph;
-  ReadOnly: ArrayList.Buffer of array of boolean;
+  ReadOnly: ArrayList.Buffer of [array of boolean];
   ReadOnlySelf: array of boolean;
   Exposed: boolean
 ): Ssa.Graph;
@@ -391,7 +392,7 @@ end function;
 function OptimizeRoutine(
   Prog: Program.Module;
   Graphs: array of Ssa.Graph;
-  ReadOnly: ArrayList.Buffer of array of boolean;
+  ReadOnly: ArrayList.Buffer of [array of boolean];
   RoutineId: int64;
   Exposed: boolean
 ): Ssa.Graph;
@@ -418,7 +419,7 @@ begin
 end function;
 
 function ParamIsReadOnly(
-  Flags: ArrayList.Buffer of array of boolean;
+  Flags: ArrayList.Buffer of [array of boolean];
   Graph: Ssa.Graph;
   Id: int64
 ): boolean;
@@ -452,10 +453,10 @@ end function;
 
 // Return for each routine which formal value parameters (indexed by ABI parameter position)
 // are only read and never mutated or escaped.
-function FindReadOnly(Graphs: array of Ssa.Graph): ArrayList.Buffer of array of boolean;
+function FindReadOnly(Graphs: array of Ssa.Graph): ArrayList.Buffer of [array of boolean];
 begin
-  var Flags: ArrayList.Buffer of array of boolean := ArrayList.Empty();
-  var ParamIdsByGraph: ArrayList.Buffer of array of int64 := ArrayList.Empty();
+  var Flags: ArrayList.Buffer of [array of boolean] := ArrayList.Empty();
+  var ParamIdsByGraph: ArrayList.Buffer of [array of int64] := ArrayList.Empty();
   for Graph: Ssa.Graph in Graphs do
     if (Graph.Blocks.Length() = 0) or Graph.Runtime or (Graph.ParameterCount = 0) then
       ArrayList.Append(var Flags, []);
@@ -544,9 +545,10 @@ requires not Prog.Debugging;
 begin
   const Exposed: Mem.Address := Scratch.NewBool(Graphs.Length() + Prog.Routines.Length());
   FindExposed(Prog, Graphs, Exposed);
-  const ReadOnly: ArrayList.Buffer of array of boolean := FindReadOnly(Graphs);
+  const ReadOnly: ArrayList.Buffer of [array of boolean] := FindReadOnly(Graphs);
   const Output: array of Ssa.Graph := array.Generate(
-    Graphs.Length(), function(I: int64): Ssa.Graph begin
+    Graphs.Length(), function(I: int64): Ssa.Graph;
+    begin
       const Graph: Ssa.Graph := Graphs[I];
       if (Graph.Blocks.Length() = 0) or Graph.Runtime then
         return Graph;

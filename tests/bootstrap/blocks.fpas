@@ -51,7 +51,7 @@ begin
   end;
 end function;
 
-function LeaveByTry(Input: option of int64): option of int64;
+function LeaveByTry(Input: option of [int64]): option of [int64];
 begin
   begin
     using const Pending: Resource := Resource(Id := 3);
@@ -96,7 +96,5 @@ begin
   if (Enclosing.Id <> 7) or (Released <> [2, 1, 3, 4, 5]) then
     panic('Loop control must release only the scopes it exits');
   end if;
-end;
-
 end program;
 

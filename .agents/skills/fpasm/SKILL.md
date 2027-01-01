@@ -128,8 +128,6 @@ begin
   end for;
 
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```

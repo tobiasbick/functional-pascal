@@ -1,7 +1,7 @@
 # Std.Io.Streams.Writers
 
 Import with `uses Std.Io.Streams.Writers as Writers;`.
-Use `Create(Capacity, Push)` to prepare a `Writer of (H, E)` for handle type `H` and adapter error `E`.
+Use `Create(Capacity, Push)` to prepare a `Writer of [H, E]` for handle type `H` and adapter error `E`.
 Capacity is 1 through 65,536 bytes. Other values return `Fs.IoError.Limit`.
 Use one state per destination. Copying a writer with pending data can cause duplicate writes.
 
@@ -37,8 +37,8 @@ end function;
 begin
   using const Output: File.Writer := Streams.OpenStdout().Unwrap();
   const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
-  var State: Writers.Writer of (File.Writer, Fs.IoError) := Writers.Create(2, File.Push).Unwrap();
-  const Data: array of uint8 := 'OK'#10.ToUtf8Bytes();
+  var State: Writers.Writer of [File.Writer, Fs.IoError] := Writers.Create(2, File.Push).Unwrap();
+  const Data: array of uint8 := ('OK' + #10).ToUtf8Bytes();
   var Sent: int64 := 0;
   while Sent < Data.Length() do
     const Used: int64 := Writers.Write(
@@ -48,8 +48,6 @@ begin
   end while;
 
   discard Writers.Flush(var State, Output, Limit).Unwrap();
-end;
-
 end program;
 
 ```

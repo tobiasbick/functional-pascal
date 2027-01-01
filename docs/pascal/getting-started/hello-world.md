@@ -11,8 +11,6 @@ uses Std.Console as Console;
 
 begin
   Console.WriteLn('Hello, world!');
-end;
-
 end program;
 
 ```

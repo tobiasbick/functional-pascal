@@ -112,7 +112,7 @@ procedure CheckTaskLinks(Markdown: string);
 begin
   const Section: string := After(Markdown, '## Read for the task');
   const Table: string := After(Section, '| --- | --- |');
-  const Rows: string := Strings.SplitOnce(Strings.TrimStart(Table), #10#10).Unwrap().Before;
+  const Rows: string := Strings.SplitOnce(Strings.TrimStart(Table), #10 + #10).Unwrap().Before;
   for Row: string in Strings.Split(Rows, #10) do
     if not ('](#' in Row) and not ('`fpas doc ' in Row) then
       Assert.Fail('Missing offline destination for ' + Row);
@@ -161,7 +161,7 @@ begin
   for Name: string in ['fpas', 'fpasm'] do
     const Page: string := '.agents/skills/' + Name + '/SKILL.md';
     const Skill: string := File.ReadText(Harness.Join(Harness.Repository(), Page)).Unwrap();
-    CheckLinks(Strings.Replace(Skill, #13#10, #10), var Commands);
+    CheckLinks(Strings.Replace(Skill, #13 + #10, #10), var Commands);
   end for;
 
   for Command: string in Commands do
@@ -202,7 +202,7 @@ begin
         ['PASS ', 'tests.fpasproj :: Tests.Logic.GreetsByName', '1 passed, 0 failed']
       );
     elsif Strings.StartsWith(Command, 'fpas run ') then
-      Assert.Equal('Hello, Ada'#10, Output);
+      Assert.Equal('Hello, Ada' + #10, Output);
     end if;
   end for;
 
@@ -350,7 +350,7 @@ begin
   const Project: string := Folder(Work.Directory, 'examples');
   for Topic: string in ['patterns', 'mvu'] do
     const Guide: string := Fixture.Run(Compiler, Project, ['doc', Topic], 0);
-    const Cases: array of string := Strings.Split(Guide, '```pascal run'#10);
+    const Cases: array of string := Strings.Split(Guide, '```pascal run' + #10);
     Assert.IsTrue(Cases.Length() > 1);
     for I: int64 := 1 to Cases.Length() - 1 do
       const Source: string := Strings.SplitOnce(Cases[I], '```').Unwrap().Before;
@@ -409,7 +409,7 @@ begin
         Fixture.Run(Compiler, Root, ['test', Manifest], 0)
       );
     elsif Kind = 'project' then
-      Assert.Equal('Hello from FPAS'#10, Fixture.Run(Compiler, Root, ['run', Manifest], 0));
+      Assert.Equal('Hello from FPAS' + #10, Fixture.Run(Compiler, Root, ['run', Manifest], 0));
     elsif Kind <> 'library' then
       discard Fixture.Run(Compiler, Root, ['build', Manifest], 0);
     end if;

@@ -6,8 +6,8 @@ uses Std.Ai.OpenAi.Model as Model;
 uses Std.Text.Json as Json;
 
 // Parse one response or event from Data. Reject API errors even in HTTP success responses.
-public function Parse(Data: array of uint8): result of (Json.JsonDocument, Model.ApiError);
-ensures (Answer: result of (Json.JsonDocument, Model.ApiError)): not Answer.IsOk()
+public function Parse(Data: array of uint8): result of [Json.JsonDocument, Model.ApiError];
+ensures (Answer: result of [Json.JsonDocument, Model.ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().NodeCount() > 0);
 begin
   case Json.Parse(Data) of
@@ -35,7 +35,7 @@ end function;
 public function Items(
   Doc: Json.JsonDocument;
   At: int64
-): result of (array of int64, Model.ApiError);
+): result of [array of int64, Model.ApiError];
 requires (At >= 0) and (At < Doc.NodeCount());
 begin
   case Doc.GetNode(At).Value of
@@ -52,9 +52,9 @@ public function Text(
   Parent: int64;
   Name: string;
   Required: boolean
-): result of (string, Model.ApiError);
+): result of [string, Model.ApiError];
 requires (Parent >= 0) and (Parent < Doc.NodeCount());
-ensures (Answer: result of (string, Model.ApiError)): not Required or not Answer.IsOk()
+ensures (Answer: result of [string, Model.ApiError]): not Required or not Answer.IsOk()
   or (Answer.Unwrap() <> '');
 begin
   case Json.Field(Doc, Parent, Name) of
@@ -81,9 +81,9 @@ begin
 end function;
 
 // Return the nonnegative index field of Parent in Doc.
-public function Index(Doc: Json.JsonDocument; Parent: int64): result of (int64, Model.ApiError);
+public function Index(Doc: Json.JsonDocument; Parent: int64): result of [int64, Model.ApiError];
 requires (Parent >= 0) and (Parent < Doc.NodeCount());
-ensures (Answer: result of (int64, Model.ApiError)): not Answer.IsOk() or (Answer.Unwrap() >= 0);
+ensures (Answer: result of [int64, Model.ApiError]): not Answer.IsOk() or (Answer.Unwrap() >= 0);
 begin
   case Json.Field(Doc, Parent, 'index') of
     when Some(const At: int64):
@@ -100,7 +100,7 @@ begin
   return Error(Model.ApiError.InvalidResponse);
 end function;
 
-function DataRows(Doc: Json.JsonDocument): result of (array of int64, Model.ApiError);
+function DataRows(Doc: Json.JsonDocument): result of [array of int64, Model.ApiError];
 begin
   case Json.Field(Doc, Doc.Root, 'data') of
     when Some(const At: int64):
@@ -111,8 +111,8 @@ begin
 end function;
 
 // Extract model identifiers from Doc in server order.
-public function Models(Doc: Json.JsonDocument): result of (array of string, Model.ApiError);
-ensures (Answer: result of (array of string, Model.ApiError)): not Answer.IsOk()
+public function Models(Doc: Json.JsonDocument): result of [array of string, Model.ApiError];
+ensures (Answer: result of [array of string, Model.ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().Length() < Doc.NodeCount());
 begin
   const Rows: array of int64 := try DataRows(Doc);
@@ -124,9 +124,9 @@ begin
   return Ok(Ids);
 end function;
 
-function Vector(Doc: Json.JsonDocument; Row: int64): result of (array of float64, Model.ApiError);
+function Vector(Doc: Json.JsonDocument; Row: int64): result of [array of float64, Model.ApiError];
 begin
-  const Field: option of int64 := Json.Field(Doc, Row, 'embedding');
+  const Field: option of [int64] := Json.Field(Doc, Row, 'embedding');
   if Field = None then
     return Error(Model.ApiError.InvalidResponse);
   end if;
@@ -154,9 +154,9 @@ end function;
 public function Embeddings(
   Doc: Json.JsonDocument;
   Count: int64
-): result of (array of array of float64, Model.ApiError);
+): result of [array of array of float64, Model.ApiError];
 requires Count > 0;
-ensures (Answer: result of (array of array of float64, Model.ApiError)): not Answer.IsOk()
+ensures (Answer: result of [array of array of float64, Model.ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().Length() = Count);
 begin
   const Rows: array of int64 := try DataRows(Doc);

@@ -21,10 +21,10 @@ public type Queues = record
 end record;
 
 // Prefer one combined family in Families, then the first usable split pair.
-public function SelectQueues(Families: array of Family): option of Queues;
+public function SelectQueues(Families: array of Family): option of [Queues];
 begin
-  var Graphics: option of uint32 := None;
-  var Present: option of uint32 := None;
+  var Graphics: option of [uint32] := None;
+  var Present: option of [uint32] := None;
   for I: int64 := 0 to Families.Length() - 1 do
     const Index: uint32 := cast I as uint32;
     if Families[I].Graphics and Families[I].Present then
@@ -71,8 +71,8 @@ begin
 end function;
 
 // Request one more than Minimum unless a nonzero Maximum limits the count.
-public function ImageCount(Minimum: uint32; Maximum: uint32): result of (uint32, Model.VulkanError);
-ensures (Value: result of (uint32, Model.VulkanError)): not Value.IsOk() or (Value.Unwrap() >=
+public function ImageCount(Minimum: uint32; Maximum: uint32): result of [uint32, Model.VulkanError];
+ensures (Value: result of [uint32, Model.VulkanError]): not Value.IsOk() or (Value.Unwrap() >=
   Minimum);
 begin
   if (Minimum = 0) or (Minimum > 16384) or ((Maximum <> 0) and (Maximum < Minimum)) then
@@ -89,7 +89,7 @@ begin
 end function;
 
 // Select a supported composite alpha bit from Mask, preferring opaque.
-public function Composite(Mask: uint32): result of (uint32, Model.VulkanError);
+public function Composite(Mask: uint32): result of [uint32, Model.VulkanError];
 begin
   for Bit: uint32 in [cast 1 as uint32, 2, 4, 8] do
     if (Bit and Mask) <> 0 then

@@ -21,7 +21,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
 )
 @Test.InlineData(
   'case Opt() of when Some(Foo := _): null; when None: null; end case;',
-  'Unknown payload field Foo'
+  'FP3054: Some requires one positional pattern.'
 )
 @Test.InlineData(
   'case Opt() of when Some(_, _): null; when None: null; end case;',
@@ -82,7 +82,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'Case arm has a different type'
 )
 @Test.InlineData(
-  'using const X: option of Res := Some(MakeRes()); case X of when Some(const R: Res): discard R.Id; when None: null; end case;',
+  'using const X: option of [Res] := Some(MakeRes()); case X of when Some(const R: Res): discard R.Id; when None: null; end case;',
   'FP3065: An owned payload can only be ignored with _ in a pattern'
 )
 procedure RejectsPattern(Statements: string; Message: string);

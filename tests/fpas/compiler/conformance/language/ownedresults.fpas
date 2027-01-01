@@ -8,22 +8,22 @@ uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Setup: string := 'program Ownership; uses Std.Console as Console; '#10
-  'var Releases: int64 := 0; '#10
-  'type Handle = record Id: int64; '#10
-  '  release procedure Close(Self: Handle); begin Releases := Releases + 1; end procedure; '#10
-  'end record; '#10
-  'type InputError = error Missing; end error; '#10
-  'type OutputError = error Failed(Cause: InputError); end error; '#10
-  'function Acquire(Fail: boolean): result of (Handle, InputError); begin '#10
-  '  if Fail then return Error(InputError.Missing); end if; '#10
-  '  return Ok(Handle(Id := 42)); end function; '#10
-  'function Convert(Fail: boolean): result of (Handle, OutputError); '#10;
+const Setup: string := 'program Ownership; uses Std.Console as Console; ' + #10 +
+  'var Releases: int64 := 0; ' + #10 +
+  'type Handle = record Id: int64; ' + #10 +
+  '  release procedure Close(Self: Handle); begin Releases := Releases + 1; end procedure; ' + #10 +
+  'end record; ' + #10 +
+  'type InputError = error Missing; end error; ' + #10 +
+  'type OutputError = error Failed(Cause: InputError); end error; ' + #10 +
+  'function Acquire(Fail: boolean): result of [Handle, InputError]; begin ' + #10 +
+  '  if Fail then return Error(InputError.Missing); end if; ' + #10 +
+  '  return Ok(Handle(Id := 42)); end function; ' + #10 +
+  'function Convert(Fail: boolean): result of [Handle, OutputError]; ' + #10;
 
-const Forward: string := 'case Acquire(Fail) of '#10
-  '  when Ok(const H: Handle): return Ok(H); '#10
-  '  when Error(const E: InputError): return Error(OutputError.Failed(E)); '#10
-  'end case; '#10;
+const Forward: string := 'case Acquire(Fail) of ' + #10 +
+  '  when Ok(const H: Handle): return Ok(H); ' + #10 +
+  '  when Error(const E: InputError): return Error(OutputError.Failed(E)); ' + #10 +
+  'end case; ' + #10;
 
 @Test.Fact
 procedure ForwardAndInspectOnce();
@@ -31,17 +31,17 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'transfer.fpas', Setup +
-      'ensures (R: result of (Handle, OutputError)): not R.IsOk() or (R.Unwrap().Id = 42); '#10
-    'begin ' + Forward + 'end function; '#10
-    'function Early(): result of (int64, OutputError); begin '#10
-    '  using const H: Handle := try Convert(false); '#10
-    '  discard try Convert(true); return Ok(H.Id); end function; '#10
-    'begin '#10
-    '  begin using const H: Handle := Convert(false).Unwrap(); '#10
-    '    Console.WriteLn($''{H.Id} {Releases}''); end; '#10
-    '  if Early() is Error(OutputError.Failed(InputError.Missing)) then '#10
-    '    Console.WriteLn($''{Releases}''); end if; '#10
-    'end; end program;'
+      'ensures (R: result of [Handle, OutputError]): not R.IsOk() or (R.Unwrap().Id = 42); ' + #10 +
+      'begin ' + Forward + 'end function; ' + #10 +
+      'function Early(): result of [int64, OutputError]; begin ' + #10 +
+      '  using const H: Handle := try Convert(false); ' + #10 +
+      '  discard try Convert(true); return Ok(H.Id); end function; ' + #10 +
+      'begin ' + #10 +
+      '  begin using const H: Handle := Convert(false).Unwrap(); ' + #10 +
+      '    Console.WriteLn($''{H.Id} {Releases}''); end; ' + #10 +
+      '  if Early() is Error(OutputError.Failed(InputError.Missing)) then ' + #10 +
+      '    Console.WriteLn($''{Releases}''); end if; ' + #10 +
+      'end program;'
   );
 
   for Pass: int64 := 1 to 2 do
@@ -51,7 +51,7 @@ begin
       ['build', '--cache-dir', 'cache', 'transfer.fpas', 'transfer.exe'],
       0
     );
-    Harness.Run(Work.Directory, 'transfer.exe', [], 0, '42 0'#10'2'#10, []);
+    Harness.Run(Work.Directory, 'transfer.exe', [], 0, '42 0' + #10 + '2' + #10, []);
   end for;
 end procedure;
 
@@ -65,25 +65,27 @@ begin
   );
   Harness.RunSource(
     WithOutput +
-    'begin case Acquire(false) of '#10
-    'when Ok(const H: Handle): '#10
-    '  if Fail and (H.Id = 42) then return Error(OutputError.Failed(InputError.Missing)); end if; '#10
-    '  return Ok(H); '#10
-    'when Error(const E: InputError): return Error(OutputError.Failed(E)); end case; end function; '#10
-    'begin discard Convert(true); Console.WriteLn(''again''); discard Convert(false); end; end program;',
-    0, '42'#10'again'#10'42'#10, []
+    'begin case Acquire(false) of ' + #10 +
+    'when Ok(const H: Handle): ' + #10 +
+    '  if Fail and (H.Id = 42) then return Error(OutputError.Failed(InputError.Missing)); end if; ' +
+    #10 +
+    '  return Ok(H); ' + #10 +
+    'when Error(const E: InputError): return Error(OutputError.Failed(E)); end case; end function; ' +
+    #10 +
+    'begin discard Convert(true); Console.WriteLn(''again''); discard Convert(false); end program;',
+    0, '42' + #10 + 'again' + #10 + '42' + #10, []
   );
   Harness.RunSource(
     WithOutput +
-    'ensures (R: result of (Handle, OutputError)): not R.IsOk() or (R.Unwrap().Id = 0); '#10
-    'begin ' + Forward + 'end function; begin discard Convert(false); end; end program;',
-    1, '42'#10, ['FP5104', 'Postcondition failed']
+    'ensures (R: result of [Handle, OutputError]): not R.IsOk() or (R.Unwrap().Id = 0); ' + #10 +
+    'begin ' + Forward + 'end function; begin discard Convert(false); end program;',
+    1, '42' + #10, ['FP5104', 'Postcondition failed']
   );
 end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'using const R: result of (Handle, InputError) := Acquire(Fail); case R of when Ok(const H: Handle): return Ok(H);',
+  'using const R: result of [Handle, InputError] := Acquire(Fail); case R of when Ok(const H: Handle): return Ok(H);',
   'FP3065'
 )
 @Test.InlineData(
@@ -99,7 +101,7 @@ end procedure;
   'FP3064'
 )
 @Test.InlineData(
-  'case Acquire(Fail) of when Ok(const H: Handle): const F: function(): int64 := function(): int64 begin return H.Id; end function; return Ok(H);',
+  'case Acquire(Fail) of when Ok(const H: Handle): const F: function(): int64 := function(): int64; begin return H.Id; end function; return Ok(H);',
   'FP3064'
 )
 procedure RejectUnsafeTransfer(Body: string; Code: string);
@@ -107,8 +109,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'bad.fpas', Setup + 'begin ' + Body +
-      ' when Error(const E: InputError): return Error(OutputError.Failed(E)); end case; '#10
-    'end function; begin null; end; end program;'
+      ' when Error(const E: InputError): return Error(OutputError.Failed(E)); end case; ' + #10 +
+      'end function; begin null; end program;'
   );
   for Pass: int64 := 1 to 2 do
     const Checked: Harness.Execution := Harness.Compiler(
@@ -129,18 +131,18 @@ end procedure;
 @Test.Theory
 @Test.InlineData('using const H: Handle := Acquire(false).Unwrap(); return Ok(H);', 'FP3064')
 @Test.InlineData(
-  'using const R: result of (Handle, InputError) := Acquire(false); return Ok(R.Unwrap());',
+  'using const R: result of [Handle, InputError] := Acquire(false); return Ok(R.Unwrap());',
   'FP3064'
 )
 @Test.InlineData('const H: Handle := Acquire(false).Unwrap(); return Ok(H);', 'FP3066')
 @Test.InlineData(
-  'using const H: Handle := Acquire(false).Unwrap(); const F: function(): int64 := function(): int64 begin return H.Id; end function; return Ok(Acquire(false).Unwrap());',
+  'using const H: Handle := Acquire(false).Unwrap(); const F: function(): int64 := function(): int64; begin return H.Id; end function; return Ok(Acquire(false).Unwrap());',
   'FP3064'
 )
 procedure RejectRetainedOwner(Body: string; Code: string);
 begin
   Harness.RejectSource(
-    Setup + 'begin ' + Body + ' end function; begin null; end; end program;',
+    Setup + 'begin ' + Body + ' end function; begin null; end program;',
     [Code]
   );
 end procedure;

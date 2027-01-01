@@ -13,7 +13,9 @@ uses Tests.Reference.Audio.Native as N;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure PushInt(Ui: Raw.Context; Index: int32) external Cui name 'cui_push_id_int';
 
@@ -24,22 +26,22 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
 
 procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
 begin
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
 
 procedure Knobs(Ui: Raw.Context; var S: D.State; var Targets: array of uint32);
 begin
-  using const O: C.Block of N.Knob := C.Allocate(1);
-  using const Value: C.Block of float32 := C.Allocate(1);
+  using const O: C.Block of [N.Knob] := C.Allocate(1);
+  using const Value: C.Block of [float32] := C.Allocate(1);
   const Low: array of float32 := [20.0, 0.0, 1.0, -1.0];
   const High: array of float32 := [20000.0, 1.0, 2000.0, 1.0];
   for J: int64 := 0 to 3 do
@@ -66,8 +68,8 @@ end procedure;
 
 procedure Channels(Ui: Raw.Context; var S: D.State; var Targets: array of uint32);
 begin
-  using const Peaks: C.Block of float32 := C.Allocate(2);
-  using const Meter: C.Block of N.Meter := C.Allocate(1);
+  using const Peaks: C.Block of [float32] := C.Allocate(2);
+  using const Meter: C.Block of [N.Meter] := C.Allocate(1);
   const Kick: array of float32 := D.Levels(S.Tick, 0);
   const Voice: array of float32 := D.Levels(S.Tick, 4);
   Peaks.Store(0, Kick[0] * 1.4);
@@ -77,13 +79,13 @@ begin
   Targets[1] := Raw.LastId(Ui);
   Raw.EndCard(Ui);
   Card(Ui, Raw.CardOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true));
-  using const Marks: C.Block of float32 := C.Allocate(6);
+  using const Marks: C.Block of [float32] := C.Allocate(6);
   for J: int64 := 0 to 5 do
     Marks.Store(J, D.Marks[J]);
   end for;
 
-  using const O: C.Block of N.Fader := C.Allocate(1);
-  using const Value: C.Block of float32 := C.Allocate(1);
+  using const O: C.Block of [N.Fader] := C.Allocate(1);
+  using const Value: C.Block of [float32] := C.Allocate(1);
   for J: int64 := 0 to 5 do
     const Level: array of float32 := D.Levels(S.Tick, J);
     Peaks.Store(0, Level[0]);
@@ -121,7 +123,7 @@ begin
   Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
   Native.Heading(Ui, Text(Ui, 'Audio'), 2);
   Raw.EndBox(Ui);
-  using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+  using const Button: C.Block of [Native.ButtonOptions] := C.Allocate(1);
   Button.Store(
     0,
     Native.ButtonOptions(Icon := Some(Text(Ui, I.Sparkles)), Variant := Nav.ButtonVariant.Outline)
@@ -148,7 +150,7 @@ begin
   Raw.EndBox(Ui);
   S.Tick := S.Tick + 1;
   if S.Tour >= 0 then
-    using const Steps: C.Block of N.Step := C.Allocate(3);
+    using const Steps: C.Block of [N.Step] := C.Allocate(3);
     for J: int64 := 0 to 2 do
       const Entry: A.Step := D.Steps[J];
       Steps.Store(
@@ -162,9 +164,9 @@ begin
       );
     end for;
 
-    using const Index: C.Block of int32 := C.Allocate(1);
+    using const Index: C.Block of [int32] := C.Allocate(1);
     Index.Store(0, cast S.Tour as int32);
-    using const Options: C.Block of N.Guide := C.Allocate(1);
+    using const Options: C.Block of [N.Guide] := C.Allocate(1);
     Options.Store(0, N.Guide());
     discard N.Tour(
       Ui,

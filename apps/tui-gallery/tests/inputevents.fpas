@@ -212,14 +212,14 @@ begin
   H.Text(var S, '三');
   H.Expect(S, '三_');
   H.Press(var S, Key.F2);
-  Assert.Equal('Zero'#10'One'#10'Two'#10'三', H.Model(S).Inputs.Notes);
+  Assert.Equal('Zero' + #10 + 'One' + #10 + 'Two' + #10 + '三', H.Model(S).Inputs.Notes);
   Assert.Equal('notes', H.Focus(S));
   H.Press(var S, Key.Enter);
   H.Ctrl(var S, 'a');
   H.Text(var S, 'temporary');
   H.Press(var S, Key.Escape);
   H.Expect(S, 'Zero');
-  Assert.Equal('Zero'#10'One'#10'Two'#10'三', H.Model(S).Inputs.Notes);
+  Assert.Equal('Zero' + #10 + 'One' + #10 + 'Two' + #10 + '三', H.Model(S).Inputs.Notes);
   H.Close(var S);
 end procedure;
 

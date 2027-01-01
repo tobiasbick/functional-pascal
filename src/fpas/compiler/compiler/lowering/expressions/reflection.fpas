@@ -38,7 +38,7 @@ type CallableLookup = record
   public Slot: int64;
 end record;
 
-var Callables: ArrayList.Buffer of CallableLookup := ArrayList.Empty();
+var Callables: ArrayList.Buffer of [CallableLookup] := ArrayList.Empty();
 var CatalogSlot: int64 := -1;
 
 // Clear reserved reflection helper slots before compiling a new image.
@@ -136,8 +136,8 @@ begin
   const TypeInfo: int64 := ReflectionType('TypeInfo');
   const FieldInfo: int64 := ReflectionType('FieldInfo');
   const MethodInfo: int64 := ReflectionType('MethodInfo');
-  var Fields: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Methods: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Fields: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var Methods: ArrayList.Buffer of [int64] := ArrayList.Empty();
 
   if ImageTypes.TypePart(Described, 0) = Wire.KindRecord then
     const Info: Types.RecordInfo := Types.RecordOf(Described);
@@ -243,7 +243,7 @@ begin
   end case;
 end function;
 
-function OptionValue(Returned: int64; Item: option of int64): int64;
+function OptionValue(Returned: int64; Item: option of [int64]): int64;
 begin
   const Output: int64 := Routines.AddRegister(Returned);
   case Item of
@@ -380,16 +380,16 @@ begin
   const Returned: int64 := ImageTypes.InternType(Kind, Described, 0);
   const Site: int64 := Routines.AddRegister(Wire.Int64Type);
   Routines.CurrentResult := Returned;
-  var Groups: dict of int64 to ArrayList.Buffer of Arguments.Application := [:];
+  var Groups: dict of int64 to ArrayList.Buffer of [Arguments.Application] := [:];
   for Entry: Arguments.Application in Annotations.ApplicationsFor(Described) do
     if Entry.Site in Groups then
       if Many then
-        var Group: ArrayList.Buffer of Arguments.Application := Groups[Entry.Site];
+        var Group: ArrayList.Buffer of [Arguments.Application] := Groups[Entry.Site];
         ArrayList.Append(var Group, Entry);
         Groups[Entry.Site] := Group;
       end if;
     else
-      var Group: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+      var Group: ArrayList.Buffer of [Arguments.Application] := ArrayList.Empty();
       ArrayList.Append(var Group, Entry);
       Groups[Entry.Site] := Group;
     end if;
@@ -397,7 +397,7 @@ begin
 
   for Key: int64 in Groups do
     const Branch: int64 := JumpIfSite(Site, Key);
-    const Entries: ArrayList.Buffer of Arguments.Application := Groups[Key];
+    const Entries: ArrayList.Buffer of [Arguments.Application] := Groups[Key];
     if Many then
       const Count: int64 := ArrayList.Length(Entries);
       var Values: array of int64 := array.CreateFilled(Count, 0);

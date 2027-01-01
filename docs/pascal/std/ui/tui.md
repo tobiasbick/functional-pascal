@@ -18,7 +18,7 @@ For direct row drawing, import `uses Std.Ui.Tui as Tui;`.
 | `Clip(Text, Columns)` | Keeps complete visible grapheme clusters up to the cell limit. |
 | `EncodeStyle(Appearance)` | Returns the terminal SGR sequence for colors and attributes. |
 
-`Clear` and `Draw` return `result of (boolean, Console.IoError)`. Positions
+`Clear` and `Draw` return `result of [boolean, Console.IoError]`. Positions
 are zero-based. An out-of-bounds position returns `IoError.Limit`. Set
 `Style.Foreground` or `Style.Background` to `Some(Rgb(...))` to select an
 RGB color. Set `Bold`, `Underlined`, or `Inverse` to change the appearance.

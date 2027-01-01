@@ -60,7 +60,5 @@ begin
   else
     Process.SetExitCode(1);
   end if;
-end;
-
 end program;
 

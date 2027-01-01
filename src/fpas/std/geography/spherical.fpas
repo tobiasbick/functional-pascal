@@ -35,7 +35,7 @@ public function SphericalInverse(
   Start: Model.GeographicCoordinate;
   Finish: Model.GeographicCoordinate;
   Radius: Units.Length
-): result of (Model.DistanceResult, Model.GeographyError);
+): result of [Model.DistanceResult, Model.GeographyError];
 begin
   const RadiusMeters: float64 := Radius.ToMeters();
   if (not Model.IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then
@@ -142,7 +142,7 @@ public function SphericalDirect(
   InitialBearing: Units.Angle;
   Distance: Units.Length;
   Radius: Units.Length
-): result of (Model.DirectResult, Model.GeographyError);
+): result of [Model.DirectResult, Model.GeographyError];
 begin
   const RadiusMeters: float64 := Radius.ToMeters();
   if (not Model.IsFiniteFloat64(RadiusMeters)) or (RadiusMeters <= 0.0) then

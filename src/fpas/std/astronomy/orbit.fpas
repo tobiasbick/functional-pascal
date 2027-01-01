@@ -57,7 +57,7 @@ end function;
 function TwoBodyDerivative(
   GravitationalParameter: float64;
   Y: array of float64
-): result of (array of float64, string);
+): result of [array of float64, string];
 begin
   const RX: float64 := Y[0];
   const RY: float64 := Y[1];
@@ -138,7 +138,7 @@ function ValidatePropagationInputs(
   Initial: Model.CartesianState;
   ElapsedSeconds: float64;
   GravitationalParameter: float64
-): option of Model.AstronomyError;
+): option of [Model.AstronomyError];
 begin
   if (Initial.AtEpoch.Scale <> Model.TimeScale.Tt) and (Initial.AtEpoch.Scale <>
     Model.TimeScale.Tdb)
@@ -194,7 +194,7 @@ end function;
 public function OrbitalPeriodSeconds(
   SemiMajorAxis: Units.Length;
   GravitationalParameter: float64
-): result of (float64, Model.AstronomyError);
+): result of [float64, Model.AstronomyError];
 begin
   if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
     return Error(Model.AstronomyError.InvalidGravitationalParameter);
@@ -222,7 +222,7 @@ end function;
 public function SpecificOrbitalEnergy(
   State: Model.CartesianState;
   GravitationalParameter: float64
-): result of (float64, Model.AstronomyError);
+): result of [float64, Model.AstronomyError];
 begin
   if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
     return Error(Model.AstronomyError.InvalidGravitationalParameter);
@@ -276,7 +276,7 @@ end function;
 public function SolveKeplerEquation(
   MeanAnomalyRadians: float64;
   Eccentricity: float64
-): result of (float64, Model.AstronomyError);
+): result of [float64, Model.AstronomyError];
 begin
   if (not Model.IsFiniteFloat64(MeanAnomalyRadians))
     or (not Model.IsFiniteFloat64(Eccentricity))
@@ -373,7 +373,7 @@ public function StateFromElements(
   AtEpoch: Model.Epoch;
   Frame: Model.CelestialFrame;
   GravitationalParameter: float64
-): result of (Model.CartesianState, Model.AstronomyError);
+): result of [Model.CartesianState, Model.AstronomyError];
 begin
   if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
     return Error(Model.AstronomyError.InvalidGravitationalParameter);
@@ -473,7 +473,7 @@ end function;
 public function ElementsFromState(
   State: Model.CartesianState;
   GravitationalParameter: float64
-): result of (Model.KeplerElements, Model.AstronomyError);
+): result of [Model.KeplerElements, Model.AstronomyError];
 begin
   if (not Model.IsFiniteFloat64(GravitationalParameter)) or (GravitationalParameter <= 0.0) then
     return Error(Model.AstronomyError.InvalidGravitationalParameter);
@@ -650,7 +650,7 @@ public function PropagateKepler(
   Initial: Model.CartesianState;
   ElapsedSeconds: float64;
   GravitationalParameter: float64
-): result of (Model.CartesianState, Model.AstronomyError);
+): result of [Model.CartesianState, Model.AstronomyError];
 begin
   case ValidatePropagationInputs(Initial, ElapsedSeconds, GravitationalParameter) of
     when Some(const Problem: Model.AstronomyError):
@@ -670,9 +670,11 @@ begin
   end if;
 
   const NextEpoch: Model.Epoch := try TimeScales.AdvanceSeconds(Initial.AtEpoch, ElapsedSeconds);
-  const NextElements: Model.KeplerElements := Elements with
-    MeanAnomaly := Units.Angle.FromRadians(NextMeanAnom);
-  end with;
+  const NextElements: Model.KeplerElements := Elements with (
+    MeanAnomaly := Units.Angle.FromRadians(
+      NextMeanAnom
+    )
+  );
   return StateFromElements(NextElements, NextEpoch, Initial.Frame, GravitationalParameter);
 end function;
 
@@ -689,7 +691,7 @@ public function PropagateRk4(
   ElapsedSeconds: float64;
   GravitationalParameter: float64;
   Steps: int64
-): result of (Model.PropagationResult, Model.AstronomyError);
+): result of [Model.PropagationResult, Model.AstronomyError];
 begin
   case ValidatePropagationInputs(Initial, ElapsedSeconds, GravitationalParameter) of
     when Some(const Problem: Model.AstronomyError):
@@ -735,12 +737,13 @@ begin
   else
     Steps
   end if;
-  const OdeOutcome: result of (Ode.OdeResult, Ode.OdeError) := Ode.SolveRk4(
+  const OdeOutcome: result of [Ode.OdeResult, Ode.OdeError] := Ode.SolveRk4(
     0.0,
     ElapsedSeconds,
     StartState,
     Ode.FixedStepOptions(StepSize := StepSize, MaxSteps := MaxAllowedSteps),
-    function(T: float64; Y: array of float64): result of (array of float64, string) begin
+    function(T: float64; Y: array of float64): result of [array of float64, string];
+    begin
       discard T;
       return TwoBodyDerivative(GravitationalParameter, Y);
     end function
@@ -794,7 +797,7 @@ public function PropagateRk45(
   RelativeTolerance: float64;
   AbsoluteTolerance: float64;
   MaxSteps: int64
-): result of (Model.PropagationResult, Model.AstronomyError);
+): result of [Model.PropagationResult, Model.AstronomyError];
 begin
   case ValidatePropagationInputs(Initial, ElapsedSeconds, GravitationalParameter) of
     when Some(const Problem: Model.AstronomyError):
@@ -850,7 +853,7 @@ begin
     Initial.Velocity.Y().ToMetersPerSecond(),
     Initial.Velocity.Z().ToMetersPerSecond()
   ];
-  const OdeOutcome: result of (Ode.OdeResult, Ode.OdeError) := Ode.SolveRk45(
+  const OdeOutcome: result of [Ode.OdeResult, Ode.OdeError] := Ode.SolveRk45(
     0.0,
     ElapsedSeconds,
     StartState,
@@ -863,7 +866,8 @@ begin
       MaxSteps := MaxSteps,
       MaxRejectedSteps := MaxRejected
     ),
-    function(T: float64; Y: array of float64): result of (array of float64, string) begin
+    function(T: float64; Y: array of float64): result of [array of float64, string];
+    begin
       discard T;
       return TwoBodyDerivative(GravitationalParameter, Y);
     end function

@@ -131,7 +131,7 @@ begin
   Stream.Frame(var Out, ManifestBytes);
 end procedure;
 
-function ReadBundle(var Input: Stream.Reader): result of (UnitObject.Bundle, string);
+function ReadBundle(var Input: Stream.Reader): result of [UnitObject.Bundle, string];
 begin
   const Digest: string := Stream.ReadText(var Input);
   const StringCount: int64 := Stream.Count(var Input);
@@ -234,10 +234,7 @@ begin
   end if;
 
   return Ok(
-    Tables with
-      Routines := Routines;
-      ManifestBytes := ManifestBytes;
-    end with
+    Tables with (Routines := Routines, ManifestBytes := ManifestBytes)
   );
 end function;
 
@@ -263,8 +260,8 @@ public function DecodeEmbedded(
   Offset: int64;
   Size: int64;
   Specializations: boolean
-): option of array of Bundles.Part;
-ensures (Found: option of array of Bundles.Part): (Found is None) or (Size > 0);
+): option of [array of Bundles.Part];
+ensures (Found: option of [array of Bundles.Part]): (Found is None) or (Size > 0);
 begin
   if (Offset < 0) or (Size <= 0) or (Offset > Raw.Length() - Size) then
     return None;
@@ -280,7 +277,7 @@ begin
     return None;
   end if;
 
-  var Parts: ArrayList.Buffer of Bundles.Part := ArrayList.Empty();
+  var Parts: ArrayList.Buffer of [Bundles.Part] := ArrayList.Empty();
   for I: int64 := 0 to Count - 1 do
     const Stamps: array of string := Stream.ReadTexts(var Input);
     case ReadBundle(var Input) of

@@ -15,18 +15,18 @@ type FenceInfo = record
   Tag: uint32;
   Next: uint64;
   Count: uint32;
-  Fences: option of cpointer of uint64;
+  Fences: option of [cpointer of uint64];
 end record;
 
 @C.Layout
 type PresentInfo = record
   Tag: uint32;
-  Next: option of cpointer of FenceInfo;
+  Next: option of [cpointer of FenceInfo];
   WaitCount: uint32;
-  Wait: option of cpointer of uint64;
+  Wait: option of [cpointer of uint64];
   Count: uint32;
-  Chains: option of cpointer of uint64;
-  Indices: option of cpointer of uint32;
+  Chains: option of [cpointer of uint64];
+  Indices: option of [cpointer of uint32];
   Results: uint64;
 end record;
 
@@ -58,7 +58,7 @@ begin
   end if;
 end procedure;
 
-function Acquire(Data: Driver.View): result of (boolean, Model.VulkanError);
+function Acquire(Data: Driver.View): result of [boolean, Model.VulkanError];
 begin
   if C.Load(Data.InFlight) then
     if not (try Resources.Wait(Data, Data.Submitted, 8000000)) then
@@ -103,12 +103,12 @@ end function;
 function Show(
   Data: Driver.View;
   Slot: cpointer of Driver.Image
-): result of (Model.Frame, Model.VulkanError);
+): result of [Model.Frame, Model.VulkanError];
 begin
   const Present: QueuePresent := C.Assume(
     try Driver.Cached(Data, Data.Commands.QueuePresentKHR, 'vkQueuePresentKHR')
   );
-  using const Fence: C.Block of FenceInfo := C.Allocate(1);
+  using const Fence: C.Block of [FenceInfo] := C.Allocate(1);
   var Info: PresentInfo := PresentInfo(
     Tag := 1000001001, WaitCount := 1, Wait := Some(Slot.Finished),
     Count := 1, Chains := Some(Data.Chain), Indices := Some(Data.Index)
@@ -153,8 +153,8 @@ public function Render(
   RecordFrame: function(
     Target: Driver.View;
     Image: cpointer of Driver.Image
-  ): result of (boolean, Model.VulkanError)
-): result of (Model.Frame, Model.VulkanError);
+  ): result of [boolean, Model.VulkanError]
+): result of [Model.Frame, Model.VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   C.Store(Data.WaitNanoseconds, cast 0 as uint64);
@@ -224,17 +224,19 @@ public function Clear(
   Session: Driver.Context;
   Revision: uint64;
   Color: Model.Color
-): result of (Model.Frame, Model.VulkanError);
+): result of [Model.Frame, Model.VulkanError];
 begin
   return Render(
     Session, Revision,
     function(
       Target: Driver.View;
       Image: cpointer of Driver.Image
-    ): result of (boolean, Model.VulkanError) begin
+    ): result of [boolean, Model.VulkanError];
+    begin
       return Commands.RecordPass(
         Target, Image, Color,
-        function(Unused: Driver.View): result of (boolean, Model.VulkanError) begin
+        function(Unused: Driver.View): result of [boolean, Model.VulkanError];
+        begin
           return Ok(true);
         end function
       );

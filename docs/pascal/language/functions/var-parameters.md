@@ -18,7 +18,7 @@ Pass a `var` argument with an explicit `var` marker before a writable designator
 
 ```pascal fragment=swap
   Swap(var A, var B);
-  Swap(Right := var B, Left := var A);
+  Swap(Left := var A, Right := var B);
 ```
 
 Writable designators are:
@@ -69,8 +69,6 @@ begin
   var Count: int64 := 4;
   Increment(var Count);
   Console.WriteLn(Count);
-end;
-
 end program;
 
 ```

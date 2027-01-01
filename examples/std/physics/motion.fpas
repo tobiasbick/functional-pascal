@@ -21,14 +21,14 @@ const OrbitRadiusM: float64 := 7.0e6;
 function ConstAccelDerivative(
   T: float64;
   State: array of float64
-): result of (array of float64, string);
+): result of [array of float64, string];
 begin
   discard T;
   return Ok([State[1], ConstAccelMps2]);
 end function;
 
 // State is [x, y, vx, vy] in canonical SI units (m, m/s) around a central mass at the origin.
-function OrbitDerivative(T: float64; State: array of float64): result of (array of float64, string);
+function OrbitDerivative(T: float64; State: array of float64): result of [array of float64, string];
 begin
   discard T;
   const Origin: Vec.Position3 := Vec.Position3.Origin();
@@ -218,7 +218,5 @@ begin
     $'orbit rk45: steps={OrbitRk45.AcceptedSteps} rejected={OrbitRk45.RejectedSteps} pos_err={Rk45OrbitErr:E2} m rel_energy_err={Rk45EnergyErr:E2}'
   );
   Console.WriteLn($'game boundary: {Pixels:F1} px at 32 px/m, {Ticks:F1} ticks at 60 ticks/s');
-end;
-
 end program;
 

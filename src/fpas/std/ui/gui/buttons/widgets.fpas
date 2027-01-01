@@ -11,7 +11,9 @@ uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Native as Native;
 uses Std.Ui.Gui.Navigation.Widgets as Navigation;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type PopupOptions = record
@@ -32,15 +34,15 @@ type ItemOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Glyph field.
-  public Glyph: option of cpointer of C.Char := None;
+  public Glyph: option of [cpointer of C.Char] := None;
   // Native Subtitle field.
-  public Subtitle: option of cpointer of C.Char := None;
+  public Subtitle: option of [cpointer of C.Char] := None;
   // Native Trailing field.
-  public Trailing: option of cpointer of C.Char := None;
+  public Trailing: option of [cpointer of C.Char] := None;
   // Native Selected field.
   public Selected: boolean := false;
   // Native Avatar field.
-  public Avatar: option of cpointer of C.Char := None;
+  public Avatar: option of [cpointer of C.Char] := None;
 end record;
 
 function PopupBegin(
@@ -73,14 +75,14 @@ public procedure EndPopover(Ui: Raw.Context) external Cui name 'cui_popover_end'
 
 // Return true when the preceding node has an open popup named Id of Width points.
 // BottomEnd aligns the trailing edges in Frame.
-public function BeginPopover of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public function BeginPopover of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Id: string;
   Width: float32;
   BottomEnd: boolean
 ): boolean;
 begin
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if not (Width >= 0.0) then
     Frame.Failure := Some('Invalid popover width.');
     return false;
@@ -90,7 +92,7 @@ begin
     return false;
   end if;
 
-  using const Options: C.Block of PopupOptions := C.Allocate(1);
+  using const Options: C.Block of [PopupOptions] := C.Allocate(1);
   Options.Store(
     0, PopupOptions(
       Width := Width, Placement := if BottomEnd then
@@ -104,14 +106,14 @@ begin
 end function;
 
 // Draw Glyph at Points in the resolved Color.
-public procedure PaintIcon of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure PaintIcon of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Glyph: string;
   Points: float32;
   Color: Layout.Color
 );
 begin
-  const Value: option of cpointer of C.Char := Widgets.Text(var Frame, Glyph);
+  const Value: option of [cpointer of C.Char] := Widgets.Text(var Frame, Glyph);
   if (Glyph = '') or not (Points >= 0.0) then
     Frame.Failure := Some('Invalid icon.');
   elsif Value is Some(_) then
@@ -120,8 +122,8 @@ begin
 end procedure;
 
 // Render Title, Subtitle and Avatar under Id in Scope. Dispatch Message on selection.
-public procedure ListItem of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure ListItem of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Title: string;
@@ -132,15 +134,15 @@ public procedure ListItem of TMsg(
   Selected: boolean
 );
 begin
-  const Caption: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Title);
-  const Detail: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Subtitle);
-  const Person: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Avatar);
-  const Tail: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Trailing);
+  const Caption: option of [cpointer of C.Char] := Widgets.Caption(var Frame, Id, Title);
+  const Detail: option of [cpointer of C.Char] := Navigation.OptionalText(var Frame, Subtitle);
+  const Person: option of [cpointer of C.Char] := Navigation.OptionalText(var Frame, Avatar);
+  const Tail: option of [cpointer of C.Char] := Navigation.OptionalText(var Frame, Trailing);
   if Frame.Failure is Some(_) then
     return;
   end if;
 
-  using const Options: C.Block of ItemOptions := C.Allocate(1);
+  using const Options: C.Block of [ItemOptions] := C.Allocate(1);
   Options.Store(
     0,
     ItemOptions(Subtitle := Detail, Avatar := Person, Trailing := Tail, Selected := Selected)
@@ -153,8 +155,8 @@ begin
 end procedure;
 
 // Emit Message with optional Feedback outside live resize.
-public procedure Activate of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Activate of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Message: TMsg;
   Feedback: Nav.Notice
 );
@@ -167,12 +169,15 @@ begin
   if Feedback.Title = '' then
     return;
   end if;
-  const Title: option of cpointer of C.Char := Widgets.Text(var Frame, Feedback.Title);
-  const Detail: option of cpointer of C.Char := Navigation.OptionalText(
+  const Title: option of [cpointer of C.Char] := Widgets.Text(var Frame, Feedback.Title);
+  const Detail: option of [cpointer of C.Char] := Navigation.OptionalText(
     var Frame,
     Feedback.Description
   );
-  const Action: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Feedback.Action);
+  const Action: option of [cpointer of C.Char] := Navigation.OptionalText(
+    var Frame,
+    Feedback.Action
+  );
   if Frame.Failure is Some(_) then
     return;
   end if;
@@ -192,8 +197,8 @@ begin
 end procedure;
 
 // Render Style under the local Id and post Message only for an active button.
-public procedure Styled of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Styled of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Caption: string;
@@ -201,17 +206,20 @@ public procedure Styled of TMsg(
   Message: TMsg
 );
 begin
-  const Label: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
-  const Glyph: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Style.Icon);
-  const Right: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Style.IconRight);
-  const Hint: option of cpointer of C.Char := Navigation.OptionalText(
+  const Label: option of [cpointer of C.Char] := Widgets.Caption(var Frame, Id, Caption);
+  const Glyph: option of [cpointer of C.Char] := Navigation.OptionalText(var Frame, Style.Icon);
+  const Right: option of [cpointer of C.Char] := Navigation.OptionalText(
+    var Frame,
+    Style.IconRight
+  );
+  const Hint: option of [cpointer of C.Char] := Navigation.OptionalText(
     var Frame, if Style.IconOnly then
       Caption
     else
       Style.Tooltip
     end if
   );
-  const Shortcut: option of cpointer of C.Char := Navigation.OptionalText(
+  const Shortcut: option of [cpointer of C.Char] := Navigation.OptionalText(
     var Frame,
     Style.Shortcut
   );
@@ -224,7 +232,7 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of Native.ButtonOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.ButtonOptions] := C.Allocate(1);
   Options.Store(
     0, Native.ButtonOptions(
       Variant := Style.Variant,
@@ -241,7 +249,7 @@ begin
   );
   var Pressed: boolean := false;
   if Style.IconOnly then
-    const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+    const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
     if Name is None then
       return;
     end if;
@@ -262,7 +270,7 @@ begin
     if Pressed and not Frame.Live then
       case Style.Popup of
         when Nav.PopupAction.Open(const Target: string), Nav.PopupAction.Toggle(const Target: string), Nav.PopupAction.Close(const Target: string):
-          const PopupId: option of cpointer of C.Char := Widgets.IdText(var Frame, Target);
+          const PopupId: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Target);
           if PopupId is None then
             return;
           end if;
@@ -284,16 +292,16 @@ begin
 end procedure;
 
 // Let CUI copy Value and notify the application of the activation.
-public procedure CopyValue of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure CopyValue of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: string;
   Message: TMsg
 );
 begin
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Data: option of cpointer of C.Char := Widgets.Text(var Frame, Value);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Data: option of [cpointer of C.Char] := Widgets.Text(var Frame, Value);
   if Name is None or Data is None then
     return;
   end if;
@@ -312,8 +320,8 @@ begin
 end procedure;
 
 // Send Message once when the user completes the hold.
-public procedure Hold of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Hold of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Caption: string;
@@ -321,13 +329,13 @@ public procedure Hold of TMsg(
   Message: TMsg
 );
 begin
-  const Title: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Caption);
-  const Glyph: option of cpointer of C.Char := Navigation.OptionalText(var Frame, Style.Icon);
+  const Title: option of [cpointer of C.Char] := Widgets.Caption(var Frame, Id, Caption);
+  const Glyph: option of [cpointer of C.Char] := Navigation.OptionalText(var Frame, Style.Icon);
   if Frame.Failure is Some(_) then
     return;
   end if;
 
-  using const Options: C.Block of Native.HoldOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.HoldOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.HoldOptions(Duration := Style.Duration, Icon := Glyph, Variant := Style.Variant)
@@ -340,24 +348,24 @@ begin
 end procedure;
 
 // Begin the dialog for Id and Title. Showing receives the native open flag.
-public function BeginDialog of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public function BeginDialog of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Id: string;
   Title: string;
   Style: Nav.DialogStyle;
   var Showing: boolean
 ): boolean;
 begin
-  const Detail: option of cpointer of C.Char := Navigation.OptionalText(
+  const Detail: option of [cpointer of C.Char] := Navigation.OptionalText(
     var Frame,
     Style.Description
   );
-  const Label: option of cpointer of C.Char := Widgets.Caption(var Frame, Id, Title);
+  const Label: option of [cpointer of C.Char] := Widgets.Caption(var Frame, Id, Title);
   if Frame.Failure is Some(_) then
     return false;
   end if;
 
-  using const Options: C.Block of Native.DialogOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.DialogOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.DialogOptions(

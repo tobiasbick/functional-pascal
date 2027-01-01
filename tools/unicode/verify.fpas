@@ -94,7 +94,8 @@ begin
     end if;
     const Fields: array of string := Columns(Content, 5, LineNumber);
     const Values: array of string := array.Generate(
-      5, function(Index: int64): string begin
+      5, function(Index: int64): string;
+      begin
         return Decode(Fields[Index]);
       end function
     );
@@ -143,7 +144,7 @@ begin
       continue;
     end if;
     var Output: Text.Buffer := Text.Empty();
-    var Breaks: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var Breaks: ArrayList.Buffer of [int64] := ArrayList.Empty();
     var At: int64 := 0;
     var NeedBoundary: boolean := true;
     for Token: string in Strings.Split(Content, ' ') do
@@ -236,7 +237,5 @@ begin
     else
       panic('Unknown Unicode conformance suite');
   end case;
-end;
-
 end program;
 

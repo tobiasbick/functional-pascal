@@ -42,7 +42,7 @@ public type Writer = WriterImpl.Writer;
 public function InspectBytes(
   Data: array of uint8;
   Options: ReadOptions
-): result of (Archive, ZipError);
+): result of [Archive, ZipError];
 requires (Options.Budget.MaxNameBytes >= 1) and (Options.Budget.MaxPathDepth >= 1)
   and (Options.Budget.MaxWorkingBytes >= 0);
 begin
@@ -54,7 +54,7 @@ public function InspectFile(
   Channel: File.FileChannel;
   FileSize: uint64;
   Options: ReadOptions
-): result of (Archive, ZipError);
+): result of [Archive, ZipError];
 requires (Options.Budget.MaxNameBytes >= 1) and (Options.Budget.MaxPathDepth >= 1)
   and (Options.Budget.MaxWorkingBytes >= 0);
 begin
@@ -66,10 +66,10 @@ public function ReadEntryBytes(
   Data: array of uint8;
   Info: EntryInfo;
   Options: ReadOptions
-): result of (array of uint8, ZipError);
+): result of [array of uint8, ZipError];
 requires (Options.Budget.MaxNameBytes >= 1) and (Options.Budget.MaxPathDepth >= 1)
   and (Options.Budget.MaxWorkingBytes >= 0);
-ensures (Outcome: result of (array of uint8, ZipError)): not Outcome.IsOk()
+ensures (Outcome: result of [array of uint8, ZipError]): not Outcome.IsOk()
   or (cast Outcome.Unwrap().Length() as uint64 = Info.UncompressedSize);
 begin
   return Reader.ReadEntryBytes(Data, Info, Options);
@@ -81,10 +81,10 @@ public function ReadEntryFile(
   FileSize: uint64;
   Info: EntryInfo;
   Options: ReadOptions
-): result of (array of uint8, ZipError);
+): result of [array of uint8, ZipError];
 requires (Options.Budget.MaxNameBytes >= 1) and (Options.Budget.MaxPathDepth >= 1)
   and (Options.Budget.MaxWorkingBytes >= 0);
-ensures (Outcome: result of (array of uint8, ZipError)): not Outcome.IsOk()
+ensures (Outcome: result of [array of uint8, ZipError]): not Outcome.IsOk()
   or (cast Outcome.Unwrap().Length() as uint64 = Info.UncompressedSize);
 begin
   return Reader.ReadEntryFile(Channel, FileSize, Info, Options);
@@ -97,7 +97,7 @@ begin
 end function;
 
 // Append a stored directory entry to W. A missing trailing `/` is added automatically.
-public function AddDirectory(var W: Writer; Name: string): result of (boolean, ZipError);
+public function AddDirectory(var W: Writer; Name: string): result of [boolean, ZipError];
 begin
   return WriterImpl.AddDirectory(var W, Name);
 end function;
@@ -108,19 +108,19 @@ public function AddFile(
   Name: string;
   Data: array of uint8;
   Compression: Method
-): result of (boolean, ZipError);
+): result of [boolean, ZipError];
 begin
   return WriterImpl.AddFile(var W, Name, Data, Compression);
 end function;
 
 // Finalize W by emitting a single central directory and EOCD record.
-public function Finish(var W: Writer): result of (array of uint8, ZipError);
+public function Finish(var W: Writer): result of [array of uint8, ZipError];
 begin
   return WriterImpl.Finish(var W);
 end function;
 
 // Build a single-volume ZIP32 archive from Entries in one call.
-public function BuildArchive(Entries: array of WriteEntry): result of (array of uint8, ZipError);
+public function BuildArchive(Entries: array of WriteEntry): result of [array of uint8, ZipError];
 begin
   return WriterImpl.BuildArchive(Entries);
 end function;
@@ -131,7 +131,7 @@ public function ExtractBytesToDirectory(
   Data: array of uint8;
   Destination: string;
   Options: ExtractOptions
-): result of (uint64, ZipError);
+): result of [uint64, ZipError];
 requires (Options.Budget.MaxNameBytes >= 1) and (Options.Budget.MaxPathDepth >= 1)
   and (Options.Budget.MaxWorkingBytes >= 0);
 begin
@@ -145,7 +145,7 @@ public function ExtractFileToDirectory(
   FileSize: uint64;
   Destination: string;
   Options: ExtractOptions
-): result of (uint64, ZipError);
+): result of [uint64, ZipError];
 requires (Options.Budget.MaxNameBytes >= 1) and (Options.Budget.MaxPathDepth >= 1)
   and (Options.Budget.MaxWorkingBytes >= 0);
 begin

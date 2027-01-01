@@ -133,11 +133,11 @@ end procedure;
 procedure CheckTop(Transition: Model.Transition);
 begin
   Assert.Equal(1, Transition.Commands.Length());
-  const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(
+  const Request: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(
     Mvu.HostAction.Scroll(Mvu.ScrollRequest.To('main', 0.0))
   );
   case Transition.Commands[0] of
-    when Mvu.Command.Host(const Actual: Mvu.HostRequest of boolean):
+    when Mvu.Command.Host(const Actual: Mvu.HostRequest of [boolean]):
       Assert.Equal(Request, Actual);
     when Mvu.Command.Start(_, _), Mvu.Command.StartStream(_, _), Mvu.Command.Cancel(_):
       panic('Expected a host request');

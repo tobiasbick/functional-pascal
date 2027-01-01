@@ -3,7 +3,7 @@
 program Characters;
 
 begin
-  const Text: string := 'aé漢😀'#0'e'#769;
+  const Text: string := 'aé漢😀' + #0 + 'e' + #769;
   const Letter: char := 'é';
   const Face: char := Text[3];
   const Last: char := cast 1114111 as char;
@@ -31,7 +31,5 @@ begin
     else
       panic('Incorrect char pattern match');
   end case;
-end;
-
 end program;
 

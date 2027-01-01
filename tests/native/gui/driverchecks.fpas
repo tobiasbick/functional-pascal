@@ -16,9 +16,9 @@ uses Std.Ui.Gui.Views as Views;
 
 uses Gui.Pilots as Pilots;
 
-type View = Views.View of string;
+type View = Views.View of [string];
 
-type Shot = Gui.Snapshot of string;
+type Shot = Gui.Snapshot of [string];
 
 function Echo(Value: string): string;
 begin
@@ -85,7 +85,7 @@ begin
   return [First, Hover, Press, Click, Edit, Typed, Erased, Empty];
 end function;
 
-function Missing(var Host: Gui.Driver): result of (Gui.Control, Gui.Problem);
+function Missing(var Host: Gui.Driver): result of [Gui.Control, Gui.Problem];
 begin
   const Tree: View := View.Button('save', 'Save', 'saved', true);
   return Gui.WaitFor(var Host, Tree, 'absent', 10, 0.02);
@@ -141,9 +141,9 @@ end function;
 function Captions(var Host: Gui.Driver): array of Shot;
 begin
   const Marked: View := View.Button('save', 'Öffnen##extra', 'go', true);
-  const VisibleNul: View := View.Button('save', 'a'#0'b', 'go', true);
-  const HiddenNul: View := View.Button('save', 'ok##a'#0'b', 'go', true);
-  const InvalidId: View := View.Button('x'#0'y', 'ok', 'go', true);
+  const VisibleNul: View := View.Button('save', 'a' + #0 + 'b', 'go', true);
+  const HiddenNul: View := View.Button('save', 'ok##a' + #0 + 'b', 'go', true);
+  const InvalidId: View := View.Button('x' + #0 + 'y', 'ok', 'go', true);
   return [
     Gui.Step(var Host, Marked, [], 0.016),
     Gui.Step(var Host, VisibleNul, [], 0.016),
@@ -355,9 +355,7 @@ begin
   Assert.IsTrue(Gui.Mismatch(Trace[3], ['left']) is None);
   Assert.IsTrue(Gui.Mismatch(Trace[3], ['right']) is Some(_));
   Assert.IsTrue(Gui.Mismatch(Trace[2], ['left']) is Some(_));
-  const Extra: Shot := Trace[3] with
-    Messages := ['left', 'left'];
-  end with;
+  const Extra: Shot := Trace[3] with (Messages := ['left', 'left']);
   Assert.Equal(
     Some('Frame 4: expected 1 messages, received 2. Check payload and order.'),
     Gui.Mismatch(Extra, ['left'])

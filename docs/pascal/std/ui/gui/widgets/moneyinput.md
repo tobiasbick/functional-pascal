@@ -10,7 +10,8 @@ Edit a currency amount.
 
 ```pascal fragment=gui-view
   const Sample: View := View.MoneyInput(
-    'amount', 1249.5, Inputs.MoneyStyle(Code := 'USD'), function(Value: float64): string begin
+    'amount', 1249.5, Inputs.MoneyStyle(Code := 'USD'), function(Value: float64): string;
+    begin
       return 'changed';
     end function
   );

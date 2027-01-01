@@ -99,7 +99,8 @@ procedure Compare(Args: array of string; Name: string; Batch: function(Native: b
 begin
   if '--measure' in Args then
     Timing.Compare(
-      Name, function(Index: int64): uint64 begin
+      Name, function(Index: int64): uint64;
+      begin
         const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
         discard Batch(Index = 1);
         return Time.MonotonicNanoseconds().Unwrap() - Start;
@@ -127,7 +128,8 @@ begin
   if Signed or ('--measure' in Args) then
     const Data: array of int32 := array.Generate(8192, Sample);
     Compare(
-      Args, 'casts', function(Native: boolean): int64 begin
+      Args, 'casts', function(Native: boolean): int64;
+      begin
         return SignedBatch(Data, Rounds, Native);
       end function
     );
@@ -136,12 +138,11 @@ begin
   if Wide or ('--measure' in Args) then
     const Data: array of uint64 := array.Generate(8192, WideSample);
     Compare(
-      Args, 'casts-wide', function(Native: boolean): int64 begin
+      Args, 'casts-wide', function(Native: boolean): int64;
+      begin
         return WideBatch(Data, Rounds, Native);
       end function
     );
   end if;
-end;
-
 end program;
 

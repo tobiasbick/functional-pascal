@@ -10,7 +10,7 @@ uses Std.Ui.Window.Storage as Storage;
 public type Resolver = cpointer of function(
   Object: uint64;
   Name: string
-): option of cpointer of C.Untyped;
+): option of [cpointer of C.Untyped];
 
 // Resources for one swapchain image.
 @C.Layout
@@ -30,30 +30,30 @@ end record;
 // Cached device command pointers. Zero entries are resolved lazily on first use.
 @C.Layout
 public type Procs = record
-  public WaitForFences: option of cpointer of C.Untyped;
-  public ResetFences: option of cpointer of C.Untyped;
-  public DeviceWaitIdle: option of cpointer of C.Untyped;
-  public AcquireNextImageKHR: option of cpointer of C.Untyped;
-  public QueueSubmit: option of cpointer of C.Untyped;
-  public QueuePresentKHR: option of cpointer of C.Untyped;
-  public ResetCommandPool: option of cpointer of C.Untyped;
-  public BeginCommandBuffer: option of cpointer of C.Untyped;
-  public CmdBeginRenderPass: option of cpointer of C.Untyped;
-  public CmdEndRenderPass: option of cpointer of C.Untyped;
-  public EndCommandBuffer: option of cpointer of C.Untyped;
-  public CmdBindPipeline: option of cpointer of C.Untyped;
-  public CmdSetViewport: option of cpointer of C.Untyped;
-  public CmdSetScissor: option of cpointer of C.Untyped;
-  public CmdBindDescriptorSets: option of cpointer of C.Untyped;
-  public CmdPushConstants: option of cpointer of C.Untyped;
+  public WaitForFences: option of [cpointer of C.Untyped];
+  public ResetFences: option of [cpointer of C.Untyped];
+  public DeviceWaitIdle: option of [cpointer of C.Untyped];
+  public AcquireNextImageKHR: option of [cpointer of C.Untyped];
+  public QueueSubmit: option of [cpointer of C.Untyped];
+  public QueuePresentKHR: option of [cpointer of C.Untyped];
+  public ResetCommandPool: option of [cpointer of C.Untyped];
+  public BeginCommandBuffer: option of [cpointer of C.Untyped];
+  public CmdBeginRenderPass: option of [cpointer of C.Untyped];
+  public CmdEndRenderPass: option of [cpointer of C.Untyped];
+  public EndCommandBuffer: option of [cpointer of C.Untyped];
+  public CmdBindPipeline: option of [cpointer of C.Untyped];
+  public CmdSetViewport: option of [cpointer of C.Untyped];
+  public CmdSetScissor: option of [cpointer of C.Untyped];
+  public CmdBindDescriptorSets: option of [cpointer of C.Untyped];
+  public CmdPushConstants: option of [cpointer of C.Untyped];
   // Bind the per-instance data for the current frame.
-  public CmdBindVertexBuffers: option of cpointer of C.Untyped;
+  public CmdBindVertexBuffers: option of [cpointer of C.Untyped];
   // Select the six shared quad indices.
-  public CmdBindIndexBuffer: option of cpointer of C.Untyped;
+  public CmdBindIndexBuffer: option of [cpointer of C.Untyped];
   // Draw one reference strip.
-  public CmdDraw: option of cpointer of C.Untyped;
+  public CmdDraw: option of [cpointer of C.Untyped];
   // Draw an ordered run of adjacent sprites.
-  public CmdDrawIndexed: option of cpointer of C.Untyped;
+  public CmdDrawIndexed: option of [cpointer of C.Untyped];
 end record;
 
 // Zero means unacquired for each native handle. One scope owns this storage.
@@ -72,7 +72,7 @@ public type State = record
   // Logical device.
   public Device: uint64;
   // Resolver for commands on Device.
-  public Resolve: option of Resolver;
+  public Resolve: option of [Resolver];
   // Family index for graphics.
   public GraphicsFamily: uint32;
   // Family index for presentation.
@@ -106,7 +106,7 @@ public type State = record
   // Render pass for the active format.
   public Pass: uint64;
   // Per-image synchronization and framebuffers.
-  public Images: option of cpointer of Image;
+  public Images: option of [cpointer of Image];
   // Number of image slots.
   public Count: uint32;
   // Selected surface format.
@@ -159,10 +159,10 @@ end record;
 public function Instance(
   Session: Context;
   Name: string
-): result of (cpointer of C.Untyped, Model.VulkanError);
+): result of [cpointer of C.Untyped, Model.VulkanError];
 begin
   const Lookup: Resolver := Session.Root;
-  const Found: option of cpointer of C.Untyped := Lookup(C.Load(Session.Data.Instance), Name);
+  const Found: option of [cpointer of C.Untyped] := Lookup(C.Load(Session.Data.Instance), Name);
   if Found is None then
     return Error(Model.VulkanError.MissingCommand(Name));
   end if;
@@ -174,10 +174,10 @@ end function;
 public function Device(
   Data: View;
   Name: string
-): result of (cpointer of C.Untyped, Model.VulkanError);
+): result of [cpointer of C.Untyped, Model.VulkanError];
 begin
   const Lookup: Resolver := C.Load(Data.Resolve).Unwrap();
-  const Found: option of cpointer of C.Untyped := Lookup(C.Load(Data.Device), Name);
+  const Found: option of [cpointer of C.Untyped] := Lookup(C.Load(Data.Device), Name);
   if Found is None then
     return Error(Model.VulkanError.MissingCommand(Name));
   end if;
@@ -188,11 +188,11 @@ end function;
 // Return the cached device command in Slot, resolving and storing it on first use.
 public function Cached(
   Data: View;
-  Slot: cpointer of option of cpointer of C.Untyped;
+  Slot: cpointer of option of [cpointer of C.Untyped];
   Name: string
-): result of (cpointer of C.Untyped, Model.VulkanError);
+): result of [cpointer of C.Untyped, Model.VulkanError];
 begin
-  const Stored: option of cpointer of C.Untyped := C.Load(Slot);
+  const Stored: option of [cpointer of C.Untyped] := C.Load(Slot);
   if Stored is Some(_) then
     return Ok(Stored.Unwrap());
   end if;
@@ -206,8 +206,8 @@ public function Checked(
   Data: View;
   Operation: string;
   Code: int32
-): result of (boolean, Model.VulkanError);
-ensures (Outcome: result of (boolean, Model.VulkanError)): Outcome.IsOk() = (Code = 0);
+): result of [boolean, Model.VulkanError];
+ensures (Outcome: result of [boolean, Model.VulkanError]): Outcome.IsOk() = (Code = 0);
 begin
   if Code = 0 then
     return Ok(true);

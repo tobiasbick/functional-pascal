@@ -21,14 +21,14 @@ end error;
 public function ResolveWithin(
   Name: string;
   TimeoutMs: uint64
-): result of (array of string, DnsError);
-ensures (Resolved: result of (array of string, DnsError)): not Resolved.IsOk()
+): result of [array of string, DnsError];
+ensures (Resolved: result of [array of string, DnsError]): not Resolved.IsOk()
   or (Resolved.Unwrap().Length() > 0);
 begin
   case Native.Resolve(Name, TimeoutMs) of
     when Ok(const Addresses: array of string):
-      var Seen: TreeSet.Set of string := TreeSet.Empty();
-      var Unique: List.Buffer of string := List.Empty();
+      var Seen: TreeSet.Set of [string] := TreeSet.Empty();
+      var Unique: List.Buffer of [string] := List.Empty();
       for Address: string in Addresses do
         if not TreeSet.Contains(Seen, Address) then
           TreeSet.Add(var Seen, Address);
@@ -55,8 +55,8 @@ begin
 end function;
 
 // Return distinct numeric IP addresses for Name in system resolver order.
-public function Resolve(Name: string): result of (array of string, DnsError);
-ensures (Resolved: result of (array of string, DnsError)): not Resolved.IsOk()
+public function Resolve(Name: string): result of [array of string, DnsError];
+ensures (Resolved: result of [array of string, DnsError]): not Resolved.IsOk()
   or (Resolved.Unwrap().Length() > 0);
 begin
   return ResolveWithin(Name, 0);

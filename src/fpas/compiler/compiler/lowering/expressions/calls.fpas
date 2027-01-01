@@ -102,7 +102,7 @@ public procedure CallRoutine(
   CallId: int64;
   CallPosition: int64;
   Index: int64;
-  Receiver: option of Invocation.ReceiverValue;
+  Receiver: option of [Invocation.ReceiverValue];
   AsStatement: boolean
 );
 begin

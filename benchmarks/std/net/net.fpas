@@ -44,9 +44,10 @@ begin
   else
     512
   end if;
-  const Payload: array of uint8 := ('id: 42'#10'event: update'#10'data: {"ok":true,"n":1}'#10'data: second line'#10#10
-    'id: 43'#13#10'retry: 2500'#13#10'data: ping'#13#10#13#10
-    ': keep-alive comment'#10'data: final'#10#10).ToUtf8Bytes();
+  const Payload: array of uint8 := ('id: 42' + #10 + 'event: update' + #10 +
+    'data: {"ok":true,"n":1}' + #10 + 'data: second line' + #10 + #10 +
+    'id: 43' + #13 + #10 + 'retry: 2500' + #13 + #10 + 'data: ping' + #13 + #10 + #13 + #10 +
+    ': keep-alive comment' + #10 + 'data: final' + #10 + #10).ToUtf8Bytes();
 
   var Sum: int64 := 0;
   for I: int64 := 0 to Rounds - 1 do
@@ -188,7 +189,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

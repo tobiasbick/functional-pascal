@@ -76,7 +76,7 @@ begin
   var Sample: uint64 := 0;
   repeat
     Sample := NextUInt64(var State);
-  until Sample >= Threshold;
+  end repeat until Sample >= Threshold;
 
   return Sample mod Upper;
 end function;

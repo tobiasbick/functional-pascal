@@ -7,7 +7,7 @@ uses Std.Execution.Threads as Threads;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function Intervals(Within: Threads.Scope): result of (int64, A.AudioError);
+function Intervals(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options(BlockFrames := 8));
   discard try Audio.Advance(8);

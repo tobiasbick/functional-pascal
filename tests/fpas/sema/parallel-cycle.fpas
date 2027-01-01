@@ -7,7 +7,5 @@ begin
     const First: int64 := Second + 1;
     const Second: int64 := First + 1;
   end parallel;
-end;
-
 end program;
 

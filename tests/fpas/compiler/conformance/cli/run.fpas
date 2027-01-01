@@ -27,13 +27,13 @@ begin
   Harness.Write(
     Work.Directory,
     'echo.fpas',
-    'program Echo; uses Std.Console as Console; uses Std.Process as Process;'#10 +
-    'begin'#10 +
-    '  if Process.Arguments() <> [''two words'', '''', ''--json'', ''--''] then'#10 +
-    '    panic(''wrong arguments'');'#10 +
-    '  end if;'#10 +
-    '  Console.Write(''stdout''); Console.WriteError(''stderr''); Process.SetExitCode(37);'#10 +
-    'end; end program;'
+    'program Echo; uses Std.Console as Console; uses Std.Process as Process;' + #10 +
+    'begin' + #10 +
+    '  if Process.Arguments() <> [''two words'', '''', ''--json'', ''--''] then' + #10 +
+    '    panic(''wrong arguments'');' + #10 +
+    '  end if;' + #10 +
+    '  Console.Write(''stdout''); Console.WriteError(''stderr''); Process.SetExitCode(37);' + #10 +
+    'end program;'
   );
   const Arguments: array of string := [
     'run', '--progress', 'jsonl', '--cache-dir', 'cache', 'echo.fpas', '--',
@@ -67,7 +67,7 @@ begin
     0
   );
   Assert.ContainsText('"kind":"run"', Cached.Output);
-  Harness.Write(Work.Directory, 'echo.fpas', 'program Echo; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'echo.fpas', 'program Echo; begin null; end program;');
   const Changed: Harness.Execution := Harness.CompilerWithEnv(
     Work.Directory,
     Arguments,
@@ -88,8 +88,8 @@ begin
   Harness.Write(Work.Directory, 'caller.txt', 'from caller');
   Harness.Write(
     Work.Directory, 'app/main.fpas',
-    'program Demo; uses Std.Console as Console; uses Std.Io.Fs.File as Files;'#10 +
-    'begin Console.Write(Files.ReadText(''caller.txt'').Unwrap()); end; end program;'
+    'program Demo; uses Std.Console as Console; uses Std.Io.Fs.File as Files;' + #10 +
+    'begin Console.Write(Files.ReadText(''caller.txt'').Unwrap()); end program;'
   );
   Harness.Write(
     Work.Directory, 'app/demo.fpasproj',
@@ -108,11 +108,11 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'bytes.fpas',
-    'program Bytes; uses Std.Io.Fs.File as Files; uses Std.Io.Streams as Streams;'#10 +
-    'begin using const Input: Files.Reader := Streams.OpenStdin().Unwrap();'#10 +
-    'using const Output: Files.Writer := Streams.OpenStdout().Unwrap();'#10 +
-    'discard Files.WriteAll(Output, Files.ReadChunk(Input, 32).Unwrap()).Unwrap();'#10 +
-    'end; end program;'
+    'program Bytes; uses Std.Io.Fs.File as Files; uses Std.Io.Streams as Streams;' + #10 +
+    'begin using const Input: Files.Reader := Streams.OpenStdin().Unwrap();' + #10 +
+    'using const Output: Files.Writer := Streams.OpenStdout().Unwrap();' + #10 +
+    'discard Files.WriteAll(Output, Files.ReadChunk(Input, 32).Unwrap()).Unwrap();' + #10 +
+    'end program;'
   );
   const Bytes: array of uint8 := [0, 255, 13, 10];
   Harness.WriteBytes(Work.Directory, 'input.bin', Bytes);
@@ -209,11 +209,12 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'loader.fpas',
-    'program Loader; uses Std.Interop.C as C; library Cui ''cui'';'#10 +
-    'type CuiContext = opaque;'#10 +
-    'function Create(Desc: option of cpointer of C.Untyped): option of cpointer of CuiContext'#10 +
-    '  external Cui name ''cui_create'';'#10 +
-    'begin if not C.Available(Create) then panic(''missing SDK library''); end if; end; end program;'
+    'program Loader; uses Std.Interop.C as C; library Cui base ''cui''; end library;' + #10 +
+    'type CuiContext = opaque;' + #10 +
+    'function Create(Desc: option of [cpointer of C.Untyped]): option of [cpointer of CuiContext]' +
+    #10 +
+    '  external Cui name ''cui_create'';' + #10 +
+    'begin if not C.Available(Create) then panic(''missing SDK library''); end if; end program;'
   );
   const Completed: Harness.Execution := Harness.CompilerWithEnv(
     Work.Directory, ['run', '--progress', 'off', 'loader.fpas'], [:], ['LD_LIBRARY_PATH'], 0
@@ -228,7 +229,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Scratch: string := Harness.Join(Work.Directory, 'scratch');
   discard Dir.Create(Scratch).Unwrap();
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin Missing(); end; end program;');
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin Missing(); end program;');
   const Completed: Harness.Execution := Harness.CompilerWithEnv(
     Work.Directory, ['run', '--json', 'bad.fpas'],
     ['TMPDIR': Scratch, 'TEMP': Scratch, 'TMP': Scratch], [], 1
@@ -247,11 +248,11 @@ begin
   discard Dir.Create(Scratch).Unwrap();
   Harness.Write(
     Work.Directory, 'waiting.fpas',
-    'program Waiting; uses Std.Console as Console; uses Std.Io.Fs.File as Files;'#10 +
-    'uses Std.Io.Streams as Streams;'#10 +
-    'begin using const Input: Files.Reader := Streams.OpenStdin().Unwrap();'#10 +
-    'Console.WriteLn(''ready''); discard Files.ReadChunk(Input, 1).Unwrap();'#10 +
-    'end; end program;'
+    'program Waiting; uses Std.Console as Console; uses Std.Io.Fs.File as Files;' + #10 +
+    'uses Std.Io.Streams as Streams;' + #10 +
+    'begin using const Input: Files.Reader := Streams.OpenStdin().Unwrap();' + #10 +
+    'Console.WriteLn(''ready''); discard Files.ReadChunk(Input, 1).Unwrap();' + #10 +
+    'end program;'
   );
   using const Running: Child.Handle := Child.StartWithOptions(
     Harness.CompilerPath(), ['run', '--progress', 'off', 'waiting.fpas'],

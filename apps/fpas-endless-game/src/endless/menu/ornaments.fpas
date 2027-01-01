@@ -143,9 +143,7 @@ public function Atlas(): S.Asset;
 ensures (Page: S.Asset): (Page.Name = Name) and Page.Image.IsValid();
 begin
   return S.Asset(
-    Name := Name, Image := Fx.Bake(768, 576, Pixel) with
-      Levels := 3;
-    end with,
+    Name := Name, Image := Fx.Bake(768, 576, Pixel) with (Levels := 3),
     Filter := G.Filter.Linear
   );
 end function;

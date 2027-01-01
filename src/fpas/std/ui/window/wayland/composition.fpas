@@ -191,7 +191,7 @@ begin
   end if;
 end procedure;
 
-procedure SaveCommit(Data: Storage.View; Value: option of cpointer of C.Char);
+procedure SaveCommit(Data: Storage.View; Value: option of [cpointer of C.Char]);
 begin
   C.Store(C.Element(Data.Wayland.CommitText, 0), C.ToChar(0));
   if Value is Some(_) then

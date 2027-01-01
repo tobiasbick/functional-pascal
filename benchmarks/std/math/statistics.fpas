@@ -73,7 +73,8 @@ ensures (Output: OffsetDataset): Output.Values.Length() = Length;
 begin
   const Offset: float64 := 1.0e12;
   const Values: array of float64 := array.Generate(
-    Length, function(Index: int64): float64 begin
+    Length, function(Index: int64): float64;
+    begin
       const Delta: int64 := ((Index * 37 + 13) mod 256) - 128;
       return Offset + (cast Delta as float64);
     end function
@@ -347,13 +348,15 @@ begin
 
   const Half: int64 := Count div 2;
   const X: array of float64 := array.Generate(
-    Count, function(Index: int64): float64 begin
+    Count, function(Index: int64): float64;
+    begin
       return (cast (Index - Half) as float64) * 0.01 +
         (cast ((Index * 19) mod 11) as float64) * 0.001;
     end function
   );
   const Y: array of float64 := array.Generate(
-    Count, function(Index: int64): float64 begin
+    Count, function(Index: int64): float64;
+    begin
       const Noise: float64 := (cast (((Index * 23) mod 17) - 8) as float64) * 0.002;
       return 3.25 - 1.75 * X[Index] + Noise;
     end function
@@ -520,7 +523,8 @@ begin
   end if;
 
   const StdUnc: array of float64 := array.Generate(
-    Dim, function(Index: int64): float64 begin
+    Dim, function(Index: int64): float64;
+    begin
       return 0.5 + 0.1 * (cast (Index mod 5) as float64);
     end function
   );
@@ -544,7 +548,8 @@ begin
     1.0e-12
   ).Unwrap();
   const SensArr: array of float64 := array.Generate(
-    Dim, function(Index: int64): float64 begin
+    Dim, function(Index: int64): float64;
+    begin
       return if (Index mod 2) = 0 then
         1.25
       else
@@ -650,7 +655,5 @@ begin
   Check := AddChecksumInt(Check, DistRes.Checksum);
   Check := AddChecksumInt(Check, UncRes.Checksum);
   Console.WriteLn($'checksum={Check}');
-end;
-
 end program;
 

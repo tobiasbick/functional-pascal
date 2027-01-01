@@ -19,7 +19,7 @@ public type Action = record
   // Displayed shortcut hint.
   public Shortcut: string := '';
   // Checked state for a toggle action.
-  public Toggle: option of boolean := None;
+  public Toggle: option of [boolean] := None;
   // Prevent activation.
   public Disabled: boolean := false;
   // Align the following actions to the right.
@@ -155,7 +155,7 @@ public type Event = enum
 end enum;
 
 // A desktop control. Supply one child per dock panel in declaration order.
-public type Scene of (M, V) = record
+public type Scene of [M, V] = record
   // Stable identity within the view scope.
   public Id: string;
   // Desktop element to render.
@@ -218,7 +218,7 @@ public type Reply = enum
 end enum;
 
 // Clear the pending action in Update when Complete delivers the result.
-public type Command of M = record
+public type Command of [M] = record
   // Action for the active window.
   public Operation: Request;
   // Translate the host result to a message.

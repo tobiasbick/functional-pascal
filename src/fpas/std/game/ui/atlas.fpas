@@ -18,8 +18,8 @@ public type FontAsset = record
 end record;
 
 // Bind Page to Name and return the linearly filtered atlas with matching shader and metrics.
-public function Convert(Page: T.Atlas; Name: string): result of (FontAsset, M.UiError);
-ensures (Value: result of (FontAsset, M.UiError)): not Value.IsOk()
+public function Convert(Page: T.Atlas; Name: string): result of [FontAsset, M.UiError];
+ensures (Value: result of [FontAsset, M.UiError]): not Value.IsOk()
   or ((Value.Unwrap().Asset.Name = Name) and (Value.Unwrap().Typeface.Asset = Name)
   and (Value.Unwrap().Asset.Filter = G.Filter.Linear)
   and (Value.Unwrap().Typeface.Shader = Page.Image.Shader));

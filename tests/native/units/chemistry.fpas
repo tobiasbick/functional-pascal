@@ -12,12 +12,11 @@ uses Tests.Native.Toolchain.SdkFixture as Fixture;
 procedure RejectsInternalChemistryModelUnitImport();
 begin
   Harness.RejectSource(
-    'program BadChemistryModelImport;'#10
-    'uses Std.Chemistry.Model as Model;'#10
-    'begin'#10
-    '  discard Model.IsFiniteFloat64(1.0);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadChemistryModelImport;' + #10 +
+    'uses Std.Chemistry.Model as Model;' + #10 +
+    'begin' + #10 +
+    '  discard Model.IsFiniteFloat64(1.0);' + #10 +
+    'end program;' + #10,
     ['FP3002', 'internal to the FPAS standard library']
   );
 end procedure;
@@ -26,28 +25,28 @@ end procedure;
 procedure RejectsMismatchedConcentrationTypesAtCompileTime();
 begin
   Harness.RejectSource(
-    'program BadMassConcAsAmountConc;'#10
-    'uses Std.Chemistry.Solutions as Solutions;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Rho: Units.MassConcentration := Units.MassConcentration.FromKilogramsPerCubicMeter(1.0);'#10
-    '  const Vol: Units.Volume := Units.Volume.FromCubicMeters(1.0);'#10
-    '  discard Solutions.SoluteAmount(Rho, Vol);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadMassConcAsAmountConc;' + #10 +
+    'uses Std.Chemistry.Solutions as Solutions;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Rho: Units.MassConcentration := Units.MassConcentration.FromKilogramsPerCubicMeter(1.0);' +
+    #10 +
+    '  const Vol: Units.Volume := Units.Volume.FromCubicMeters(1.0);' + #10 +
+    '  discard Solutions.SoluteAmount(Rho, Vol);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 
   Harness.RejectSource(
-    'program BadAmountConcAsMassConc;'#10
-    'uses Std.Chemistry.Solutions as Solutions;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const C: Units.AmountConcentration := Units.AmountConcentration.FromMolesPerCubicMeter(1.0);'#10
-    '  const Vol: Units.Volume := Units.Volume.FromCubicMeters(1.0);'#10
-    '  discard Solutions.SoluteMass(C, Vol);'#10
-    'end;'#10
-    'end program;'#10,
+    'program BadAmountConcAsMassConc;' + #10 +
+    'uses Std.Chemistry.Solutions as Solutions;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const C: Units.AmountConcentration := Units.AmountConcentration.FromMolesPerCubicMeter(1.0);' +
+    #10 +
+    '  const Vol: Units.Volume := Units.Volume.FromCubicMeters(1.0);' + #10 +
+    '  discard Solutions.SoluteMass(C, Vol);' + #10 +
+    'end program;' + #10,
     ['FP3']
   );
 end procedure;
@@ -63,34 +62,35 @@ begin
   Harness.Write(
     Project,
     'chemistry_check.fpas',
-    'program ChemistryCheck;'#10
-    'uses Std.Chemistry.Elements as Elements;'#10
-    'uses Std.Chemistry.Formula as Formula;'#10
-    'uses Std.Chemistry.Isotopes as Isotopes;'#10
-    'uses Std.Chemistry.MolarMass as MolarMass;'#10
-    'uses Std.Chemistry.Solutions as Solutions;'#10
-    'uses Std.Chemistry.Stoichiometry as Stoichiometry;'#10
-    'uses Std.Console as Console;'#10
-    'uses Std.Units as Units;'#10
-    'begin'#10
-    '  const Count: int64 := Elements.All().Length();'#10
-    '  const Carbon12: Isotopes.Isotope := Isotopes.BySymbolAndMassNumber(''C'', 12).Unwrap();'#10
-    '  const Water: Formula.ParsedFormula := Formula.Parse(''H2O'').Unwrap();'#10
-    '  const WaterMass: MolarMass.MolarMassResult := MolarMass.Calculate(Water).Unwrap();'#10
-    '  const Vol: Units.Volume := Units.Volume.FromLiters(2.0).Unwrap();'#10
-    '  const Conc: Units.AmountConcentration := Solutions.AmountConcentration('#10
-    '    Units.AmountOfSubstance.FromMoles(0.5),'#10
-    '    Vol'#10
-    '  ).Unwrap();'#10
-    '  const Eq: Stoichiometry.BalancedEquation := Stoichiometry.BalanceFormulas('#10
-    '    [''H2'', ''O2''],'#10
-    '    [''H2O'']'#10
-    '  ).Unwrap();'#10
-    '  Console.WriteLn('#10
-    '    $''z={Count} c={Carbon12.MassNumber} a={Water.TotalAtoms} mr={WaterMass.RelativeBounds.Lower():F5} m={Conc.ToMolesPerLiter().Unwrap():F2} s={Eq.ReactantCoefficients[0]}:{Eq.ReactantCoefficients[1]}:{Eq.ProductCoefficients[0]}'''#10
-    '  );'#10
-    'end;'#10
-    'end program;'#10
+    'program ChemistryCheck;' + #10 +
+    'uses Std.Chemistry.Elements as Elements;' + #10 +
+    'uses Std.Chemistry.Formula as Formula;' + #10 +
+    'uses Std.Chemistry.Isotopes as Isotopes;' + #10 +
+    'uses Std.Chemistry.MolarMass as MolarMass;' + #10 +
+    'uses Std.Chemistry.Solutions as Solutions;' + #10 +
+    'uses Std.Chemistry.Stoichiometry as Stoichiometry;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Units as Units;' + #10 +
+    'begin' + #10 +
+    '  const Count: int64 := Elements.All().Length();' + #10 +
+    '  const Carbon12: Isotopes.Isotope := Isotopes.BySymbolAndMassNumber(''C'', 12).Unwrap();' +
+    #10 +
+    '  const Water: Formula.ParsedFormula := Formula.Parse(''H2O'').Unwrap();' + #10 +
+    '  const WaterMass: MolarMass.MolarMassResult := MolarMass.Calculate(Water).Unwrap();' + #10 +
+    '  const Vol: Units.Volume := Units.Volume.FromLiters(2.0).Unwrap();' + #10 +
+    '  const Conc: Units.AmountConcentration := Solutions.AmountConcentration(' + #10 +
+    '    Units.AmountOfSubstance.FromMoles(0.5),' + #10 +
+    '    Vol' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  const Eq: Stoichiometry.BalancedEquation := Stoichiometry.BalanceFormulas(' + #10 +
+    '    [''H2'', ''O2''],' + #10 +
+    '    [''H2O'']' + #10 +
+    '  ).Unwrap();' + #10 +
+    '  Console.WriteLn(' + #10 +
+    '    $''z={Count} c={Carbon12.MassNumber} a={Water.TotalAtoms} mr={WaterMass.RelativeBounds.Lower():F5} m={Conc.ToMolesPerLiter().Unwrap():F2} s={Eq.ReactantCoefficients[0]}:{Eq.ReactantCoefficients[1]}:{Eq.ProductCoefficients[0]}''' +
+    #10 +
+    '  );' + #10 +
+    'end program;' + #10
   );
 
   discard Fixture.Run(
@@ -105,7 +105,7 @@ begin
     ['build', '--release', 'chemistry_check.fpas', 'chemistry-release.exe'],
     0
   );
-  const Expected: string := 'z=118 c=12 a=3 mr=18.01471 m=0.25 s=2:1:2'#10;
+  const Expected: string := 'z=118 c=12 a=3 mr=18.01471 m=0.25 s=2:1:2' + #10;
   Harness.Run(Project, 'chemistry-debug.exe', [], 0, Expected, []);
   Harness.Run(Project, 'chemistry-release.exe', [], 0, Expected, []);
 end procedure;

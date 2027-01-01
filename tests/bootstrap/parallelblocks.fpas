@@ -104,7 +104,7 @@ end procedure;
   'Parallel dependency cycle'
 )
 @Test.InlineData(
-  '', 'parallel const X: int64 := F(); const F: function(): int64 := function(): int64'#10 +
+  '', 'parallel const X: int64 := F(); const F: function(): int64 := function(): int64;' + #10 +
     'begin return X; end function; end parallel;', 'Parallel dependency cycle'
 )
 @Test.InlineData(
@@ -158,24 +158,28 @@ end procedure;
 )
 @Test.InlineData(
   'uses Std.Io.Fs as Fs;',
-  'parallel const X: result of (uint64, Fs.IoError) := Fs.WriteBytes(''out'', []); end parallel;',
+  'parallel const X: result of [uint64, Fs.IoError] := Fs.WriteBytes(''out'', []); end parallel;',
   'FP3070: Parallel initializer X has a forbidden effect: fs.write'
 )
 @Test.InlineData(
-  'var Shared: int64 := 0; type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle);'#10 +
-  'begin Shared := Self.Id; end procedure; end record; function Use(): int64; begin using const Owned: Handle := Handle();'#10 +
+  'var Shared: int64 := 0; type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle);' +
+  #10 +
+  'begin Shared := Self.Id; end procedure; end record; function Use(): int64; begin using const Owned: Handle := Handle();' +
+  #10 +
   'return Owned.Id; end function;',
   'parallel const X: int64 := Use(); end parallel;',
   'FP3070: Parallel initializer X has a forbidden effect: write to a mutable global'
 )
 @Test.InlineData(
-  'function Pure(): int64; begin return 1; end function; const Known: function(): int64 := Pure;'#10 +
+  'function Pure(): int64; begin return 1; end function; const Known: function(): int64 := Pure;' +
+  #10 +
   'function Invoke(Callback: function(): int64): int64; begin return Callback(); end function;',
   'parallel const X: int64 := Invoke(Known); end parallel;', 'unresolved indirect call'
 )
 @Test.InlineData(
-  'function Pure(): int64; begin return 1; end function; const Known: function(): int64 := Pure;'#10 +
-  'procedure Bad(Callback: function(): int64); begin parallel const X: int64 := F();'#10 +
+  'function Pure(): int64; begin return 1; end function; const Known: function(): int64 := Pure;' +
+  #10 +
+  'procedure Bad(Callback: function(): int64); begin parallel const X: int64 := F();' + #10 +
   'const F: function(): int64 := Callback; end parallel; end procedure;',
   'null;',
   'unresolved indirect call'
@@ -185,7 +189,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + Declarations + #10 + 'begin' + #10 + Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
 end procedure;

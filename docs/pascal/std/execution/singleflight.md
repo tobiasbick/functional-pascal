@@ -5,13 +5,13 @@ Only one execution runs per active key. Concurrent callers wait for that executi
 
 | Routine | Behavior |
 | --- | --- |
-| `Open()` | Return a new empty `Group of (T, E)`. |
+| `Open()` | Return a new empty `Group of [T, E]`. |
 | `Call(G, Key, Work)` | Run `Work` as leader or wait for the active flight for `Key`. |
 | `CallWithin(G, Key, TimeoutMs, Work)` | Run `Work` if idle, or wait up to `TimeoutMs` milliseconds as a follower. |
 | `InFlightCount(G)` | Return the number of keys currently in flight. |
 | `Close(G)` | Close `G` and wake waiting followers with `Outcome.Closed`. |
 
-`Outcome of (T, E)` has five variants:
+`Outcome of [T, E]` has five variants:
 `Value(Result)`, `Failed(Cause)`, `LeaderCancelled`, `TimedOut`, and `Closed`.
 
 ## Rules
@@ -38,15 +38,14 @@ type Fault = error
 end error;
 
 begin
-  const Group: SingleFlight.Group of (int64, Fault) := SingleFlight.Open();
-  const Result: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
-    Group, 'answer', function(): result of (int64, Fault) begin
+  const Group: SingleFlight.Group of [int64, Fault] := SingleFlight.Open();
+  const Result: SingleFlight.Outcome of [int64, Fault] := SingleFlight.Call(
+    Group, 'answer', function(): result of [int64, Fault];
+    begin
       return Ok(42);
     end function
   );
   Console.WriteLn($'ok={Result is SingleFlight.Outcome.Value(42)}');
-end;
-
 end program;
 
 ```

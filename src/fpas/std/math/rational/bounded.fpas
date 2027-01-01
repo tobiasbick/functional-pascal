@@ -56,7 +56,7 @@ public type Fraction = record
   Num: int64;
   Den: int64;
 
-  static function Normalize64(Num: int64; Den: int64): result of (Fraction, RationalError);
+  static function Normalize64(Num: int64; Den: int64): result of [Fraction, RationalError];
   begin
     if Den = 0 then
       return Error(RationalError.ZeroDenominator);
@@ -89,7 +89,7 @@ public type Fraction = record
     return Ok(Fraction(Num := NumNorm div G, Den := DenPos div G));
   end function;
 
-  static function Normalize128(Num: int128; Den: int128): result of (Fraction, RationalError);
+  static function Normalize128(Num: int128; Den: int128): result of [Fraction, RationalError];
   begin
     if Den = 0 then
       return Error(RationalError.ZeroDenominator);
@@ -151,8 +151,8 @@ public type Fraction = record
   public static function Create(
     Numerator: int64;
     Denominator: int64
-  ): result of (Fraction, RationalError);
-  ensures (Result: result of (Fraction, RationalError)): not Result.IsOk()
+  ): result of [Fraction, RationalError];
+  ensures (Result: result of [Fraction, RationalError]): not Result.IsOk()
     or (Result.Unwrap().Denominator() > 0);
   begin
     return Fraction.Normalize64(Numerator, Denominator);
@@ -191,8 +191,8 @@ public type Fraction = record
   end function;
 
   // Return `-Self`, or `Overflow` when negating the numerator exceeds `int64`.
-  public function Negate(Self: Fraction): result of (Fraction, RationalError);
-  ensures (Result: result of (Fraction, RationalError)): not Result.IsOk()
+  public function Negate(Self: Fraction): result of [Fraction, RationalError];
+  ensures (Result: result of [Fraction, RationalError]): not Result.IsOk()
     or (Result.Unwrap().Denominator() = Self.Den);
   begin
     if Self.Num = MinInt64Val64 then
@@ -205,8 +205,8 @@ public type Fraction = record
 
   // Return the absolute value `|Self|`, or `Overflow` when negating a minimum-int64 numerator
   // exceeds `int64`.
-  public function Abs(Self: Fraction): result of (Fraction, RationalError);
-  ensures (Result: result of (Fraction, RationalError)): not Result.IsOk()
+  public function Abs(Self: Fraction): result of [Fraction, RationalError];
+  ensures (Result: result of [Fraction, RationalError]): not Result.IsOk()
     or (Result.Unwrap().Sign() >= 0);
   begin
     if Self.Num < 0 then
@@ -218,7 +218,7 @@ public type Fraction = record
 
   // Return `1 / Self`, or `ZeroDenominator` when `Self` is zero, or `Overflow` when the normalized
   // result exceeds `int64`.
-  public function Reciprocal(Self: Fraction): result of (Fraction, RationalError);
+  public function Reciprocal(Self: Fraction): result of [Fraction, RationalError];
   begin
     if Self.Num = 0 then
       return Error(RationalError.ZeroDenominator);
@@ -228,7 +228,7 @@ public type Fraction = record
   end function;
 
   // Return the exact sum `Self + Other`, or `Overflow` when the reduced fraction exceeds `int64`.
-  public function Add(Self: Fraction; Other: Fraction): result of (Fraction, RationalError);
+  public function Add(Self: Fraction; Other: Fraction): result of [Fraction, RationalError];
   begin
     const G64: int64 := Gcd64(Self.Den, Other.Den);
     const LeftDen64: int64 := Self.Den div G64;
@@ -265,7 +265,7 @@ public type Fraction = record
 
   // Return the exact difference `Self - Other`, or `Overflow` when the reduced fraction exceeds
   // `int64`.
-  public function Subtract(Self: Fraction; Other: Fraction): result of (Fraction, RationalError);
+  public function Subtract(Self: Fraction; Other: Fraction): result of [Fraction, RationalError];
   begin
     const G64: int64 := Gcd64(Self.Den, Other.Den);
     const LeftDen64: int64 := Self.Den div G64;
@@ -302,7 +302,7 @@ public type Fraction = record
 
   // Return the exact product `Self * Other`, or `Overflow` when the reduced fraction exceeds
   // `int64`.
-  public function Multiply(Self: Fraction; Other: Fraction): result of (Fraction, RationalError);
+  public function Multiply(Self: Fraction; Other: Fraction): result of [Fraction, RationalError];
   begin
     if (Self.Num = 0) or (Other.Num = 0) then
       return Ok(Fraction.Zero());
@@ -349,7 +349,7 @@ public type Fraction = record
 
   // Return the exact quotient `Self / Other`, or `ZeroDenominator` when `Other` is zero, or
   // `Overflow` when the reduced fraction exceeds `int64`.
-  public function Divide(Self: Fraction; Other: Fraction): result of (Fraction, RationalError);
+  public function Divide(Self: Fraction; Other: Fraction): result of [Fraction, RationalError];
   begin
     if Other.Num = 0 then
       return Error(RationalError.ZeroDenominator);

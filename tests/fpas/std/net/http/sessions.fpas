@@ -64,7 +64,7 @@ begin
   end while;
 end procedure;
 
-function WaitPort(Box: Mailboxes.Mailbox of uint16): uint16;
+function WaitPort(Box: Mailboxes.Mailbox of [uint16]): uint16;
 begin
   case Mailboxes.Receive(Box, 5000) of
     when Mailboxes.Delivery.Received(const Port: uint16):
@@ -77,28 +77,35 @@ end function;
 @Test.Fact
 procedure ReusesConnectionForRepeatedRequestsAndChunkedTrailers();
 begin
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Outcome: result of (int64, LoopFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, LoopFault) begin
-      const Server: Tasks.Handle of (int64, LoopFault) := Tasks.Start(
-        Within, function(): result of (int64, LoopFault) begin
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Outcome: result of [int64, LoopFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [int64, LoopFault];
+    begin
+      const Server: Tasks.Handle of [int64, LoopFault] := Tasks.Start(
+        Within, function(): result of [int64, LoopFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
           discard Mailboxes.Send(PortBox, Net.LocalPort(Listener).Unwrap());
           using const Conn: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
           Assert.IsTrue(ReadRequestHead(Conn));
-          WriteAll(Conn, 'HTTP/1.1 200 OK'#13#10'Content-Length: 3'#13#10#13#10'one');
-          Assert.IsTrue(ReadRequestHead(Conn));
           WriteAll(
             Conn,
-            'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10#13#10 +
-            '3'#13#10'two'#13#10'0'#13#10'X-Trailer: ok'#13#10#13#10
+            'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 3' + #13 + #10 + #13 + #10 + 'one'
           );
           Assert.IsTrue(ReadRequestHead(Conn));
           WriteAll(
             Conn,
-            'HTTP/1.1 200 OK'#13#10'Connection: close'#13#10'Content-Length: 5'#13#10#13#10'three'
+            'HTTP/1.1 200 OK' + #13 + #10 + 'Transfer-Encoding: chunked' + #13 + #10 + #13 + #10 +
+            '3' + #13 + #10 + 'two' + #13 + #10 + '0' + #13 + #10 + 'X-Trailer: ok' + #13 + #10 +
+            #13 + #10
+          );
+          Assert.IsTrue(ReadRequestHead(Conn));
+          WriteAll(
+            Conn,
+            'HTTP/1.1 200 OK' + #13 + #10 + 'Connection: close' + #13 + #10 + 'Content-Length: 5' +
+            #13 + #10 + #13 + #10 + 'three'
           );
           return Ok(1);
         end function
@@ -148,11 +155,13 @@ end procedure;
 @Test.Fact
 procedure RecoversFromStalePeerAndDiscardsTruncatedConnection();
 begin
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Outcome: result of (int64, LoopFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, LoopFault) begin
-      const Server: Tasks.Handle of (int64, LoopFault) := Tasks.Start(
-        Within, function(): result of (int64, LoopFault) begin
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Outcome: result of [int64, LoopFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [int64, LoopFault];
+    begin
+      const Server: Tasks.Handle of [int64, LoopFault] := Tasks.Start(
+        Within, function(): result of [int64, LoopFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
@@ -160,22 +169,34 @@ begin
           begin
             using const First: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
             Assert.IsTrue(ReadRequestHead(First));
-            WriteAll(First, 'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10'ok');
+            WriteAll(
+              First,
+              'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 2' + #13 + #10 + #13 + #10 + 'ok'
+            );
             discard Timers.Sleep(Time.FromMilliseconds(30));
           end;
 
           begin
             using const Second: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
             Assert.IsTrue(ReadRequestHead(Second));
-            WriteAll(Second, 'HTTP/1.1 200 OK'#13#10'Content-Length: 5'#13#10#13#10'fresh');
+            WriteAll(
+              Second,
+              'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 5' + #13 + #10 + #13 + #10 + 'fresh'
+            );
             Assert.IsTrue(ReadRequestHead(Second));
-            WriteAll(Second, 'HTTP/1.1 200 OK'#13#10'Content-Length: 10'#13#10#13#10'cut');
+            WriteAll(
+              Second,
+              'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 10' + #13 + #10 + #13 + #10 + 'cut'
+            );
           end;
 
           begin
             using const Third: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
             Assert.IsTrue(ReadRequestHead(Third));
-            WriteAll(Third, 'HTTP/1.1 200 OK'#13#10'Content-Length: 4'#13#10#13#10'done');
+            WriteAll(
+              Third,
+              'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 4' + #13 + #10 + #13 + #10 + 'done'
+            );
           end;
 
           return Ok(3);
@@ -230,8 +251,9 @@ end procedure;
 @Test.Fact
 procedure GrantsConcurrentRequestsIndependently();
 begin
-  const Outcome: result of (boolean, Net.SocketError) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, Net.SocketError) begin
+  const Outcome: result of [boolean, Net.SocketError] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [boolean, Net.SocketError];
+    begin
       using const Listener: Net.TcpListener := try Net.ListenTcp(
         Net.Endpoint(Address := '127.0.0.1', Port := 0)
       );
@@ -239,11 +261,12 @@ begin
       const Session: Http.Session := Http.OpenSession(
         Within, Http.SessionOptions(MaxTotalConnections := 1, MaxConnectionsPerOrigin := 1)
       ).Unwrap();
-      var Requests: array of Tasks.Handle of (Http.Response, Http.HttpError) := [];
+      var Requests: array of Tasks.Handle of [Http.Response, Http.HttpError] := [];
       for I: int64 := 1 to 8 do
         Requests := Requests + [
           Tasks.Start(
-            Within, function(): result of (Http.Response, Http.HttpError) begin
+            Within, function(): result of [Http.Response, Http.HttpError];
+            begin
               return Http.SessionSend(Session, Request, [], Http.Options());
             end function
           )
@@ -253,10 +276,10 @@ begin
       using const Peer: Net.TcpStream := try Net.Accept(Listener, 3000);
       for I: int64 := 1 to Requests.Length() do
         Assert.IsTrue(ReadRequestHead(Peer));
-        WriteAll(Peer, 'HTTP/1.1 204 No Content'#13#10#13#10);
+        WriteAll(Peer, 'HTTP/1.1 204 No Content' + #13 + #10 + #13 + #10);
       end for;
 
-      for Pending: Tasks.Handle of (Http.Response, Http.HttpError) in Requests do
+      for Pending: Tasks.Handle of [Http.Response, Http.HttpError] in Requests do
         Assert.Equal(cast 204 as uint16, Tasks.Join(Pending).Unwrap().Unwrap().Head.Status);
       end for;
 
@@ -270,15 +293,17 @@ end procedure;
 @Test.Fact
 procedure CompletesShutdownRequestsAcrossCoordinatorTurns();
 begin
-  const Outcome: result of (boolean, Http.HttpError) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, Http.HttpError) begin
+  const Outcome: result of [boolean, Http.HttpError] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [boolean, Http.HttpError];
+    begin
       const Session: Http.Session := try Http.OpenSession(Within, Http.SessionOptions());
-      var Pending: array of Tasks.Handle of (boolean, Http.HttpError) := [];
+      var Pending: array of Tasks.Handle of [boolean, Http.HttpError] := [];
       // More requests than a single actor turn can process.
       for Index: int64 := 1 to 33 do
         Pending := Pending + [
           Tasks.Start(
-            Within, function(): result of (boolean, Http.HttpError) begin
+            Within, function(): result of [boolean, Http.HttpError];
+            begin
               Http.CancelSession(Session);
               return Ok(true);
             end function
@@ -287,7 +312,7 @@ begin
       end for;
 
       Http.DrainSession(Session);
-      for Caller: Tasks.Handle of (boolean, Http.HttpError) in Pending do
+      for Caller: Tasks.Handle of [boolean, Http.HttpError] in Pending do
         Assert.IsTrue(Tasks.Join(Caller).Unwrap().Unwrap());
       end for;
 
@@ -300,8 +325,9 @@ end procedure;
 @Test.Fact
 procedure ReleasesCancelledWaiterAndReassignsIdleSlotToAnotherOrigin();
 begin
-  const Outcome: result of (boolean, Net.SocketError) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, Net.SocketError) begin
+  const Outcome: result of [boolean, Net.SocketError] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [boolean, Net.SocketError];
+    begin
       const Local: Net.Endpoint := Net.Endpoint(Address := '127.0.0.1', Port := 0);
       using const First: Net.TcpListener := try Net.ListenTcp(Local);
       using const Second: Net.TcpListener := try Net.ListenTcp(Local);
@@ -315,8 +341,9 @@ begin
           MaxQueuedRequests := 1
         )
       ).Unwrap();
-      const Active: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(
-        Within, function(): result of (Http.Response, Http.HttpError) begin
+      const Active: Tasks.Handle of [Http.Response, Http.HttpError] := Tasks.Start(
+        Within, function(): result of [Http.Response, Http.HttpError];
+        begin
           return Http.SessionSend(Session, Initial, [], Http.Options());
         end function
       );
@@ -328,13 +355,14 @@ begin
       );
 
       // One caller must be queued before the active connection becomes idle.
-      const Full: Mailboxes.Mailbox of boolean := Mailboxes.Open(2);
-      var Requests: array of Tasks.Handle of (boolean, Http.HttpError) := [];
+      const Full: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(2);
+      var Requests: array of Tasks.Handle of [boolean, Http.HttpError] := [];
       for I: int64 := 1 to 2 do
         Requests := Requests + [
           Tasks.Start(
-            Within, function(): result of (boolean, Http.HttpError) begin
-              const Reply: result of (Http.Response, Http.HttpError) := Http.SessionSend(
+            Within, function(): result of [boolean, Http.HttpError];
+            begin
+              const Reply: result of [Http.Response, Http.HttpError] := Http.SessionSend(
                 Session, Other, [], Http.Options()
               );
               if Reply is Error(Http.HttpError.QueueFull) then
@@ -349,11 +377,11 @@ begin
       end for;
 
       Assert.IsTrue(Mailboxes.Receive(Full, 3000) is Mailboxes.Delivery.Received(true));
-      WriteAll(Peer, 'HTTP/1.1 204 No Content'#13#10#13#10);
+      WriteAll(Peer, 'HTTP/1.1 204 No Content' + #13 + #10 + #13 + #10);
       Assert.Equal(cast 204 as uint16, Tasks.Join(Active).Unwrap().Unwrap().Head.Status);
       using const Next: Net.TcpStream := try Net.Accept(Second, 3000);
       Assert.IsTrue(ReadRequestHead(Next));
-      WriteAll(Next, 'HTTP/1.1 204 No Content'#13#10#13#10);
+      WriteAll(Next, 'HTTP/1.1 204 No Content' + #13 + #10 + #13 + #10);
       Assert.IsTrue(
         Tasks.Join(Requests[0]).Unwrap().Unwrap() <> Tasks.Join(Requests[1]).Unwrap().Unwrap()
       );
@@ -368,12 +396,14 @@ end procedure;
 @Test.Fact
 procedure BoundsOriginConnectionsQueuesConcurrentCallersAndCancelsOnShutdown();
 begin
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Release: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const Outcome: result of (boolean, LoopFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, LoopFault) begin
-      const Server: Tasks.Handle of (boolean, LoopFault) := Tasks.Start(
-        Within, function(): result of (boolean, LoopFault) begin
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Release: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const Outcome: result of [boolean, LoopFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [boolean, LoopFault];
+    begin
+      const Server: Tasks.Handle of [boolean, LoopFault] := Tasks.Start(
+        Within, function(): result of [boolean, LoopFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
@@ -393,8 +423,9 @@ begin
           MaxQueuedRequests := 1
         )
       ).Unwrap();
-      const First: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(
-        Within, function(): result of (Http.Response, Http.HttpError) begin
+      const First: Tasks.Handle of [Http.Response, Http.HttpError] := Tasks.Start(
+        Within, function(): result of [Http.Response, Http.HttpError];
+        begin
           return Http.SessionSend(
             Session,
             Http.Request(Url := Url(Port, '/slow')),
@@ -404,8 +435,9 @@ begin
         end function
       );
       discard Timers.Sleep(Time.FromMilliseconds(50));
-      const Queued: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(
-        Within, function(): result of (Http.Response, Http.HttpError) begin
+      const Queued: Tasks.Handle of [Http.Response, Http.HttpError] := Tasks.Start(
+        Within, function(): result of [Http.Response, Http.HttpError];
+        begin
           return Http.SessionSend(
             Session,
             Http.Request(Url := Url(Port, '/queued')),
@@ -440,7 +472,7 @@ function LargeBlock(
   Block: array of uint8;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 begin
   Assert.IsTrue(Offset < 67108864);
   return Ok(Block);
@@ -450,7 +482,7 @@ function AcceptRejection(
   ContinueReading: boolean;
   Info: Http.ResponseHead;
   Data: array of uint8
-): result of (boolean, Http.HttpError);
+): result of [boolean, Http.HttpError];
 begin
   Assert.Equal(cast 413 as uint16, Info.Status);
   Assert.Equal('x'.ToUtf8Bytes(), Data);
@@ -460,18 +492,21 @@ end function;
 @Test.Fact
 procedure EarlyRejectionStopsUploadAndRetiresSessionConnection();
 begin
-  const PortBox: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
-  const Outcome: result of (int64, LoopFault) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (int64, LoopFault) begin
-      const Server: Tasks.Handle of (int64, LoopFault) := Tasks.Start(
-        Within, function(): result of (int64, LoopFault) begin
+  const PortBox: Mailboxes.Mailbox of [uint16] := Mailboxes.Open(1);
+  const Outcome: result of [int64, LoopFault] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [int64, LoopFault];
+    begin
+      const Server: Tasks.Handle of [int64, LoopFault] := Tasks.Start(
+        Within, function(): result of [int64, LoopFault];
+        begin
           using const Listener: Net.TcpListener := Net.ListenTcp(
             Net.Endpoint(Address := '127.0.0.1', Port := 0)
           ).Unwrap();
           discard Mailboxes.Send(PortBox, Net.LocalPort(Listener).Unwrap());
           // Keep the first connections open without reading any payload.
-          const Reply: string := 'HTTP/1.1 103 Early Hints'#13#10#13#10 +
-            'HTTP/1.1 413 Too Large'#13#10'Content-Length: 1'#13#10#13#10'x';
+          const Reply: string := 'HTTP/1.1 103 Early Hints' + #13 + #10 + #13 + #10 +
+            'HTTP/1.1 413 Too Large' + #13 + #10 + 'Content-Length: 1' + #13 + #10 + #13 + #10 +
+            'x';
           using const Direct: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
           Assert.IsTrue(ReadRequestHead(Direct));
           WriteAll(Direct, Reply);
@@ -483,7 +518,7 @@ begin
           WriteAll(Pooled, Reply);
           using const Fresh: Net.TcpStream := Net.Accept(Listener, 5000).Unwrap();
           Assert.IsTrue(ReadRequestHead(Fresh));
-          WriteAll(Fresh, 'HTTP/1.1 204 No Content'#13#10#13#10);
+          WriteAll(Fresh, 'HTTP/1.1 204 No Content' + #13 + #10 + #13 + #10);
           return Ok(1);
         end function
       );
@@ -524,8 +559,9 @@ end procedure;
 @Test.Fact
 procedure CancelledUploadReleasesOnlySlotWhilePeerStalls();
 begin
-  const Outcome: result of (boolean, Net.SocketError) := Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, Net.SocketError) begin
+  const Outcome: result of [boolean, Net.SocketError] := Tasks.Run(
+    function(Within: Tasks.Scope): result of [boolean, Net.SocketError];
+    begin
       using const Listener: Net.TcpListener := try Net.ListenTcp(
         Net.Endpoint(Address := '127.0.0.1', Port := 0)
       );
@@ -533,8 +569,9 @@ begin
       const Session: Http.Session := Http.OpenSession(
         Within, Http.SessionOptions(MaxTotalConnections := 1, MaxConnectionsPerOrigin := 1)
       ).Unwrap();
-      const Pending: Tasks.Handle of (Http.ResponseHead, Http.HttpError) := Tasks.Start(
-        Within, function(): result of (Http.ResponseHead, Http.HttpError) begin
+      const Pending: Tasks.Handle of [Http.ResponseHead, Http.HttpError] := Tasks.Start(
+        Within, function(): result of [Http.ResponseHead, Http.HttpError];
+        begin
           return Http.SessionExchange(
             Session, Http.Request(Url := Url(Port, '/'), Method := 'POST'),
             Http.BodyMode.Fixed(1), 'a'.ToUtf8Bytes(), LargeBlock, true, AcceptRejection,
@@ -547,8 +584,9 @@ begin
       Assert.Equal('a'.ToUtf8Bytes(), try Net.Read(Stalled, 1, 3000));
       Tasks.Cancel(Pending);
       Assert.IsTrue(Tasks.Join(Pending) is None);
-      const Next: Tasks.Handle of (Http.Response, Http.HttpError) := Tasks.Start(
-        Within, function(): result of (Http.Response, Http.HttpError) begin
+      const Next: Tasks.Handle of [Http.Response, Http.HttpError] := Tasks.Start(
+        Within, function(): result of [Http.Response, Http.HttpError];
+        begin
           return Http.SessionSend(
             Session,
             Http.Request(Url := Url(Port, '/next')),
@@ -559,7 +597,7 @@ begin
       );
       using const Fresh: Net.TcpStream := try Net.Accept(Listener, 3000);
       Assert.IsTrue(ReadRequestHead(Fresh));
-      WriteAll(Fresh, 'HTTP/1.1 204 No Content'#13#10#13#10);
+      WriteAll(Fresh, 'HTTP/1.1 204 No Content' + #13 + #10 + #13 + #10);
       Assert.Equal(cast 204 as uint16, Tasks.Join(Next).Unwrap().Unwrap().Head.Status);
       Http.DrainSession(Session);
       return Ok(true);

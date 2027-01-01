@@ -35,7 +35,7 @@ public type Outcome = record
   // Source diagnostics from a failed SDK load.
   public Problems: array of Diagnostics.Diagnostic := [];
   // The unit shown by a unit lookup.
-  public Listing: option of Catalog.UnitListing := None;
+  public Listing: option of [Catalog.UnitListing] := None;
   // Matching declarations, or the declarations of `Listing`.
   public Declarations: array of Catalog.Entry := [];
   // Matching units, or child units of the selected namespace or unit.
@@ -45,7 +45,7 @@ public type Outcome = record
   // Next step for a failed lookup.
   public Hint: string := '';
   // Markdown content for a successful guide lookup.
-  public Document: option of string := None;
+  public Document: option of [string] := None;
   // Additional JSON fields for guide metadata and paged search results.
   public ExtraFields: string := '';
 end record;

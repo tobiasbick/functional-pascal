@@ -40,7 +40,5 @@ begin
   end for;
 
   Console.WriteLn('atomic-release-ok');
-end;
-
 end program;
 

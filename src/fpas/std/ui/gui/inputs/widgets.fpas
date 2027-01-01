@@ -18,8 +18,8 @@ uses Std.Ui.Gui.Views as V;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // Pass the field presentation to the same scoped editor as the simple text views.
-public procedure Field of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Field of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -28,17 +28,20 @@ public procedure Field of TMsg(
   Change: function(Value: string): TMsg
 );
 begin
-  const Label: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Label);
-  const Hint: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Hint);
-  const Placeholder: option of cpointer of C.Char := Text.OptionalText(
+  const Label: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Label);
+  const Hint: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Hint);
+  const Placeholder: option of [cpointer of C.Char] := Text.OptionalText(
     var Frame,
     Style.Placeholder
   );
-  const Icon: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Icon);
-  const Prefix: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Prefix);
-  const Suffix: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Suffix);
-  const Badge: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Badge);
-  const Validation: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Validation);
+  const Icon: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Icon);
+  const Prefix: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Prefix);
+  const Suffix: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Suffix);
+  const Badge: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Badge);
+  const Validation: option of [cpointer of C.Char] := Text.OptionalText(
+    var Frame,
+    Style.Validation
+  );
   if Frame.Failure is Some(_) then
     return;
   end if;
@@ -48,7 +51,7 @@ begin
     return;
   end if;
 
-  using const Options: C.Block of Native.FieldOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.FieldOptions] := C.Allocate(1);
   Options.Store(
     0, Native.FieldOptions(
       Label := Label,
@@ -80,8 +83,8 @@ begin
 end procedure;
 
 // Render the native tag list and keep the uncommitted draft in CUI.
-public procedure TagInput of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure TagInput of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -92,13 +95,13 @@ public procedure TagInput of TMsg(
   Change: function(Value: string): TMsg
 );
 begin
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Title: option of cpointer of C.Char := Text.OptionalText(var Frame, Label);
-  const Hint: option of cpointer of C.Char := Text.OptionalText(var Frame, Placeholder);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Title: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Label);
+  const Hint: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Placeholder);
   if Frame.Failure is Some(_) then
     return;
   end if;
-  const Current: option of Editors.Buffer := Editing.EditBuffer(
+  const Current: option of [Editors.Buffer] := Editing.EditBuffer(
     var Frame,
     var Buffers,
     Scope,
@@ -112,7 +115,7 @@ begin
   end if;
 
   const Item: Editors.Buffer := Current.Unwrap();
-  using const Options: C.Block of Native.TagOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.TagOptions] := C.Allocate(1);
   Options.Store(0, Native.TagOptions(Label := Title, Placeholder := Hint));
   const Changed: boolean := Native.Tags(
     Frame.Ui,
@@ -153,8 +156,8 @@ begin
 end function;
 
 // Deliver partial edits as well as a changed complete code. CUI reports completion separately.
-public procedure CodeInput of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure CodeInput of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -168,12 +171,12 @@ begin
     Frame.Failure := Some('A GUI code needs 1 to 12 boxes and ASCII letters or digits.');
     return;
   end if;
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Title: option of cpointer of C.Char := Text.OptionalText(var Frame, Success);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Title: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Success);
   if Frame.Failure is Some(_) then
     return;
   end if;
-  const Current: option of Editors.Buffer := Editing.EditBuffer(
+  const Current: option of [Editors.Buffer] := Editing.EditBuffer(
     var Frame,
     var Buffers,
     Scope,
@@ -207,17 +210,17 @@ begin
 end procedure;
 
 // Draw the meter for the committed password without modifying it.
-public procedure PasswordStrength of TMsg(var Frame: Widgets.FrameState of TMsg; Value: string);
+public procedure PasswordStrength of [TMsg](var Frame: Widgets.FrameState of [TMsg]; Value: string);
 begin
-  const Data: option of cpointer of C.Char := Widgets.Text(var Frame, Value);
+  const Data: option of [cpointer of C.Char] := Widgets.Text(var Frame, Value);
   if Data is Some(_) then
     discard Native.Strength(Frame.Ui, Data.Unwrap());
   end if;
 end procedure;
 
 // Offer a list and return a changed zero-based index. Minus one is an empty selection.
-public procedure Select of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Select of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Items: array of string;
@@ -231,16 +234,16 @@ begin
     Frame.Failure := Some('A GUI select needs items and a valid index or minus one.');
     return;
   end if;
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Label: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Label);
-  const Hint: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Placeholder);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Label: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Label);
+  const Hint: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Style.Placeholder);
   if Frame.Failure is Some(_) then
     return;
   end if;
 
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Count);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(Count);
   for Index: int64 := 0 to Count - 1 do
-    const Item: option of cpointer of C.Char := Widgets.Text(var Frame, Items[Index]);
+    const Item: option of [cpointer of C.Char] := Widgets.Text(var Frame, Items[Index]);
     if Item is None then
       return;
     end if;
@@ -248,7 +251,7 @@ begin
     Labels.Store(Index, Item.Unwrap());
   end for;
 
-  using const Options: C.Block of Native.SelectOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.SelectOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.SelectOptions(Label := Label, Placeholder := Hint, Searchable := Style.Searchable)
@@ -269,8 +272,8 @@ begin
 end procedure;
 
 // Validate a civil date before opening the native calendar.
-public procedure DatePicker of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure DatePicker of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: Inputs.Date;
@@ -288,13 +291,13 @@ begin
     Frame.Failure := Some('A GUI date must be a calendar day or an empty date.');
     return;
   end if;
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Title: option of cpointer of C.Char := Text.OptionalText(var Frame, Label);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Title: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Label);
   if Frame.Failure is Some(_) then
     return;
   end if;
 
-  using const Options: C.Block of Native.DateOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.DateOptions] := C.Allocate(1);
   Options.Store(0, Native.DateOptions(Label := Title));
   var Next: Inputs.Date := Value;
   const Changed: boolean := Native.DatePicker(Frame.Ui, Name.Unwrap(), var Next, Options.Address());
@@ -312,8 +315,8 @@ begin
 end procedure;
 
 // Draw a full-width number editor and propose only accepted values.
-public procedure NumberInput of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure NumberInput of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: float64;
@@ -329,13 +332,13 @@ begin
     Frame.Failure := Some('A GUI number needs a finite value within finite bounds.');
     return;
   end if;
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
-  const Title: option of cpointer of C.Char := Text.OptionalText(var Frame, Label);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
+  const Title: option of [cpointer of C.Char] := Text.OptionalText(var Frame, Label);
   if Frame.Failure is Some(_) then
     return;
   end if;
 
-  using const Options: C.Block of Native.NumberOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.NumberOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.NumberOptions(
@@ -359,15 +362,15 @@ begin
 end procedure;
 
 // Propose the color selected in the native popup.
-public procedure ColorPicker of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure ColorPicker of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: Inputs.Color;
   Change: function(Value: Inputs.Color): TMsg
 );
 begin
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Name is None then
     return;
   end if;
@@ -380,14 +383,14 @@ begin
 end procedure;
 
 // Draw input Node with Id and Value under Scope in Frame. Retain Cache and send edits to Change.
-public procedure Basic of M(
-  var Frame: Widgets.FrameState of M;
+public procedure Basic of [M](
+  var Frame: Widgets.FrameState of [M];
   var Cache: Editors.Table;
   Scope: string;
   Id: string;
   Value: string;
   Change: function(V: string): M;
-  Node: V.View of M
+  Node: V.View of [M]
 );
 begin
   const Kind: Inputs.Kind := if Node is V.View.TextArea(_, _, _) then

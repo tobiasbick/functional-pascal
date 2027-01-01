@@ -13,11 +13,13 @@ uses Gui.Cui.Core as Core;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -32,7 +34,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -74,7 +76,7 @@ procedure Mouse(
   Down: boolean
 ) external Cui name 'cui_input_mouse_button';
 
-const Source: string := 'alpha'#10'beta'#10;
+const Source: string := 'alpha' + #10 + 'beta' + #10;
 
 procedure CopyText(User: cpointer of C.Untyped; Value: cpointer of C.Char);
 begin
@@ -88,9 +90,9 @@ procedure CopySample(Hidden: boolean);
 begin
   const Ui: Raw.Context := Create(None).Unwrap();
   Size(Ui, 800.0, 720.0, 1.0);
-  using const Count: C.Block of int64 := C.Allocate(1);
+  using const Count: C.Block of [int64] := C.Allocate(1);
   Count.Store(0, 0);
-  using const Hooks: C.Block of Core.PlatformIface := C.Allocate(1);
+  using const Hooks: C.Block of [Core.PlatformIface] := C.Allocate(1);
   Hooks.Store(
     0,
     Core.PlatformIface(
@@ -198,15 +200,15 @@ end procedure;
 public procedure Run();
 begin
   Reject(View.CodeBlock('', Source, Code.Block()));
-  Reject(View.CodeBlock('a', 'x'#0, Code.Block()));
-  Reject(View.CodeBlock('a', Source, Code.Block(Language := 'c'#0)));
-  Reject(View.CodeBlock('a', Source, Code.Block(Title := 't'#0)));
+  Reject(View.CodeBlock('a', 'x' + #0, Code.Block()));
+  Reject(View.CodeBlock('a', Source, Code.Block(Language := 'c' + #0)));
+  Reject(View.CodeBlock('a', Source, Code.Block(Title := 't' + #0)));
   Reject(View.CodeBlock('a', Source, Code.Block(Points := -1.0)));
   Reject(View.CodeBlock('a', Source, Code.Block(MaxHeight := -1.0)));
   Reject(View.CodeBlock('a', Source, Code.Block(HighlightFrom := 3, HighlightTo := 2)));
   Reject(View.CodeBlock('a', Source, Code.Block(HighlightTo := 2)));
   Reject(View.JsonView(Code.Document(Id := '', Source := '{}'), Change));
-  Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}'#0), Change));
+  Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}' + #0), Change));
   Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}', ExpandDepth := -1), Change));
   Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}', MaxHeight := -1.0), Change));
   Reject(View.JsonView(Code.Document(Id := 'a', Source := '{}', MaxNodes := -1), Change));

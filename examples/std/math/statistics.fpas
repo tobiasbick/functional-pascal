@@ -90,7 +90,5 @@ begin
   Console.WriteLn(
     $'distributions: normal_tail8={Tail:E4} binom_pmf={Mass:F3} binom_draw={DrawA} repeat={DrawA = DrawB} norm_repeat={NormDrawA = NormDrawB}'
   );
-end;
-
 end program;
 

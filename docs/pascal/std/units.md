@@ -40,8 +40,6 @@ begin
   Console.WriteLn(
     $'work = {Text.SerializeEnergy(Work)}, torque = {Text.SerializeTorque(Turning)}'
   );
-end;
-
 end program;
 
 ```
@@ -98,7 +96,7 @@ Each type provides `Zero`, `FromUnit`, `ToUnit`, unit-specific `From*` and `To*`
 Signed types also provide `Subtract`, `Negate` and `Abs`. Nonnegative types provide `TryFrom*`, `TrySubtract` and `TryScale`.
 `Energy` and `Torque` are distinct types. So are `Angle` and `Cycles`.
 
-Every relation below returns `result of (T, UnitError)` and can fail with `OutOfRange`.
+Every relation below returns `result of [T, UnitError]` and can fail with `OutOfRange`.
 The tables give the success type `T` and any additional errors. Arguments appear in call order.
 
 ### Geometry
@@ -185,7 +183,7 @@ The tables give the success type `T` and any additional errors. Arguments appear
 
 ## Errors and direct arithmetic
 
-Checked conversions, `Ratio`, `TryFrom*`, `TrySubtract`, `TryScale`, temperature shifts and relations return `result of (T, UnitError)`.
+Checked conversions, `Ratio`, `TryFrom*`, `TrySubtract`, `TryScale`, temperature shifts and relations return `result of [T, UnitError]`.
 
 | `UnitError` | Cause |
 | --- | --- |

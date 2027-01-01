@@ -9,14 +9,14 @@ uses Std.Ui.Gui.Navigation.Native as Native;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // Copy each label to frame storage and fill the native pointer array.
-function Fill of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+function Fill of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Items: array of string;
-  Labels: C.Block of cpointer of C.Char
+  Labels: C.Block of [cpointer of C.Char]
 ): boolean;
 begin
   for Index: int64 := 0 to Items.Length() - 1 do
-    const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Items[Index]);
+    const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Items[Index]);
     if Label is None then
       return false;
     end if;
@@ -28,8 +28,8 @@ begin
 end function;
 
 // Send the selected ancestor and optionally show its label in a toast.
-public procedure Breadcrumb of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Breadcrumb of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Items: array of string;
   Feedback: boolean;
   Change: function(Value: int64): TMsg
@@ -41,7 +41,7 @@ begin
     return;
   end if;
 
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Count);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(Count);
   if not Fill(var Frame, Items, Labels) then
     return;
   end if;
@@ -60,8 +60,8 @@ begin
 end procedure;
 
 // Draw the current step in a noninteractive progress row.
-public procedure Stepper of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Stepper of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Items: array of string;
   Current: int64
 );
@@ -72,7 +72,7 @@ begin
     return;
   end if;
 
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(Count);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(Count);
   if Fill(var Frame, Items, Labels) then
     const First: int32 := Widgets.Mark(Frame);
     Native.Stepper(Frame.Ui, Labels.Address(), cast Count as int32, cast Current as int32);
@@ -81,8 +81,8 @@ begin
 end procedure;
 
 // Draw Count page buttons and propose a new zero-based page.
-public procedure Pagination of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Pagination of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Page: int64;
@@ -94,7 +94,7 @@ begin
     Frame.Failure := Some('Pagination requires a valid page index.');
     return;
   end if;
-  const Name: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Name: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Name is None then
     return;
   end if;
@@ -113,8 +113,8 @@ begin
 end procedure;
 
 // Draw a tab strip and deliver a message when the selection changes.
-public procedure Tabs of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Tabs of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Labels: array of string;

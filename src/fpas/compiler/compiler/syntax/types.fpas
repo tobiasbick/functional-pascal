@@ -56,7 +56,7 @@ begin
         Links.Attach(Input.Edges, Parent, Marker);
         break;
       end if;
-    until false;
+    end repeat until false;
   end if;
 
   Cursor.Expect(var Input, ')');
@@ -65,7 +65,6 @@ end procedure;
 function Arguments(
   var Input: Cursor.State;
   Parent: int64;
-  Multiple: boolean;
   Expr: function(
     var State: Cursor.State;
     ReadBody: function(var Nested: Cursor.State; Closing: string): int64
@@ -74,11 +73,15 @@ function Arguments(
 ): int64;
 begin
   var Count: int64 := 0;
+  if Cursor.At(Input, ']') then
+    return 0;
+  end if;
+
   repeat
     const Child: int64 := Read(var Input, true, Expr, Body);
     Links.Attach(Input.Edges, Parent, Child);
     Count := Count + 1;
-  until not Multiple or not Cursor.Accept(var Input, ',');
+  end repeat until not Cursor.Accept(var Input, ',');
 
   return Count;
 end function;
@@ -100,12 +103,12 @@ begin
     'Expected of before type arguments.'
   );
   Input.Problems := Input.Problems + [
-    Issue with
-      Help := 'Use array of int64, Box of T, Pair of (A, B) or dict of string to int64. Omit the angle brackets.';
-    end with
+    Issue with (
+      Help := 'Use array of int64, Box of [T], Pair of [A, B] or dict of string to int64. Omit the angle brackets.'
+    )
   ];
   Cursor.Advance(var Input);
-  discard Arguments(var Input, Parent, true, Expr, Body);
+  discard Arguments(var Input, Parent, Expr, Body);
   discard Cursor.Accept(var Input, '>');
 end procedure;
 
@@ -125,19 +128,12 @@ begin
   if AllowArguments and Cursor.At(Input, '<') then
     Angles(var Input, Id, Expr, Body);
   elsif AllowArguments and Cursor.Accept(var Input, 'of') then
-    const Multiple: boolean := Cursor.Accept(var Input, '(');
-    const Count: int64 := Arguments(var Input, Id, Multiple, Expr, Body);
-    if Multiple then
-      if Count < 2 then
-        Cursor.Problem(
-          var Input,
-          'Remove the parentheses around the single type argument. Use ' + Qualified.Spelling +
-          ' of T.'
-        );
-      end if;
-
-      Cursor.Expect(var Input, ')');
+    Cursor.Expect(var Input, '[');
+    if Arguments(var Input, Id, Expr, Body) = 0 then
+      Cursor.Problem(var Input, 'Supply at least one type argument inside the brackets.');
     end if;
+
+    Cursor.Expect(var Input, ']');
   end if;
 end procedure;
 
@@ -210,17 +206,23 @@ begin
           const Output: int64 := Read(var Input, true, Expr, Body);
           Links.Attach(Input.Edges, Id, Output);
         end if;
-      when 'result':
+      when 'option', 'result':
         Cursor.Expect(var Input, 'of');
-        Cursor.Expect(var Input, '(');
-        if Cursor.At(Input, ')') or (Arguments(var Input, Id, true, Expr, Body) <> 2) then
+        Cursor.Expect(var Input, '[');
+        const Count: int64 := Arguments(var Input, Id, Expr, Body);
+        if (Head = 'result') and (Count <> 2) then
           Cursor.Problem(
             var Input,
-            'A result needs exactly two type arguments. Use result of (T, E).'
+            'A result needs exactly two type arguments. Use result of [T, E].'
+          );
+        elsif (Head = 'option') and (Count <> 1) then
+          Cursor.Problem(
+            var Input,
+            'An option needs exactly one type argument. Use option of [T].'
           );
         end if;
 
-        Cursor.Expect(var Input, ')');
+        Cursor.Expect(var Input, ']');
       else
         Cursor.Expect(var Input, 'of');
         const Element: int64 := Read(var Input, true, Expr, Body);
@@ -243,37 +245,6 @@ begin
   return Id;
 end function;
 
-// Read a constraint name or the built-in capability required by an operator.
-public function Requirement(
-  var Input: Cursor.State;
-  Expr: function(
-    var State: Cursor.State;
-    ReadBody: function(var Nested: Cursor.State; Closing: string): int64
-  ): int64;
-  Body: function(var State: Cursor.State; Closing: string): int64
-): int64;
-begin
-  if not Cursor.Accept(var Input, 'operator') then
-    return Read(var Input, true, Expr, Body);
-  end if;
-  const Op: Tokens.Token := Cursor.Current(Input);
-  const Family: string := case Op.Word of
-    when '+', '-', '*': 'Numeric';
-    when 'div', 'mod', 'and', 'or', 'xor', 'shl', 'shr': 'Integral';
-    when '=', '<>': 'Equatable';
-    when '<', '>', '<=', '>=': 'Comparable';
-    else '';
-  end case;
-  if Family = '' then
-    Cursor.Problem(var Input, 'Expected a supported operator requirement');
-  end if;
-  const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.NamedType);
-  Cursor.LabelNode(var Input, Id, Op, Family);
-  Cursor.Advance(var Input);
-  Links.Close(Input.Edges, Id);
-  return Id;
-end function;
-
 // Append the optional of clause's type parameters to Parent.
 public function TypeParameters(
   var Input: Cursor.State;
@@ -288,8 +259,8 @@ begin
   if not Cursor.Accept(var Input, 'of') then
     return [:];
   end if;
-  const Multiple: boolean := Cursor.Accept(var Input, '(');
-  var Count: int64 := 0;
+
+  Cursor.Expect(var Input, '[');
   var Parameters: dict of string to int64 := [:];
   repeat
     const Ident: Tokens.Token := Cursor.Name(var Input, false);
@@ -303,22 +274,15 @@ begin
       );
       Cursor.Advance(var Input);
       repeat
-        discard Requirement(var Input, Expr, Body);
-      until not Cursor.Accept(var Input, 'and');
+        discard Read(var Input, true, Expr, Body);
+      end repeat until not Cursor.Accept(var Input, 'and');
     end if;
 
     Links.Close(Input.Edges, Id);
     Links.Attach(Input.Edges, Parent, Id);
-    Count := Count + 1;
-  until not Multiple or not Cursor.Accept(var Input, ',');
+  end repeat until not Cursor.Accept(var Input, ',');
 
-  if Multiple then
-    if Count < 2 then
-      Cursor.Problem(var Input, 'Expected at least two type parameters');
-    end if;
-
-    Cursor.Expect(var Input, ')');
-  end if;
+  Cursor.Expect(var Input, ']');
 
   return Parameters;
 end function;

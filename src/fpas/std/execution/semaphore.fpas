@@ -24,8 +24,8 @@ public type SemaphoreError = error
 end error;
 
 type WaitChannel = enum
-  Gate(Box: Mailboxes.Mailbox of boolean);
-  Signal(Box: Mailboxes.Mailbox of uint64);
+  Gate(Box: Mailboxes.Mailbox of [boolean]);
+  Signal(Box: Mailboxes.Mailbox of [uint64]);
 end enum;
 
 type Waiter = record
@@ -47,7 +47,7 @@ end record;
 // Copies of a Semaphore refer to the same permit pool.
 public type Semaphore = record
   Cap: int64;
-  StateSlot: Mailboxes.Mailbox of SemData;
+  StateSlot: Mailboxes.Mailbox of [SemData];
 end record;
 
 // Scoped permit owner returned by a successful acquisition.
@@ -55,7 +55,7 @@ end record;
 public type Permit = record
   // Number of permits owned by this handle.
   public Count: int64;
-  StateSlot: Mailboxes.Mailbox of SemData;
+  StateSlot: Mailboxes.Mailbox of [SemData];
   Released: Atomics.U64;
 
   // Return all owned permits once if this handle has not already been released.
@@ -68,7 +68,7 @@ public type Permit = record
 end record;
 
 type WaitRegistration = record
-  StateSlot: Mailboxes.Mailbox of SemData;
+  StateSlot: Mailboxes.Mailbox of [SemData];
   Id: uint64;
   Count: int64;
   Outcome: Atomics.U64;
@@ -82,7 +82,7 @@ type WaitRegistration = record
   end procedure;
 end record;
 
-function TakeState(StateSlot: Mailboxes.Mailbox of SemData): SemData;
+function TakeState(StateSlot: Mailboxes.Mailbox of [SemData]): SemData;
 begin
   while true do
     case Mailboxes.Receive(StateSlot, MaxWaitMs) of
@@ -96,7 +96,7 @@ begin
   end while;
 end function;
 
-procedure PutState(StateSlot: Mailboxes.Mailbox of SemData; Data: SemData);
+procedure PutState(StateSlot: Mailboxes.Mailbox of [SemData]; Data: SemData);
 begin
   if Mailboxes.Offer(StateSlot, Data) <> Mailboxes.Admission.Accepted then
     panic('Semaphore state mailbox refused state return');
@@ -136,13 +136,13 @@ procedure NotifyWaiter(Target: Waiter; Code: uint64);
 begin
   Atomics.StoreU64(Target.Outcome, Code);
   case Target.Channel of
-    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of [boolean]):
       if Code = OutcomeGranted then
         discard Mailboxes.Receive(Box, 0);
       else
         Mailboxes.Close(Box);
       end if;
-    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of uint64):
+    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of [uint64]):
       discard Mailboxes.Offer(Box, Code);
   end case;
 end procedure;
@@ -158,7 +158,7 @@ begin
   end while;
 end procedure;
 
-procedure ReleasePermits(StateSlot: Mailboxes.Mailbox of SemData; Count: int64);
+procedure ReleasePermits(StateSlot: Mailboxes.Mailbox of [SemData]; Count: int64);
 begin
   var Data: SemData := TakeState(StateSlot);
   Data.Available := Data.Available + Count;
@@ -167,7 +167,7 @@ begin
 end procedure;
 
 procedure CancelWaiter(
-  StateSlot: Mailboxes.Mailbox of SemData;
+  StateSlot: Mailboxes.Mailbox of [SemData];
   Id: uint64;
   Count: int64;
   Outcome: Atomics.U64
@@ -179,9 +179,9 @@ begin
     const Removed: Waiter := Data.Waiters[Index];
     Data.Waiters := RemoveWaiterAt(Data.Waiters, Index);
     case Removed.Channel of
-      when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+      when WaitChannel.Gate(const Box: Mailboxes.Mailbox of [boolean]):
         Mailboxes.Close(Box);
-      when WaitChannel.Signal(const Box: Mailboxes.Mailbox of uint64):
+      when WaitChannel.Signal(const Box: Mailboxes.Mailbox of [uint64]):
         Mailboxes.Close(Box);
     end case;
 
@@ -195,12 +195,12 @@ begin
   PutState(StateSlot, Data);
 end procedure;
 
-function MakePermit(StateSlot: Mailboxes.Mailbox of SemData; Count: int64): Permit;
+function MakePermit(StateSlot: Mailboxes.Mailbox of [SemData]; Count: int64): Permit;
 begin
   return Permit(Count := Count, StateSlot := StateSlot, Released := Atomics.NewU64(0));
 end function;
 
-function ValidateCount(S: Semaphore; Permits: int64): option of SemaphoreError;
+function ValidateCount(S: Semaphore; Permits: int64): option of [SemaphoreError];
 begin
   if Permits <= 0 then
     return Some(SemaphoreError.InvalidCount);
@@ -243,7 +243,7 @@ end function;
 public function Open(InitialCapacity: int64): Semaphore;
 requires InitialCapacity > 0;
 begin
-  const Slot: Mailboxes.Mailbox of SemData := Mailboxes.Open(1);
+  const Slot: Mailboxes.Mailbox of [SemData] := Mailboxes.Open(1);
   PutState(
     Slot,
     SemData(
@@ -279,7 +279,7 @@ end function;
 public function TryAcquire(
   S: Semaphore;
   Permits: int64
-): result of (option of Permit, SemaphoreError);
+): result of [option of [Permit], SemaphoreError];
 begin
   case ValidateCount(S, Permits) of
     when Some(const Err: SemaphoreError):
@@ -306,7 +306,7 @@ end function;
 
 // Acquire Permits from S in strict FIFO order, waiting until granted or closed.
 // Uses scheduler wakeups and preserves task cancellation and deadlock diagnostics.
-public function Acquire(S: Semaphore; Permits: int64): result of (Permit, SemaphoreError);
+public function Acquire(S: Semaphore; Permits: int64): result of [Permit, SemaphoreError];
 begin
   case ValidateCount(S, Permits) of
     when Some(const Err: SemaphoreError):
@@ -329,7 +329,7 @@ begin
 
   const Id: uint64 := Data.NextId;
   Data.NextId := Data.NextId + cast 1 as uint64;
-  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Gate: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
   discard Mailboxes.Offer(Gate, true);
   const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
   Data.Waiters := Data.Waiters + [
@@ -366,7 +366,7 @@ public function AcquireWithin(
   S: Semaphore;
   Permits: int64;
   TimeoutMs: uint64
-): result of (Permit, SemaphoreError);
+): result of [Permit, SemaphoreError];
 begin
   case ValidateCount(S, Permits) of
     when Some(const Err: SemaphoreError):
@@ -399,7 +399,7 @@ begin
 
   const Id: uint64 := Data.NextId;
   Data.NextId := Data.NextId + cast 1 as uint64;
-  const Signal: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const Signal: Mailboxes.Mailbox of [uint64] := Mailboxes.Open(1);
   const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
   Data.Waiters := Data.Waiters + [
     Waiter(Id := Id, Count := Permits, Channel := WaitChannel.Signal(Signal), Outcome := Outcome)

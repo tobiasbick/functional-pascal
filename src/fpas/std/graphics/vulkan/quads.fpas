@@ -222,7 +222,7 @@ begin
   for I: int64 := 0 to Items.Length() - 1 do
     const Item: Graphics.Quad := Items[I];
     const Bounds: Geometry.Rect := Item.Bounds().Unwrap();
-    const Visible: option of Geometry.Rect := Geometry.Project(View, Bounds, Item.Clip);
+    const Visible: option of [Geometry.Rect] := Geometry.Project(View, Bounds, Item.Clip);
     if Visible is None then
       continue;
     end if;
@@ -329,8 +329,8 @@ end function;
 public function Validate(
   Context: Canvas.Context;
   Frame: Graphics.Frame
-): result of (boolean, Graphics.GraphicsError);
-ensures (Outcome: result of (boolean, Graphics.GraphicsError)): not (Outcome is Ok(true))
+): result of [boolean, Graphics.GraphicsError];
+ensures (Outcome: result of [boolean, Graphics.GraphicsError]): not (Outcome is Ok(true))
   or (Frame.Quads.Length() > 0);
 begin
   if not Frame.Clear.IsValid() or not Frame.Camera.IsValid() then
@@ -377,7 +377,7 @@ public function Paint(
   View: Geometry.Viewport;
   Items: array of Graphics.Quad;
   WindTime: float32
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires View.IsValid() and (Items.Length() <= Context.Settings.MaxCommands);
 begin
   C.Store(Context.Data.Draws, cast 0 as int64);
@@ -437,7 +437,8 @@ begin
   // The frame fence has signaled. Finish host writes and flush them before queue submission.
   discard try Mapping.Access(
     Data, Context.Data.Stream, false,
-    procedure(Address: cpointer of uint8) begin
+    procedure(Address: cpointer of uint8);
+    begin
       Encode(Context, Commands, View, Items, WindTime, Instances.Open(Address, First));
     end procedure
   );

@@ -15,31 +15,35 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'function Predicate(): boolean; begin discard Fs.ReadBytes(''missing''); return true; end function;'#10 +
+  'function Predicate(): boolean; begin discard Fs.ReadBytes(''missing''); return true; end function;' +
+  #10 +
   'procedure Protected(); requires Predicate(); begin null; end procedure;'
 )
 @Test.InlineData(
-  'function Predicate(): boolean; begin discard Fs.ReadBytes(''missing''); return true; end function;'#10 +
-  'const Indirect: function(): boolean := Predicate;'#10 +
+  'function Predicate(): boolean; begin discard Fs.ReadBytes(''missing''); return true; end function;' +
+  #10 +
+  'const Indirect: function(): boolean := Predicate;' + #10 +
   'procedure Protected(); ensures Indirect(); begin null; end procedure;'
 )
 @Test.InlineData(
-  'function Predicate(Value: int64): boolean; begin discard Fs.ReadBytes(''missing''); return Value > 0; end function;'#10 +
-  'const Indirect: function(Input: int64): boolean := Predicate;'#10 +
+  'function Predicate(Value: int64): boolean; begin discard Fs.ReadBytes(''missing''); return Value > 0; end function;' +
+  #10 +
+  'const Indirect: function(Input: int64): boolean := Predicate;' + #10 +
   'procedure Protected(); requires Indirect(1); begin null; end procedure;'
 )
 @Test.InlineData(
-  'type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle);'#10 +
-  'begin discard Fs.ReadBytes(''missing''); discard Self.Id; end procedure; end record;'#10 +
-  'function OwnsValue(): boolean; begin using const Item: Handle := Handle(); return Item.Id = 1; end function;'#10 +
+  'type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle);' + #10 +
+  'begin discard Fs.ReadBytes(''missing''); discard Self.Id; end procedure; end record;' + #10 +
+  'function OwnsValue(): boolean; begin using const Item: Handle := Handle(); return Item.Id = 1; end function;' +
+  #10 +
   'procedure Protected(); requires OwnsValue(); begin null; end procedure;'
 )
 procedure RejectsIndirectIoInContracts(Declarations: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Io.Fs as Fs;'#10 +
-      Declarations + #10'begin Protected(); end; end program;'
+    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Io.Fs as Fs;' + #10 +
+      Declarations + #10 + 'begin Protected(); end program;'
   );
   Bootstrap.Compile(
     Work.Directory,
@@ -57,9 +61,9 @@ procedure RejectsAMismatchedEnsuresResultType();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'fixture.fpas', 'program Fixture;'#10 +
-      'function Number(): int64; ensures (Value: boolean): true;'#10 +
-      'begin return 1; end function;'#10'begin discard Number(); end; end program;'
+    Work.Directory, 'fixture.fpas', 'program Fixture;' + #10 +
+      'function Number(): int64; ensures (Value: boolean): true;' + #10 +
+      'begin return 1; end function;' + #10 + 'begin discard Number(); end program;'
   );
   Bootstrap.Compile(
     Work.Directory,
@@ -73,20 +77,21 @@ end procedure;
 procedure EndsEarlierVarArgumentsBeforeTryPostconditions();
 begin
   Bootstrap.RunBoth(
-    'program Fixture;'#10
-    'procedure SetValue(var X: int64; V: int64); begin X := V; end procedure;'#10
-    'function Forward(var A: int64; V: option of int64): option of int64;'#10
-    'ensures A >= 0;'#10
-    'begin SetValue(var A, try V); return Some(A); end function;'#10
-    'function Local(V: option of int64): option of int64;'#10
-    'ensures (R: option of int64): R = V;'#10
-    'begin var A: int64 := 0; SetValue(var A, try V); return Some(A); end function;'#10
-    'begin'#10
-    '  var N: int64 := 1;'#10
-    '  if (Forward(var N, None) <> None) or (N <> 1) or (Forward(var N, Some(2)) <> Some(2))'#10
-    '    or (N <> 2) or (Local(None) <> None) or (Local(Some(3)) <> Some(3)) then'#10
-    '    panic(''Unexpected result''); end if;'#10
-    'end; end program;'
+    'program Fixture;' + #10 +
+    'procedure SetValue(var X: int64; V: int64); begin X := V; end procedure;' + #10 +
+    'function Forward(var A: int64; V: option of [int64]): option of [int64];' + #10 +
+    'ensures A >= 0;' + #10 +
+    'begin SetValue(var A, try V); return Some(A); end function;' + #10 +
+    'function Local(V: option of [int64]): option of [int64];' + #10 +
+    'ensures (R: option of [int64]): R = V;' + #10 +
+    'begin var A: int64 := 0; SetValue(var A, try V); return Some(A); end function;' + #10 +
+    'begin' + #10 +
+    '  var N: int64 := 1;' + #10 +
+    '  if (Forward(var N, None) <> None) or (N <> 1) or (Forward(var N, Some(2)) <> Some(2))' +
+    #10 +
+    '    or (N <> 2) or (Local(None) <> None) or (Local(Some(3)) <> Some(3)) then' + #10 +
+    '    panic(''Unexpected result''); end if;' + #10 +
+    'end program;'
   );
 end procedure;
 
@@ -96,22 +101,22 @@ end procedure;
 procedure PreservesBodyLocalsAcrossPostconditions(EarlyExit: string);
 begin
   Bootstrap.RunBoth(
-    'program Fixture;'#10
-    'function Choose(Input: option of int64): option of int64;'#10
-    'ensures (Actual: option of int64): case Actual of'#10
-    '  when Some(const Found: int64): Found > 0; when None: true;'#10
-    'end case;'#10
-    'begin'#10
-    '  const First: int64 := 1;'#10
-    '  const Second: int64 := 2;'#10 +
-    EarlyExit + #10
-    '  return Some(First + Second + Item);'#10
-    'end function;'#10
-    'begin'#10
-    '  if (Choose(Some(3)) <> Some(6)) or (Choose(None) <> None) then'#10
-    '    panic(''Unexpected result'');'#10
-    '  end if;'#10
-    'end; end program;'
+    'program Fixture;' + #10 +
+    'function Choose(Input: option of [int64]): option of [int64];' + #10 +
+    'ensures (Actual: option of [int64]): case Actual of' + #10 +
+    '  when Some(const Found: int64): Found > 0; when None: true;' + #10 +
+    'end case;' + #10 +
+    'begin' + #10 +
+    '  const First: int64 := 1;' + #10 +
+    '  const Second: int64 := 2;' + #10 +
+    EarlyExit + #10 +
+    '  return Some(First + Second + Item);' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  if (Choose(Some(3)) <> Some(6)) or (Choose(None) <> None) then' + #10 +
+    '    panic(''Unexpected result'');' + #10 +
+    '  end if;' + #10 +
+    'end program;'
   );
 end procedure;
 

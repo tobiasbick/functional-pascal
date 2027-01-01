@@ -9,7 +9,7 @@ uses Std.Ui.Mvu as Mvu;
 uses Fractal.State as S;
 uses Fractal.Window as Window;
 
-procedure Notify(M: S.Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(M: S.Model; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 
@@ -21,7 +21,5 @@ begin
       CustomTitleBar := Process.Platform() = 'windows', ContentPadding := None
     ), Window.Subscribe
   ).Unwrap();
-end;
-
 end program;
 

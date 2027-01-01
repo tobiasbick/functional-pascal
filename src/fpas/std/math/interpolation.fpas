@@ -40,7 +40,7 @@ end enum;
 function ValidateSamples(
   Knots: array of float64;
   Values: array of float64
-): result of (int64, InterpolationError);
+): result of [int64, InterpolationError];
 begin
   const KnotCount: int64 := Knots.Length();
   const ValueCount: int64 := Values.Length();
@@ -94,8 +94,8 @@ public type PiecewiseLinear = record
   public static function Create(
     Knots: array of float64;
     Values: array of float64
-  ): result of (PiecewiseLinear, InterpolationError);
-  ensures (Result: result of (PiecewiseLinear, InterpolationError)): not Result.IsOk()
+  ): result of [PiecewiseLinear, InterpolationError];
+  ensures (Result: result of [PiecewiseLinear, InterpolationError]): not Result.IsOk()
     or (Result.Unwrap().SampleCount() = Knots.Length());
   begin
     const Count: int64 := try ValidateSamples(Knots, Values);
@@ -128,7 +128,7 @@ public type PiecewiseLinear = record
     Self: PiecewiseLinear;
     X: float64;
     Policy: ExtrapolationPolicy
-  ): result of (float64, InterpolationError);
+  ): result of [float64, InterpolationError];
   begin
     const Count: int64 := Self.Knots.Length();
     const Lower: float64 := Self.Knots[0];
@@ -186,8 +186,8 @@ public type CubicSpline = record
     Knots: array of float64;
     Values: array of float64;
     Boundary: SplineBoundary
-  ): result of (CubicSpline, InterpolationError);
-  ensures (Result: result of (CubicSpline, InterpolationError)): not Result.IsOk()
+  ): result of [CubicSpline, InterpolationError];
+  ensures (Result: result of [CubicSpline, InterpolationError]): not Result.IsOk()
     or (Result.Unwrap().SampleCount() = Knots.Length());
   begin
     const Count: int64 := try ValidateSamples(Knots, Values);
@@ -290,7 +290,7 @@ public type CubicSpline = record
     Self: CubicSpline;
     X: float64;
     Policy: ExtrapolationPolicy
-  ): result of (float64, InterpolationError);
+  ): result of [float64, InterpolationError];
   begin
     const Count: int64 := Self.Knots.Length();
     const Lower: float64 := Self.Knots[0];
@@ -339,7 +339,7 @@ public type CubicSpline = record
     Self: CubicSpline;
     X: float64;
     Policy: ExtrapolationPolicy
-  ): result of (float64, InterpolationError);
+  ): result of [float64, InterpolationError];
   begin
     const Count: int64 := Self.Knots.Length();
     const Lower: float64 := Self.Knots[0];
@@ -386,7 +386,7 @@ public type CubicSpline = record
     Self: CubicSpline;
     X: float64;
     Policy: ExtrapolationPolicy
-  ): result of (float64, InterpolationError);
+  ): result of [float64, InterpolationError];
   begin
     const Count: int64 := Self.Knots.Length();
     const Lower: float64 := Self.Knots[0];
@@ -416,7 +416,7 @@ end record;
 public function Bezier1D(
   ControlPoints: array of float64;
   T: float64
-): result of (float64, InterpolationError);
+): result of [float64, InterpolationError];
 begin
   const Count: int64 := ControlPoints.Length();
   if Count < 2 then
@@ -442,7 +442,7 @@ end function;
 public function Bezier2D(
   ControlPoints: array of Linear.Vector2;
   T: float64
-): result of (Linear.Vector2, InterpolationError);
+): result of [Linear.Vector2, InterpolationError];
 begin
   const Count: int64 := ControlPoints.Length();
   if Count < 2 then

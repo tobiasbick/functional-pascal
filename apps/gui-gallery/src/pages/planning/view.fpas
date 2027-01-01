@@ -18,9 +18,9 @@ uses Shared.People as People;
 
 type Msg = Model.Message;
 
-type View = Gui.View of Msg;
+type View = Gui.View of [Msg];
 
-type Item = S.Item of (Msg, View);
+type Item = S.Item of [Msg, View];
 
 function Days(Value: I.Date): int32;
 begin

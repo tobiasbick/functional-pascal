@@ -20,7 +20,7 @@ type Users = record
   end function;
 end record;
 
-function RouteFor(MethodName: string): option of Route;
+function RouteFor(MethodName: string): option of [Route];
 begin
   const Handler: Reflect.MethodInfo := try Users.typeinfo.GetMethod(MethodName);
   return Handler.GetAnnotation(Route.typeinfo);
@@ -38,7 +38,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

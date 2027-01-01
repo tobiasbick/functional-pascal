@@ -85,8 +85,8 @@ function DecodeStepped(
   Wire: array of uint8;
   InputStep: int64;
   OutputStep: int64;
-  MaxOut: option of uint64
-): result of (array of uint8, Deflate.DeflateError);
+  MaxOut: option of [uint64]
+): result of [array of uint8, Deflate.DeflateError];
 begin
   var Dec: Deflate.Decoder := try Deflate.StartDecoder(
     Deflate.DecoderOptions(MaxOutputBytes := MaxOut, MaxStepOutputBytes := OutputStep)

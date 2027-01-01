@@ -27,7 +27,7 @@ const ErrAgain: int32 := 11;
 @C.Layout
 type MapBits = union
   Raw: int64;
-  Ptr: option of cpointer of uint8;
+  Ptr: option of [cpointer of uint8];
 end union;
 
 // One shared-memory wl_buffer slot owned by the Wayland software presenter.
@@ -36,7 +36,7 @@ public type ShmSlot = record
   // Wayland wl_buffer proxy handle, or zero when unallocated.
   public Proxy: uint64;
   // Mapped shared-memory BGRA pixel base, or None when unmapped.
-  public Pixels: option of cpointer of uint8;
+  public Pixels: option of [cpointer of uint8];
   // Mapped byte length of Pixels.
   public Bytes: uint64;
   // Buffer width in pixels.
@@ -103,7 +103,7 @@ begin
   end if;
 
   const Data: Storage.View := Client.Owner(Proxy);
-  const StatePtr: option of cpointer of C.Untyped := C.Load(Data.Wayland.SoftwareState);
+  const StatePtr: option of [cpointer of C.Untyped] := C.Load(Data.Wayland.SoftwareState);
   if StatePtr is None then
     return 0;
   end if;
@@ -134,7 +134,7 @@ begin
     end if;
   end if;
 
-  const Mapped: option of cpointer of uint8 := C.Load(Slot.Pixels);
+  const Mapped: option of [cpointer of uint8] := C.Load(Slot.Pixels);
   if (Mapped is Some(_)) and (C.Load(Slot.Bytes) > 0) then
     discard UnmapMemory(Mapped.Unwrap(), C.Load(Slot.Bytes));
   end if;
@@ -151,7 +151,7 @@ begin
     end if;
   end if;
 
-  using const Path: C.Block of C.Char := C.TextBlock('/tmp/fpas-sw-XXXXXX');
+  using const Path: C.Block of [C.Char] := C.TextBlock('/tmp/fpas-sw-XXXXXX');
   const Fd: int32 := Mkstemp(Path.Address());
   if Fd >= 0 then
     discard Unlink(Path.Address());
@@ -201,7 +201,7 @@ begin
     return false;
   end if;
 
-  const Mapped: option of cpointer of uint8 := MapBits(Raw := RawAddr).Ptr;
+  const Mapped: option of [cpointer of uint8] := MapBits(Raw := RawAddr).Ptr;
   if Mapped is None then
     discard CloseFd(Fd);
     return false;
@@ -290,8 +290,8 @@ public function Present(
   Width: int32;
   Height: int32;
   Stride: int32;
-  Damage: option of Model.DamageRect
-): result of (Model.PresentStatus, Model.WindowError);
+  Damage: option of [Model.DamageRect]
+): result of [Model.PresentStatus, Model.WindowError];
 begin
   const Display: uint64 := C.Load(Data.Instance);
   const Surface: uint64 := C.Load(Data.Id);

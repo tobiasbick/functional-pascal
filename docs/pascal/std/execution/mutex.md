@@ -41,23 +41,25 @@ type Fault = error
   Failed;
 end error;
 
-function Increment(Lock: Mutex.Mutex; Count: Atomics.I64): result of (int64, Fault);
+function Increment(Lock: Mutex.Mutex; Count: Atomics.I64): result of [int64, Fault];
 begin
   using const Guard: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
   return Ok(Atomics.FetchAddI64(Count, 1) + 1);
 end function;
 
-function Run(Scope: Tasks.Scope): result of (int64, Fault);
+function Run(Scope: Tasks.Scope): result of [int64, Fault];
 begin
   const Lock: Mutex.Mutex := Mutex.Open();
   const Count: Atomics.I64 := Atomics.NewI64(0);
-  const First: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Scope, function(): result of (int64, Fault) begin
+  const First: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Scope, function(): result of [int64, Fault];
+    begin
       return Increment(Lock, Count);
     end function
   );
-  const Second: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Scope, function(): result of (int64, Fault) begin
+  const Second: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Scope, function(): result of [int64, Fault];
+    begin
       return Increment(Lock, Count);
     end function
   );
@@ -68,8 +70,6 @@ end function;
 
 begin
   Console.WriteLn($'count={Tasks.Run(Run, 2).Unwrap()}');
-end;
-
 end program;
 
 ```

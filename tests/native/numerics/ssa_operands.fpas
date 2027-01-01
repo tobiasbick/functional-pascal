@@ -151,7 +151,5 @@ begin
     'enums'
   );
   Console.WriteLn('ok');
-end;
-
 end program;
 

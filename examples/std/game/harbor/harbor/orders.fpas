@@ -10,7 +10,7 @@ uses Std.Graphics as G;
 uses Harbor.Manifest as M;
 uses Harbor.Panels as P;
 
-type Reply = U.Reply of M.Action;
+type Reply = U.Reply of [M.Action];
 
 // Return the controls for Model, with Local state at the visible crop of Port.
 public function View(Model: M.Model; Local: U.State; Port: G.Viewport): U.Page;
@@ -115,9 +115,7 @@ begin
         );
       end if;
       const Sent: Reply := Deliver(Model, Local.Selected('load'), Local.Selected('destination'));
-      return Sent with
-        Changes := [U.Change.Dismiss] + Sent.Changes;
-      end with;
+      return Sent with (Changes := [U.Change.Dismiss] + Sent.Changes);
     else
       const Cargo: int64 := Index(Id);
       if Cargo >= 0 then
@@ -163,7 +161,7 @@ begin
     when U.Signal.Drop(const Source: string, const Target: string, const X: int32, const Y: int32):
       var Dock: int64 := Model.Port;
       if Target <> 'pier' then
-        const Cell: option of T.Cell := Display.PickCell(X, Y);
+        const Cell: option of [T.Cell] := Display.PickCell(X, Y);
         Dock := if Cell is Some(_) then
           M.PortAt(Cell.Unwrap())
         else

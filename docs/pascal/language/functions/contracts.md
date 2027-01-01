@@ -65,8 +65,6 @@ end function;
 
 begin
   Console.WriteLn(Limit(12));
-end;
-
 end program;
 
 ```

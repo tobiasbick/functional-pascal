@@ -15,21 +15,21 @@ end record;
 type GlobalList = cpointer of function(
   Layer: uint64;
   var Count: uint32;
-  Items: option of cpointer of Extension
+  Items: option of [cpointer of Extension]
 ): int32;
 
 type DeviceList = cpointer of function(
   Physical: uint64;
   Layer: uint64;
   var Count: uint32;
-  Items: option of cpointer of Extension
+  Items: option of [cpointer of Extension]
 ): int32;
 
 function Query(
   Address: cpointer of C.Untyped;
   Physical: uint64;
   var Count: uint32;
-  Items: option of cpointer of Extension
+  Items: option of [cpointer of Extension]
 ): int32;
 begin
   if Physical = 0 then
@@ -44,7 +44,7 @@ end function;
 public function Read(
   Session: Driver.Context;
   Physical: uint64
-): result of (array of string, Model.VulkanError);
+): result of [array of string, Model.VulkanError];
 begin
   const Name: string := if Physical = 0 then
     'vkEnumerateInstanceExtensionProperties'
@@ -63,7 +63,7 @@ begin
       break;
     end if;
 
-    using const Values: C.Block of Extension := C.Allocate(cast Count as int64);
+    using const Values: C.Block of [Extension] := C.Allocate(cast Count as int64);
     const Status: int32 := Query(Address, Physical, var Count, Some(Values.Address()));
     if Status = 5 then
       continue;

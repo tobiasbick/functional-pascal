@@ -83,8 +83,6 @@ begin
 
   Assert.Equal(35, Area);
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```

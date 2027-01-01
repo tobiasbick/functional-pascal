@@ -121,11 +121,11 @@ begin
       continue;
     end if;
 
-    Island.Tiles[Id] := Island.Tiles[Id] with
-      Elevation := Old.Elevation;
-      Trees := Old.Trees;
-      PlantedAt := Old.PlantedAt;
-    end with;
+    Island.Tiles[
+      Id
+    ] := Island.Tiles[
+      Id
+    ] with (Elevation := Old.Elevation, Trees := Old.Trees, PlantedAt := Old.PlantedAt);
   end for;
 
   Island.Selected := Some(Change.Center);

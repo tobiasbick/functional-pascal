@@ -13,13 +13,14 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Editing.State as S;
 uses Shared.Sections as G;
 
-type Node = Gui.View of S.Message;
+type Node = Gui.View of [S.Message];
 
 function Tool(Id: string; Content: D.Item): Node;
 begin
   return Node.Desktop(
     D.Scene(
-      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message begin
+      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message;
+      begin
         return S.Message.Edit(Value);
       end function
     )
@@ -117,7 +118,8 @@ begin
       D.Scene(
         Id := 'track-curve-' + Format.Int64(Index, Format.Radix.Decimal),
         Content := D.Item.Curve(Data),
-        Changed := function(Value: D.Event): S.Message begin
+        Changed := function(Value: D.Event): S.Message;
+        begin
           return S.Message.Track(Index, Value);
         end function
       )

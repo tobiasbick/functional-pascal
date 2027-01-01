@@ -117,7 +117,7 @@ public function Emit(
   DroppableInits: dict of int64 to boolean;
   Index: uint64;
   ProgramParallel: boolean
-): result of (option of UnitObject.RoutineObject, string);
+): result of [option of [UnitObject.RoutineObject], string];
 requires CodeState <> Mem.NullAddress;
 begin
   const Prog: Program.Module := Code.Program();
@@ -220,7 +220,7 @@ begin
     return Ok(None);
   end if;
 
-  var Links: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Links: ArrayList.Buffer of [int64] := ArrayList.Empty();
   const Rows: Mem.Address := Buffer.Data(Fixups);
   var At: uint64 := cast 0 as uint64;
   while At < Buffer.Length(Fixups) do

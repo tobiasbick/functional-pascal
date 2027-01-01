@@ -47,7 +47,7 @@ begin
     Mem.StoreU8(Output, Index, cast (Digit + cast 48 as uint64) as uint8);
     Index := Index + cast 1 as uint64;
     Rest := Quotient;
-  until Rest = cast 0 as uint64;
+  end repeat until Rest = cast 0 as uint64;
 
   var Left: uint64 := Offset;
   var Right: uint64 := Index - cast 1 as uint64;
@@ -148,7 +148,7 @@ begin
       cast 10 as uint64
     )) as uint8;
     Count := Put(Digits, Count, Digit);
-  until Big.Count(Value) = cast 0 as uint64;
+  end repeat until Big.Count(Value) = cast 0 as uint64;
   const Offset: uint64 := if Neg then
     Put(Output, cast 0 as uint64, cast 45 as uint8)
   else

@@ -5,14 +5,14 @@ Standard text output and interactive terminal sessions. Import as
 
 ## Routines
 
-- `procedure Write of T(Text: T); where T: Printable;` — writes `Text` to standard output without a
-  trailing newline.
-- `procedure WriteLn of T(Text: T); where T: Printable;` — writes `Text` followed by a newline to
-  standard output.
-- `procedure WriteError of T(Text: T); where T: Printable;` — writes `Text` to standard error
-  without a trailing newline.
-- `procedure WriteErrorLn of T(Text: T); where T: Printable;` — writes `Text` followed by a newline
-  to standard error.
+Each procedure takes `Text: T` and declares `where T: Printable;` on the next line.
+
+| Procedure | Destination | Adds a newline |
+| --- | --- | --- |
+| `Write` | Standard output | No |
+| `WriteLn` | Standard output | Yes |
+| `WriteError` | Standard error | No |
+| `WriteErrorLn` | Standard error | Yes |
 
 ## Rules
 
@@ -143,7 +143,7 @@ program ConsoleDemo;
 
 uses Std.Console as Console;
 
-procedure Show of T(Value: T);
+procedure Show of [T](Value: T);
 where T: Printable;
 begin
   Console.WriteLn(Value);
@@ -154,8 +154,6 @@ begin
   Console.WriteLn('FPAS');
   Show(42);
   Show([1, 2, 3]);
-end;
-
 end program;
 
 ```

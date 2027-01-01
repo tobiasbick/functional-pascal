@@ -30,8 +30,6 @@ begin
   Console.WriteLn(
     $'checks={Eq.ElementChecks.Length()} ambiguous={Ambiguous} impossible={Impossible}'
   );
-end;
-
 end program;
 
 ```

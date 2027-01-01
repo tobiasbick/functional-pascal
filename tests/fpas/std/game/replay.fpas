@@ -24,13 +24,13 @@ type Output = enum
   Checkpoint(Value: Runner);
 end enum;
 
-type Session = G.Session of (Runner, Command, Output, float64);
+type Session = G.Session of [Runner, Command, Output, float64];
 
-function Update(Model: Runner; Batch: G.Tick of Command): G.Transition of (Runner, Output);
+function Update(Model: Runner; Batch: G.Tick of [Command]): G.Transition of [Runner, Output];
 begin
   var Next: Runner := Model;
   var Results: array of Output := [];
-  for Item: G.Action of Command in Batch.Actions do
+  for Item: G.Action of [Command] in Batch.Actions do
     Next.Inputs := Next.Inputs + 1;
     if Item.Value = Command.Tap then
       Next.Taps := Next.Taps + 1;
@@ -55,7 +55,7 @@ end function;
 function Trace(): Session;
 begin
   var State: Session := G.Start(Runner(), Update, View, G.Options()).Unwrap();
-  for Item: G.Action of Command in [
+  for Item: G.Action of [Command] in [
     G.Action(Target := 1, Sequence := 0, Value := Command.Move, Key := G.KeyChange.Press(32)),
     G.Action(Target := 2, Sequence := 1, Value := Command.Release, Key := G.KeyChange.Release(57)),
     G.Action(Target := 2, Sequence := 0, Value := Command.Tap, Key := G.KeyChange.Press(57)),
@@ -72,13 +72,13 @@ begin
   return State;
 end function;
 
-procedure ComparePass(var Manual: Session; Timed: Session; Pass: G.Report of Output);
+procedure ComparePass(var Manual: Session; Timed: Session; Pass: G.Report of [Output]);
 begin
   var Offset: int64 := 0;
   for I: int64 := 1 to Pass.Steps do
-    const Expected: array of G.Effect of Output := G.Step(var Manual).Unwrap();
+    const Expected: array of G.Effect of [Output] := G.Step(var Manual).Unwrap();
     Assert.Equal(Output.Checkpoint(Manual.Model()), Expected[Expected.Length() - 1].Value);
-    for Item: G.Effect of Output in Expected do
+    for Item: G.Effect of [Output] in Expected do
       Assert.Equal(Item, Pass.Effects[Offset]);
       Offset := Offset + 1;
     end for;
@@ -107,7 +107,7 @@ begin
       continue;
     end if;
     const Sample: uint64 := Offset + (cast (Frame * 1000000000 div Rate) as uint64);
-    const Pass: G.Report of Output := G.AdvanceClock(var Timed, Sample).Unwrap();
+    const Pass: G.Report of [Output] := G.AdvanceClock(var Timed, Sample).Unwrap();
     ComparePass(var Manual, Timed, Pass);
     SawDebt := SawDebt or (Pass.Debt > 0);
     SawOverload := SawOverload or Pass.Overloaded;
@@ -116,11 +116,11 @@ begin
       Assert.Equal(9, Timed.Model().Position);
       G.SetPaused(var Timed, true);
       Offset := 12000000000;
-      const Idle: G.Report of Output := G.AdvanceClock(var Timed, Sample + Offset).Unwrap();
+      const Idle: G.Report of [Output] := G.AdvanceClock(var Timed, Sample + Offset).Unwrap();
       Assert.Equal(0, Idle.Steps);
       ComparePass(var Manual, Timed, Idle);
       G.SetPaused(var Timed, false);
-      const Resume: G.Report of Output := G.AdvanceClock(var Timed, Sample + Offset).Unwrap();
+      const Resume: G.Report of [Output] := G.AdvanceClock(var Timed, Sample + Offset).Unwrap();
       Assert.Equal(0, Resume.Steps);
       ComparePass(var Manual, Timed, Resume);
     end if;
@@ -147,7 +147,7 @@ begin
   var State: Session := Trace();
   var Effects: int64 := 0;
   for I: int64 := 1 to 1000 do
-    const Results: array of G.Effect of Output := G.Step(var State).Unwrap();
+    const Results: array of G.Effect of [Output] := G.Step(var State).Unwrap();
     Assert.Equal(I, State.StepNumber());
     Assert.Equal(I, Results[0].Step);
     Effects := Effects + Results.Length();

@@ -71,7 +71,7 @@ function EndPaint(Id: uint64; var Report: Paint): int32 external User name 'EndP
 function Context(
   Id: uint64;
   Index: int32
-): option of Storage.View external User name 'GetWindowLongPtrW';
+): option of [Storage.View] external User name 'GetWindowLongPtrW';
 
 function WindowStyle(Id: uint64; Index: int32): int64 external User name 'GetWindowLongPtrW';
 
@@ -79,7 +79,7 @@ function WindowStyle(Id: uint64; Index: int32): int64 external User name 'GetWin
 function Attach(
   Id: uint64;
   Index: int32;
-  Data: option of Storage.View
+  Data: option of [Storage.View]
 ): int64 external User name 'SetWindowLongPtrW';
 
 procedure ClearError(Code: uint32) external Kernel name 'SetLastError';
@@ -235,7 +235,7 @@ begin
   C.Store(AreaPtr, Area);
 end procedure;
 
-function CustomHitTest(Data: Storage.View; Id: uint64; Param: int64): option of int64;
+function CustomHitTest(Data: Storage.View; Id: uint64; Param: int64): option of [int64];
 begin
   var Where: Point := Point(X := Coordinate(Param), Y := Coordinate(Param shr 16));
   if ToClient(Id, var Where) = 0 then
@@ -327,7 +327,7 @@ begin
     return DefaultProc(Id, Message, Key, Param);
   end if;
 
-  const Current: option of Storage.View := Context(Id, -21);
+  const Current: option of [Storage.View] := Context(Id, -21);
   if Current is None then
     return DefaultProc(Id, Message, Key, Param);
   end if;
@@ -357,7 +357,7 @@ begin
       end if;
     when $84:
       if C.Load(Data.CustomTitleBar) then
-        const Hit: option of int64 := CustomHitTest(Data, Id, Param);
+        const Hit: option of [int64] := CustomHitTest(Data, Id, Param);
         if Hit is Some(_) then
           return Hit.Unwrap();
         end if;

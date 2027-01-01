@@ -26,8 +26,6 @@ begin
   const Packed: array of uint8 := Deflate.Compress('Hello, deflate!'.ToUtf8Bytes()).Unwrap();
   const Plain: array of uint8 := Deflate.Decompress(Packed, 1024).Unwrap();
   Console.WriteLn(Utf8.Decode(Plain).Unwrap());
-end;
-
 end program;
 
 ```

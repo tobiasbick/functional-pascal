@@ -28,7 +28,7 @@ public type Bounds = record
 end record;
 
 // Metadata for an activatable view.
-public type Action of TMsg = record
+public type Action of [TMsg] = record
   // Stable view ID.
   public Id: string;
   // Message delivered by the application's host on activation.
@@ -40,7 +40,7 @@ public type Action of TMsg = record
 end record;
 
 // One paint operation, optionally with a focus and hit target.
-public type Placement of TMsg = record
+public type Placement of [TMsg] = record
   // Visible area of the operation.
   public Area: Bounds;
   // Measured text lines, in display order.
@@ -50,7 +50,7 @@ public type Placement of TMsg = record
   // Paint blank cells across the entire area first.
   public Fill: boolean := false;
   // Button or link associated with this area, if any.
-  public Target: option of Action of TMsg := None;
+  public Target: option of [Action of [TMsg]] := None;
 end record;
 
 type Kind = enum
@@ -59,7 +59,7 @@ type Kind = enum
   Box;
 end enum;
 
-type Plan of TMsg = record
+type Plan of [TMsg] = record
   Shape: Kind := Kind.Label;
   Width: int64 := 0;
   Height: int64 := 0;
@@ -70,11 +70,11 @@ type Plan of TMsg = record
   Horizontal: boolean := false;
   Flow: Views.Flow := Views.Flow();
   Padding: Views.Insets := Views.Insets();
-  Fill: option of Tui.Style := None;
+  Fill: option of [Tui.Style] := None;
   Lines: array of array of Cells.Glyph := [];
   Appearance: Tui.Style := Tui.Style();
-  Target: option of Action of TMsg := None;
-  Children: array of Plan of TMsg := [];
+  Target: option of [Action of [TMsg]] := None;
+  Children: array of Plan of [TMsg] := [];
 end record;
 
 function Amount(Value: int64): int64;
@@ -82,7 +82,7 @@ begin
   return Int.Clamp(Value, 0, AxisLimit);
 end function;
 
-function Requested(Choice: option of int64; Natural: int64): int64;
+function Requested(Choice: option of [int64]; Natural: int64): int64;
 begin
   return case Choice of
     when Some(const CellsWide: int64): Amount(CellsWide);
@@ -90,7 +90,7 @@ begin
   end case;
 end function;
 
-function Across of TMsg(Item: Plan of TMsg; Horizontal: boolean): int64;
+function Across of [TMsg](Item: Plan of [TMsg]; Horizontal: boolean): int64;
 begin
   return if Horizontal then
     Item.Height
@@ -99,7 +99,7 @@ begin
   end if;
 end function;
 
-function Along of TMsg(Item: Plan of TMsg; Horizontal: boolean): int64;
+function Along of [TMsg](Item: Plan of [TMsg]; Horizontal: boolean): int64;
 begin
   return if Horizontal then
     Item.Width
@@ -122,15 +122,15 @@ begin
   return Used;
 end function;
 
-function Label of TMsg(
+function Label of [TMsg](
   TextLines: array of string;
   Appearance: Tui.Style;
-  Target: option of Action of TMsg;
+  Target: option of [Action of [TMsg]];
   Limit: int64
-): Plan of TMsg;
+): Plan of [TMsg];
 begin
   var Width: int64 := 0;
-  var Lines: ArrayList.Buffer of array of Cells.Glyph := ArrayList.Empty();
+  var Lines: ArrayList.Buffer of [array of Cells.Glyph] := ArrayList.Empty();
   for Line: string in TextLines do
     const Segment: array of Cells.Glyph := Cells.Measure(Line, Limit);
     Width := Int.Max(Width, FittingWidth(Segment, Limit));
@@ -146,20 +146,20 @@ begin
   );
 end function;
 
-function MeasureStack of TMsg(
-  Children: array of Views.View of TMsg;
+function MeasureStack of [TMsg](
+  Children: array of Views.View of [TMsg];
   Options: Views.Flow;
   Horizontal: boolean;
   Depth: int64;
   Limit: int64
-): Plan of TMsg;
+): Plan of [TMsg];
 begin
   const Gap: int64 := Amount(Options.Gap);
   var Whole: int64 := 0;
   var Cross: int64 := 0;
-  var Prepared: ArrayList.Buffer of Plan of TMsg := ArrayList.Empty();
-  for Item: Views.View of TMsg in Children do
-    const Child: Plan of TMsg := Measure(Item, Depth + 1, Limit);
+  var Prepared: ArrayList.Buffer of [Plan of [TMsg]] := ArrayList.Empty();
+  for Item: Views.View of [TMsg] in Children do
+    const Child: Plan of [TMsg] := Measure(Item, Depth + 1, Limit);
     if not Child.Complete then
       return Plan(Complete := false);
     end if;
@@ -188,7 +188,7 @@ begin
   );
 end function;
 
-function Measure of TMsg(Item: Views.View of TMsg; Depth: int64; Limit: int64): Plan of TMsg;
+function Measure of [TMsg](Item: Views.View of [TMsg]; Depth: int64; Limit: int64): Plan of [TMsg];
 begin
   if Depth > DepthLimit then
     return Plan(Complete := false);
@@ -197,12 +197,12 @@ begin
   case Item of
     when Views.View.Text(const Content: string, const Appearance: Tui.Style):
       return Label(Strings.Split(Content, #10), Appearance, None, Limit);
-    when Views.View.Row(const Children: array of Views.View of TMsg, const Options: Views.Flow):
+    when Views.View.Row(const Children: array of Views.View of [TMsg], const Options: Views.Flow):
       return MeasureStack(Children, Options, true, Depth, Limit);
-    when Views.View.Column(const Children: array of Views.View of TMsg, const Options: Views.Flow):
+    when Views.View.Column(const Children: array of Views.View of [TMsg], const Options: Views.Flow):
       return MeasureStack(Children, Options, false, Depth, Limit);
-    when Views.View.Box(const Content: Views.View of TMsg, const Options: Views.BoxOptions):
-      const Inner: Plan of TMsg := Measure(Content, Depth + 1, Limit);
+    when Views.View.Box(const Content: Views.View of [TMsg], const Options: Views.BoxOptions):
+      const Inner: Plan of [TMsg] := Measure(Content, Depth + 1, Limit);
       if not Inner.Complete then
         return Inner;
       end if;
@@ -300,10 +300,10 @@ begin
   end if;
 end function;
 
-procedure ArrangeStack of TMsg(
-  Item: Plan of TMsg;
+procedure ArrangeStack of [TMsg](
+  Item: Plan of [TMsg];
   Area: Bounds;
-  var Output: ArrayList.Buffer of Placement of TMsg
+  var Output: ArrayList.Buffer of [Placement of [TMsg]]
 );
 begin
   const Main: int64 := if Item.Horizontal then
@@ -314,7 +314,7 @@ begin
   const Gap: int64 := Item.Flow.Gap;
   var Natural: int64 := Gap * Int.Max(Item.Children.Length() - 1, 0);
   var Weight: int64 := 0;
-  for Child: Plan of TMsg in Item.Children do
+  for Child: Plan of [TMsg] in Item.Children do
     Natural := Natural + Along(Child, Item.Horizontal);
     Weight := Weight + Child.Weight;
   end for;
@@ -322,7 +322,7 @@ begin
   var Shared: int64 := 0;
   var UsedWeight: int64 := 0;
   var Cursor: int64 := 0;
-  for Child: Plan of TMsg in Item.Children do
+  for Child: Plan of [TMsg] in Item.Children do
     if Cursor >= Main then
       break;
     end if;
@@ -347,10 +347,10 @@ begin
   end for;
 end procedure;
 
-procedure Place of TMsg(
-  Item: Plan of TMsg;
+procedure Place of [TMsg](
+  Item: Plan of [TMsg];
   Area: Bounds;
-  var Output: ArrayList.Buffer of Placement of TMsg
+  var Output: ArrayList.Buffer of [Placement of [TMsg]]
 );
 begin
   if (Area.Columns = 0) or (Area.Rows = 0) then
@@ -368,10 +368,10 @@ begin
       if Width = 0 then
         return;
       end if;
-      const Visible: Bounds := Area with
-        Columns := Width;
-        Rows := Int.Min(Area.Rows, Item.Height);
-      end with;
+      const Visible: Bounds := Area with (
+        Columns := Width,
+        Rows := Int.Min(Area.Rows, Item.Height)
+      );
       ArrayList.Append(
         var Output,
         Placement(
@@ -399,31 +399,30 @@ begin
 end procedure;
 
 // Measure a view and return its clipped paint operations. None signals excessive nesting.
-public function Arrange of TMsg(
-  Root: Views.View of TMsg;
+public function Arrange of [TMsg](
+  Root: Views.View of [TMsg];
   Area: Bounds
-): option of array of Placement of TMsg;
+): option of [array of Placement of [TMsg]];
 begin
   // Keep a wide glyph that crosses the right edge so it still occupies the last layout cell.
   const Limit: int64 := Amount(Area.Columns) + 1;
-  const Prepared: Plan of TMsg := Measure(Root, 0, Limit);
+  const Prepared: Plan of [TMsg] := Measure(Root, 0, Limit);
   if not Prepared.Complete then
     return None;
   end if;
 
-  var Output: ArrayList.Buffer of Placement of TMsg := ArrayList.Empty();
-  const Assigned: Bounds := Area with
+  var Output: ArrayList.Buffer of [Placement of [TMsg]] := ArrayList.Empty();
+  const Assigned: Bounds := Area with (
     Columns := if Prepared.FixedWidth then
       Int.Min(Area.Columns, Prepared.Width)
     else
       Area.Columns
-    end if;
-    Rows := if Prepared.FixedHeight then
+    end if, Rows := if Prepared.FixedHeight then
       Int.Min(Area.Rows, Prepared.Height)
     else
       Area.Rows
-    end if;
-  end with;
+    end if
+  );
   Place(Prepared, Assigned, var Output);
   return Some(ArrayList.Finish(Output));
 end function;

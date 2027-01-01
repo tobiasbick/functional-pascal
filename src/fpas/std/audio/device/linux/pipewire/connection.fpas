@@ -29,7 +29,7 @@ public type Client = record
   public Deadline: uint64;
 end record;
 
-function Environment(Name: string): option of string external System name 'getenv';
+function Environment(Name: string): option of [string] external System name 'getenv';
 
 @C.SaveError
 function Access(Path: string; Mode: int32): int32 external System name 'access';
@@ -72,7 +72,7 @@ begin
   if Environment('PIPEWIRE_REMOTE') is Some(_) then
     return true;
   end if;
-  var Root: option of string := Environment('PIPEWIRE_RUNTIME_DIR');
+  var Root: option of [string] := Environment('PIPEWIRE_RUNTIME_DIR');
   if Root is None then
     Root := Environment('XDG_RUNTIME_DIR');
   end if;
@@ -102,8 +102,8 @@ begin
 end procedure;
 
 // Connect before Deadline and reserve Bytes of callback storage on the context.
-public function Open(Deadline: uint64; Bytes: uint64): result of (Client, Pcm.AudioError);
-ensures (Value: result of (Client, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Core <> 0);
+public function Open(Deadline: uint64; Bytes: uint64): result of [Client, Pcm.AudioError];
+ensures (Value: result of [Client, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap().Core <> 0);
 begin
   if not Present() or not C.Available(
     Iterate
@@ -154,7 +154,7 @@ begin
 end function;
 
 // Dispatch pending events from Server or wait up to Milliseconds. Return false on timeout.
-public function Step(Server: Client; Milliseconds: uint64): result of (boolean, Pcm.AudioError);
+public function Step(Server: Client; Milliseconds: uint64): result of [boolean, Pcm.AudioError];
 requires (Server.Loop <> 0) and (Milliseconds <= 2000);
 begin
   const Events: int32 := Iterate(Server.Loop, cast Milliseconds as int32);
@@ -166,7 +166,7 @@ begin
 end function;
 
 // Dispatch events on Server until the next wake or the shared startup deadline.
-public function Advance(Server: Client): result of (boolean, Pcm.AudioError);
+public function Advance(Server: Client): result of [boolean, Pcm.AudioError];
 requires Server.Loop <> 0;
 begin
   const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();

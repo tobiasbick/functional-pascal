@@ -60,7 +60,7 @@ begin
   end case;
 end function;
 
-function Optional(Ui: Raw.Context; Value: string): option of N.Text;
+function Optional(Ui: Raw.Context; Value: string): option of [N.Text];
 begin
   if Value = '' then
     return None;
@@ -74,13 +74,13 @@ begin
   return Raw.Color(Red := V.Red, Green := V.Green, Blue := V.Blue, Alpha := V.Alpha);
 end function;
 
-function Strip(Ui: Raw.Context; Label: N.Text; P: D.Palette; Caption: string): option of D.Event;
+function Strip(Ui: Raw.Context; Label: N.Text; P: D.Palette; Caption: string): option of [D.Event];
 begin
   const Count: int64 := P.Colors.Length();
-  using const Colors: C.Block of Raw.Color := C.Allocate(Count);
-  using const Locked: C.Block of boolean := C.Allocate(Count);
-  using const Seed: C.Block of uint32 := C.Allocate(1);
-  using const Style: C.Block of N.StripStyle := C.Allocate(1);
+  using const Colors: C.Block of [Raw.Color] := C.Allocate(Count);
+  using const Locked: C.Block of [boolean] := C.Allocate(Count);
+  using const Seed: C.Block of [uint32] := C.Allocate(1);
+  using const Style: C.Block of [N.StripStyle] := C.Allocate(1);
   for K: int64 := 0 to Count - 1 do
     Colors.Store(K, Color(P.Colors[K]));
     Locked.Store(K, P.Locked[K]);
@@ -119,15 +119,15 @@ function Draw(
   Ui: Raw.Context;
   Label: N.Text;
   Item: D.Item;
-  var Canvas: option of Board.Item
-): option of D.Event;
+  var Canvas: option of [Board.Item]
+): option of [D.Event];
 begin
   case Item of
     when D.Item.Canvas(const Editor: Board.Item):
       Canvas := Some(Editor);
       return None;
     when D.Item.Tag(const State: D.Status, const Small: boolean, const Remove: boolean):
-      using const O: C.Block of N.TagStyle := C.Allocate(1);
+      using const O: C.Block of [N.TagStyle] := C.Allocate(1);
       O.Store(
         0, N.TagStyle(
           Size := if Small then
@@ -141,16 +141,16 @@ begin
         return Some(D.Event.Removed);
       end if;
     when D.Item.Ratio(const Other: string, const Share: float32, const Tone: F.Tone):
-      using const O: C.Block of N.RatioStyle := C.Allocate(1);
-      using const V: C.Block of float32 := C.Allocate(1);
+      using const O: C.Block of [N.RatioStyle] := C.Allocate(1);
+      using const V: C.Block of [float32] := C.Allocate(1);
       O.Store(0, N.RatioStyle(Tone := Tone));
       V.Store(0, Share);
       if N.Ratio(Ui, Label, Raw.FrameText(Ui, Other).Unwrap(), V.Address(), O.Address()) then
         return Some(D.Event.Adjusted(V.Load(0), false));
       end if;
     when D.Item.Gradient(const Kind: D.Track, const Value: float32, const Low: float32, const High: float32, const Step: float32, const Tint: Inputs.Color, const Swatch: boolean, const T: D.Tool):
-      using const O: C.Block of N.GradientStyle := C.Allocate(1);
-      using const V: C.Block of float32 := C.Allocate(1);
+      using const O: C.Block of [N.GradientStyle] := C.Allocate(1);
+      using const V: C.Block of [float32] := C.Allocate(1);
       O.Store(
         0, N.GradientStyle(
           Kind := Kind,
@@ -169,8 +169,8 @@ begin
         return Some(D.Event.Adjusted(V.Load(0), Flags >= 2));
       end if;
     when D.Item.Steps(const Value: int32, const Low: int32, const High: int32, const T: D.Tool):
-      using const O: C.Block of N.StepsStyle := C.Allocate(1);
-      using const V: C.Block of int32 := C.Allocate(1);
+      using const O: C.Block of [N.StepsStyle] := C.Allocate(1);
+      using const V: C.Block of [int32] := C.Allocate(1);
       O.Store(
         0,
         N.StepsStyle(
@@ -188,16 +188,16 @@ begin
     when D.Item.Strip(const P: D.Palette, const Caption: string):
       return Strip(Ui, Label, P, Caption);
     when D.Item.Aspect(const Index: int32, const Custom: boolean):
-      using const O: C.Block of N.AspectStyle := C.Allocate(1);
-      using const V: C.Block of int32 := C.Allocate(1);
+      using const O: C.Block of [N.AspectStyle] := C.Allocate(1);
+      using const V: C.Block of [int32] := C.Allocate(1);
       O.Store(0, N.AspectStyle(Custom := Custom));
       V.Store(0, Index);
       if N.Aspect(Ui, Label, V.Address(), O.Address()) then
         return Some(D.Event.Chosen(V.Load(0), false));
       end if;
     when D.Item.Options(const Items: array of string, const Index: int32, const T: D.Tool):
-      using const O: C.Block of N.OptionsStyle := C.Allocate(1);
-      using const V: C.Block of int32 := C.Allocate(1);
+      using const O: C.Block of [N.OptionsStyle] := C.Allocate(1);
+      using const V: C.Block of [int32] := C.Allocate(1);
       O.Store(
         0,
         N.OptionsStyle(
@@ -220,9 +220,9 @@ begin
         return Some(D.Event.Chosen(V.Load(0), Flags >= 2));
       end if;
     when D.Item.Seed(const Number: uint32, const Fixed: boolean, const Caption: string):
-      using const O: C.Block of N.SeedStyle := C.Allocate(1);
-      using const V: C.Block of uint32 := C.Allocate(1);
-      using const Locked: C.Block of boolean := C.Allocate(1);
+      using const O: C.Block of [N.SeedStyle] := C.Allocate(1);
+      using const V: C.Block of [uint32] := C.Allocate(1);
+      using const Locked: C.Block of [boolean] := C.Allocate(1);
       O.Store(0, N.SeedStyle(Caption := Optional(Ui, Caption)));
       V.Store(0, Number);
       Locked.Store(0, Fixed);
@@ -235,8 +235,8 @@ begin
   return None;
 end function;
 
-function CanvasEvents of M(
-  var Frame: W.FrameState of M;
+function CanvasEvents of [M](
+  var Frame: W.FrameState of [M];
   var Buffers: Editors.Table;
   Scope: string;
   Id: string;
@@ -292,15 +292,15 @@ begin
 end function;
 
 // Draw Scene in the current Scope and submit its proposed message to Frame.
-public procedure Paint of M(
-  var Frame: W.FrameState of M;
+public procedure Paint of [M](
+  var Frame: W.FrameState of [M];
   var Buffers: Editors.Table;
   Scope: string;
-  Scene: D.Scene of M
+  Scene: D.Scene of [M]
 );
 begin
-  const Key: option of N.Text := W.IdText(var Frame, Scene.Id);
-  const Label: option of N.Text := W.Text(var Frame, Scene.Label);
+  const Key: option of [N.Text] := W.IdText(var Frame, Scene.Id);
+  const Label: option of [N.Text] := W.Text(var Frame, Scene.Label);
   if (Key is None) or (Label is None) then
     return;
   end if;
@@ -311,8 +311,8 @@ begin
   end if;
 
   Raw.PushId(Frame.Ui, Key.Unwrap());
-  var Canvas: option of Board.Item := None;
-  const Event: option of D.Event := Draw(Frame.Ui, Label.Unwrap(), Scene.Content, var Canvas);
+  var Canvas: option of [Board.Item] := None;
+  const Event: option of [D.Event] := Draw(Frame.Ui, Label.Unwrap(), Scene.Content, var Canvas);
   case Canvas of
     when Some(const Item: Board.Item):
       const Changes: array of Board.Event := CanvasEvents(

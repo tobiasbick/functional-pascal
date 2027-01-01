@@ -30,8 +30,6 @@ begin
   Console.WriteLn($'{Text.SerializePower(LowPower)} vs {Text.SerializePower(HighPower)}');
   Console.WriteLn(Text.SerializeArea(Patch));
   Console.WriteLn(Text.SerializeDuration(Exact));
-end;
-
 end program;
 
 ```
@@ -120,7 +118,7 @@ If the rounded nanosecond count exceeds `Std.Time.Duration` bounds, `ParseDurati
 
 ## Parse errors
 
-Every `Parse*` routine returns `result of (T, UnitParseError)`.
+Every `Parse*` routine returns `result of [T, UnitParseError]`.
 Every `Offset` is a zero-based UTF-8 byte index into the input string.
 Range failures without a tighter parser offset report `Offset := 0`.
 The parser checks decimal syntax first, then the unit symbol, then the numeric range.

@@ -76,7 +76,7 @@ end function;
 procedure ComparePixel(View: T.Projection; Polygon: array of G.Point; X: int64; Y: int64);
 begin
   const Pixel: G.Point := P(X, Y);
-  var Expected: option of T.Cell := None;
+  var Expected: option of [T.Cell] := None;
   for R: int32 := 1 downto -1 do
     for Q: int32 := 1 downto -1 do
       const Position: T.Cell := T.Cell(X := Q, Y := R);
@@ -92,7 +92,7 @@ begin
     end for;
   end for;
 
-  const Actual: option of T.Cell := View.Pick(Pixel);
+  const Actual: option of [T.Cell] := View.Pick(Pixel);
   if Actual <> Expected then
     Assert.Equal(Expected, Actual);
   end if;
@@ -122,11 +122,7 @@ begin
     T.Cell(X := 1, Y := 1)
   ];
   for Style: T.Shape in [T.Shape.Orthogonal, T.Shape.Isometric, T.Shape.Pointy, T.Shape.Flat] do
-    const View: T.Projection := Map(Style) with
-      Width := 64;
-      Height := 32;
-      Origin := P(0, 0);
-    end with;
+    const View: T.Projection := Map(Style) with (Width := 64, Height := 32, Origin := P(0, 0));
     var Previous: T.Cell := Route[0];
     for I: int64 := 0 to Route.Length() - 1 do
       const Position: T.Cell := Route[I];
@@ -185,30 +181,14 @@ begin
   const Pointy: T.Projection := Map(T.Shape.Pointy);
   const Flat: T.Projection := Map(T.Shape.Flat);
   for View: T.Projection in [
-    Square with
-      Style := T.Shape.Flat;
-    end with,
-    Square with
-      Height := 0;
-    end with,
-    Square with
-      Width := 3;
-    end with,
-    Square with
-      Origin := P(0, 70368744177665);
-    end with,
-    Pointy with
-      Style := T.Shape.Isometric;
-    end with,
-    Pointy with
-      Height := 10;
-    end with,
-    Flat with
-      Width := 14;
-    end with,
-    Flat with
-      Height := 16386;
-    end with
+    Square with (Style := T.Shape.Flat),
+    Square with (Height := 0),
+    Square with (Width := 3),
+    Square with (Origin := P(0, 70368744177665)),
+    Pointy with (Style := T.Shape.Isometric),
+    Pointy with (Height := 10),
+    Flat with (Width := 14),
+    Flat with (Height := 16386)
   ] do
     Assert.IsFalse(View.IsValid());
     Assert.IsTrue(View.Pick(P(-5, 3)) is None);

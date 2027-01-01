@@ -151,7 +151,8 @@ begin
     240
   end if;
   const Colors: array of int64 := array.Generate(
-    W * H, function(I: int64): int64 begin
+    W * H, function(I: int64): int64;
+    begin
       const X: int64 := I mod W;
       const Y: int64 := I div W;
       if Marker then
@@ -166,7 +167,8 @@ begin
     end function
   );
   const Bytes: array of uint8 := array.Generate(
-    W * H * 4, function(I: int64): uint8 begin
+    W * H * 4, function(I: int64): uint8;
+    begin
       const Shift: int64 := (3 - I mod 4) * 8;
       return cast ((Colors[I div 4] shr Shift) and 255) as uint8;
     end function
@@ -176,23 +178,23 @@ end function;
 
 type Model = record
   Eye: G.Camera := G.Camera();
-  Hover: option of G.Point := None;
-  Selection: option of G.Point := None;
+  Hover: option of [G.Point] := None;
+  Selection: option of [G.Point] := None;
   Running: boolean := true;
 end record;
 
 type Message = record
   Item: Window.Event;
-  Displayed: option of G.Viewport;
+  Displayed: option of [G.Viewport];
 end record;
 
-type Session = Mvu.Session of (Model, Message, Message, boolean);
+type Session = Mvu.Session of [Model, Message, Message, boolean];
 
-type Transition = Mvu.Transition of (Model, Message, boolean);
+type Transition = Mvu.Transition of [Model, Message, boolean];
 
-type Outcome = result of (boolean, G.GraphicsError);
+type Outcome = result of [boolean, G.GraphicsError];
 
-function Checked of T(Value: result of (T, Window.WindowError)): result of (T, G.GraphicsError);
+function Checked of [T](Value: result of [T, Window.WindowError]): result of [T, G.GraphicsError];
 begin
   return case Value of
     when Ok(const Answer: T): Ok(Answer);
@@ -211,7 +213,7 @@ begin
   end if;
 end function;
 
-function Tile(Hit: option of G.Point): option of G.Point;
+function Tile(Hit: option of [G.Point]): option of [G.Point];
 begin
   if Hit is None then
     return None;
@@ -255,7 +257,7 @@ begin
   ])
   then
     const View: G.Viewport := Input.Displayed.Unwrap();
-    const Hit: option of G.Point := View.Pick(Item.X, Item.Y);
+    const Hit: option of [G.Point] := View.Pick(Item.X, Item.Y);
     Next.Hover := Tile(Hit);
     if (Item.Kind = Window.Kind.Button) and Item.Pressed then
       if Item.Code = 1 then
@@ -324,11 +326,11 @@ function Pump(
 begin
   const Once: boolean := '--once' in Process.Arguments();
   const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
-  var Displayed: option of G.Viewport := None;
+  var Displayed: option of [G.Viewport] := None;
   var Dirty: boolean := true;
   while Mvu.Model(State).Running do
     for I: int64 := 1 to 64 do
-      const Pending: option of Window.Event := try Checked(Window.Poll(Owner));
+      const Pending: option of [Window.Event] := try Checked(Window.Poll(Owner));
       if Pending is None then
         break;
       end if;
@@ -345,7 +347,7 @@ begin
     if Once and (Now >= Until) then
       return Ok(false);
     end if;
-    var Deadline: option of uint64 := if Once then
+    var Deadline: option of [uint64] := if Once then
       Some(Until)
     else
       None
@@ -359,7 +361,7 @@ begin
         Dirty := false;
         const View: G.Viewport := Displayed.Unwrap();
         var Title: string := $'FPAS · {Current.Width}×{Current.Height} · scale {View.Scale} · zoom {View.Camera.Zoom} · camera {View.Camera.X},{View.Camera.Y}';
-        const Selection: option of G.Point := Mvu.Model(State).Selection;
+        const Selection: option of [G.Point] := Mvu.Model(State).Selection;
         if Selection is Some(_) then
           const P: G.Point := Selection.Unwrap();
           Title := Title + $' · selected {P.X},{P.Y}';
@@ -383,7 +385,7 @@ begin
   return Ok(true);
 end function;
 
-procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(State: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   null;
 end procedure;
@@ -401,7 +403,7 @@ begin
   return Answer;
 end function;
 
-function Start(): result of (boolean, Window.WindowError);
+function Start(): result of [boolean, Window.WindowError];
 begin
   const Args: array of string := Process.Arguments();
   const Desktop: Window.Backend := if '--x11' in Args then
@@ -440,7 +442,5 @@ begin
       Console.WriteErrorLn(Problem);
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

@@ -1,7 +1,7 @@
 # Std.Io.Streams.Readers
 
 Import with `uses Std.Io.Streams.Readers as Readers;`.
-Keep one `Reader of (H, E)` per input handle `H` with adapter error `E`.
+Keep one `Reader of [H, E]` per input handle `H` with adapter error `E`.
 The state stores a buffer and a callback. Pass the borrowed handle separately on each operation.
 A copy of the state can duplicate unread bytes. It cannot rewind the underlying handle.
 
@@ -69,7 +69,7 @@ begin
   const Input: Memory.Source := Memory.Open([0, 65, 66, 67, 68], 1, 4).Unwrap();
   const Output: Memory.Sink := Memory.Create(3).Unwrap();
   const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
-  var State: Readers.Reader of (Memory.Source, Fs.IoError) := Readers.Create(
+  var State: Readers.Reader of [Memory.Source, Fs.IoError] := Readers.Create(
     8, Some(3), Memory.Pull
   ).Unwrap();
   const Done: Readers.Progress := Readers.Copy(
@@ -77,8 +77,6 @@ begin
   ).Unwrap();
   Console.WriteLn(Done.Transferred);
   Console.WriteLn(Memory.Snapshot(Output).Unwrap()[2]);
-end;
-
 end program;
 
 ```

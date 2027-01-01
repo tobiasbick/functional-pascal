@@ -43,13 +43,13 @@ begin
   Harness.Write(
     Folder,
     'app.fpas',
-    'program App; uses Lib as Shared; begin discard Shared.Value(); end; end program;'
+    'program App; uses Lib as Shared; begin discard Shared.Value(); end program;'
   );
   Harness.Write(
     Folder, 'app.fpasproj',
     '{"version":1,"name":"app","kind":"program","entry":"app.fpas","references":["lib.fpasproj"]}'
   );
-  Harness.Write(Folder, 'other.fpas', 'program Other; begin null; end; end program;');
+  Harness.Write(Folder, 'other.fpas', 'program Other; begin null; end program;');
   Harness.Write(
     Folder,
     'other.fpasproj',
@@ -85,7 +85,7 @@ begin
     ]
   );
 
-  Harness.Write(Folder, 'other.fpas', 'program Other; begin discard 1; end; end program;');
+  Harness.Write(Folder, 'other.fpas', 'program Other; begin discard 1; end program;');
   const Changed: Harness.Execution := Check(Folder, 0);
   Harness.ExpectText(
     Changed.Output, [
@@ -96,7 +96,7 @@ begin
   );
 
   Harness.Write(Folder, 'lib.fpas', Lib + 'Missing; end function; end unit;');
-  Harness.Write(Folder, 'other.fpas', 'program Other; begin discard 2; end; end program;');
+  Harness.Write(Folder, 'other.fpas', 'program Other; begin discard 2; end program;');
   const Failed: Harness.Execution := Check(Folder, 1);
   Harness.ExpectText(
     Failed.Output, [
@@ -153,8 +153,8 @@ begin
   );
   for Name: string in ['left', 'right'] do
     Harness.Write(
-      Folder, Name + '.fpas', 'unit ' + Name + '; uses Lib as Shared; '
-      'public function Read(): int64; begin return Shared.Value(); end function; end unit;'
+      Folder, Name + '.fpas', 'unit ' + Name + '; uses Lib as Shared; ' +
+        'public function Read(): int64; begin return Shared.Value(); end function; end unit;'
     );
     Harness.Write(
       Folder, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +
@@ -164,8 +164,8 @@ begin
   end for;
 
   Harness.Write(
-    Folder, 'app.fpas', 'program Demo; uses left as L; uses right as R; '
-    'begin discard L.Read(); discard R.Read(); end; end program;'
+    Folder, 'app.fpas', 'program Demo; uses left as L; uses right as R; ' +
+      'begin discard L.Read(); discard R.Read(); end program;'
   );
   Harness.Write(
     Folder, 'app.fpasproj', '{"version":1,"name":"app","kind":"program","entry":"app.fpas",' +
@@ -220,7 +220,7 @@ begin
     );
   end for;
 
-  Harness.Write(Folder, 'app.fpas', 'program Demo; begin null; end; end program;');
+  Harness.Write(Folder, 'app.fpas', 'program Demo; begin null; end program;');
   Harness.Write(
     Folder, 'app.fpasproj', '{"version":1,"name":"app","kind":"program","entry":"app.fpas",' +
       '"references":["right.fpasproj","left.fpasproj"]}'
@@ -303,14 +303,14 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Work.Directory;
   const Shared: string := Harness.Join(Folder, 'lib.fpas');
-  const Header: string := '// [Documentation](README.md)'#10#10;
-  const Prefix: string := Header + 'unit Lib;'#10#10'// Return the shared value.'#10 +
+  const Header: string := '// [Documentation](README.md)' + #10 + #10;
+  const Prefix: string := Header + 'unit Lib;' + #10 + #10 + '// Return the shared value.' + #10 +
     'public function Value(): int64; begin return ';
   const Suffix: string := '; end function; end unit;';
   const Time: Fs.FileTime := Fs.FileTime(Seconds := 1700000000, Nanoseconds := 0);
   Harness.Write(
     Folder, 'README.md',
-    'The [first](first.fpas) and [second](second.fpas) programs use the [library](lib.fpas).'#10
+    'The [first](first.fpas) and [second](second.fpas) programs use the [library](lib.fpas).' + #10
   );
   Harness.Write(Folder, 'lib.fpas', Prefix + '1' + Suffix);
   Harness.Write(
@@ -321,7 +321,7 @@ begin
   for Name: string in ['first', 'second'] do
     Harness.Write(
       Folder, Name + '.fpas',
-      Header + 'program Demo; uses Lib as Shared; begin discard Shared.Value(); end; end program;'
+      Header + 'program Demo; uses Lib as Shared; begin discard Shared.Value(); end program;'
     );
     Harness.Write(
       Folder, Name + '.fpasproj', '{"version":1,"name":' + Json.Quote(Name) +

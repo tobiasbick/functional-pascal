@@ -43,7 +43,7 @@ type RedrawReport = record
 end record;
 
 function FindWindow(
-  ClassName: option of cpointer of uint16;
+  ClassName: option of [cpointer of uint16];
   Title: C.WString
 ): uint64 external User name 'FindWindowW';
 
@@ -276,7 +276,7 @@ begin
     'publish editor'
   );
   if Snap.Desktop = Window.Backend.Wayland then
-    const Response: result of (boolean, Window.WindowError) := Window.SetTextInputRect(
+    const Response: result of [boolean, Window.WindowError] := Window.SetTextInputRect(
       Owner,
       Caret
     );
@@ -295,7 +295,7 @@ begin
 
   // Clipboard validation and roundtrip.
   Require(
-    Window.SetClipboard(Owner, 'bad'#0'text') is Error(Window.WindowError.InvalidOptions),
+    Window.SetClipboard(Owner, 'bad' + #0 + 'text') is Error(Window.WindowError.InvalidOptions),
     'SetClipboard must reject embedded NUL'
   );
   const SampleText: string := 'FPAS · café · 🚀';
@@ -488,12 +488,13 @@ begin
   const Snap: Window.Snapshot := Window.Inspect(Custom).Unwrap();
   const Dpi: int32 := Snap.Dpi;
 
-  const ReportLog: Mailboxes.Mailbox of RedrawReport := Mailboxes.Open(4);
+  const ReportLog: Mailboxes.Mailbox of [RedrawReport] := Mailboxes.Open(4);
   Require(
     Window.SetCaptionHitTest(
       Custom,
       Some(
-        function(X: float32; Y: float32): Window.CaptionHit begin
+        function(X: float32; Y: float32): Window.CaptionHit;
+        begin
           if (Y < 32.0) and (X >= 360.0) and (X < 420.0) then
             return Window.CaptionHit.Maximize;
           elsif Y < 32.0 then
@@ -527,7 +528,8 @@ begin
     Window.SetLiveRedraw(
       Custom,
       Some(
-        procedure(Width: int32; Height: int32; CurDpi: int32) begin
+        procedure(Width: int32; Height: int32; CurDpi: int32);
+        begin
           // Re-entrancy guard (InHook = true) must suppress nested WM_NCHITTEST and nested WM_SIZE.
           const NestedHit: int64 := HitAt(Id, CaptionClientX, CaptionClientY);
           discard Send(Id, 5, 0, PackCoords(SnapWidth, SnapHeight));
@@ -622,7 +624,5 @@ begin
   ProbeWin32Fullscreen();
 #endif
   Console.WriteLn('desktop probe passed');
-end;
-
 end program;
 

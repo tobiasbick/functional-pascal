@@ -16,7 +16,9 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: string) external Cui name 'cui_secondary';
 
@@ -33,7 +35,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Style: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Style: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Style.Store(0, Value);
   discard Raw.Box(Ui, Style.Address());
 end procedure;
@@ -57,7 +59,7 @@ begin
     D.Status.Failed,
     D.Status.Expired
   ];
-  using const O: C.Block of N.TagStyle := C.Allocate(1);
+  using const O: C.Block of [N.TagStyle] := C.Allocate(1);
   O.Store(0, N.TagStyle());
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 8.0, Wrap := true));
   for J: int64 := 0 to 6 do
@@ -84,7 +86,7 @@ begin
   end for;
 
   if not Any then
-    using const Style: C.Block of Native.ButtonOptions := C.Allocate(1);
+    using const Style: C.Block of [Native.ButtonOptions] := C.Allocate(1);
     Style.Store(
       0,
       Native.ButtonOptions(Size := Nav.Size.Small, Variant := Nav.ButtonVariant.Ghost)
@@ -99,8 +101,8 @@ end procedure;
 
 procedure Sliders(Ui: Raw.Context; var S: Demo.State);
 begin
-  using const V: C.Block of float32 := C.Allocate(1);
-  using const G: C.Block of N.GradientStyle := C.Allocate(1);
+  using const V: C.Block of [float32] := C.Allocate(1);
+  using const G: C.Block of [N.GradientStyle] := C.Allocate(1);
   V.Store(0, S.Hue);
   G.Store(0, N.GradientStyle(Swatch := true));
   discard N.Gradient(Ui, Text(Ui, 'Hue'), V.Address(), 0.0, 360.0, G.Address());
@@ -131,8 +133,8 @@ begin
   );
   discard N.Gradient(Ui, Text(Ui, 'Opacity'), V.Address(), 0.0, 1.0, G.Address());
   S.Opacity := V.Load(0);
-  using const Count: C.Block of int32 := C.Allocate(1);
-  using const Steps: C.Block of N.StepsStyle := C.Allocate(1);
+  using const Count: C.Block of [int32] := C.Allocate(1);
+  using const Steps: C.Block of [N.StepsStyle] := C.Allocate(1);
   Count.Store(0, S.Variations);
   Steps.Store(
     0, N.StepsStyle(
@@ -154,10 +156,10 @@ end procedure;
 
 procedure Palette(Ui: Raw.Context; var P: D.Palette);
 begin
-  using const Colors: C.Block of Raw.Color := C.Allocate(5);
-  using const Locked: C.Block of boolean := C.Allocate(5);
-  using const Seed: C.Block of uint32 := C.Allocate(1);
-  using const O: C.Block of N.StripStyle := C.Allocate(1);
+  using const Colors: C.Block of [Raw.Color] := C.Allocate(5);
+  using const Locked: C.Block of [boolean] := C.Allocate(5);
+  using const Seed: C.Block of [uint32] := C.Allocate(1);
+  using const O: C.Block of [N.StripStyle] := C.Allocate(1);
   for K: int64 := 0 to 4 do
     Colors.Store(
       K,
@@ -195,14 +197,14 @@ end procedure;
 
 procedure Output(Ui: Raw.Context; var S: Demo.State; Grid: Raw.BoxOptions);
 begin
-  using const Index: C.Block of int32 := C.Allocate(1);
-  using const A: C.Block of N.AspectStyle := C.Allocate(1);
+  using const Index: C.Block of [int32] := C.Allocate(1);
+  using const A: C.Block of [N.AspectStyle] := C.Allocate(1);
   Index.Store(0, S.Aspect);
   A.Store(0, N.AspectStyle(Custom := true));
   discard N.Aspect(Ui, Text(Ui, 'Aspect ratio'), Index.Address(), A.Address());
   S.Aspect := Index.Load(0);
   Box(Ui, Grid);
-  using const O: C.Block of N.OptionsStyle := C.Allocate(1);
+  using const O: C.Block of [N.OptionsStyle] := C.Allocate(1);
   O.Store(0, N.OptionsStyle(Hint := Some(Text(Ui, 'Cut out')), Caption := Some(Text(Ui, 'erase'))));
   Index.Store(0, S.Background);
   discard N.Options(
@@ -235,9 +237,9 @@ begin
 
   S.FileType := Index.Load(0);
   Raw.EndBox(Ui);
-  using const Value: C.Block of uint32 := C.Allocate(1);
-  using const Locked: C.Block of boolean := C.Allocate(1);
-  using const Field: C.Block of N.SeedStyle := C.Allocate(1);
+  using const Value: C.Block of [uint32] := C.Allocate(1);
+  using const Locked: C.Block of [boolean] := C.Allocate(1);
+  using const Field: C.Block of [N.SeedStyle] := C.Allocate(1);
   Field.Store(
     0, N.SeedStyle(
       Caption := Some(
@@ -285,8 +287,8 @@ begin
     'Two named parts with a bar between them. Drag it or use the arrow keys (Shift for steps of ten).'
   );
   Box(Ui, Column);
-  using const V: C.Block of float32 := C.Allocate(1);
-  using const O: C.Block of N.RatioStyle := C.Allocate(1);
+  using const V: C.Block of [float32] := C.Allocate(1);
+  using const O: C.Block of [N.RatioStyle] := C.Allocate(1);
   V.Store(0, S.Coffee);
   O.Store(0, N.RatioStyle(Tone := F.Tone.Warning));
   discard N.Ratio(Ui, Text(Ui, 'COFFEE'), Text(Ui, 'MILK'), V.Address(), O.Address());

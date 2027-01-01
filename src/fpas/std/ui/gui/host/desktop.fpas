@@ -44,7 +44,7 @@ public type SelectionInfo = record
   // Stable window identity from Std.Ui.Window.Snapshot, preserved across fallback.
   public WindowId: uint64 := 0;
   // Reason Automatic fell back to Software, or None when no fallback occurred.
-  public FallbackReason: option of string := None;
+  public FallbackReason: option of [string] := None;
 end record;
 
 // Test hooks that simulate unavailable or CPU-only Vulkan without modifying system drivers.
@@ -79,17 +79,17 @@ public type DesktopConfig = record
   // Optional test overrides for deterministic fallback coverage.
   public Overrides: TestOverrides := TestOverrides();
   // Optional callback invoked once presentation is claimed on the open window.
-  public OnSelected: option of procedure(Info: SelectionInfo) := None;
+  public OnSelected: option of [procedure(Info: SelectionInfo)] := None;
 end record;
 
-function OpenSoftware of T(
+function OpenSoftware of [T](
   Win: Window.Handle;
   Snap: Window.Snapshot;
   Requested: RendererChoice;
-  SoftwareThreads: option of int32;
-  FallbackReason: option of string;
+  SoftwareThreads: option of [int32];
+  FallbackReason: option of [string];
   Body: function(Present: Session.Presenter; Info: SelectionInfo): T
-): result of (T, RunError);
+): result of [T, RunError];
 begin
   const Info: SelectionInfo := SelectionInfo(
     Active := ActiveRenderer.Software,
@@ -99,10 +99,11 @@ begin
     WindowId := Snap.WindowId,
     FallbackReason := FallbackReason
   );
-  const Res: result of (T, HostSoftware.SoftwareError) := HostSoftware.WithPresenter(
+  const Res: result of [T, HostSoftware.SoftwareError] := HostSoftware.WithPresenter(
     Win,
     SoftwareThreads,
-    function(Present: Session.Presenter): T begin
+    function(Present: Session.Presenter): T;
+    begin
       return Body(Present, Info);
     end function
   );
@@ -133,16 +134,16 @@ end function;
 // Select a desktop renderer on an already-open Win according to Choice and run Body.
 // Automatic tries hardware Vulkan first and falls back to Software on the same Win.
 // Explicit Vulkan and Software requests fail strictly without silent fallback.
-public function SelectOnWindow of T(
+public function SelectOnWindow of [T](
   Win: Window.Handle;
   Choice: RendererChoice;
   VSync: boolean;
-  SoftwareThreads: option of int32;
+  SoftwareThreads: option of [int32];
   Overrides: TestOverrides;
   Body: function(Present: Session.Presenter; Info: SelectionInfo): T
-): result of (T, RunError);
+): result of [T, RunError];
 begin
-  const SnapRes: result of (Window.Snapshot, Window.WindowError) := Window.Inspect(Win);
+  const SnapRes: result of [Window.Snapshot, Window.WindowError] := Window.Inspect(Win);
   case SnapRes of
     when Error(const Cause: Window.WindowError):
       return Error(RunError.WindowFailed(Cause));
@@ -159,11 +160,12 @@ begin
         return Error(RunError.RendererUnavailable(Choice, 'Vulkan loader unavailable'));
       end if;
 
-      const VkRes: result of (T, HostVulkan.VulkanGuiError) := HostVulkan.WithPresenter(
+      const VkRes: result of [T, HostVulkan.VulkanGuiError] := HostVulkan.WithPresenter(
         Win,
         Vulkan.Options(VSync := VSync),
         false,
-        function(Present: Session.Presenter; Details: Vulkan.Info): T begin
+        function(Present: Session.Presenter; Details: Vulkan.Info): T;
+        begin
           const Info: SelectionInfo := SelectionInfo(
             Active := ActiveRenderer.Vulkan,
             Desktop := Snap.Desktop,
@@ -191,11 +193,12 @@ begin
       elsif Overrides.ForceCpuVulkan then
         Fallback := 'CPU Vulkan adapter rejected in Automatic mode';
       else
-        const AutoVk: result of (T, HostVulkan.VulkanGuiError) := HostVulkan.WithPresenter(
+        const AutoVk: result of [T, HostVulkan.VulkanGuiError] := HostVulkan.WithPresenter(
           Win,
           Vulkan.Options(VSync := VSync),
           true,
-          function(Present: Session.Presenter; Details: Vulkan.Info): T begin
+          function(Present: Session.Presenter; Details: Vulkan.Info): T;
+          begin
             const Info: SelectionInfo := SelectionInfo(
               Active := ActiveRenderer.Vulkan,
               Desktop := Snap.Desktop,
@@ -223,19 +226,19 @@ end function;
 
 // Open one native window, select the desktop renderer per Settings, and drive the GUI session.
 // Returns confirmed SelectionInfo on clean exit or separates WindowFailed vs RendererUnavailable.
-public function RunWithSubscriptions of (TModel, TMsg, THost)(
+public function RunWithSubscriptions of [TModel, TMsg, THost](
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
-  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of [TMsg];
   Settings: DesktopConfig
-): result of (SelectionInfo, RunError);
+): result of [SelectionInfo, RunError];
 requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
   and (Settings.Session.Scale > 0.0) and (Settings.Session.Capacity > 0)
   and (Settings.Session.Workers > 0);
-  function InScope(Within: Threads.Scope): result of (SelectionInfo, RunError);
-    function OpenAndRun(): result of (result of (SelectionInfo, RunError), Window.WindowError);
+  function InScope(Within: Threads.Scope): result of [SelectionInfo, RunError];
+    function OpenAndRun(): result of [result of [SelectionInfo, RunError], Window.WindowError];
     begin
       const WinOpts: Window.Options := Window.Options(
         Title := Settings.Session.Title,
@@ -255,7 +258,7 @@ requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
           null;
       end case;
 
-      const Selected: result of (result of (SelectionInfo, RunError), RunError) := SelectOnWindow(
+      const Selected: result of [result of [SelectionInfo, RunError], RunError] := SelectOnWindow(
         Win,
         Settings.Renderer,
         Settings.VSync,
@@ -264,7 +267,8 @@ requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
         function(
           Present: Session.Presenter;
           Info: SelectionInfo
-        ): result of (SelectionInfo, RunError) begin
+        ): result of [SelectionInfo, RunError];
+        begin
           case Settings.OnSelected of
             when Some(const Observe: procedure(Details: SelectionInfo)):
               Observe(Info);
@@ -293,7 +297,7 @@ requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
       );
       return Ok(
         case Selected of
-          when Ok(const Inner: result of (SelectionInfo, RunError)): Inner;
+          when Ok(const Inner: result of [SelectionInfo, RunError]): Inner;
           when Error(const Cause: RunError): Error(Cause);
         end case
       );
@@ -301,7 +305,7 @@ requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
 
   begin
     return case OpenAndRun() of
-      when Ok(const Outcome: result of (SelectionInfo, RunError)): Outcome;
+      when Ok(const Outcome: result of [SelectionInfo, RunError]): Outcome;
       when Error(const Cause: Window.WindowError): Error(RunError.WindowFailed(Cause));
     end case;
   end function;
@@ -315,17 +319,17 @@ begin
 end function;
 
 // Open one native window, select the desktop renderer per Settings, and drive a GUI session without subscriptions.
-public function Run of (TModel, TMsg, THost)(
+public function Run of [TModel, TMsg, THost](
   Initial: TModel;
-  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
-  Describe: escaping function(Model: TModel): Views.View of TMsg;
-  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of [TModel, TMsg, THost];
+  Describe: escaping function(Model: TModel): Views.View of [TMsg];
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of [THost]);
   Settings: DesktopConfig
-): result of (SelectionInfo, RunError);
+): result of [SelectionInfo, RunError];
 requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
   and (Settings.Session.Scale > 0.0) and (Settings.Session.Capacity > 0)
   and (Settings.Session.Workers > 0);
-  function EmptySources(Committed: TModel): Events.Subscriptions of TMsg;
+  function EmptySources(Committed: TModel): Events.Subscriptions of [TMsg];
   begin
     discard Committed;
     return Events.Subscriptions();

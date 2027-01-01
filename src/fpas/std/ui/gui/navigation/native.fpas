@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Feedback as F;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // ABI of cui_title_bar_opts.
 @C.Layout
@@ -16,9 +18,9 @@ public type TitleBarOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Optional frame-owned glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Optional frame-owned caption.
-  public Title: option of cpointer of C.Char := None;
+  public Title: option of [cpointer of C.Char] := None;
   // Suppress the bottom rule.
   public NoBorder: boolean := false;
   // Suppress the system actions on this segment.
@@ -74,7 +76,7 @@ public type BadgeOptions = record
   public Tone: F.Tone := F.Tone.Neutral;
   public Dot: boolean := false;
   public Solid: boolean := false;
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   public Size: Nav.Size := Nav.Size.Medium;
 end record;
 
@@ -82,10 +84,10 @@ end record;
 @C.Layout
 public type ItemOptions = record
   public Reserved: int32 := 0;
-  public Icon: option of cpointer of C.Char := None;
-  public Badge: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
+  public Badge: option of [cpointer of C.Char] := None;
   public Selected: boolean := false;
-  public Group: option of cpointer of C.Char := None;
+  public Group: option of [cpointer of C.Char] := None;
 end record;
 
 // ABI of cui_button_opts.
@@ -94,14 +96,14 @@ public type ButtonOptions = record
   public Reserved: int32 := 0;
   public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
   public Size: Nav.Size := Nav.Size.Medium;
-  public Icon: option of cpointer of C.Char := None;
-  public IconRight: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
+  public IconRight: option of [cpointer of C.Char] := None;
   public Disabled: boolean := false;
   public Loading: boolean := false;
   public FullWidth: boolean := false;
   public Selected: boolean := false;
-  public Tooltip: option of cpointer of C.Char := None;
-  public Shortcut: option of cpointer of C.Char := None;
+  public Tooltip: option of [cpointer of C.Char] := None;
+  public Shortcut: option of [cpointer of C.Char] := None;
   public Width: Raw.Extent := Raw.Extent();
   public Color: Raw.Color := Raw.Color();
 end record;
@@ -112,7 +114,7 @@ public type SegmentOptions = record
   public Reserved: int32 := 0;
   public Size: Nav.Size;
   public FullWidth: boolean;
-  public Icons: cpointer of option of cpointer of C.Char;
+  public Icons: cpointer of option of [cpointer of C.Char];
 end record;
 
 // ABI of cui_sheet_opts.
@@ -121,16 +123,16 @@ public type SheetOptions = record
   public Reserved: int32 := 0;
   public Side: Nav.Edge;
   public Size: float32;
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
 end record;
 
 // ABI of cui_command.
 @C.Layout
 public type Command = record
   public Title: cpointer of C.Char;
-  public Icon: option of cpointer of C.Char;
-  public Group: option of cpointer of C.Char;
-  public Shortcut: option of cpointer of C.Char;
+  public Icon: option of [cpointer of C.Char];
+  public Group: option of [cpointer of C.Char];
+  public Shortcut: option of [cpointer of C.Char];
 end record;
 
 // Result of building a canvas.
@@ -234,11 +236,11 @@ public type TabOptions = record
   // CUI_TABS_PILL.
   public Variant: int32 := 1;
   // One optional glyph per label.
-  public Icons: cpointer of option of cpointer of C.Char;
+  public Icons: cpointer of option of [cpointer of C.Char];
   // Stretch across the row.
   public FullWidth: boolean := false;
   // Optional array of badge strings, one per tab.
-  public Badges: option of cpointer of option of cpointer of C.Char := None;
+  public Badges: option of [cpointer of option of [cpointer of C.Char]] := None;
   // CUI control size. Zero selects medium.
   public Size: int32 := 0;
 end record;
@@ -329,7 +331,7 @@ public type DialogOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Frame-owned supporting text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Requested width in points.
   public Width: float32 := 0.0;
   // Suppress the close control.
@@ -350,7 +352,7 @@ public type HoldOptions = record
   // Hold time in seconds.
   public Duration: float32 := 0.0;
   // Optional leading glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Button appearance.
   public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
 end record;
@@ -361,7 +363,7 @@ public type MenuOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Trigger glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Trigger appearance.
   public Variant: Nav.ButtonVariant := Nav.ButtonVariant.Default;
   // Native popup placement.
@@ -378,9 +380,9 @@ public type MenuItemOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Leading glyph.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Shortcut hint.
-  public Shortcut: option of cpointer of C.Char := None;
+  public Shortcut: option of [cpointer of C.Char] := None;
   // Highlight a destructive action.
   public Danger: boolean := false;
   // Prevent activation.
@@ -399,13 +401,13 @@ public type ToastOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Secondary text.
-  public Description: option of cpointer of C.Char := None;
+  public Description: option of [cpointer of C.Char] := None;
   // Native tone index.
   public Tone: int32 := 0;
   // Timeout in seconds.
   public Duration: float32 := 0.0;
   // Optional action label.
-  public Action: option of cpointer of C.Char := None;
+  public Action: option of [cpointer of C.Char] := None;
   // Display the remaining time.
   public ShowTimer: boolean := false;
 end record;
@@ -420,7 +422,7 @@ public procedure EndGroup(Ui: Raw.Context) external Cui name 'cui_button_group_e
 public function CopyButton(
   Ui: Raw.Context;
   Id: cpointer of C.Char;
-  Value: option of cpointer of C.Char
+  Value: option of [cpointer of C.Char]
 ): boolean external Cui name 'cui_copy_button';
 
 // Return true once for a completed hold.

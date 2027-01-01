@@ -7,17 +7,18 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Start: string := 'program Collections;'#10
-  'uses Std.Collections.Arrays as Arrays;'#10
-  'var Calls: int64 := 0;'#10
-  'function Observe(N: int64): int64; begin Calls := Calls * 10 + N; return N; end function;'#10
-  'pure function Twice(N: int64): int64; begin return N * 2; end function;'#10
-  'pure function Append(S: int64; N: int64): int64; begin return S * 10 + N; end function;'#10;
+const Start: string := 'program Collections;' + #10 +
+  'uses Std.Collections.Arrays as Arrays;' + #10 +
+  'var Calls: int64 := 0;' + #10 +
+  'function Observe(N: int64): int64; begin Calls := Calls * 10 + N; return N; end function;' +
+  #10 +
+  'pure function Twice(N: int64): int64; begin return N * 2; end function;' + #10 +
+  'pure function Append(S: int64; N: int64): int64; begin return S * 10 + N; end function;' + #10;
 
 procedure Reject(Source: string; Reason: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'case.fpas', Start + Source + 'begin null; end; end program;');
+  Harness.Write(Work.Directory, 'case.fpas', Start + Source + 'begin null; end program;');
   const Check: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'case.fpas'], 1);
   const Build: Harness.Execution := Harness.Compiler(
     Work.Directory, ['build', 'case.fpas', 'case.exe'], 1
@@ -31,40 +32,46 @@ procedure SelectsOnlyTheSuppliedCallbackAndPreservesOrder();
 begin
   Harness.RunSource(
     Start +
-    'pure function Compute(X: array of int64; Limit: int64; F: pure function(N: int64): int64): int64;'#10
-    'begin'#10
-    '  const Mapped: array of int64 := Arrays.Map(Transform := F, Items := X);'#10
-    '  const Kept: array of int64 := Arrays.Filter(Mapped, function(N: int64): boolean begin return N > Limit; end function);'#10
-    '  return Arrays.Fold(Kept, 0, Append);'#10
-    'end function;'#10
-    'begin'#10
-    '  const X: array of int64 := [3, 1, 2];'#10
-    '  if Compute(X, 2, Twice) <> 64 then panic(''order''); end if;'#10
-    '  if Compute([], 2, Twice) <> 0 then panic(''empty''); end if;'#10
-    '  if Arrays.Map(X, Observe) <> X then panic(''ordinary''); end if;'#10
-    '  if Calls <> 312 then panic(''effects''); end if;'#10
-    'end; end program;', 0, '', []
+    'pure function Compute(X: array of int64; Limit: int64; F: pure function(N: int64): int64): int64;' +
+    #10 +
+    'begin' + #10 +
+    '  const Mapped: array of int64 := Arrays.Map(Items := X, Transform := F);' + #10 +
+    '  const Kept: array of int64 := Arrays.Filter(Mapped, function(N: int64): boolean; begin return N > Limit; end function);' +
+    #10 +
+    '  return Arrays.Fold(Kept, 0, Append);' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  const X: array of int64 := [3, 1, 2];' + #10 +
+    '  if Compute(X, 2, Twice) <> 64 then panic(''order''); end if;' + #10 +
+    '  if Compute([], 2, Twice) <> 0 then panic(''empty''); end if;' + #10 +
+    '  if Arrays.Map(X, Observe) <> X then panic(''ordinary''); end if;' + #10 +
+    '  if Calls <> 312 then panic(''effects''); end if;' + #10 +
+    'end program;', 0, '', []
   );
 end procedure;
 
 @Test.Fact
 procedure MatchesMultipleCallbacksBySlotInsteadOfSourceOrder();
 begin
-  const Combine: string := 'function Combine of T(X: T; First: function(N: T): T; Second: function(N: T): T): T;'#10
-    'begin return Second(First(X)); end function;'#10;
+  const Combine: string := 'function Combine of [T](X: T; First: function(N: T): T; Second: function(N: T): T): T;' +
+    #10 +
+    'begin return Second(First(X)); end function;' + #10;
   Harness.RunSource(
     Start + Combine +
-    'pure function Compute(): int64; begin return Combine(Second := Twice, X := 3, First := Twice); end function;'#10
-    'begin if Compute() <> 12 then panic(''bindings''); end if; end; end program;', 0, '', []
+    'pure function Compute(): int64; begin return Combine(X := 3, First := Twice, Second := Twice); end function;' +
+    #10 +
+    'begin if Compute() <> 12 then panic(''bindings''); end if; end program;', 0, '', []
   );
   Reject(
     Combine +
-    'pure function Compute(): int64; begin return Combine(Second := Observe, X := 3, First := Twice); end function;'#10,
+    'pure function Compute(): int64; begin return Combine(X := 3, First := Twice, Second := Observe); end function;' +
+    #10,
     'Second, received Observe'
   );
   Reject(
     Combine +
-    'pure function Compute(): int64; begin return Combine(Second := Twice, X := 3, First := (Observe)); end function;'#10,
+    'pure function Compute(): int64; begin return Combine(X := 3, First := (Observe), Second := Twice); end function;' +
+    #10,
     'First, received Observe'
   );
 end procedure;
@@ -72,28 +79,30 @@ end procedure;
 @Test.Fact
 procedure FollowsForwardedParametersToTheInvokedCallback();
 begin
-  const Forwarders: string := 'function Inner of T(Items: array of T; F: function(X: T): T): array of T;'#10
-    'begin return Arrays.Map(Transform := F, Items := Items); end function;'#10
-    'function Outer of T(F: function(X: T): T; Items: array of T): array of T;'#10
-    'begin return Inner(Items, (F)); end function;'#10;
+  const Forwarders: string := 'function Inner of [T](Items: array of T; F: function(X: T): T): array of T;' +
+    #10 +
+    'begin return Arrays.Map(Items := Items, Transform := F); end function;' + #10 +
+    'function Outer of [T](F: function(X: T): T; Items: array of T): array of T;' + #10 +
+    'begin return Inner(Items, (F)); end function;' + #10;
   Harness.RunSource(
     Start + Forwarders +
-    'pure function Compute(): int64; begin return Outer(Items := [21], F := Twice)[0]; end function;'#10
-    'begin'#10
-    '  if Compute() <> 42 then panic(''value''); end if;'#10
-    '  if Outer(Observe, [3, 1]) <> [3, 1] then panic(''order''); end if;'#10
-    '  if Calls <> 31 then panic(''count''); end if;'#10
-    'end; end program;', 0, '', []
+    'pure function Compute(): int64; begin return Outer(F := Twice, Items := [21])[0]; end function;' +
+    #10 +
+    'begin' + #10 +
+    '  if Compute() <> 42 then panic(''value''); end if;' + #10 +
+    '  if Outer(Observe, [3, 1]) <> [3, 1] then panic(''order''); end if;' + #10 +
+    '  if Calls <> 31 then panic(''count''); end if;' + #10 +
+    'end program;', 0, '', []
   );
   Reject(
     Forwarders +
-    'pure function Compute(): int64; begin return Outer(Observe, [1])[0]; end function;'#10,
+    'pure function Compute(): int64; begin return Outer(Observe, [1])[0]; end function;' + #10,
     'Outer requires a pure callback for F, received Observe'
   );
   Reject(
     Forwarders +
-    'const Erased: function(X: int64): int64 := Twice;'#10
-    'pure function Compute(): int64; begin return Outer(Erased, [1])[0]; end function;'#10,
+    'const Erased: function(X: int64): int64 := Twice;' + #10 +
+    'pure function Compute(): int64; begin return Outer(Erased, [1])[0]; end function;' + #10,
     'Outer requires a pure callback for F, received Erased'
   );
 end procedure;
@@ -103,18 +112,19 @@ procedure FiltersOncePerItemIncludingPartialBuffers();
 begin
   Harness.RunSource(
     Start +
-    'function Keep(N: int64): boolean; begin return Observe(N) mod 2 = 1; end function;'#10
-    'pure function Above(X: array of int64; Limit: int64): array of int64; begin'#10
-    '  return Arrays.Filter(X, function(N: int64): boolean begin return N > Limit; end function);'#10
-    'end function;'#10
-    'begin'#10
-    '  const X: array of int64 := [1, 2, 3, 4, 5];'#10
-    '  if Above(X, 0) <> X then panic(''full''); end if;'#10
-    '  if Above(X, 2) <> [3, 4, 5] then panic(''partial''); end if;'#10
-    '  if Above(X, 10).Length() <> 0 then panic(''empty''); end if;'#10
-    '  if Arrays.Filter(X, Keep) <> [1, 3, 5] then panic(''order''); end if;'#10
-    '  if Calls <> 12345 then panic(''repeated predicate''); end if;'#10
-    'end; end program;', 0, '', []
+    'function Keep(N: int64): boolean; begin return Observe(N) mod 2 = 1; end function;' + #10 +
+    'pure function Above(X: array of int64; Limit: int64): array of int64; begin' + #10 +
+    '  return Arrays.Filter(X, function(N: int64): boolean; begin return N > Limit; end function);' +
+    #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  const X: array of int64 := [1, 2, 3, 4, 5];' + #10 +
+    '  if Above(X, 0) <> X then panic(''full''); end if;' + #10 +
+    '  if Above(X, 2) <> [3, 4, 5] then panic(''partial''); end if;' + #10 +
+    '  if Above(X, 10).Length() <> 0 then panic(''empty''); end if;' + #10 +
+    '  if Arrays.Filter(X, Keep) <> [1, 3, 5] then panic(''order''); end if;' + #10 +
+    '  if Calls <> 12345 then panic(''repeated predicate''); end if;' + #10 +
+    'end program;', 0, '', []
   );
 end procedure;
 
@@ -122,22 +132,25 @@ end procedure;
 procedure RejectsOrdinaryTargetsEvenWhenAnotherTargetIsPure();
 begin
   Reject(
-    'pure function Compute(): array of int64; begin return Arrays.Map([1], Observe); end function;'#10,
+    'pure function Compute(): array of int64; begin return Arrays.Map([1], Observe); end function;' +
+    #10,
     'Transform'
   );
   Reject(
-    'const Erased: function(N: int64): int64 := Twice;'#10
-    'pure function Compute(): array of int64; begin return Arrays.Map([1], Erased); end function;'#10,
+    'const Erased: function(N: int64): int64 := Twice;' + #10 +
+    'pure function Compute(): array of int64; begin return Arrays.Map([1], Erased); end function;' +
+    #10,
     'Transform'
   );
   Reject(
-    'function Match(N: int64): boolean; begin return N > 0; end function;'#10
-    'pure function Compute(): array of int64; begin return Arrays.Filter([1], Match); end function;'#10,
+    'function Match(N: int64): boolean; begin return N > 0; end function;' + #10 +
+    'pure function Compute(): array of int64; begin return Arrays.Filter([1], Match); end function;' +
+    #10,
     'Match'
   );
   Reject(
-    'function Step(S: int64; N: int64): int64; begin return S + Observe(N); end function;'#10
-    'pure function Compute(): int64; begin return Arrays.Fold([1], 0, Step); end function;'#10,
+    'function Step(S: int64; N: int64): int64; begin return S + Observe(N); end function;' + #10 +
+    'pure function Compute(): int64; begin return Arrays.Fold([1], 0, Step); end function;' + #10,
     'Combine'
   );
 end procedure;
@@ -146,14 +159,14 @@ end procedure;
 procedure RejectsEffectsInInlineCallbacksAndInTheOperatorBody();
 begin
   Reject(
-    'pure function Compute(): array of int64; begin return Arrays.Map([1],'#10
-    '  function(N: int64): int64 begin return N + Calls; end function); end function;'#10,
+    'pure function Compute(): array of int64; begin return Arrays.Map([1],' + #10 +
+    '  function(N: int64): int64; begin return N + Calls; end function); end function;' + #10,
     'mutable global'
   );
   Reject(
-    'function Apply of T(X: T; F: function(N: T): T): T;'#10
-    'begin discard Observe(1); return F(X); end function;'#10
-    'pure function Compute(): int64; begin return Apply(1, Twice); end function;'#10,
+    'function Apply of [T](X: T; F: function(N: T): T): T;' + #10 +
+    'begin discard Observe(1); return F(X); end function;' + #10 +
+    'pure function Compute(): int64; begin return Apply(1, Twice); end function;' + #10,
     'mutable global'
   );
 end procedure;
@@ -162,13 +175,14 @@ end procedure;
 procedure RejectsImplicitEffectsInsideAnInstantiatedClosure();
 begin
   Reject(
-    'type Reader = constraint function Read(Self: Reader): int64; end constraint;'#10
-    'type Bad = record is Reader public X: int64;'#10
-    '  public function Read(Self: Bad): int64; begin return Self.X + Calls; end function;'#10
-    'end record;'#10
-    'pure function Compute of T(Items: array of T): array of int64; where T: Reader;'#10
-    'begin return Arrays.Map(Items, function(Item: T): int64 begin return Item.Read(); end function); end function;'#10
-    'procedure Run(); begin discard Compute([Bad(X := 1)]); end procedure;'#10,
+    'type Reader = constraint function Read(Self: Reader): int64; end constraint;' + #10 +
+    'type Bad = record is Reader public X: int64;' + #10 +
+    '  public function Read(Self: Bad): int64; begin return Self.X + Calls; end function;' + #10 +
+    'end record;' + #10 +
+    'pure function Compute of [T](Items: array of T): array of int64; where T: Reader;' + #10 +
+    'begin return Arrays.Map(Items, function(Item: T): int64; begin return Item.Read(); end function); end function;' +
+    #10 +
+    'procedure Run(); begin discard Compute([Bad(X := 1)]); end procedure;' + #10,
     'mutable global'
   );
 end procedure;
@@ -177,11 +191,13 @@ end procedure;
 procedure RejectsExcludedElementsBehindAGenericHelper();
 begin
   Reject(
-    'type Ptr = option of cpointer of int32;'#10
-    'function Wrap of T(Value: T): int64; begin'#10
-    '  return Arrays.Map([Value], function(Item: T): int64 begin return 3; end function)[0];'#10
-    'end function;'#10
-    'pure function Compute(): int64; begin const Value: Ptr := None; return Wrap(Value); end function;'#10,
+    'type Ptr = option of [cpointer of int32];' + #10 +
+    'function Wrap of [T](Value: T): int64; begin' + #10 +
+    '  return Arrays.Map([Value], function(Item: T): int64; begin return 3; end function)[0];' +
+    #10 +
+    'end function;' + #10 +
+    'pure function Compute(): int64; begin const Value: Ptr := None; return Wrap(Value); end function;' +
+    #10,
     'Compute -> Wrap'
   );
 end procedure;
@@ -189,18 +205,19 @@ end procedure;
 @Test.Fact
 procedure RejectsExcludedGeneratorResultsAndHiddenCaptures();
 begin
-  const Pointer: string := 'type Ptr = option of cpointer of int32;'#10;
+  const Pointer: string := 'type Ptr = option of [cpointer of int32];' + #10;
   Reject(
     Pointer +
-    'pure function Compute(): int64; begin return array.Generate(1,'#10
-    '  function(N: int64): Ptr begin return None; end function).Length(); end function;'#10,
+    'pure function Compute(): int64; begin return array.Generate(1,' + #10 +
+    '  function(N: int64): Ptr; begin return None; end function).Length(); end function;' + #10,
     'cpointer type'
   );
   Reject(
     Pointer +
-    'function Wrap of T(Value: T): int64; begin return array.Generate(1,'#10
-    '  function(N: int64): T begin return Value; end function).Length(); end function;'#10
-    'pure function Compute(): int64; begin const Value: Ptr := None; return Wrap(Value); end function;'#10,
+    'function Wrap of [T](Value: T): int64; begin return array.Generate(1,' + #10 +
+    '  function(N: int64): T; begin return Value; end function).Length(); end function;' + #10 +
+    'pure function Compute(): int64; begin const Value: Ptr := None; return Wrap(Value); end function;' +
+    #10,
     'Wrap uses unsupported type (cpointer type)'
   );
 end procedure;

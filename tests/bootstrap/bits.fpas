@@ -25,7 +25,7 @@ begin
   return true;
 end function;
 
-function Identity of T(Input: T): T;
+function Identity of [T](Input: T): T;
 begin
   return Input;
 end function;
@@ -79,7 +79,5 @@ begin
   if Bytes.Finish(Buffer) <> [$66, $55, $44, $33, $22, $11, $56, $AA] then
     panic('Packed byte round trip');
   end if;
-end;
-
 end program;
 

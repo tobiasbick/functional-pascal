@@ -39,7 +39,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'alias.fpas', 'program Demo; uses Std.Text.Format as F; ' +
-      'begin if $''{42}'' <> F.TryText(''{0}'', [42]).Unwrap() then panic(''alias''); end if; end; end program;'
+      'begin if $''{42}'' <> F.TryText(''{0}'', [42]).Unwrap() then panic(''alias''); end if; end program;'
   );
   Both(Harness.Join(Work.Directory, 'alias.fpas'), '');
 end procedure;
@@ -61,7 +61,7 @@ end procedure;
   'using const H: Handle := Handle(); discard $''{H}'';'
 )
 @Test.InlineData(
-  'function Show of T(Value: T): string; begin return $''{Value}''; end function;',
+  'function Show of [T](Value: T): string; begin return $''{Value}''; end function;',
   'null;'
 )
 @Test.InlineData(
@@ -79,7 +79,7 @@ begin
   Harness.Write(
     Work.Directory,
     'bad.fpas',
-    'program Bad; begin discard ' + Value + '; end; end program;'
+    'program Bad; begin discard ' + Value + '; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, Reason);
   Harness.Reject(Work.Directory, 'bad.fpas', [Reason]);
@@ -100,7 +100,7 @@ begin
   Harness.Write(
     Work.Directory,
     'bad.fpas',
-    'program Bad; begin discard $''{ ] }''; end; end program;'
+    'program Bad; begin discard $''{ ] }''; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'FP3000: Expected an expression');
   Harness.Reject(Work.Directory, 'bad.fpas', ['Expected an expression']);
@@ -113,7 +113,7 @@ begin
   Harness.Write(
     Work.Directory,
     'bad.fpas',
-    'program Bad; begin discard $''{}''; end; end program;'
+    'program Bad; begin discard $''{}''; end program;'
   );
   Bootstrap.Compile(
     Work.Directory,
@@ -125,7 +125,7 @@ begin
   Harness.Write(
     Work.Directory,
     'bad.fpas',
-    'program Bad; begin discard $''{42''; end; end program;'
+    'program Bad; begin discard $''{42''; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Expected } after the interpolated expression');
   Harness.Reject(Work.Directory, 'bad.fpas', ['Expected } after the interpolated expression']);
@@ -136,7 +136,7 @@ begin
     1,
     '1:28: error FP1103: Expected closing apostrophe for interpolated string'
   );
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin'#13#10'discard $''é{42');
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin' + #13 + #10 + 'discard $''é{42');
   Bootstrap.Compile(
     Work.Directory,
     'bad.fpas',
@@ -144,7 +144,7 @@ begin
     '2:9: error FP1103: Expected closing apostrophe for interpolated string'
   );
   Reject('$''open', 'Expected closing apostrophe for interpolated string');
-  Reject('$''first'#10'second''', 'Expected closing apostrophe for interpolated string');
+  Reject('$''first' + #10 + 'second''', 'Expected closing apostrophe for interpolated string');
 end procedure;
 
 end unit;

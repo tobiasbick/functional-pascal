@@ -17,7 +17,9 @@ uses Tests.Reference.Layout.Native as L;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Profile retained between direct CUI frames.
 public type State = record
@@ -40,7 +42,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Options);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -55,14 +57,14 @@ procedure TypeText(Ui: Raw.Context; Value: string) external Cui name 'cui_input_
 
 procedure Label(Ui: Raw.Context; Value: string; Style: Native.TextOptions);
 begin
-  using const O: C.Block of Native.TextOptions := C.Allocate(1);
+  using const O: C.Block of [Native.TextOptions] := C.Allocate(1);
   O.Store(0, Style);
   Native.Text(Ui, Text(Ui, Value), O.Address());
 end procedure;
 
 function Button(Ui: Raw.Context; Caption: string; Style: Native.ButtonOptions): boolean;
 begin
-  using const O: C.Block of Native.ButtonOptions := C.Allocate(1);
+  using const O: C.Block of [Native.ButtonOptions] := C.Allocate(1);
   O.Store(0, Style);
   return Raw.Button(Ui, Text(Ui, Caption), Some(C.Erase(O.Address())));
 end function;
@@ -76,7 +78,7 @@ begin
   var O: V.MetricOptions := V.MetricOptions(Icon := Some(Text(Ui, #57441)));
   V.Metric(Ui, Text(Ui, 'Components'), Text(Ui, '210'), var O);
   const Values: array of float32 := [9.0, 7.0, 8.0, 6.0, 5.0, 6.0, 4.0, 4.0, 3.0];
-  using const Data: C.Block of float32 := C.Allocate(9);
+  using const Data: C.Block of [float32] := C.Allocate(9);
   for K: int64 := 0 to 8 do
     Data.Store(K, Values[K]);
   end for;
@@ -93,7 +95,7 @@ end procedure;
 
 procedure Card(Ui: Raw.Context; Gap: float32);
 begin
-  using const O: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const O: C.Block of [Raw.CardOptions] := C.Allocate(1);
   O.Store(0, Raw.CardOptions(Gap := Gap));
   discard Raw.Card(Ui, Some(O.Address()));
 end procedure;
@@ -107,8 +109,8 @@ begin
   Raw.EndBox(Ui);
   const Name: Edit.Buffer := Edit.Preview(Ui, S.Name, 64).Unwrap();
   const Email: Edit.Buffer := Edit.Preview(Ui, S.Email, 96).Unwrap();
-  using const O: C.Block of Fields.FieldOptions := C.Allocate(1);
-  const Options: option of cpointer of C.Untyped := Some(C.Erase(O.Address()));
+  using const O: C.Block of [Fields.FieldOptions] := C.Allocate(1);
+  const Options: option of [cpointer of C.Untyped] := Some(C.Erase(O.Address()));
   O.Store(
     0,
     Fields.FieldOptions(Label := Some(Text(Ui, 'Name')), Placeholder := Some(Text(Ui, 'Your name')))
@@ -132,7 +134,7 @@ begin
     Native.ButtonOptions(Variant := Nav.ButtonVariant.Primary, FullWidth := true)
   )
   then
-    using const Toast: C.Block of Native.ToastOptions := C.Allocate(1);
+    using const Toast: C.Block of [Native.ToastOptions] := C.Allocate(1);
     Toast.Store(
       0,
       Native.ToastOptions(
@@ -169,8 +171,8 @@ begin
     'lena@example.com'
   ];
   const Roles: array of string := ['Owner', 'Admin', 'Editor', 'Viewer'];
-  using const Avatar: C.Block of Feedback.AvatarOptions := C.Allocate(1);
-  using const Badge: C.Block of Native.BadgeOptions := C.Allocate(1);
+  using const Avatar: C.Block of [Feedback.AvatarOptions] := C.Allocate(1);
+  using const Badge: C.Block of [Native.BadgeOptions] := C.Allocate(1);
   for K: int64 := 0 to 3 do
     Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, PadY := 4.0));
     Avatar.Store(
@@ -279,7 +281,7 @@ begin
     #57684
   ];
   const Keys: array of string := ['', '', '', '', 'Ctrl J', '', 'Ctrl N', '', 'Ctrl ,'];
-  using const Commands: C.Block of Native.Command := C.Allocate(9);
+  using const Commands: C.Block of [Native.Command] := C.Allocate(9);
   for K: int64 := 0 to 8 do
     const Group: string := if K < 4 then
       'Navigation'

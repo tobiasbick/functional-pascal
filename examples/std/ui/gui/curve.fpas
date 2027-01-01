@@ -8,7 +8,7 @@ uses Std.Ui.Gui.Editors as E;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 
-type Transition = Mvu.Transition of (E.Curve, D.Event, boolean);
+type Transition = Mvu.Transition of [E.Curve, D.Event, boolean];
 
 function Update(Model: E.Curve; Message: D.Event): Transition;
 begin
@@ -20,20 +20,21 @@ begin
   end case;
 end function;
 
-function Describe(Model: E.Curve): Views.View of D.Event;
+function Describe(Model: E.Curve): Views.View of [D.Event];
 begin
   return Views.View.Desktop(
     D.Scene(
       Id := 'ease',
       Content := D.Item.Curve(Model),
-      Changed := function(Value: D.Event): D.Event begin
+      Changed := function(Value: D.Event): D.Event;
+      begin
         return Value;
       end function
     )
   );
 end function;
 
-procedure Notify(Model: E.Curve; Request: Mvu.HostRequest of boolean);
+procedure Notify(Model: E.Curve; Request: Mvu.HostRequest of [boolean]);
 begin
   null;
 end procedure;
@@ -50,7 +51,5 @@ begin
     Notify,
     Gui.Options(Title := 'Curve editor', Width := 620, Height := 360)
   ).Unwrap();
-end;
-
 end program;
 

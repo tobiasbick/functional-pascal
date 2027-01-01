@@ -16,7 +16,7 @@ uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
 
-var Bundles: ArrayList.Buffer of UnitObject.Bundle := ArrayList.Empty();
+var Bundles: ArrayList.Buffer of [UnitObject.Bundle] := ArrayList.Empty();
 var Slots: array of ObjectManifest.RoutineRef := [];
 var Tables: array of ObjectManifest.Offsets := [];
 var Targets: array of uint64 := [];
@@ -262,8 +262,8 @@ begin
   end if;
 
   const Table: ObjectManifest.Offsets := Tables[BundleIdx];
-  var RoutinesOut: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  var GlobalsOut: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var RoutinesOut: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+  var GlobalsOut: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   var At: int64 := 0;
   while At + 2 < Obj.Links.Length() do
     const LinkKind: int64 := Obj.Links[At + 1];

@@ -15,15 +15,15 @@ end enum;
 
 // Show a week of activity. Ink identifies Day in the plot and its numeric readout.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   Day: int64;
   Ink: Tui.Style;
   Lift: function(Value: Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   const Labels: array of string := ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const Builds: array of int64 := [12, 20, 15, 32, 24, 8, 4];
-  var Bars: array of Views.View of M := [];
+  var Bars: array of Views.View of [M] := [];
   var Cells: string := '';
   for I: int64 := 0 to Builds.Length() - 1 do
     const Mark: string := if I = Day then

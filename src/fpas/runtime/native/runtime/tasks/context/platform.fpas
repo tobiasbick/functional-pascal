@@ -180,7 +180,7 @@ procedure Unmap(Mapping: Mem.Address; Extent: uint64);
 begin
   if UnmapMemory(Mapping, Extent) <> cast 0 as int32 then
     discard Output.WriteError(
-      Mem.Text('fpas-native: could not unmap a native task stack'#10),
+      Mem.Text('fpas-native: could not unmap a native task stack' + #10),
       cast 49 as uint64
     );
     Raw.Abort();
@@ -294,7 +294,7 @@ begin
   );
   if Swap(Source, Destination) <> cast 0 as int32 then
     discard Output.WriteError(
-      Mem.Text('fpas-native: could not switch task context'#10),
+      Mem.Text('fpas-native: could not switch task context' + #10),
       cast 43 as uint64
     );
     Raw.Abort();

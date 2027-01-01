@@ -173,8 +173,8 @@ end error;
 public function RollbackAndFail(
   var Stage: Extract.Session;
   Cause: TarError
-): result of (uint64, TarError);
-ensures (Outcome: result of (uint64, TarError)): Outcome is Error(_);
+): result of [uint64, TarError];
+ensures (Outcome: result of [uint64, TarError]): Outcome is Error(_);
 begin
   case Extract.Rollback(var Stage) of
     when Ok(_):
@@ -221,7 +221,7 @@ begin
 end function;
 
 // Validate Budget fields before reading or extracting a TAR archive.
-public function ValidateLimits(Budget: Limits): result of (boolean, TarError);
+public function ValidateLimits(Budget: Limits): result of [boolean, TarError];
 begin
   if (Budget.MaxPaxBytes < 0) or (Budget.MaxPaxRecords < 0) or (Budget.MaxNameBytes <= 0)
     or (Budget.MaxPathDepth <= 0)
@@ -316,7 +316,7 @@ public function ParseOctal(
   Start: int64;
   Length: int64;
   AllowEmpty: boolean
-): result of (uint64, TarError);
+): result of [uint64, TarError];
 requires (Start >= 0) and (Length >= 0) and (Start <= Block.Length())
   and (Length <= Block.Length() - Start);
 begin
@@ -373,7 +373,7 @@ function DecodeHeaderString(
   Block: array of uint8;
   Start: int64;
   Length: int64
-): result of (string, TarError);
+): result of [string, TarError];
 begin
   var EndPos: int64 := 0;
   while (EndPos < Length) and (Block[Start + EndPos] <> ByteNul) do
@@ -423,7 +423,7 @@ public function ParseHeader(
   Offset: int64;
   Pax: PaxOverrides;
   MaxNameBytes: int64
-): result of (ParsedHeader, TarError);
+): result of [ParsedHeader, TarError];
 requires (Offset >= 0) and (Offset <= Block.Length() - BlockSize) and (MaxNameBytes > 0);
 begin
   const HasUstar: boolean := IsUstarMagic(Block, Offset);
@@ -534,7 +534,7 @@ function ParseDecimalU64(
   Bytes: array of uint8;
   Start: int64;
   Length: int64
-): result of (uint64, TarError);
+): result of [uint64, TarError];
 begin
   if Length <= 0 then
     return Error(TarError.InvalidPax);
@@ -584,7 +584,7 @@ public function ParsePaxRecords(
   Data: array of uint8;
   MaxRecords: int64;
   MaxNameBytes: int64
-): result of (PaxOverrides, TarError);
+): result of [PaxOverrides, TarError];
 requires (MaxRecords >= 0) and (MaxNameBytes > 0);
 begin
   var Overrides: PaxOverrides := PaxOverrides();
@@ -682,7 +682,7 @@ end function;
 
 // Try splitting an ASCII path into USTAR prefix (1..155 bytes) and name (1..100 bytes).
 // Returns None when the bytes are non-ASCII or cannot fit cleanly in USTAR fields.
-public function SplitUstarName(NameBytes: array of uint8): option of UstarSplit;
+public function SplitUstarName(NameBytes: array of uint8): option of [UstarSplit];
 begin
   const TotalLen: int64 := NameBytes.Length();
   if (TotalLen = 0) or (TotalLen > PrefixLen + 1 + NameLen) or not IsAscii(NameBytes) then

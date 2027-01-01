@@ -13,7 +13,8 @@ Use a local browser, a path dialog, a project tree or a terminal.
     Files.Scene(
       Id := 'folder',
       Content := Files.Item.Browse(Files.Browser()),
-      Changed := function(Value: Files.Event): string begin
+      Changed := function(Value: Files.Event): string;
+      begin
         return 'folder changed';
       end function
     )

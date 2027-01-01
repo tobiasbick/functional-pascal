@@ -51,8 +51,8 @@ public function Start(
   Data: View;
   Target: Display.Mode;
   Deadline: uint64
-): result of (uint64, Model.WindowError);
-ensures (Value: result of (uint64, Model.WindowError)): not (Value is Ok(0));
+): result of [uint64, Model.WindowError];
+ensures (Value: result of [uint64, Model.WindowError]): not (Value is Ok(0));
 begin
   if C.Load(Data.Pending) or C.Load(Data.Completed) then
     return Error(Model.WindowError.Busy);

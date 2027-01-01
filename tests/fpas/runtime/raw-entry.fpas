@@ -33,7 +33,5 @@ begin
   end if;
 
   Console.WriteLn('raw entry');
-end;
-
 end program;
 

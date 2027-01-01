@@ -59,7 +59,7 @@ public type Tool = enum
     Caption: string;
     Hint: string;
     Keys: string;
-    Pressed: option of boolean;
+    Pressed: option of [boolean];
     Tone: F.Tone
   );
   // Main action.

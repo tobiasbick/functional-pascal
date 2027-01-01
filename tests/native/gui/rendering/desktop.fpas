@@ -50,13 +50,11 @@ end record;
 function DeskUpdate(
   Model: DeskModel;
   Msg: DeskMsg
-): Mvu.Transition of (DeskModel, DeskMsg, DeskHost);
+): Mvu.Transition of [DeskModel, DeskMsg, DeskHost];
 begin
   case Msg of
     when DeskMsg.Pulse:
-      const Next: DeskModel := Model with
-        Ticks := Model.Ticks + 1;
-      end with;
+      const Next: DeskModel := Model with (Ticks := Model.Ticks + 1);
       if Next.Ticks >= Next.StopAfter then
         return Mvu.Transition(
           Model := Next,
@@ -67,15 +65,11 @@ begin
       return Mvu.Transition(Model := Next);
     when DeskMsg.Clicked:
       return Mvu.Transition(
-        Model := Model with
-          Clicks := Model.Clicks + 1;
-        end with
+        Model := Model with (Clicks := Model.Clicks + 1)
       );
     when DeskMsg.WorkerFinished(const Value: int64):
       return Mvu.Transition(
-        Model := Model with
-          WorkersDone := Model.WorkersDone + Value;
-        end with
+        Model := Model with (WorkersDone := Model.WorkersDone + Value)
       );
     when DeskMsg.Finish:
       return Mvu.Transition(
@@ -85,7 +79,7 @@ begin
   end case;
 end function;
 
-function DeskView(Model: DeskModel): Views.View of DeskMsg;
+function DeskView(Model: DeskModel): Views.View of [DeskMsg];
 begin
   return Views.View.Column(
     [
@@ -105,13 +99,13 @@ begin
   );
 end function;
 
-procedure DeskNotify(Model: DeskModel; Req: Mvu.HostRequest of DeskHost);
+procedure DeskNotify(Model: DeskModel; Req: Mvu.HostRequest of [DeskHost]);
 begin
   discard Model;
   discard Req;
 end procedure;
 
-function DeskSubs(Model: DeskModel): Events.Subscriptions of DeskMsg;
+function DeskSubs(Model: DeskModel): Events.Subscriptions of [DeskMsg];
 begin
   discard Model;
   return Events.Subscriptions(
@@ -119,7 +113,7 @@ begin
   );
 end function;
 
-function EmptyDeskSubs(Model: DeskModel): Events.Subscriptions of DeskMsg;
+function EmptyDeskSubs(Model: DeskModel): Events.Subscriptions of [DeskMsg];
 begin
   discard Model;
   return Events.Subscriptions();
@@ -129,28 +123,29 @@ function MeasureLiveInScope(
   Within: Threads.Scope;
   Label: string;
   Choice: HostDesktop.RendererChoice
-): result of (boolean, Window.WindowError);
+): result of [boolean, Window.WindowError];
 begin
   const StartNs: uint64 := Time.MonotonicNanoseconds().Unwrap();
   using const Win: Window.Handle := try Window.Open(
     Window.Options(Title := 'FPAS Live ' + Label, Width := 480, Height := 320)
   );
-  using const ProbeBlock: C.Block of DeferProbe := C.Allocate(1);
+  using const ProbeBlock: C.Block of [DeferProbe] := C.Allocate(1);
   const Probe: cpointer of DeferProbe := ProbeBlock.Address();
   C.Store(Probe.DeferOnce, false);
 
-  const RunRes: result of (boolean, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+  const RunRes: result of [boolean, HostDesktop.RunError] := HostDesktop.SelectOnWindow(
     Win,
     Choice,
     true,
     Some(2),
     HostDesktop.TestOverrides(),
-    function(Base: Session.Presenter; Info: HostDesktop.SelectionInfo): boolean begin
+    function(Base: Session.Presenter; Info: HostDesktop.SelectionInfo): boolean;
+    begin
       const ReadyNs: uint64 := Time.MonotonicNanoseconds().Unwrap();
       const StartupMs: float64 := (cast (ReadyNs - StartNs) as float64) / 1000000.0;
 
       const BasePresent: function(
-        DrawData: option of cpointer of Core.DrawData;
+        DrawData: option of [cpointer of Core.DrawData];
         FrameNumber: int64;
         Revision: uint64;
         Scale: float32;
@@ -162,15 +157,16 @@ begin
         Revision: uint64
       ): Session.PresentOutcome := Base.Retry;
 
-      const Wrapped: Session.Presenter := Base with
+      const Wrapped: Session.Presenter := Base with (
         Present := function(
-          DrawData: option of cpointer of Core.DrawData;
+          DrawData: option of [cpointer of Core.DrawData];
           FrameNumber: int64;
           Revision: uint64;
           Scale: float32;
           WidthPx: int32;
           HeightPx: int32
-        ): Session.PresentOutcome begin
+        ): Session.PresentOutcome;
+        begin
           const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
           const Res: Session.PresentOutcome := BasePresent(
             DrawData, FrameNumber, Revision, Scale, WidthPx, HeightPx
@@ -179,11 +175,10 @@ begin
           C.Store(Probe.TotalFrameNs, C.Load(Probe.TotalFrameNs) + (T1 - T0));
           C.Store(Probe.PresentCount, C.Load(Probe.PresentCount) + 1);
           return Res;
-        end function;
-        Retry := BaseRetry;
-      end with;
+        end function, Retry := BaseRetry
+      );
 
-      const Done: result of (boolean, Session.SessionError) := Session.DriveOpenWindow(
+      const Done: result of [boolean, Session.SessionError] := Session.DriveOpenWindow(
         Within,
         Win,
         DeskModel(StopAfter := 4),
@@ -259,8 +254,9 @@ end function;
 // Measure live desktop presentation, startup latency, frame time, and idle wakeups on Choice.
 procedure MeasureLiveDesktop(Label: string; Choice: HostDesktop.RendererChoice);
 begin
-  const Outcome: result of (boolean, Window.WindowError) := Threads.Run(
-    function(Within: Threads.Scope): result of (boolean, Window.WindowError) begin
+  const Outcome: result of [boolean, Window.WindowError] := Threads.Run(
+    function(Within: Threads.Scope): result of [boolean, Window.WindowError];
+    begin
       return MeasureLiveInScope(Within, Label, Choice);
     end function,
     2
@@ -277,7 +273,7 @@ end procedure;
 // actions and platform commands exactly once, caption hit test retention, and worker shutdown.
 procedure CheckDeferredDpiRetryAndShutdown();
 begin
-  using const ProbeBlock: C.Block of DeferProbe := C.Allocate(1);
+  using const ProbeBlock: C.Block of [DeferProbe] := C.Allocate(1);
   const Probe: cpointer of DeferProbe := ProbeBlock.Address();
   C.Store(Probe.DeferOnce, true);
 
@@ -287,13 +283,14 @@ begin
     RefreshHz := 60,
     BlockingPresent := false,
     Present := function(
-      DrawData: option of cpointer of Core.DrawData;
+      DrawData: option of [cpointer of Core.DrawData];
       FrameNumber: int64;
       Revision: uint64;
       Scale: float32;
       WidthPx: int32;
       HeightPx: int32
-    ): Session.PresentOutcome begin
+    ): Session.PresentOutcome;
+    begin
       discard DrawData;
       discard FrameNumber;
       discard Revision;
@@ -309,7 +306,8 @@ begin
 
       return Session.PresentOutcome.Presented(None);
     end function,
-    Retry := function(FrameNumber: int64; Revision: uint64): Session.PresentOutcome begin
+    Retry := function(FrameNumber: int64; Revision: uint64): Session.PresentOutcome;
+    begin
       discard FrameNumber;
       discard Revision;
       C.Store(Probe.RetryCount, C.Load(Probe.RetryCount) + 1);
@@ -317,7 +315,7 @@ begin
     end function
   );
 
-  var Eng: Session.Engine of (DeskModel, DeskMsg, DeskHost) := Session.Open(
+  var Eng: Session.Engine of [DeskModel, DeskMsg, DeskHost] := Session.Open(
     DeskModel(StopAfter := 100),
     DeskUpdate,
     DeskView,

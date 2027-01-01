@@ -11,7 +11,7 @@ uses Std.Ui.Gui.Views as Views;
 
 // Return false for interactive runs. For a requested PNG, draw Tree at the logical
 // size and padding from Settings and save the last software frame at scale one.
-public function Requested of M(Tree: Views.View of M; Settings: Gui.Options): boolean;
+public function Requested of [M](Tree: Views.View of [M]; Settings: Gui.Options): boolean;
 requires (Settings.Width > 0) and (Settings.Height > 0);
 begin
   const Path: string := case Process.Environment('CUI_SCREENSHOT') of

@@ -67,7 +67,8 @@ begin
   Require(Kept[7] = 7, 'global');
 
   const Captured: array of int64 := Items;
-  const Read: function(Index: int64): int64 := function(Index: int64): int64 begin
+  const Read: function(Index: int64): int64 := function(Index: int64): int64;
+  begin
     return Captured[Index];
   end function;
   Items[8] := -4;
@@ -210,12 +211,14 @@ end procedure;
 procedure CheckWidths();
 begin
   const Bytes: array of uint8 := array.Generate(
-    257, function(I: int64): uint8 begin
+    257, function(I: int64): uint8;
+    begin
       return cast (I and 255) as uint8;
     end function
   );
   const Signed: array of int8 := array.Generate(
-    257, function(I: int64): int8 begin
+    257, function(I: int64): int8;
+    begin
       return cast ((I and 255) - 128) as int8;
     end function
   );
@@ -224,7 +227,8 @@ begin
   const Ints: array of int32 := array.CreateFilled(257, cast -2147483648 as int32);
   const Wide: array of uint32 := array.CreateFilled(257, cast 4294967295 as uint32);
   const Flags: array of boolean := array.Generate(
-    257, function(I: int64): boolean begin
+    257, function(I: int64): boolean;
+    begin
       return I mod 2 = 0;
     end function
   );
@@ -243,7 +247,8 @@ end procedure;
 procedure CheckFloats();
 begin
   var Singles: array of float32 := array.Generate(
-    259, function(I: int64): float32 begin
+    259, function(I: int64): float32;
+    begin
       return cast I as float32;
     end function
   );
@@ -264,7 +269,8 @@ end procedure;
 function MakeBytes(): array of uint8;
 begin
   return array.Generate(
-    100003, function(I: int64): uint8 begin
+    100003, function(I: int64): uint8;
+    begin
       return cast (I and 255) as uint8;
     end function
   );
@@ -305,7 +311,8 @@ end function;
 procedure CheckLayoutBoundary();
 begin
   const Items: array of uint16 := array.Generate(
-    11, function(I: int64): uint16 begin
+    11, function(I: int64): uint16;
+    begin
       return cast (50000 + I) as uint16;
     end function
   );
@@ -394,7 +401,8 @@ end procedure;
 function SignedSequence(): array of int16;
 begin
   return array.GenerateParallel(
-    21, function(I: int64): int16 begin
+    21, function(I: int64): int16;
+    begin
       return cast (I - 10) as int16;
     end function
   );
@@ -403,7 +411,7 @@ end function;
 procedure CheckTransfers();
 begin
   var Values: array of int16 := SignedSequence();
-  const Part: Views.View of int16 := Views.View.Slice(Values, 1, 3);
+  const Part: Views.View of [int16] := Views.View.Slice(Values, 1, 3);
   SetSigned(var Values[1]);
   Require((Part.Get(0) = -9) and (Values[1] = -32768), 'signed borrow and view');
   const Tail: array of int16 := [-1, 0, 1];
@@ -415,7 +423,8 @@ begin
   const Samples: array of Sample := [cast 2.5 as Sample, cast -1.5 as Sample];
   Require(cast Samples[0] as float32 + cast Samples[1] as float32 = 1.0, 'distinct float storage');
   const Fractions: array of float32 := array.GenerateParallel(
-    3, function(I: int64): float32 begin
+    3, function(I: int64): float32;
+    begin
       return cast I as float32;
     end function
   );
@@ -449,7 +458,7 @@ begin
     'compact append-one'
   );
 
-  var List: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var List: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Reserve(var List, 80);
   for I: int64 := 0 to 70 do
     ArrayList.Append(var List, I);
@@ -459,7 +468,7 @@ begin
     const Next: int64 := ArrayList.Get(List, I) + 10;
     ArrayList.Set(var List, I, Next);
   end for;
-  const ListSnap: ArrayList.Buffer of int64 := List;
+  const ListSnap: ArrayList.Buffer of [int64] := List;
   ArrayList.Set(var List, 5, 999);
   ArrayList.Set(var List, 68, 888);
   ArrayList.Append(var List, 777);
@@ -519,7 +528,5 @@ begin
   end for;
 
   Console.WriteLn('ok');
-end;
-
 end program;
 

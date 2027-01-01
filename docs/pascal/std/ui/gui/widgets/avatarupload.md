@@ -10,7 +10,8 @@ Replace a profile photo.
 
 ```pascal fragment=gui-view
   const Sample: View := View.AvatarUpload(
-    'avatar', Cap.Photo(Name := 'Maya Okafor', Size := 88.0), function(E: Cap.Event): string begin
+    'avatar', Cap.Photo(Name := 'Maya Okafor', Size := 88.0), function(E: Cap.Event): string;
+    begin
       return 'changed';
     end function
   );

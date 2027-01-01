@@ -16,7 +16,5 @@ begin
 end function;
 
 begin
-end;
-
 end program;
 

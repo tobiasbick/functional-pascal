@@ -31,9 +31,9 @@ public function Request(
   Path: string;
   Method: string;
   Streaming: boolean
-): result of (Http.Request, Model.ApiError);
+): result of [Http.Request, Model.ApiError];
 requires (Path <> '') and (Method in ['POST', 'GET']);
-ensures (Answer: result of (Http.Request, Model.ApiError)): not Answer.IsOk()
+ensures (Answer: result of [Http.Request, Model.ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().Method = Method);
 begin
   if not ValidRoot(Client.BaseUrl) or (Client.TimeoutMs = 0) or (Client.IdleTimeoutMs = 0)
@@ -95,9 +95,9 @@ public function Fetch(
   Client: Model.Client;
   Path: string;
   Body: array of uint8
-): result of (array of uint8, Model.ApiError);
+): result of [array of uint8, Model.ApiError];
 requires Path <> '';
-ensures (Answer: result of (array of uint8, Model.ApiError)): not Answer.IsOk()
+ensures (Answer: result of [array of uint8, Model.ApiError]): not Answer.IsOk()
   or (cast Answer.Unwrap().Length() as uint64 <= Client.MaxResponseBytes);
 begin
   const Method: string := if Body.Length() = 0 then

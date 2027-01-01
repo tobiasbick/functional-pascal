@@ -7,9 +7,9 @@ uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Views as Gui;
 
 // Group Title with optional Description above a gallery card.
-public function Section of M(Title: string; Description: string): Gui.View of M;
+public function Section of [M](Title: string; Description: string): Gui.View of [M];
 begin
-  var Items: array of Gui.View of M := [Gui.View.Heading(Title, 4)];
+  var Items: array of Gui.View of [M] := [Gui.View.Heading(Title, 4)];
   if Description <> '' then
     Items := Items + [
       Gui.View.StyledText(
@@ -23,7 +23,7 @@ begin
 end function;
 
 // Lay out Children in a wrapping row with Gap points between items.
-public function Line of M(Children: array of Gui.View of M; Gap: float32): Gui.View of M;
+public function Line of [M](Children: array of Gui.View of [M]; Gap: float32): Gui.View of [M];
 begin
   return Gui.View.Container(
     Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := Gap, Wrap := true),

@@ -17,9 +17,9 @@ type Input = record
   // Whether to panic while the borrow is active.
   public Fail: boolean;
   // Notification that the borrow is active.
-  public Held: Mailboxes.Mailbox of int64;
+  public Held: Mailboxes.Mailbox of [int64];
   // Notification that the other task has allocated.
-  public Allocated: Mailboxes.Mailbox of int64;
+  public Allocated: Mailboxes.Mailbox of [int64];
 end record;
 
 procedure Hold(var Borrowed: string; Environment: Input);
@@ -43,7 +43,7 @@ begin
   Hold(var Row[0], Environment);
 end procedure;
 
-function Retain(Environment: Input): result of (string, Failure);
+function Retain(Environment: Input): result of [string, Failure];
 begin
   var Values: array of array of string := [['retained-' + string.FromCodePoint(Environment.Code)]];
   const Earlier: array of array of string := Values;
@@ -55,7 +55,7 @@ begin
   return Ok(Values[0][0]);
 end function;
 
-function Allocate(Environment: Input): result of (string, Failure);
+function Allocate(Environment: Input): result of [string, Failure];
 begin
   if Mailboxes.Receive(Environment.Held, 5000) <> Mailboxes.Delivery.Received(0) then
     return Error(Failure.Unexpected);
@@ -86,15 +86,17 @@ begin
   else
     const Jobs: function(
       Environment: Input
-    ): result of (array of string, Failure) := function(
+    ): result of [array of string, Failure] := function(
       BatchInput: Input
-    ): result of (array of string, Failure) begin
+    ): result of [array of string, Failure];
+    begin
       return Tasks.MapBounded(
         [Retain, Allocate],
         2,
         function(
-          TaskBody: function(Input: Input): result of (string, Failure)
-        ): result of (string, Failure) begin
+          TaskBody: function(Input: Input): result of [string, Failure]
+        ): result of [string, Failure];
+        begin
           return TaskBody(BatchInput);
         end function
       );
@@ -111,7 +113,5 @@ begin
       panic('lost a suspended task value');
     end if;
   end if;
-end;
-
 end program;
 

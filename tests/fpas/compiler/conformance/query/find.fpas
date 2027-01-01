@@ -28,17 +28,20 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
   Harness.Write(
-    Work.Directory, 'demo/left.fpas', 'unit Demo.Left;'#10
-    'public function ReadText(): int64;'#10'begin return 1; end function;'#10'end unit;'#10
+    Work.Directory, 'demo/left.fpas', 'unit Demo.Left;' + #10 +
+      'public function ReadText(): int64;' + #10 + 'begin return 1; end function;' + #10 +
+      'end unit;' + #10
   );
   Harness.Write(
-    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;'#10
-    'public function ReadText(): int64;'#10'begin return 2; end function;'#10
-    'public function ReadTitle(): int64;'#10'begin return 3; end function;'#10'end unit;'#10
+    Work.Directory, 'demo/right.fpas', 'unit Demo.Right;' + #10 +
+      'public function ReadText(): int64;' + #10 + 'begin return 2; end function;' + #10 +
+      'public function ReadTitle(): int64;' + #10 + 'begin return 3; end function;' + #10 +
+      'end unit;' + #10
   );
   Harness.Write(
-    Work.Directory, 'demo/unused.fpas', 'unit Demo.Unused;'#10
-    'public function ReadText(): int64;'#10'begin return 4; end function;'#10'end unit;'#10
+    Work.Directory, 'demo/unused.fpas', 'unit Demo.Unused;' + #10 +
+      'public function ReadText(): int64;' + #10 + 'begin return 4; end function;' + #10 +
+      'end unit;' + #10
   );
   Harness.Write(
     Work.Directory, 'lib.fpasproj',
@@ -47,8 +50,9 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Sample;'#10'uses Demo.Left as Left; uses Demo.Right as Right;'#10'begin'#10
-    '  discard Left.ReadText();'#10'  discard Right.ReadText();'#10'end; end program;'#10
+    'program Sample;' + #10 + 'uses Demo.Left as Left; uses Demo.Right as Right;' + #10 + 'begin' +
+    #10 +
+    '  discard Left.ReadText();' + #10 + '  discard Right.ReadText();' + #10 + 'end program;' + #10
   );
   Harness.Write(
     Work.Directory, 'app.fpasproj',
@@ -134,14 +138,15 @@ procedure QualifiesLocalBindingsAndDistinguishesRecordMethods();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10
-    'type Counter = record'#10'  Amount: int64 := 0;'#10
-    '  function ReadAmount(Self: Counter): int64;'#10'  begin return Self.Amount; end function;'#10'end record;'#10
-    'function First(Input: int64): int64;'#10
-    '  function Nested(Amount: int64): int64; begin return Amount; end function;'#10
-    'begin return Nested(Input); end function;'#10
-    'function Second(Input: int64): int64; begin return Input; end function;'#10
-    'begin null; end; end program;'#10
+    Work.Directory, 'main.fpas', 'program Sample;' + #10 +
+      'type Counter = record' + #10 + '  Amount: int64 := 0;' + #10 +
+      '  function ReadAmount(Self: Counter): int64;' + #10 +
+      '  begin return Self.Amount; end function;' + #10 + 'end record;' + #10 +
+      'function First(Input: int64): int64;' + #10 +
+      '  function Nested(Amount: int64): int64; begin return Amount; end function;' + #10 +
+      'begin return Nested(Input); end function;' + #10 +
+      'function Second(Input: int64): int64; begin return Input; end function;' + #10 +
+      'begin null; end program;' + #10
   );
 
   const Bindings: string := Find(Work.Directory, 'main.fpas', ['--name', 'Input'], 0);
@@ -172,18 +177,19 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
   Harness.Write(
-    Work.Directory, 'demo/shared.fpas', 'unit Demo.Shared;'#10
-    'public function Pick of T(Item: T): T; begin return Item; end function;'#10'end unit;'#10
+    Work.Directory, 'demo/shared.fpas', 'unit Demo.Shared;' + #10 +
+      'public function Pick of [T](Item: T): T; begin return Item; end function;' + #10 +
+      'end unit;' + #10
   );
   Harness.Write(
     Work.Directory,
     'first.fpas',
-    'program First; uses Demo.Shared as Shared; begin discard Shared.Pick(1); end; end program;'
+    'program First; uses Demo.Shared as Shared; begin discard Shared.Pick(1); end program;'
   );
   Harness.Write(
     Work.Directory,
     'second.fpas',
-    'program Second; uses Demo.Shared as Shared; begin discard Shared.Pick(''text''); end; end program;'
+    'program Second; uses Demo.Shared as Shared; begin discard Shared.Pick(''text''); end program;'
   );
   Harness.Write(
     Work.Directory, 'suite.fpasproj',
@@ -221,10 +227,12 @@ procedure UsesTheSourceNameForSpecializedRecordMethods();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10'type Box of T = record'#10
-    '  public Value: T;'#10'  public function Read(Self: Box of T): T;'#10'  begin return Self.Value; end function;'#10'end record;'#10
-    'begin'#10'  const NumberBox: Box of int64 := Box(Value := 1);'#10'  const TextBox: Box of string := Box(Value := ''text'');'#10
-    '  discard NumberBox.Read();'#10'  discard TextBox.Read();'#10'end; end program;'#10
+    Work.Directory, 'main.fpas', 'program Sample;' + #10 + 'type Box of [T] = record' + #10 +
+      '  public Value: T;' + #10 + '  public function Read(Self: Box of [T]): T;' + #10 +
+      '  begin return Self.Value; end function;' + #10 + 'end record;' + #10 +
+      'begin' + #10 + '  const NumberBox: Box of [int64] := Box(Value := 1);' + #10 +
+      '  const TextBox: Box of [string] := Box(Value := ''text'');' + #10 +
+      '  discard NumberBox.Read();' + #10 + '  discard TextBox.Read();' + #10 + 'end program;' + #10
   );
 
   const Method: string := Find(Work.Directory, 'main.fpas', ['--name', 'Box.Read'], 0);
@@ -241,7 +249,7 @@ end procedure;
 procedure DistinguishesEmptySearchesFromInvalidArgumentsAndAnalysisErrors();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'main.fpas', 'program Sample; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'main.fpas', 'program Sample; begin null; end program;');
   const Empty: string := Find(Work.Directory, 'main.fpas', ['--name', 'Missing'], 0);
   Harness.ExpectText(
     Empty,
@@ -261,7 +269,7 @@ begin
   Harness.Write(
     Work.Directory,
     'broken.fpas',
-    'program Broken; begin Missing(); end; end program;'
+    'program Broken; begin Missing(); end program;'
   );
   const Failed: string := Find(Work.Directory, 'broken.fpas', ['--name', 'Missing'], 1);
   Harness.ExpectText(Failed, ['"status":"failed"', '"diagnostics":[', 'Unknown name Missing']);
@@ -274,8 +282,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'demo')).Unwrap();
   Harness.Write(
-    Work.Directory, 'demo/math.fpas', 'unit Demo.Math;'#10
-    'public function Read(): int64;'#10'begin return 1; end function;'#10'end unit;'#10
+    Work.Directory, 'demo/math.fpas', 'unit Demo.Math;' + #10 +
+      'public function Read(): int64;' + #10 + 'begin return 1; end function;' + #10 + 'end unit;' +
+      #10
   );
   Harness.Write(
     Work.Directory,
@@ -283,9 +292,9 @@ begin
     '{"version":1,"name":"lib","kind":"units","namespaces":["Demo"],"exports":["Demo.Math"]}'
   );
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10'uses Demo.Math as Math;'#10
-    'function ReadLocal(): int64; begin return Math.Read(); end function;'#10
-    'begin discard ReadLocal(); end; end program;'#10
+    Work.Directory, 'main.fpas', 'program Sample;' + #10 + 'uses Demo.Math as Math;' + #10 +
+      'function ReadLocal(): int64; begin return Math.Read(); end function;' + #10 +
+      'begin discard ReadLocal(); end program;' + #10
   );
   Harness.Write(
     Work.Directory, 'app.fpasproj',
@@ -317,14 +326,15 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'first.fpas',
-    'program First;'#10'// Returns its input.'#10'function Keep(Value: int64): int64;'#10
-    'begin return Value; end function;'#10'begin discard Keep(1); end; end program;'#10
+    'program First;' + #10 + '// Returns its input.' + #10 + 'function Keep(Value: int64): int64;' +
+    #10 +
+    'begin return Value; end function;' + #10 + 'begin discard Keep(1); end program;' + #10
   );
   Harness.Write(
     Work.Directory, 'second.fpas',
-    'program Second;'#10'uses Std.Console as Console;'#10
-    'function KeepOther(): int64; begin return 2; end function;'#10
-    'begin Console.WriteLine(''typo''); end; end program;'#10
+    'program Second;' + #10 + 'uses Std.Console as Console;' + #10 +
+    'function KeepOther(): int64; begin return 2; end function;' + #10 +
+    'begin Console.WriteLine(''typo''); end program;' + #10
   );
   Harness.Write(
     Work.Directory,
@@ -397,7 +407,7 @@ begin
           'first.fpas'
         ) + ',"line":3,"column":10',
         '"signature":"function Keep(Value: int64): int64;"',
-        '"documentation":' + Json.Quote('Returns its input.'#10),
+        '"documentation":' + Json.Quote('Returns its input.' + #10),
         '"checkedFiles":[' + Harness.JsonPath(Work.Directory, 'first.fpas') + ']',
         'Unit does not export WriteLine'
       ]

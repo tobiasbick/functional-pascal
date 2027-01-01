@@ -5,7 +5,5 @@ program ArithmeticOverflow;
 begin
   var Value: int8 := 127;
   Value := Value + 1;
-end;
-
 end program;
 

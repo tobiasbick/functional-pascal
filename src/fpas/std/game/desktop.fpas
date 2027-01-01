@@ -40,7 +40,7 @@ public type Statistics = Platform.Statistics;
 public type DesktopError = Platform.DesktopError;
 
 // Host control command emitted by an optional CUI game overlay.
-public type OverlayCommand of TAction = enum
+public type OverlayCommand of [TAction] = enum
   // Queue a deterministic game action for the next simulation step.
   GameAction(Input: TAction);
   // Pause or resume the simulation clock while keeping the overlay interactive.
@@ -50,15 +50,15 @@ public type OverlayCommand of TAction = enum
 end enum;
 
 // Overlay UI state transition paired with host commands.
-public type OverlayTransition of (TUiModel, TAction) = record
+public type OverlayTransition of [TUiModel, TAction] = record
   // Next committed overlay UI state.
   public Model: TUiModel;
   // Ordered commands applied to the game host.
-  public Commands: array of OverlayCommand of TAction := [];
+  public Commands: array of OverlayCommand of [TAction] := [];
 end record;
 
 // Typed specification for creating a CUI overlay on Std.Game.Desktop.
-public type OverlaySpec of (TModel, TAction, TUiModel, TUiMsg) = record
+public type OverlaySpec of [TModel, TAction, TUiModel, TUiMsg] = record
   // Initial overlay UI state.
   public Initial: TUiModel;
   // Update overlay UI state from a UI message and emit host commands.
@@ -67,33 +67,33 @@ public type OverlaySpec of (TModel, TAction, TUiModel, TUiMsg) = record
     Message: TUiMsg;
     GameModel: TModel;
     Paused: boolean
-  ): OverlayTransition of (TUiModel, TAction);
+  ): OverlayTransition of [TUiModel, TAction];
   // Describe the overlay widget tree for the current UI state and game snapshot.
   public Describe: function(
     OverlayModel: TUiModel;
     GameModel: TModel;
     Paused: boolean
-  ): GuiViews.View of TUiMsg;
+  ): GuiViews.View of [TUiMsg];
   // Optional overlay subscriptions such as timers and primary shortcuts.
-  public Subscribe: option of function(
+  public Subscribe: option of [function(
     OverlayModel: TUiModel
-  ): GuiEvents.Subscriptions of TUiMsg := None;
+  ): GuiEvents.Subscriptions of [TUiMsg]] := None;
   // Optional root content padding in logical points.
-  public Padding: option of float32 := None;
+  public Padding: option of [float32] := None;
   // Disable overlay animations when true.
   public ReducedMotion: boolean := false;
 end record;
 
 // Type-erased CUI overlay binding that leaves CUI unloaded when Application.Overlay is None.
-public type OverlayBinding of (TModel, TAction) = record
-  Inner: Overlay.Binding of (TModel, TAction);
+public type OverlayBinding of [TModel, TAction] = record
+  Inner: Overlay.Binding of [TModel, TAction];
 end record;
 
 // Bind a typed CUI overlay to a Std.Game.Desktop.Application without putting UI state in TModel.
-public function BindOverlay of (TModel, TAction, TUiModel, TUiMsg)(
-  Config: OverlaySpec of (TModel, TAction, TUiModel, TUiMsg)
-): OverlayBinding of (TModel, TAction);
-  function MapCommand(Item: OverlayCommand of TAction): Overlay.Command of TAction;
+public function BindOverlay of [TModel, TAction, TUiModel, TUiMsg](
+  Config: OverlaySpec of [TModel, TAction, TUiModel, TUiMsg]
+): OverlayBinding of [TModel, TAction];
+  function MapCommand(Item: OverlayCommand of [TAction]): Overlay.Command of [TAction];
   begin
     return case Item of
       when OverlayCommand.GameAction(const Action: TAction): Overlay.Command.GameAction(Action);
@@ -107,22 +107,22 @@ public function BindOverlay of (TModel, TAction, TUiModel, TUiMsg)(
     Message: TUiMsg;
     GameModel: TModel;
     Paused: boolean
-  ): Overlay.Transition of (TUiModel, TAction);
+  ): Overlay.Transition of [TUiModel, TAction];
   begin
     const UpdateFn: function(
       Current: TUiModel;
       Msg: TUiMsg;
       Model: TModel;
       IsPaused: boolean
-    ): OverlayTransition of (TUiModel, TAction) := Config.Update;
-    const Next: OverlayTransition of (TUiModel, TAction) := UpdateFn(
+    ): OverlayTransition of [TUiModel, TAction] := Config.Update;
+    const Next: OverlayTransition of [TUiModel, TAction] := UpdateFn(
       OverlayModel,
       Message,
       GameModel,
       Paused
     );
-    var Mapped: array of Overlay.Command of TAction := [];
-    for Item: OverlayCommand of TAction in Next.Commands do
+    var Mapped: array of Overlay.Command of [TAction] := [];
+    for Item: OverlayCommand of [TAction] in Next.Commands do
       Mapped := Mapped + [MapCommand(Item)];
     end for;
 
@@ -135,8 +135,8 @@ begin
     Message: TUiMsg;
     GameModel: TModel;
     Paused: boolean
-  ): Overlay.Transition of (TUiModel, TAction) := AdaptUpdate;
-  const BoundSpec: Overlay.Spec of (TModel, TAction, TUiModel, TUiMsg) := Overlay.Spec(
+  ): Overlay.Transition of [TUiModel, TAction] := AdaptUpdate;
+  const BoundSpec: Overlay.Spec of [TModel, TAction, TUiModel, TUiMsg] := Overlay.Spec(
     Initial := Config.Initial,
     Update := UpdateAdapter,
     Describe := Config.Describe,
@@ -148,7 +148,7 @@ begin
 end function;
 
 // Input context for the latest committed TModel. Use the displayed viewport for picking.
-public type Context of TModel = record
+public type Context of [TModel] = record
   // Most recently committed application state.
   public Model: TModel;
   // Number of completed steps.
@@ -158,7 +158,7 @@ public type Context of TModel = record
   // Whether time is paused or suspended.
   public Paused: boolean;
   // Geometry of the displayed scene, including the last accepted viewport.
-  public Display: option of S.Display;
+  public Display: option of [S.Display];
   // Whether a committed turn is still moving on screen.
   public Animating: boolean;
   // Whether the simulation waits for explicit steps.
@@ -166,34 +166,34 @@ public type Context of TModel = record
 end record;
 
 // Application adapters for the TModel simulation, TAction input, TEffect output and TFrame view.
-public type Application of (TModel, TAction, TEffect, TFrame) = record
+public type Application of [TModel, TAction, TEffect, TFrame] = record
   // Initial simulation, optionally restored from a replay.
-  public Initial: Game.Session of (TModel, TAction, TEffect, TFrame);
+  public Initial: Game.Session of [TModel, TAction, TEffect, TFrame];
   // Named images to upload once when the renderer opens.
   public Assets: array of S.Asset := [];
   // Optional screen controls. The desktop uploads the UI atlas and routes input to these first.
-  public Controls: option of Ui.Binding of (TModel, TAction) := None;
+  public Controls: option of [Ui.Binding of [TModel, TAction]] := None;
   // Optional CUI overlay sharing the game's Vulkan render pass. None leaves CUI unloaded.
-  public Overlay: option of OverlayBinding of (TModel, TAction) := None;
+  public Overlay: option of [OverlayBinding of [TModel, TAction]] := None;
   // Commands to dispatch after all selected services have started.
-  public Start: array of Host.Command of TAction := [];
+  public Start: array of Host.Command of [TAction] := [];
   // Translate Event using State. Return commands in owner order.
   public Route: function(
     Event: W.Event;
-    State: Context of TModel
-  ): array of Host.Command of TAction;
+    State: Context of [TModel]
+  ): array of Host.Command of [TAction];
   // Describe Picture for the neutral viewport View without depending on live texture IDs.
   public Draw: function(Picture: TFrame; View: G.Viewport): S.Scene;
   // Handle a live effect Item after commit and optionally return one sound cue.
-  public Effect: function(Item: Game.Effect of TEffect): option of Cue;
+  public Effect: function(Item: Game.Effect of [TEffect]): option of [Cue];
   // Optionally finish after a pass with the given Model and Counters.
-  public Finished: option of function(Model: TModel; Counters: Statistics): boolean := None;
+  public Finished: option of [function(Model: TModel; Counters: Statistics): boolean] := None;
   // Optionally store Saved on a clean exit. Return false if the write failed.
-  public Save: option of function(Saved: Game.Checkpoint of (TModel, TAction)): boolean := None;
+  public Save: option of [function(Saved: Game.Checkpoint of [TModel, TAction]): boolean] := None;
 end record;
 
 // Final TModel and device measurements copied out before releasing the desktop.
-public type Report of TModel = record
+public type Report of [TModel] = record
   // Final application state without device resources.
   public Model: TModel;
   // Final committed step, including steps before this run.
@@ -215,7 +215,7 @@ begin
   end if;
 end procedure;
 
-function NowMs(): result of (uint64, DesktopError);
+function NowMs(): result of [uint64, DesktopError];
 begin
   return case Time.MonotonicMilliseconds() of
     when Ok(const Stamp: uint64): Ok(Stamp);
@@ -223,17 +223,17 @@ begin
   end case;
 end function;
 
-function ApplyOverlayCommands of (TModel, TAction, TEffect, TFrame)(
-  var State: Host.Session of (TModel, TAction, TEffect, TFrame);
-  Commands: array of Overlay.Command of TAction;
+function ApplyOverlayCommands of [TModel, TAction, TEffect, TFrame](
+  var State: Host.Session of [TModel, TAction, TEffect, TFrame];
+  Commands: array of Overlay.Command of [TAction];
   Offset: int64;
   var Stats: Statistics;
   var Local: Ui.Session;
-  Controls: option of Ui.Binding of (TModel, TAction)
-): result of (boolean, DesktopError);
+  Controls: option of [Ui.Binding of [TModel, TAction]]
+): result of [boolean, DesktopError];
 begin
   var Turn: boolean := false;
-  for Cmd: Overlay.Command of TAction in Commands do
+  for Cmd: Overlay.Command of [TAction] in Commands do
     case Cmd of
       when Overlay.Command.Close:
         discard try Platform.HostResult(Host.Send(var State, Host.Command.Close));
@@ -244,14 +244,14 @@ begin
           Menu(var Local, Controls.Unwrap().PauseDialog, Paused);
         end if;
       when Overlay.Command.GameAction(const Action: TAction):
-        const Current: Game.Session of (TModel, TAction, TEffect, TFrame) := State.Snapshot();
+        const Current: Game.Session of [TModel, TAction, TEffect, TFrame] := State.Snapshot();
         if Current.StepNumber() = 9223372036854775807 then
           return Error(DesktopError.Host(Host.HostError.Simulation(Game.GameError.StepOverflow)));
         end if;
 
         Stats.Commands := Stats.Commands + 1;
         const Seq: int64 := Offset + Stats.Events + Stats.Commands;
-        const Tagged: Game.Action of TAction := Game.Action(
+        const Tagged: Game.Action of [TAction] := Game.Action(
           Target := Current.StepNumber() + 1,
           Sequence := Seq,
           Value := Action
@@ -274,23 +274,23 @@ begin
   return Ok(true);
 end function;
 
-function Events of (TModel, TAction, TEffect, TFrame)(
+function Events of [TModel, TAction, TEffect, TFrame](
   Owner: W.Handle;
   Surface: W.Snapshot;
   StampMs: uint64;
-  var State: Host.Session of (TModel, TAction, TEffect, TFrame);
-  App: Application of (TModel, TAction, TEffect, TFrame);
-  GuiOverlay: option of Overlay.Instance of (TModel, TAction);
+  var State: Host.Session of [TModel, TAction, TEffect, TFrame];
+  App: Application of [TModel, TAction, TEffect, TFrame];
+  GuiOverlay: option of [Overlay.Instance of [TModel, TAction]];
   Offset: int64;
   var Local: Ui.Session;
   var Stats: Statistics
-): result of (boolean, DesktopError);
+): result of [boolean, DesktopError];
 begin
   var Turn: boolean := false;
   var Scheduled: boolean := false;
   // Keep the owner available for worker reports and due ticks during an input burst.
   for Index: int64 := 1 to 64 do
-    const Pending: option of W.Event := try Platform.WindowResult(W.Poll(Owner));
+    const Pending: option of [W.Event] := try Platform.WindowResult(W.Poll(Owner));
     if Pending is None then
       break;
     end if;
@@ -311,25 +311,25 @@ begin
       discard try Platform.HostResult(Host.Send(var State, Host.Command.Redraw));
     end if;
 
-    const Current: Game.Session of (TModel, TAction, TEffect, TFrame) := State.Snapshot();
+    const Current: Game.Session of [TModel, TAction, TEffect, TFrame] := State.Snapshot();
     if Stats.Events > 9223372036854775807 - Offset then
       return Error(DesktopError.Host(Host.HostError.Rejected(Game.Admission.InvalidSequence)));
     end if;
-    const Input: Context of TModel := Context(
+    const Input: Context of [TModel] := Context(
       Model := Current.Model(), Step := Current.StepNumber(),
       Sequence := Offset + Stats.Events, Paused := Current.Paused(), Display := Stats.Display,
       Animating := Stats.Animating, TurnBased := Current.TurnBased()
     );
     case GuiOverlay of
-      when Some(const Active: Overlay.Instance of (TModel, TAction)):
+      when Some(const Active: Overlay.Instance of [TModel, TAction]):
         const RouteFn: function(
           Ev: W.Event;
           Snap: W.Snapshot;
           GameModel: TModel;
           Paused: boolean;
           Now: uint64
-        ): Overlay.RouteOutcome of TAction := Active.Route;
-        const Routed: Overlay.RouteOutcome of TAction := RouteFn(
+        ): Overlay.RouteOutcome of [TAction] := Active.Route;
+        const Routed: Overlay.RouteOutcome of [TAction] := RouteFn(
           Event,
           Surface,
           Input.Model,
@@ -364,7 +364,7 @@ begin
       end if;
       const Dialog: string := App.Controls.Unwrap().PauseDialog;
       const Before: string := Local.Snapshot().Modal;
-      const Decision: Ui.Decision of TAction := Ui.Dispatch(
+      const Decision: Ui.Decision of [TAction] := Ui.Dispatch(
         var Local, App.Controls.Unwrap(), Event,
         Input.Model, Stats.Display, Input.Step + 1, Input.Sequence
       );
@@ -396,7 +396,7 @@ begin
       end if;
     end if;
 
-    for Item: Host.Command of TAction in App.Route(Event, Input) do
+    for Item: Host.Command of [TAction] in App.Route(Event, Input) do
       if (Item is Host.Command.Step) or (Item is Host.Command.Animate(_, _)) then
         Scheduled := true;
         Turn := false;
@@ -421,18 +421,18 @@ begin
   return Ok(true);
 end function;
 
-function Loop of (TModel, TAction, TEffect, TFrame)(
+function Loop of [TModel, TAction, TEffect, TFrame](
   Owner: W.Handle;
   Renderer: G.Renderer;
   Textures: S.Textures;
-  App: Application of (TModel, TAction, TEffect, TFrame);
-  GuiOverlay: option of Overlay.Instance of (TModel, TAction);
+  App: Application of [TModel, TAction, TEffect, TFrame];
+  GuiOverlay: option of [Overlay.Instance of [TModel, TAction]];
   Settings: Options;
-  var State: Host.Session of (TModel, TAction, TEffect, TFrame);
+  var State: Host.Session of [TModel, TAction, TEffect, TFrame];
   var Local: Ui.Session;
   InitialAudio: Sound.State;
   Service: Sound.Service
-): result of (Report of TModel, DesktopError);
+): result of [Report of [TModel], DesktopError];
 begin
   const Initial: W.Snapshot := try Platform.WindowResult(W.Inspect(Owner));
   var LastSurface: W.Snapshot := Initial;
@@ -442,19 +442,19 @@ begin
     Audio := Audio.Counters,
     Uploads := App.Assets.Length()
   );
-  var Ear: option of S.Listener := None;
+  var Ear: option of [S.Listener] := None;
   var Cursor: Host.Cursor := Host.Cursor();
-  var Retry: option of uint64 := None;
+  var Retry: option of [uint64] := None;
   var Offset: int64 := 0;
   if App.Initial.Pending() > 0 then
-    for Action: Game.Action of TAction in App.Initial.Capture().Pending do
+    for Action: Game.Action of [TAction] in App.Initial.Capture().Pending do
       if Action.Sequence > Offset then
         Offset := Action.Sequence;
       end if;
     end for;
   end if;
 
-  for Item: Host.Command of TAction in App.Start do
+  for Item: Host.Command of [TAction] in App.Start do
     discard try Platform.HostResult(Host.Send(var State, Item));
     if not State.IsOpen() then
       break;
@@ -494,13 +494,13 @@ begin
     end if;
 
     case GuiOverlay of
-      when Some(const Active: Overlay.Instance of (TModel, TAction)):
+      when Some(const Active: Overlay.Instance of [TModel, TAction]):
         const PumpFn: function(
           GameModel: TModel;
           Paused: boolean;
           StampMs: uint64
-        ): array of Overlay.Command of TAction := Active.Pump;
-        const Pumped: array of Overlay.Command of TAction := PumpFn(
+        ): array of Overlay.Command of [TAction] := Active.Pump;
+        const Pumped: array of Overlay.Command of [TAction] := PumpFn(
           State.Snapshot().Model(),
           State.Snapshot().Paused(),
           LoopMs
@@ -522,7 +522,7 @@ begin
         null;
     end case;
 
-    const Batch: Host.Pass of TEffect := try Platform.HostResult(Host.Pump(var State, Sample));
+    const Batch: Host.Pass of [TEffect] := try Platform.HostResult(Host.Pump(var State, Sample));
     Stats.Steps := Stats.Steps + Batch.Steps;
     Stats.UpdateNs := Stats.UpdateNs + Batch.UpdateNs;
     if Batch.UpdateNs > Stats.PeakUpdateNs then
@@ -553,10 +553,10 @@ begin
       Stats.Historical := Stats.Historical + Batch.Effects.Length();
     end if;
 
-    var Requests: List.Buffer of Cue := List.Empty();
-    for Item: Game.Effect of TEffect in Host.TakeLive(var Cursor, Batch) do
+    var Requests: List.Buffer of [Cue] := List.Empty();
+    for Item: Game.Effect of [TEffect] in Host.TakeLive(var Cursor, Batch) do
       Stats.Effects := Stats.Effects + 1;
-      const Request: option of Cue := App.Effect(Item);
+      const Request: option of [Cue] := App.Effect(Item);
       if Request is Some(_) then
         List.Append(var Requests, Request.Unwrap());
       end if;
@@ -565,7 +565,7 @@ begin
     var OverlayNeedsDraw: boolean := false;
     if not Hidden then
       case GuiOverlay of
-        when Some(const Active: Overlay.Instance of (TModel, TAction)):
+        when Some(const Active: Overlay.Instance of [TModel, TAction]):
           const NeedFn: function(): boolean := Active.NeedsRedraw;
           OverlayNeedsDraw := NeedFn();
         when None:
@@ -574,7 +574,7 @@ begin
     end if;
 
     if Batch.Draw or OverlayNeedsDraw then
-      var PostOverlayCmds: array of Overlay.Command of TAction := [];
+      var PostOverlayCmds: array of Overlay.Command of [TAction] := [];
       const Shown: boolean := try Presentation.Draw(
         Owner,
         Renderer,
@@ -622,14 +622,14 @@ begin
         break;
       end if;
     end if;
-    const Next: option of uint64 := Schedule.Earlier(Batch.DeadlineNs, Retry);
-    var Deadline: option of uint64 := try Platform.Deadline(Next, Settings.DeadlineMs);
+    const Next: option of [uint64] := Schedule.Earlier(Batch.DeadlineNs, Retry);
+    var Deadline: option of [uint64] := try Platform.Deadline(Next, Settings.DeadlineMs);
     if not Hidden then
       case GuiOverlay of
-        when Some(const Active: Overlay.Instance of (TModel, TAction)):
+        when Some(const Active: Overlay.Instance of [TModel, TAction]):
           const AfterMs: uint64 := try NowMs();
-          const DeadFn: function(Now: uint64): option of uint64 := Active.NextDeadlineMs;
-          const OverlayDead: option of uint64 := DeadFn(AfterMs);
+          const DeadFn: function(Now: uint64): option of [uint64] := Active.NextDeadlineMs;
+          const OverlayDead: option of [uint64] := DeadFn(AfterMs);
           Deadline := Schedule.Earlier(Deadline, OverlayDead);
         when None:
           null;
@@ -646,9 +646,9 @@ begin
   Service(var Audio, Ear, [], true);
   Stats.Audio := Audio.Counters;
   if App.Save is Some(_) then
-    const Saved: option of Game.Checkpoint of (TModel, TAction) := State.Capture();
+    const Saved: option of [Game.Checkpoint of [TModel, TAction]] := State.Capture();
     const Store: function(
-      Value: Game.Checkpoint of (TModel, TAction)
+      Value: Game.Checkpoint of [TModel, TAction]
     ): boolean := App.Save.Unwrap();
     if (Saved is None) or not Store(Saved.Unwrap()) then
       return Error(DesktopError.SaveFailed);
@@ -664,7 +664,7 @@ begin
   );
 end function;
 
-function Signal(Owner: W.Handle): result of (W.Token, G.GraphicsError);
+function Signal(Owner: W.Handle): result of [W.Token, G.GraphicsError];
 begin
   case W.WakeToken(Owner) of
     when Error(const Problem: W.WindowError):
@@ -674,14 +674,14 @@ begin
   end case;
 end function;
 
-function Present of (TModel, TAction, TEffect, TFrame)(
+function Present of [TModel, TAction, TEffect, TFrame](
   Within: Threads.Scope;
   Owner: W.Handle;
   Renderer: G.Renderer;
-  App: Application of (TModel, TAction, TEffect, TFrame);
+  App: Application of [TModel, TAction, TEffect, TFrame];
   Settings: Options;
-  Outbox: Boxes.Mailbox of result of (Report of TModel, DesktopError)
-): result of (boolean, G.GraphicsError);
+  Outbox: Boxes.Mailbox of [result of [Report of [TModel], DesktopError]]
+): result of [boolean, G.GraphicsError];
 begin
   const Textures: S.Textures := try Presentation.Upload(Renderer, App.Assets);
   const Token: W.Token := try Signal(Owner);
@@ -697,14 +697,15 @@ begin
       Settings.Audio,
       Settings.DrainMs,
       Settings.SoundPolicy,
-      function(Initial: Sound.State; Service: Sound.Service): boolean begin
-        var ActiveOverlay: option of Overlay.Instance of (TModel, TAction) := None;
+      function(Initial: Sound.State; Service: Sound.Service): boolean;
+      begin
+        var ActiveOverlay: option of [Overlay.Instance of [TModel, TAction]] := None;
         case App.Overlay of
           when None:
             null;
-          when Some(const Binding: OverlayBinding of (TModel, TAction)):
-            const SnapRes: result of (W.Snapshot, W.WindowError) := W.Inspect(Owner);
-            const MsRes: result of (uint64, Time.IoError) := Time.MonotonicMilliseconds();
+          when Some(const Binding: OverlayBinding of [TModel, TAction]):
+            const SnapRes: result of [W.Snapshot, W.WindowError] := W.Inspect(Owner);
+            const MsRes: result of [uint64, Time.IoError] := Time.MonotonicMilliseconds();
             case SnapRes of
               when Error(const Cause: W.WindowError):
                 return Boxes.Offer(
@@ -726,8 +727,8 @@ begin
               Layer: Vulkan.UiLayer;
               InitialSurface: W.Snapshot;
               StampMs: uint64
-            ): option of Overlay.Instance of (TModel, TAction) := Binding.Inner.Open;
-            const Opened: option of Overlay.Instance of (TModel, TAction) := OpenFn(
+            ): option of [Overlay.Instance of [TModel, TAction]] := Binding.Inner.Open;
+            const Opened: option of [Overlay.Instance of [TModel, TAction]] := OpenFn(
               G.OverlayLayer(Renderer),
               SnapRes.Unwrap(),
               MsRes.Unwrap()
@@ -742,14 +743,14 @@ begin
             ActiveOverlay := Opened;
         end case;
 
-        var State: Host.Session of (TModel, TAction, TEffect, TFrame) := Host.Open(
+        var State: Host.Session of [TModel, TAction, TEffect, TFrame] := Host.Open(
           Within,
           App.Initial,
           Settings.Workers,
           Some(Platform.WakeFor(Token))
         );
         var Local: Ui.Session := Ui.Session.Start(Start);
-        const Outcome: result of (Report of TModel, DesktopError) := Loop(
+        const Outcome: result of [Report of [TModel], DesktopError] := Loop(
           Owner,
           Renderer,
           Textures,
@@ -764,7 +765,7 @@ begin
         Ui.Close(var Local);
         Host.Close(var State);
         case ActiveOverlay of
-          when Some(const Active: Overlay.Instance of (TModel, TAction)):
+          when Some(const Active: Overlay.Instance of [TModel, TAction]):
             const CloseFn: procedure() := Active.Close;
             CloseFn();
           when None:
@@ -777,23 +778,24 @@ begin
   );
 end function;
 
-function Render of (TModel, TAction, TEffect, TFrame)(
+function Render of [TModel, TAction, TEffect, TFrame](
   Within: Threads.Scope;
   Owner: W.Handle;
-  App: Application of (TModel, TAction, TEffect, TFrame);
+  App: Application of [TModel, TAction, TEffect, TFrame];
   Settings: Options
-): result of (Report of TModel, DesktopError);
+): result of [Report of [TModel], DesktopError];
 begin
   // WithRenderer returns a boolean. Pass the typed loop result through a single owner slot.
-  const Outbox: Boxes.Mailbox of result of (Report of TModel, DesktopError) := Boxes.Open(1);
-  const Finished: result of (boolean, G.GraphicsError) := G.WithRenderer(
+  const Outbox: Boxes.Mailbox of [result of [Report of [TModel], DesktopError]] := Boxes.Open(1);
+  const Finished: result of [boolean, G.GraphicsError] := G.WithRenderer(
     Owner,
     Settings.Graphics,
-    function(Window: W.Handle; Renderer: G.Renderer): result of (boolean, G.GraphicsError) begin
+    function(Window: W.Handle; Renderer: G.Renderer): result of [boolean, G.GraphicsError];
+    begin
       return Present(Within, Window, Renderer, App, Settings, Outbox);
     end function
   );
-  const Reply: Boxes.Delivery of result of (Report of TModel, DesktopError) := Boxes.Receive(
+  const Reply: Boxes.Delivery of [result of [Report of [TModel], DesktopError]] := Boxes.Receive(
     Outbox,
     0
   );
@@ -803,7 +805,7 @@ begin
       return Error(DesktopError.Graphics(Problem));
     when Ok(_):
       case Reply of
-        when Boxes.Delivery.Received(const Answer: result of (Report of TModel, DesktopError)):
+        when Boxes.Delivery.Received(const Answer: result of [Report of [TModel], DesktopError]):
           return Answer;
         when Boxes.Delivery.TimedOut, Boxes.Delivery.Closed:
           panic('Missing game loop result');
@@ -811,11 +813,11 @@ begin
   end case;
 end function;
 
-function WindowLoop of (TModel, TAction, TEffect, TFrame)(
+function WindowLoop of [TModel, TAction, TEffect, TFrame](
   Within: Threads.Scope;
-  App: Application of (TModel, TAction, TEffect, TFrame);
+  App: Application of [TModel, TAction, TEffect, TFrame];
   Settings: Options
-): result of (result of (Report of TModel, DesktopError), W.WindowError);
+): result of [result of [Report of [TModel], DesktopError], W.WindowError];
 begin
   using const Owner: W.Handle := try W.Open(Settings.Window);
   return Ok(Render(Within, Owner, App, Settings));
@@ -824,27 +826,26 @@ end function;
 // Run App with Settings on the calling thread. Return its final TModel and device measurements.
 // TAction is the input, TEffect the committed output and TFrame the description used for drawing.
 // Enter once from outside a task scope. The host opens one shared thread scope.
-public function Run of (TModel, TAction, TEffect, TFrame)(
-  App: Application of (TModel, TAction, TEffect, TFrame);
+public function Run of [TModel, TAction, TEffect, TFrame](
+  App: Application of [TModel, TAction, TEffect, TFrame];
   Settings: Options
-): result of (Report of TModel, DesktopError);
-ensures (Value: result of (Report of TModel, DesktopError)): not Value.IsOk()
+): result of [Report of [TModel], DesktopError];
+ensures (Value: result of [Report of [TModel], DesktopError]): not Value.IsOk()
   or (Value.Unwrap().Step >= App.Initial.StepNumber());
 begin
   if not Settings.IsValid() then
     return Error(DesktopError.InvalidOptions);
   end if;
 
-  const Ready: Application of (TModel, TAction, TEffect, TFrame) := if App.Controls is Some(_) then
-    App with
-      Assets := App.Assets + [Ui.Bitmap.Atlas()];
-    end with
+  const Ready: Application of [TModel, TAction, TEffect, TFrame] := if App.Controls is Some(_) then
+    App with (Assets := App.Assets + [Ui.Bitmap.Atlas()])
   else
     App
   end if;
   discard try Presentation.Validate(Ready.Assets);
   return Threads.Run(
-    function(Within: Threads.Scope): result of (Report of TModel, DesktopError) begin
+    function(Within: Threads.Scope): result of [Report of [TModel], DesktopError];
+    begin
       return try Platform.WindowResult(WindowLoop(Within, Ready, Settings));
     end function, Settings.ThreadLimit()
   );

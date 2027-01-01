@@ -158,7 +158,7 @@ public type Density = record
   // Construct a density from KilogramsPerCubicMeter, or return NegativeValue when negative.
   public static function TryFromKilogramsPerCubicMeter(
     KilogramsPerCubicMeter: float64
-  ): result of (Density, Scale.UnitError);
+  ): result of [Density, Scale.UnitError];
   begin
     if KilogramsPerCubicMeter < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -173,7 +173,7 @@ public type Density = record
   public static function FromUnit(
     Value: float64;
     Unit: DensityUnit
-  ): result of (Density, Scale.UnitError);
+  ): result of [Density, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.NonnegativeCanonical(Value, DensityFactor(Unit));
     return Ok(Density(KilogramsPerCubicMeterValue := Canonical));
@@ -182,7 +182,7 @@ public type Density = record
   // Construct a density from GramsPerCubicCentimeter, or return NegativeValue / OutOfRange.
   public static function FromGramsPerCubicCentimeter(
     GramsPerCubicCentimeter: float64
-  ): result of (Density, Scale.UnitError);
+  ): result of [Density, Scale.UnitError];
   begin
     return Density.FromUnit(GramsPerCubicCentimeter, DensityUnit.GramsPerCubicCentimeter);
   end function;
@@ -190,7 +190,7 @@ public type Density = record
   // Construct a density from GramsPerLiter, or return NegativeValue / OutOfRange.
   public static function FromGramsPerLiter(
     GramsPerLiter: float64
-  ): result of (Density, Scale.UnitError);
+  ): result of [Density, Scale.UnitError];
   begin
     return Density.FromUnit(GramsPerLiter, DensityUnit.GramsPerLiter);
   end function;
@@ -210,19 +210,19 @@ public type Density = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Density; Unit: DensityUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Density; Unit: DensityUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.KilogramsPerCubicMeterValue, DensityFactor(Unit));
   end function;
 
   // Convert Self into grams per cubic centimeter, or return OutOfRange.
-  public function ToGramsPerCubicCentimeter(Self: Density): result of (float64, Scale.UnitError);
+  public function ToGramsPerCubicCentimeter(Self: Density): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(DensityUnit.GramsPerCubicCentimeter);
   end function;
 
   // Convert Self into grams per liter, or return OutOfRange.
-  public function ToGramsPerLiter(Self: Density): result of (float64, Scale.UnitError);
+  public function ToGramsPerLiter(Self: Density): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(DensityUnit.GramsPerLiter);
   end function;
@@ -239,7 +239,7 @@ public type Density = record
   end function;
 
   // Return Self minus Other, or NegativeValue if Other exceeds Self.
-  public function TrySubtract(Self: Density; Other: Density): result of (Density, Scale.UnitError);
+  public function TrySubtract(Self: Density; Other: Density): result of [Density, Scale.UnitError];
   begin
     if Other.KilogramsPerCubicMeterValue > Self.KilogramsPerCubicMeterValue then
       return Error(Scale.UnitError.NegativeValue);
@@ -267,7 +267,7 @@ public type Density = record
   end function;
 
   // Return Self multiplied by scalar Factor, or NegativeValue if Factor is negative.
-  public function TryScale(Self: Density; Factor: float64): result of (Density, Scale.UnitError);
+  public function TryScale(Self: Density; Factor: float64): result of [Density, Scale.UnitError];
   begin
     if Factor < 0.0 then
       return Error(Scale.UnitError.NegativeValue);
@@ -277,7 +277,7 @@ public type Density = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Density; Divisor: Density): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Density; Divisor: Density): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.KilogramsPerCubicMeterValue, Divisor.KilogramsPerCubicMeterValue);
   end function;
@@ -304,7 +304,7 @@ public type Force = record
   public static function FromUnit(
     Value: float64;
     Unit: ForceUnit
-  ): result of (Force, Scale.UnitError);
+  ): result of [Force, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, ForceFactor(Unit));
     return Ok(Force(NewtonsValue := Canonical));
@@ -313,13 +313,13 @@ public type Force = record
   // Construct a force from Millinewtons, or return OutOfRange.
   public static function FromMillinewtons(
     Millinewtons: float64
-  ): result of (Force, Scale.UnitError);
+  ): result of [Force, Scale.UnitError];
   begin
     return Force.FromUnit(Millinewtons, ForceUnit.Millinewton);
   end function;
 
   // Construct a force from Kilonewtons, or return OutOfRange.
-  public static function FromKilonewtons(Kilonewtons: float64): result of (Force, Scale.UnitError);
+  public static function FromKilonewtons(Kilonewtons: float64): result of [Force, Scale.UnitError];
   begin
     return Force.FromUnit(Kilonewtons, ForceUnit.Kilonewton);
   end function;
@@ -338,19 +338,19 @@ public type Force = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Force; Unit: ForceUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Force; Unit: ForceUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.NewtonsValue, ForceFactor(Unit));
   end function;
 
   // Convert Self into millinewtons, or return OutOfRange.
-  public function ToMillinewtons(Self: Force): result of (float64, Scale.UnitError);
+  public function ToMillinewtons(Self: Force): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ForceUnit.Millinewton);
   end function;
 
   // Convert Self into kilonewtons, or return OutOfRange.
-  public function ToKilonewtons(Self: Force): result of (float64, Scale.UnitError);
+  public function ToKilonewtons(Self: Force): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(ForceUnit.Kilonewton);
   end function;
@@ -387,7 +387,7 @@ public type Force = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Force; Divisor: Force): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Force; Divisor: Force): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.NewtonsValue, Divisor.NewtonsValue);
   end function;
@@ -414,7 +414,7 @@ public type Pressure = record
   public static function FromUnit(
     Value: float64;
     Unit: PressureUnit
-  ): result of (Pressure, Scale.UnitError);
+  ): result of [Pressure, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, PressureFactor(Unit));
     return Ok(Pressure(PascalsValue := Canonical));
@@ -423,7 +423,7 @@ public type Pressure = record
   // Construct a pressure from Kilopascals, or return OutOfRange.
   public static function FromKilopascals(
     Kilopascals: float64
-  ): result of (Pressure, Scale.UnitError);
+  ): result of [Pressure, Scale.UnitError];
   begin
     return Pressure.FromUnit(Kilopascals, PressureUnit.Kilopascal);
   end function;
@@ -431,13 +431,13 @@ public type Pressure = record
   // Construct a pressure from Megapascals, or return OutOfRange.
   public static function FromMegapascals(
     Megapascals: float64
-  ): result of (Pressure, Scale.UnitError);
+  ): result of [Pressure, Scale.UnitError];
   begin
     return Pressure.FromUnit(Megapascals, PressureUnit.Megapascal);
   end function;
 
   // Construct a pressure from Bars, or return OutOfRange.
-  public static function FromBars(Bars: float64): result of (Pressure, Scale.UnitError);
+  public static function FromBars(Bars: float64): result of [Pressure, Scale.UnitError];
   begin
     return Pressure.FromUnit(Bars, PressureUnit.Bar);
   end function;
@@ -445,7 +445,7 @@ public type Pressure = record
   // Construct a pressure from StandardAtmospheres, or return OutOfRange.
   public static function FromStandardAtmospheres(
     StandardAtmospheres: float64
-  ): result of (Pressure, Scale.UnitError);
+  ): result of [Pressure, Scale.UnitError];
   begin
     return Pressure.FromUnit(StandardAtmospheres, PressureUnit.StandardAtmosphere);
   end function;
@@ -464,31 +464,31 @@ public type Pressure = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Pressure; Unit: PressureUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Pressure; Unit: PressureUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.PascalsValue, PressureFactor(Unit));
   end function;
 
   // Convert Self into kilopascals, or return OutOfRange.
-  public function ToKilopascals(Self: Pressure): result of (float64, Scale.UnitError);
+  public function ToKilopascals(Self: Pressure): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(PressureUnit.Kilopascal);
   end function;
 
   // Convert Self into megapascals, or return OutOfRange.
-  public function ToMegapascals(Self: Pressure): result of (float64, Scale.UnitError);
+  public function ToMegapascals(Self: Pressure): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(PressureUnit.Megapascal);
   end function;
 
   // Convert Self into bars, or return OutOfRange.
-  public function ToBars(Self: Pressure): result of (float64, Scale.UnitError);
+  public function ToBars(Self: Pressure): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(PressureUnit.Bar);
   end function;
 
   // Convert Self into standard atmospheres, or return OutOfRange.
-  public function ToStandardAtmospheres(Self: Pressure): result of (float64, Scale.UnitError);
+  public function ToStandardAtmospheres(Self: Pressure): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(PressureUnit.StandardAtmosphere);
   end function;
@@ -525,7 +525,7 @@ public type Pressure = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Pressure; Divisor: Pressure): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Pressure; Divisor: Pressure): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.PascalsValue, Divisor.PascalsValue);
   end function;
@@ -552,32 +552,32 @@ public type Energy = record
   public static function FromUnit(
     Value: float64;
     Unit: EnergyUnit
-  ): result of (Energy, Scale.UnitError);
+  ): result of [Energy, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, EnergyFactor(Unit));
     return Ok(Energy(JoulesValue := Canonical));
   end function;
 
   // Construct an energy from Millijoules, or return OutOfRange.
-  public static function FromMillijoules(Millijoules: float64): result of (Energy, Scale.UnitError);
+  public static function FromMillijoules(Millijoules: float64): result of [Energy, Scale.UnitError];
   begin
     return Energy.FromUnit(Millijoules, EnergyUnit.Millijoule);
   end function;
 
   // Construct an energy from Kilojoules, or return OutOfRange.
-  public static function FromKilojoules(Kilojoules: float64): result of (Energy, Scale.UnitError);
+  public static function FromKilojoules(Kilojoules: float64): result of [Energy, Scale.UnitError];
   begin
     return Energy.FromUnit(Kilojoules, EnergyUnit.Kilojoule);
   end function;
 
   // Construct an energy from Megajoules, or return OutOfRange.
-  public static function FromMegajoules(Megajoules: float64): result of (Energy, Scale.UnitError);
+  public static function FromMegajoules(Megajoules: float64): result of [Energy, Scale.UnitError];
   begin
     return Energy.FromUnit(Megajoules, EnergyUnit.Megajoule);
   end function;
 
   // Construct an energy from WattHours, or return OutOfRange.
-  public static function FromWattHours(WattHours: float64): result of (Energy, Scale.UnitError);
+  public static function FromWattHours(WattHours: float64): result of [Energy, Scale.UnitError];
   begin
     return Energy.FromUnit(WattHours, EnergyUnit.WattHour);
   end function;
@@ -585,7 +585,7 @@ public type Energy = record
   // Construct an energy from KilowattHours, or return OutOfRange.
   public static function FromKilowattHours(
     KilowattHours: float64
-  ): result of (Energy, Scale.UnitError);
+  ): result of [Energy, Scale.UnitError];
   begin
     return Energy.FromUnit(KilowattHours, EnergyUnit.KilowattHour);
   end function;
@@ -604,37 +604,37 @@ public type Energy = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Energy; Unit: EnergyUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Energy; Unit: EnergyUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.JoulesValue, EnergyFactor(Unit));
   end function;
 
   // Convert Self into millijoules, or return OutOfRange.
-  public function ToMillijoules(Self: Energy): result of (float64, Scale.UnitError);
+  public function ToMillijoules(Self: Energy): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(EnergyUnit.Millijoule);
   end function;
 
   // Convert Self into kilojoules, or return OutOfRange.
-  public function ToKilojoules(Self: Energy): result of (float64, Scale.UnitError);
+  public function ToKilojoules(Self: Energy): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(EnergyUnit.Kilojoule);
   end function;
 
   // Convert Self into megajoules, or return OutOfRange.
-  public function ToMegajoules(Self: Energy): result of (float64, Scale.UnitError);
+  public function ToMegajoules(Self: Energy): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(EnergyUnit.Megajoule);
   end function;
 
   // Convert Self into watt-hours, or return OutOfRange.
-  public function ToWattHours(Self: Energy): result of (float64, Scale.UnitError);
+  public function ToWattHours(Self: Energy): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(EnergyUnit.WattHour);
   end function;
 
   // Convert Self into kilowatt-hours, or return OutOfRange.
-  public function ToKilowattHours(Self: Energy): result of (float64, Scale.UnitError);
+  public function ToKilowattHours(Self: Energy): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(EnergyUnit.KilowattHour);
   end function;
@@ -671,7 +671,7 @@ public type Energy = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Energy; Divisor: Energy): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Energy; Divisor: Energy): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.JoulesValue, Divisor.JoulesValue);
   end function;
@@ -698,7 +698,7 @@ public type Torque = record
   public static function FromUnit(
     Value: float64;
     Unit: TorqueUnit
-  ): result of (Torque, Scale.UnitError);
+  ): result of [Torque, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, TorqueFactor(Unit));
     return Ok(Torque(NewtonMetersValue := Canonical));
@@ -718,7 +718,7 @@ public type Torque = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Torque; Unit: TorqueUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Torque; Unit: TorqueUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.NewtonMetersValue, TorqueFactor(Unit));
   end function;
@@ -755,7 +755,7 @@ public type Torque = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Torque; Divisor: Torque): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Torque; Divisor: Torque): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.NewtonMetersValue, Divisor.NewtonMetersValue);
   end function;
@@ -782,26 +782,26 @@ public type Power = record
   public static function FromUnit(
     Value: float64;
     Unit: PowerUnit
-  ): result of (Power, Scale.UnitError);
+  ): result of [Power, Scale.UnitError];
   begin
     const Canonical: float64 := try Scale.ToCanonical(Value, PowerFactor(Unit));
     return Ok(Power(WattsValue := Canonical));
   end function;
 
   // Construct a power from Milliwatts, or return OutOfRange.
-  public static function FromMilliwatts(Milliwatts: float64): result of (Power, Scale.UnitError);
+  public static function FromMilliwatts(Milliwatts: float64): result of [Power, Scale.UnitError];
   begin
     return Power.FromUnit(Milliwatts, PowerUnit.Milliwatt);
   end function;
 
   // Construct a power from Kilowatts, or return OutOfRange.
-  public static function FromKilowatts(Kilowatts: float64): result of (Power, Scale.UnitError);
+  public static function FromKilowatts(Kilowatts: float64): result of [Power, Scale.UnitError];
   begin
     return Power.FromUnit(Kilowatts, PowerUnit.Kilowatt);
   end function;
 
   // Construct a power from Megawatts, or return OutOfRange.
-  public static function FromMegawatts(Megawatts: float64): result of (Power, Scale.UnitError);
+  public static function FromMegawatts(Megawatts: float64): result of [Power, Scale.UnitError];
   begin
     return Power.FromUnit(Megawatts, PowerUnit.Megawatt);
   end function;
@@ -820,25 +820,25 @@ public type Power = record
   end function;
 
   // Convert Self into Unit, or return OutOfRange.
-  public function ToUnit(Self: Power; Unit: PowerUnit): result of (float64, Scale.UnitError);
+  public function ToUnit(Self: Power; Unit: PowerUnit): result of [float64, Scale.UnitError];
   begin
     return Scale.FromCanonical(Self.WattsValue, PowerFactor(Unit));
   end function;
 
   // Convert Self into milliwatts, or return OutOfRange.
-  public function ToMilliwatts(Self: Power): result of (float64, Scale.UnitError);
+  public function ToMilliwatts(Self: Power): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(PowerUnit.Milliwatt);
   end function;
 
   // Convert Self into kilowatts, or return OutOfRange.
-  public function ToKilowatts(Self: Power): result of (float64, Scale.UnitError);
+  public function ToKilowatts(Self: Power): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(PowerUnit.Kilowatt);
   end function;
 
   // Convert Self into megawatts, or return OutOfRange.
-  public function ToMegawatts(Self: Power): result of (float64, Scale.UnitError);
+  public function ToMegawatts(Self: Power): result of [float64, Scale.UnitError];
   begin
     return Self.ToUnit(PowerUnit.Megawatt);
   end function;
@@ -875,7 +875,7 @@ public type Power = record
   end function;
 
   // Return the dimensionless ratio Self / Divisor, or ZeroDivisor / OutOfRange.
-  public function Ratio(Self: Power; Divisor: Power): result of (float64, Scale.UnitError);
+  public function Ratio(Self: Power; Divisor: Power): result of [float64, Scale.UnitError];
   begin
     return Scale.Ratio(Self.WattsValue, Divisor.WattsValue);
   end function;

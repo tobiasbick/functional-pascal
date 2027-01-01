@@ -25,7 +25,7 @@ begin
   return Codes + [$2013];
 end function;
 
-function Bake(Font: T.Font; Codes: array of int64; Sdf: boolean): result of (T.Atlas, T.FontError);
+function Bake(Font: T.Font; Codes: array of int64; Sdf: boolean): result of [T.Atlas, T.FontError];
 begin
   if Sdf then
     return T.BakeSdf(Font, Codes, 24.0, T.SdfOptions(), T.Limits());
@@ -38,9 +38,9 @@ function Measure(
   Font: T.Font;
   Codes: array of int64;
   Sdf: boolean
-): result of (boolean, T.FontError);
+): result of [boolean, T.FontError];
 requires Codes.Length() = 192;
-ensures (Done: result of (boolean, T.FontError)): not (Done is Ok(false));
+ensures (Done: result of [boolean, T.FontError]): not (Done is Ok(false));
 begin
   var Times: array of uint64 := [];
   for I: int64 := 0 to 7 do
@@ -77,9 +77,9 @@ function Memory(
   Codes: array of int64;
   Sdf: boolean;
   During: boolean
-): result of (boolean, T.FontError);
+): result of [boolean, T.FontError];
 requires Codes.Length() = 192;
-ensures (Done: result of (boolean, T.FontError)): not (Done is Ok(false));
+ensures (Done: result of [boolean, T.FontError]): not (Done is Ok(false));
 begin
   var Marker: array of uint8 := [];
   if During then
@@ -98,9 +98,9 @@ begin
   return Ok(true);
 end function;
 
-function Run(Family: string): result of (boolean, T.FontError);
+function Run(Family: string): result of [boolean, T.FontError];
 requires Family <> '';
-ensures (Done: result of (boolean, T.FontError)): not (Done is Ok(false));
+ensures (Done: result of [boolean, T.FontError]): not (Done is Ok(false));
 begin
   const Font: T.Font := try T.LoadSystem(Family, T.Limits());
   const Codes: array of int64 := Repertoire();
@@ -135,7 +135,5 @@ begin
       Console.WriteErrorLn($'Cannot load or bake {Family}.');
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

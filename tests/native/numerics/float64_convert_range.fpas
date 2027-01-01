@@ -6,7 +6,5 @@ uses Std.Math as Math;
 
 begin
   discard cast Math.Round(9223372036854775808.0) as int64;
-end;
-
 end program;
 

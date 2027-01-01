@@ -8,7 +8,9 @@ uses Tests.Reference.Developer.Inspection.Native as T;
 uses Tests.Reference.Developer.Native as N;
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Draw Tests for Id in Ui with Options and Rows, Count. Return the native Test result.
 public function Tests(

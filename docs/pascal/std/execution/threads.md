@@ -6,7 +6,7 @@ Use it when the calling thread waits in a blocking C call (such as a GUI window 
 | Routine | Behavior |
 | --- | --- |
 | `Run(Body, Limit)` | Run `Body` on the calling thread and admit each started child on its own OS thread. At most `Limit` child threads run at once. |
-| `Start(Within, Work, Settings)` | Start `Work` on an OS thread in `Within` with `Options` (`Name`). Return its `Handle of (A, E)`. |
+| `Start(Within, Work, Settings)` | Start `Work` on an OS thread in `Within` with `Options` (`Name`). Return its `Handle of [A, E]`. |
 | `Name(Thread)` | Return the configured label of `Thread`. |
 | `Poll(Thread)` | Return `Pending`, `Running`, `Finished(Outcome)`, or `Cancelled` without waiting. |
 | `Join(Thread)` | Wait until `Thread` stops. Return `Some(Outcome)` or `None` after cancellation. |
@@ -32,11 +32,12 @@ type Fault = error
   Failed;
 end error;
 
-function Compute(Within: Threads.Scope): result of (int64, Fault);
+function Compute(Within: Threads.Scope): result of [int64, Fault];
 begin
-  const Worker: Threads.Handle of (int64, Fault) := Threads.Start(
+  const Worker: Threads.Handle of [int64, Fault] := Threads.Start(
     Within,
-    function(): result of (int64, Fault) begin
+    function(): result of [int64, Fault];
+    begin
       return Ok(42);
     end function,
     Threads.Options(Name := 'worker')
@@ -63,8 +64,6 @@ end procedure;
 
 begin
   Main();
-end;
-
 end program;
 
 ```

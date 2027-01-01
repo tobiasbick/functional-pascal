@@ -21,7 +21,7 @@ public function Callers(
   Captured: Inputs.Snapshot;
   Target: int64;
   Argument: string
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   if S.Trim(Argument) = '' then
     return Error('Supply an expression for --append-argument.');
@@ -134,12 +134,13 @@ begin
   if S.Trim(Outer) <> '' then
     return false;
   end if;
-  const Body: string := S.Replace(Text.Decode(Data, Line, Past), #13#10, #10);
-  const Code: string := '  procedure ' + Name + '();'#10 + Outer + '  begin'#10'  ' + S.Replace(
+  const Body: string := S.Replace(Text.Decode(Data, Line, Past), #13 + #10, #10);
+  const Code: string := '  procedure ' + Name + '();' + #10 + Outer + '  begin' + #10 + '  ' +
+    S.Replace(
     Body,
     #10,
-    #10'  '
-  ) + #10 + Outer + '  end procedure;'#10#10 + Outer;
+    #10 + '  '
+  ) + #10 + Outer + '  end procedure;' + #10 + #10 + Outer;
   Changes.Put(var Work, File.Document, Block.StartByte, Block.StartByte, Code);
   Changes.Put(var Work, File.Document, Start, Past, Name + '();');
   return true;

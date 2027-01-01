@@ -40,7 +40,7 @@ public type Model = record
   // Logical cell at the center of the playfield.
   public Center: T.Cell := T.Cell();
   // Cell under the pointer or None in the margins.
-  public Cursor: option of T.Cell := Some(T.Cell(X := -1, Y := -1));
+  public Cursor: option of [T.Cell] := Some(T.Cell(X := -1, Y := -1));
   // World magnification.
   public Zoom: int32 := 1;
   // Workshop placements in this session.
@@ -48,12 +48,12 @@ public type Model = record
   // Workshop removals in this session.
   public Removed: int64 := 0;
   // Independent journeys on the square and axial maps in travel mode.
-  public SquareTrip: option of Travel.Journey := None;
+  public SquareTrip: option of [Travel.Journey] := None;
   // Axial traveler, shared by the two hex views.
-  public AxialTrip: option of Travel.Journey := None;
+  public AxialTrip: option of [Travel.Journey] := None;
 
   // Return the active journey of Self, or None in workshop mode.
-  public function Trip(Self: Model): option of Travel.Journey;
+  public function Trip(Self: Model): option of [Travel.Journey];
   begin
     return if Hex(Self.Style) then
       Self.AxialTrip
@@ -76,11 +76,11 @@ public type Model = record
   public function WithTravel(Self: Model): Model;
   ensures (Next: Model): Next.Trip() is Some(_);
   begin
-    return Self with
-      SquareTrip := Some(Travel.Open(Self.Square));
-      AxialTrip := Some(Travel.Open(Self.Axial));
-      Cursor := None;
-    end with;
+    return Self with (
+      SquareTrip := Some(
+        Travel.Open(Self.Square)
+      ), AxialTrip := Some(Travel.Open(Self.Axial)), Cursor := None
+    );
   end function;
 end record;
 
@@ -93,7 +93,7 @@ public type Action = enum
   // Switch between the two zoom levels.
   Zoom;
   // Move the preview to Position.
-  Hover(Position: option of T.Cell);
+  Hover(Position: option of [T.Cell]);
   // Build at Position on the displayed grid Kind or remove a workshop when Erase is true.
   Edit(Kind: T.Topology; Position: T.Cell; Erase: boolean);
   // Apply Order to the island shown by the displayed grid Kind.
@@ -210,7 +210,7 @@ begin
 
   State.Cursor := Some(Position);
   if Erase then
-    const Current: option of T.Occupant := Board.Read(Position).Unwrap().Object;
+    const Current: option of [T.Occupant] := Board.Read(Position).Unwrap().Object;
     if (Current is None) or (Current.Unwrap().Kind <> Workshop) then
       return;
     end if;
@@ -245,14 +245,14 @@ begin
     when Action.Select(const Style: T.Shape):
       Next.Style := Style;
     when Action.Pan(const Offset: T.Cell):
-      const NewCenter: option of T.Cell := State.Center.Shift(Offset);
+      const NewCenter: option of [T.Cell] := State.Center.Shift(Offset);
       if (NewCenter is Some(_)) and State.Board().Config().Grid.Contains(NewCenter.Unwrap()) then
         Next.Center := NewCenter.Unwrap();
         Next.Cursor := None;
       end if;
     when Action.Zoom:
       Next.Zoom := 3 - State.Zoom;
-    when Action.Hover(const Position: option of T.Cell):
+    when Action.Hover(const Position: option of [T.Cell]):
       Next.Cursor := Position;
     when Action.Edit(const Kind: T.Topology, const Position: T.Cell, const Erase: boolean):
       if State.Trip() is None then
@@ -269,10 +269,10 @@ begin
   return Next;
 end function;
 
-function Update(Previous: Model; Tick: Game.Tick of Action): Game.Transition of (Model, int64);
+function Update(Previous: Model; Tick: Game.Tick of [Action]): Game.Transition of [Model, int64];
 begin
   var State: Model := Previous;
-  for Item: Game.Action of Action in Tick.Actions do
+  for Item: Game.Action of [Action] in Tick.Actions do
     State := Apply(State, Item.Value);
   end for;
 
@@ -285,8 +285,8 @@ begin
 end function;
 
 // Return a turn-based session for Initial. Map edits have no external effects.
-public function Session(Initial: Model): Game.Session of (Model, Action, int64, Model);
-ensures (State: Game.Session of (Model, Action, int64, Model)): State.TurnBased();
+public function Session(Initial: Model): Game.Session of [Model, Action, int64, Model];
+ensures (State: Game.Session of [Model, Action, int64, Model]): State.TurnBased();
 begin
   return Game.Start(Initial, Update, Picture, Game.Options(Mode := Game.Mode.TurnBased)).Unwrap();
 end function;

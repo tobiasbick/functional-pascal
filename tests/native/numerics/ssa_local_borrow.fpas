@@ -27,7 +27,5 @@ begin
   end if;
 
   Console.WriteLn('42');
-end;
-
 end program;
 

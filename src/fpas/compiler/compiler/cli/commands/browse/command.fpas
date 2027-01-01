@@ -156,7 +156,7 @@ function Browse(
   Call: Cli.Invocation;
   Context: int64;
   var Out: Report.Output
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   const Listing: boolean := Call.CommandName = 'files';
   const HasRoot: boolean := if Listing then
@@ -180,7 +180,7 @@ begin
     Glob := Optional(Call, '--glob'),
     Tests := Call.IsSupplied('--tests')
   );
-  var Query: option of Search.Request := None;
+  var Query: option of [Search.Request] := None;
   if not Listing then
     Query := Some(
       try Search.Prepare(

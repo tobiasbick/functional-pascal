@@ -68,7 +68,7 @@ begin
 end procedure;
 
 // Open ArchivePath as a scoped File.Reader and extract it via Zip.ExtractFileToDirectory.
-function ExtractZipFile(ArchivePath: string; Destination: string): result of (uint64, Zip.ZipError);
+function ExtractZipFile(ArchivePath: string; Destination: string): result of [uint64, Zip.ZipError];
 begin
   using const Input: File.Reader := File.OpenRead(ArchivePath).Unwrap();
   const Channel: File.FileChannel := File.Share(Input).Unwrap();

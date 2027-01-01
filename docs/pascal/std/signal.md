@@ -43,8 +43,6 @@ begin
   Console.WriteLn($'layout: ch={Layout.Channels} hann_cg={Coherent:F2} hann_npg={NoiseGain:F3}');
   Console.WriteLn($'zero_db={ZeroDb} conv_len={Conv.Length()} bq_stable={Coeffs.IsStable()}');
   Console.WriteLn($'tail_frames={Flushed} latency={Fir.LatencyFrames()}');
-end;
-
 end program;
 
 ```

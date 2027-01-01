@@ -7,9 +7,9 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Views as Views;
 
 // Wrap Label at word boundaries within Width terminal columns. M is the message type.
-public function Wrap of M(Label: string; Width: int64): array of Views.View of M;
+public function Wrap of [M](Label: string; Width: int64): array of Views.View of [M];
 begin
-  var Result: array of Views.View of M := [];
+  var Result: array of Views.View of [M] := [];
   var Current: string := '';
   for Word: string in Strings.Split(Label, ' ') do
     if (Current <> '') and (Tui.Width(Current) + Tui.Width(Word) + 1 > Width) then

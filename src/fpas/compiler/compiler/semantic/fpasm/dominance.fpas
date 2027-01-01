@@ -161,7 +161,7 @@ public function Analyze(
 ): Graph;
 begin
   var G: Graph := Graph(Features := Features);
-  var Blocks: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Blocks: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var Id: int64 := Body.FirstChild;
   if (Id < 0) or (Model.NodeAt(Item, Id).Name <> 'entry') then
     Model.TokenProblem(
@@ -189,7 +189,7 @@ begin
   end while;
 
   G.Blocks := ArrayList.Finish(Blocks);
-  var FlowBlocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  var FlowBlocks: ArrayList.Buffer of [Ssa.Block] := ArrayList.Empty();
   for B: int64 := 0 to G.Blocks.Length() - 1 do
     const Resolved: Ssa.Block := IndexBlock(var Item, var G, Names, B);
     if Item.Problems.Length() > 0 then

@@ -14,7 +14,7 @@ uses Shared.People as P;
 
 type Msg = Model.Message;
 
-type View = Gui.View of Msg;
+type View = Gui.View of [Msg];
 
 const Secondary: L.Color := L.Color.Theme(L.ColorRole.TextSecondary);
 
@@ -40,7 +40,8 @@ begin
         G.Field(Name := 'Role', Icon := #58531, Values := ['Owner', 'Admin', 'Member'])
       ], Value := Value
     ),
-    function(V: G.Filters): Msg begin
+    function(V: G.Filters): Msg;
+    begin
       return Msg.Filter(V);
     end function
   );
@@ -57,7 +58,8 @@ function People(S: Model.State): View;
         [
           View.Avatar(Item.Name, F.AvatarStyle(Points := 24.0)), View.GridEdit(
             G.Editor(Id := 'name' + P.Num(Index), Value := Item.Name, Capacity := 48),
-            function(Value: string): Msg begin
+            function(Value: string): Msg;
+            begin
               return Msg.Rename(Index, Value);
             end function
           )
@@ -95,7 +97,8 @@ begin
         G.Column(Title := 'Score', Width := 130.0, Right := true, Sortable := true)
       ]
     ), Row,
-    function(V: G.State): Msg begin
+    function(V: G.State): Msg;
+    begin
       return Msg.Rows(V);
     end function
   );
@@ -105,7 +108,7 @@ function Files(S: Model.State): View;
   function Row(
     Name: string;
     Depth: int32;
-    Open: option of boolean;
+    Open: option of [boolean];
     Icon: string;
     Count: string;
     Size: string
@@ -114,7 +117,8 @@ function Files(S: Model.State): View;
     return [
       View.TreeCell(
         G.Node(Label := Name, Depth := Depth, Open := Open, Icon := Icon),
-        function(V: boolean): Msg begin
+        function(V: boolean): Msg;
+        begin
           return Msg.Branch(Depth, V);
         end function
       ),
@@ -144,11 +148,10 @@ begin
       D.Column(Title := 'Size', Width := L.Extent.Fixed(100.0), Right := true)
     ],
     D.Sort(),
-    function(V: D.Sort): Msg begin
+    function(V: D.Sort): Msg;
+    begin
       return Msg.Rows(
-        S.Grid with
-          Sort := V;
-        end with
+        S.Grid with (Sort := V)
       );
     end function,
     Rows,

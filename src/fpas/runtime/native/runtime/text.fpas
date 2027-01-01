@@ -196,7 +196,7 @@ begin
     Start := Start - cast 1 as uint64;
     Mem.StoreU8(Digits, Start, cast (Digit + cast 48 as uint64) as uint8);
     Rest := Quotient;
-  until Rest = cast 0 as uint64;
+  end repeat until Rest = cast 0 as uint64;
 
   return Start;
 end function;

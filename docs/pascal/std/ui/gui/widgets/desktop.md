@@ -14,7 +14,7 @@ program EditorTabs;
 uses Std.Ui.Gui.Desktop as Desk;
 uses Std.Ui.Gui.Views as Views;
 
-type View = Views.View of int64;
+type View = Views.View of [int64];
 
 function SelectTab(Value: Desk.Event): int64;
 begin
@@ -32,8 +32,6 @@ begin
   const Sample: View := View.Desktop(
     Desk.Scene(Id := 'documents', Content := Desk.Item.Documents(Tabs, 0), Changed := SelectTab)
   );
-end;
-
 end program;
 
 ```

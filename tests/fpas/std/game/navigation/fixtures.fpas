@@ -58,7 +58,7 @@ begin
 end function;
 
 // Return the entry cost from Origin to Destination, with a discount on roads.
-function Price(Origin: N.Location; Destination: N.Location): option of int32;
+function Price(Origin: N.Location; Destination: N.Location): option of [int32];
 requires Origin.Position <> Destination.Position;
 begin
   return if Destination.Tile.Overlay is Some(_) then

@@ -10,7 +10,9 @@ uses Pages.Capture.State as CaptureState;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Mouse(
   Ui: Raw.Context;
@@ -38,18 +40,18 @@ const Second: string := '../docs/images/smart.png';
 
 procedure FileAt(Ui: Raw.Context; Name: string; X: float32; Y: float32);
 begin
-  using const File: C.Block of C.Char := C.TextBlock(Name);
-  using const Table: C.Block of cpointer of C.Char := C.Allocate(1);
+  using const File: C.Block of [C.Char] := C.TextBlock(Name);
+  using const Table: C.Block of [cpointer of C.Char] := C.Allocate(1);
   Table.Store(0, File.Address());
   Drop(Ui, Table.Address(), 1, X, FramesUi.WindowY(Y));
 end procedure;
 
 procedure Mixed(Ui: Raw.Context);
 begin
-  using const A: C.Block of C.Char := C.TextBlock('ignored.txt');
-  using const B: C.Block of C.Char := C.TextBlock('Note.PDF');
-  using const D: C.Block of C.Char := C.TextBlock('photo.png');
-  using const Table: C.Block of cpointer of C.Char := C.Allocate(3);
+  using const A: C.Block of [C.Char] := C.TextBlock('ignored.txt');
+  using const B: C.Block of [C.Char] := C.TextBlock('Note.PDF');
+  using const D: C.Block of [C.Char] := C.TextBlock('photo.png');
+  using const Table: C.Block of [cpointer of C.Char] := C.Allocate(3);
   Table.Store(0, A.Address());
   Table.Store(1, B.Address());
   Table.Store(2, D.Address());

@@ -19,10 +19,10 @@ function BuildPair(
   Fragment: S.Stage;
   OverSlot: cpointer of uint64;
   AddSlot: cpointer of uint64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Data: Driver.View := Context.Session.Data;
-  using const Handles: C.Block of uint64 := C.Allocate(2);
+  using const Handles: C.Block of [uint64] := C.Allocate(2);
   using const Pair: Modules.Pair := Modules.Pair(
     Data := Data,
     Handles := Handles.Address()
@@ -47,7 +47,7 @@ function Build(
   Context: Canvas.Context;
   Pass: uint64;
   Format: uint32
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Data: Driver.View := Context.Session.Data;
   const Inspect: Abi.QueryFormat := C.Assume(
@@ -105,9 +105,9 @@ public function Prepare(
   Pass: uint64;
   Format: uint32;
   Sdf: boolean
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires Pass <> 0;
-ensures (Outcome: result of (boolean, Model.VulkanError)): Outcome is Error(_) or Outcome is
+ensures (Outcome: result of [boolean, Model.VulkanError]): Outcome is Error(_) or Outcome is
   Ok(true);
 begin
   if (Format <> 43) and (Format <> 50) then

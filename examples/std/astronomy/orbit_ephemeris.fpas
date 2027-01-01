@@ -174,7 +174,5 @@ begin
   Console.WriteLn(
     $'leo T closure: dr={PositionDiffMeters(LeoFull.Position, LeoInitial.Position):E3} m dv={VelocityDiffMps(LeoFull.Velocity, LeoInitial.Velocity):E3} m/s'
   );
-end;
-
 end program;
 

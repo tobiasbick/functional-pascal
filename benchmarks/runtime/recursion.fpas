@@ -58,7 +58,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Total}');
-end;
-
 end program;
 

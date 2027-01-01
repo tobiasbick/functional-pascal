@@ -50,7 +50,7 @@ begin
   return true;
 end function;
 
-function DecodeFileUri(Bytes: cpointer of uint8; Start: int64; Stop: int64): option of string;
+function DecodeFileUri(Bytes: cpointer of uint8; Start: int64; Stop: int64): option of [string];
 begin
   var EndPos: int64 := Stop;
   while (EndPos > Start) and (C.Load(C.Offset(Bytes, EndPos - 1)) = 13) do
@@ -76,7 +76,7 @@ begin
     PathStart := PathStart + Local.Length() - 1;
   end if;
 
-  var Decoded: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Decoded: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   ArrayList.Reserve(var Decoded, EndPos - PathStart);
   var I: int64 := PathStart;
   while I < EndPos do
@@ -116,7 +116,7 @@ public function Parse(Bytes: cpointer of uint8; ByteLen: int64): array of string
 requires ByteLen >= 0;
 ensures (Paths: array of string): Paths.Length() <= ByteLen;
 begin
-  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
+  var Paths: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Start: int64 := 0;
   while Start < ByteLen do
     var Stop: int64 := Start;

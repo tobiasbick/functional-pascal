@@ -30,7 +30,5 @@ begin
     else
       panic('constant label');
   end case;
-end;
-
 end program;
 

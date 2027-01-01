@@ -92,9 +92,7 @@ end procedure;
 procedure PlayingSceneExposesMapPickingAndWindSwayOnVisibleTufts();
 begin
   const View: G.Viewport := MakeCoverView();
-  const Current: M.Model := PlayingModel() with
-    Tick := 10;
-  end with;
+  const Current: M.Model := PlayingModel() with (Tick := 10);
   const Drawn: S.Scene := Scene.Draw(Current, View);
   Assert.Equal(0, Drawn.Layers.Length());
   Assert.IsTrue(Drawn.Map is Some(_));
@@ -104,9 +102,7 @@ begin
   Assert.IsTrue(Drawn.Triangles.Length() > 546);
   // Grass tips move in the sorted mesh while the roots stay fixed.
   const Later: S.Scene := Scene.Draw(
-    Current with
-      Tick := 20;
-    end with, View
+    Current with (Tick := 20), View
   );
   var Moving: boolean := false;
   for I: int64 := 0 to Drawn.Triangles.Length() - 1 do
@@ -132,7 +128,7 @@ begin
   const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(
     OriginLift
   ) as int32;
-  const CenterHit: option of Tm.Cell := World.PickHex(
+  const CenterHit: option of [Tm.Cell] := World.PickHex(
     Current.Island, Display, Assets.GridWidth div 2, CenterY
   );
   Assert.IsTrue(CenterHit is Some(_));
@@ -153,9 +149,7 @@ begin
   );
   const Modals: array of string := ['', Hud.DialogPause, MenuView.DialogSettings];
   for ModalId: string in Modals do
-    const Local: Ui.State := OpenAll with
-      Modal := ModalId;
-    end with;
+    const Local: Ui.State := OpenAll with (Modal := ModalId);
     const Page: Ui.Page := MenuView.Build(Current, Local, View, Theme.Cozy(None));
     const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
     const Drawn: S.Scene := Ui.Draw(Scene.Draw(Current, View), Layout, Local).Unwrap();
@@ -178,24 +172,24 @@ begin
   const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);
   const Local: Ui.State := Ui.State(Panels := [Hud.WinStock: true]);
 
-  const Speed2: Ui.Reply of M.Action := MenuState.Handle(
+  const Speed2: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(Hud.BtnSpeed2), Local, Current, Display
   );
   Assert.IsTrue(Speed2.Action is Some(M.Action.SetSpeed(2)));
 
-  const Explore: Ui.Reply of M.Action := MenuState.Handle(
+  const Explore: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(Hud.BtnExploreHere), Local, Current, Display
   );
   Assert.IsTrue(Explore.Action is Some(_));
   Assert.IsTrue(Explore.Action.Unwrap() is M.Action.ExploreHex(_));
 
-  const Back: Ui.Reply of M.Action := MenuState.Handle(
+  const Back: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(Hud.BtnMainMenu), Local, Current, Display
   );
   Assert.IsTrue(Back.Changes[0] is Ui.Change.Dismiss);
   Assert.IsTrue(Back.Action is Some(M.Action.ReturnToTitle));
 
-  var Session: Game.Session of (M.Model, M.Action, int64, M.Model) := M.StartSession(Current);
+  var Session: Game.Session of [M.Model, M.Action, int64, M.Model] := M.StartSession(Current);
   discard Game.QueueAction(
     var Session,
     Game.Action(Target := 1, Sequence := 1, Value := M.Action.SetSpeed(0))
@@ -245,7 +239,7 @@ end procedure;
 procedure RightClickDragPansWithoutExploringAndShortRightClickExplores();
 begin
   const Current: M.Model := PlayingModel();
-  var Session: Game.Session of (M.Model, M.Action, int64, M.Model) := M.StartSession(Current);
+  var Session: Game.Session of [M.Model, M.Action, int64, M.Model] := M.StartSession(Current);
   discard Game.QueueAction(
     var Session,
     Game.Action(Target := 1, Sequence := 1, Value := M.Action.BeginPan(400, 300))
@@ -309,7 +303,7 @@ begin
   const CenterY: int32 := Assets.GridHeight div 2 - cast Math.RoundAwayFromZero(
     OriginLift
   ) as int32;
-  const Hit: option of Tm.Cell := World.PickHex(Close, Display, Assets.GridWidth div 2, CenterY);
+  const Hit: option of [Tm.Cell] := World.PickHex(Close, Display, Assets.GridWidth div 2, CenterY);
   Assert.IsTrue(Hit is Some(_));
   Assert.Equal(Tm.Cell(X := 0, Y := 0), Hit.Unwrap());
 end procedure;

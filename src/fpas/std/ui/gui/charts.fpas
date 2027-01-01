@@ -216,7 +216,7 @@ public type Tree = record
   // Label format.
   public Format: NumberStyle := NumberStyle.Compact;
   // Enable selection with an index or minus one for no selection.
-  public Selected: option of int32 := None;
+  public Selected: option of [int32] := None;
 end record;
 
 // Web settings and values.
@@ -370,7 +370,7 @@ public type Dial = record
   // Minus one hides endpoints.
   public Ticks: int32 := 0;
   // Target marker.
-  public Target: option of float32 := None;
+  public Target: option of [float32] := None;
   // Gauge appearance.
   public Style: DialStyle := DialStyle.Auto;
   // Supporting text.
@@ -458,13 +458,13 @@ public type Plot = enum
 end enum;
 
 // Chart with an optional message of type M.
-public type Figure of M = record
+public type Figure of [M] = record
   // Stable identity.
   public Id: string;
   // Chart data and appearance.
   public Plot: Plot;
   // Map the CUI mark or crosshair index to a message.
-  public Hit: option of function(Index: int64): M := None;
+  public Hit: option of [function(Index: int64): M] := None;
 end record;
 
 end unit;

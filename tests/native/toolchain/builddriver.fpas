@@ -238,13 +238,13 @@ begin
   ] do
     discard Dir.CreateAll(Harness.Join(Home, Folder)).Unwrap();
   end for;
-  var Sources: string := Digest('{}') + ' src/fpas/compiler/fpas.fpasproj'#13#10;
+  var Sources: string := Digest('{}') + ' src/fpas/compiler/fpas.fpasproj' + #13 + #10;
   for Path: string in [
     'bootstrap.sh', 'bootstrap.ps1', 'LICENSE.md', 'third-party/cui/web/cui-wasm32.wasm',
     'docs/pascal/agents/help.md', 'src/fpas/std/demo.fpas'
   ] do
     Harness.Write(Home, Path, 'sample');
-    Sources := Sources + Digest('sample') + ' ' + Path + #13#10;
+    Sources := Sources + Digest('sample') + ' ' + Path + #13 + #10;
   end for;
 
   discard Dir.CreateAll(Harness.Join(Sdk, 'docs')).Unwrap();

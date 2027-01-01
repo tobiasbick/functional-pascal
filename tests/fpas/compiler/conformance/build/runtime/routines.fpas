@@ -13,7 +13,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Compile(Work.Directory, Harness.Fixture('runtime/raw-memory.fpas'), 'program.elf');
   const Stress: dict of string to string := ['FPAS_NATIVE_ARC_STRESS': '1'];
-  discard Harness.RunWithEnv(Work.Directory, 'program.elf', [], Stress, [], 0, 'live'#10);
+  discard Harness.RunWithEnv(Work.Directory, 'program.elf', [], Stress, [], 0, 'live' + #10);
 end procedure;
 
 @Test.Fact
@@ -22,24 +22,26 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Compile(Work.Directory, Harness.Fixture('runtime/raw-call.fpas'), 'program.elf');
   const Stress: dict of string to string := ['FPAS_NATIVE_ARC_STRESS': '1'];
-  discard Harness.RunWithEnv(Work.Directory, 'program.elf', [], Stress, [], 0, 'raw call'#10);
+  discard Harness.RunWithEnv(Work.Directory, 'program.elf', [], Stress, [], 0, 'raw call' + #10);
 end procedure;
 
 @Test.Fact
 procedure RunsRuntimeRoutineCCall();
 begin
-  Harness.CompileAndRun('runtime/raw-system.fpas', 0, 'raw system'#10, []);
+  Harness.CompileAndRun('runtime/raw-system.fpas', 0, 'raw system' + #10, []);
 end procedure;
 
 @Test.Fact
 procedure RejectsRuntimeRoutineCCallWithManagedType();
 begin
   Harness.RejectSource(
-    'program ManagedCCall;'#10 +
-    'uses Runtime as Rt;'#10 +
-    'library LibC'#10'  linux ''libc.so.6'';'#10'  freebsd ''libc.so.7'';'#10'  windows ''msvcrt.dll'';'#10'end library;'#10 +
-    '@Rt.Routine'#10'function Length(Text: string): uint64 external LibC name ''strlen'';'#10 +
-    'begin'#10'  null;'#10'end;'#10'end program;',
+    'program ManagedCCall;' + #10 +
+    'uses Runtime as Rt;' + #10 +
+    'library LibC' + #10 + '  linux ''libc.so.6'';' + #10 + '  freebsd ''libc.so.7'';' + #10 +
+    '  windows ''msvcrt.dll'';' + #10 + 'end library;' + #10 +
+    '@Rt.Routine' + #10 + 'function Length(Text: string): uint64 external LibC name ''strlen'';' +
+    #10 +
+    'begin' + #10 + '  null;' + #10 + 'end program;',
     ['Unsupported runtime C parameter type or mode']
   );
 end procedure;
@@ -48,11 +50,12 @@ end procedure;
 procedure RejectsRuntimeServiceOutsideBundledImage();
 begin
   Harness.RejectSource(
-    'program ManagedService;'#10 +
-    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
-    '@Rt.Routine'#10'function ServiceResult(): uint64;'#10 +
-    'begin return Mem.Service(cast 1 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64); end function;'#10 +
-    'begin discard ServiceResult(); end; end program;',
+    'program ManagedService;' + #10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;' + #10 +
+    '@Rt.Routine' + #10 + 'function ServiceResult(): uint64;' + #10 +
+    'begin return Mem.Service(cast 1 as uint64, cast 0 as uint64, cast 0 as uint64, cast 0 as uint64); end function;' +
+    #10 +
+    'begin discard ServiceResult(); end program;',
     ['Runtime services require the bundled runtime image']
   );
 end procedure;
@@ -66,7 +69,7 @@ end procedure;
 @Test.Fact
 procedure RunsLayoutConstants();
 begin
-  Harness.CompileAndRun('runtime/layout.fpas', 0, 'layout'#10, []);
+  Harness.CompileAndRun('runtime/layout.fpas', 0, 'layout' + #10, []);
 end procedure;
 
 // The ordinary transfer skips direct SSA holds. The audit must still count them.
@@ -95,7 +98,7 @@ begin
     Stress,
     ['FPAS_NATIVE_ARC_AUDIT'],
     0,
-    'live'#10
+    'live' + #10
   );
   Assert.ContainsText(' live=0 ', TraceRun.Diagnostic);
   if Audit then
@@ -110,17 +113,16 @@ end procedure;
 procedure RejectsRuntimeString();
 begin
   Harness.RejectSource(
-    'program RuntimeString;'#10 +
-    'uses Runtime as Rt;'#10 +
-    '@Rt.Routine'#10 +
-    'function Name(): string;'#10 +
-    'begin'#10 +
-    '  return ''x'';'#10 +
-    'end function;'#10 +
-    'begin'#10 +
-    '  discard Name();'#10 +
-    'end;'#10 +
-    'end program;'#10, ['A runtime routine requires an untraced integer, boolean or address']
+    'program RuntimeString;' + #10 +
+    'uses Runtime as Rt;' + #10 +
+    '@Rt.Routine' + #10 +
+    'function Name(): string;' + #10 +
+    'begin' + #10 +
+    '  return ''x'';' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  discard Name();' + #10 +
+    'end program;' + #10, ['A runtime routine requires an untraced integer, boolean or address']
   );
 end procedure;
 
@@ -128,17 +130,16 @@ end procedure;
 procedure RejectsRuntimeHostCall();
 begin
   Harness.RejectSource(
-    'program RuntimeHost;'#10 +
-    'uses Runtime as Rt; uses Std.Console as Console;'#10 +
-    '@Rt.Routine'#10 +
-    'procedure Talk();'#10 +
-    'begin'#10 +
-    '  Console.WriteLn(''no'');'#10 +
-    'end procedure;'#10 +
-    'begin'#10 +
-    '  Talk();'#10 +
-    'end;'#10 +
-    'end program;'#10, ['A runtime routine cannot call an ordinary routine']
+    'program RuntimeHost;' + #10 +
+    'uses Runtime as Rt; uses Std.Console as Console;' + #10 +
+    '@Rt.Routine' + #10 +
+    'procedure Talk();' + #10 +
+    'begin' + #10 +
+    '  Console.WriteLn(''no'');' + #10 +
+    'end procedure;' + #10 +
+    'begin' + #10 +
+    '  Talk();' + #10 +
+    'end program;' + #10, ['A runtime routine cannot call an ordinary routine']
   );
 end procedure;
 
@@ -146,21 +147,20 @@ end procedure;
 procedure RejectsRuntimeCall();
 begin
   Harness.RejectSource(
-    'program RuntimeCall;'#10 +
-    'uses Runtime as Rt;'#10 +
-    'function Plain(): uint64;'#10 +
-    'begin'#10 +
-    '  return cast 1 as uint64;'#10 +
-    'end function;'#10 +
-    '@Rt.Routine'#10 +
-    'function Wrapped(): uint64;'#10 +
-    'begin'#10 +
-    '  return Plain();'#10 +
-    'end function;'#10 +
-    'begin'#10 +
-    '  discard Wrapped();'#10 +
-    'end;'#10 +
-    'end program;'#10, ['A runtime routine cannot call an ordinary routine']
+    'program RuntimeCall;' + #10 +
+    'uses Runtime as Rt;' + #10 +
+    'function Plain(): uint64;' + #10 +
+    'begin' + #10 +
+    '  return cast 1 as uint64;' + #10 +
+    'end function;' + #10 +
+    '@Rt.Routine' + #10 +
+    'function Wrapped(): uint64;' + #10 +
+    'begin' + #10 +
+    '  return Plain();' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  discard Wrapped();' + #10 +
+    'end program;' + #10, ['A runtime routine cannot call an ordinary routine']
   );
 end procedure;
 
@@ -168,12 +168,11 @@ end procedure;
 procedure RejectsOrderedAddress();
 begin
   Harness.RejectSource(
-    'program OrderedAddress;'#10 +
-    'uses Runtime.Memory as Mem;'#10 +
-    'begin'#10 +
-    '  if Mem.NullAddress < Mem.NullAddress then null; end if;'#10 +
-    'end;'#10 +
-    'end program;'#10, ['Only numbers, strings, chars and fieldless enums are ordered']
+    'program OrderedAddress;' + #10 +
+    'uses Runtime.Memory as Mem;' + #10 +
+    'begin' + #10 +
+    '  if Mem.NullAddress < Mem.NullAddress then null; end if;' + #10 +
+    'end program;' + #10, ['Only numbers, strings, chars and fieldless enums are ordered']
   );
 end procedure;
 

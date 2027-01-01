@@ -345,13 +345,13 @@ begin
   var Data: Catalog := Catalog();
   InspectTests(
     var Data, 'example.fpas',
-    'procedure Helper(); begin Harness.RejectSource(S, [''FP9000'']); end procedure;'#10
-    '@Test.Fact procedure A(); begin'#10
-    '// Harness.RejectSource(S, [''FP9001'']);'#10
-    'Harness.RejectSource(''FP9002'', [''FP9003: expected'']);'#10
-    'Assert.DoesNotContainText(''FP9004'', Output); end procedure;'#10
-    '@Test.Theory @Test.InlineData(''source'', ''FP9005'', ''FP9006'')'#10
-    'procedure B(Input: string; Expected: string; Unused: string); begin'#10
+    'procedure Helper(); begin Harness.RejectSource(S, [''FP9000'']); end procedure;' + #10 +
+    '@Test.Fact procedure A(); begin' + #10 +
+    '// Harness.RejectSource(S, [''FP9001'']);' + #10 +
+    'Harness.RejectSource(''FP9002'', [''FP9003: expected'']);' + #10 +
+    'Assert.DoesNotContainText(''FP9004'', Output); end procedure;' + #10 +
+    '@Test.Theory @Test.InlineData(''source'', ''FP9005'', ''FP9006'')' + #10 +
+    'procedure B(Input: string; Expected: string; Unused: string); begin' + #10 +
     'Harness.RejectSource(Input, [Expected]); end procedure;'
   );
 
@@ -395,8 +395,8 @@ end procedure;
 procedure HelpAndCommentsAreNotProductionUses();
 begin
   var Data: Catalog := Definitions();
-  const Body: string := 'uses Compiler.Source.DiagnosticCodes as Codes;'#10 +
-    '// Codes.Panic'#10'when Codes.ContractFailure: null;';
+  const Body: string := 'uses Compiler.Source.DiagnosticCodes as Codes;' + #10 +
+    '// Codes.Panic' + #10 + 'when Codes.ContractFailure: null;';
   Inspect(var Data, 'compiler/cli/docs/example.fpas', Body);
   Assert.IsTrue(Codes.ContractFailure in Data.Help);
   Assert.IsTrue(Data.Used.Length() = 0);
@@ -412,7 +412,7 @@ begin
   const Source: string := S.Replace(Read(Messages), #13, '');
   for Code: string in [Codes.Panic, Codes.AssertionFailure, Codes.StackOverflow] do
     Assert.ContainsText(
-      Data.Codes[Code] + 'Number(): uint64;'#10'begin'#10'  return cast ' + S.Slice(
+      Data.Codes[Code] + 'Number(): uint64;' + #10 + 'begin' + #10 + '  return cast ' + S.Slice(
         Code,
         2,
         4

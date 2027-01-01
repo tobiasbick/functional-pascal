@@ -161,7 +161,7 @@ begin
     if Marker = 'else' then
       break;
     end if;
-  until not (Input.Word in ['elsif', 'else']);
+  end repeat until not (Input.Word in ['elsif', 'else']);
 
   Cursor.Expect(var Input, 'end');
   Cursor.Expect(var Input, 'if');
@@ -240,6 +240,13 @@ begin
   Cursor.Advance(var Input);
   if Marker = 'repeat' then
     BodyChild(var Input, Body, Id);
+    if Cursor.At(Input, 'until') then
+      Cursor.Problem(var Input, 'Close the loop with end repeat until followed by the condition.');
+    else
+      Cursor.Expect(var Input, 'end');
+      Cursor.Expect(var Input, 'repeat');
+    end if;
+
     Cursor.Expect(var Input, 'until');
     ValueChild(var Input, Body, Id);
     return;
@@ -356,7 +363,24 @@ begin
       ParallelBlock(var Input, Body, Id);
     when 'break', 'continue', 'null':
       Cursor.Advance(var Input);
-    when 'discard', 'panic', 'return':
+    when 'panic':
+      Cursor.Advance(var Input);
+      const Opened: boolean := Cursor.Accept(var Input, '(');
+      if not Opened then
+        Cursor.Problem(var Input, 'Enclose the panic message in parentheses. Use panic(Message).');
+      elsif Cursor.At(Input, ')') then
+        Cursor.Problem(var Input, 'panic needs one message expression.');
+      end if;
+
+      ValueChild(var Input, Body, Id);
+      if Opened then
+        if Cursor.At(Input, ',') then
+          Cursor.Problem(var Input, 'panic needs one message expression.');
+        else
+          Cursor.Expect(var Input, ')');
+        end if;
+      end if;
+    when 'discard', 'return':
       Cursor.Advance(var Input);
       if Marker <> 'return' or not Cursor.At(Input, ';') then
         ValueChild(var Input, Body, Id);

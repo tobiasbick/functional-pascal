@@ -50,7 +50,7 @@ public type State = record
   // Previous bitmap restored into MemDc before release.
   public OldBitmap: uint64;
   // Direct pointer to the DIB section pixels, or None when unallocated.
-  public Bits: option of cpointer of uint8;
+  public Bits: option of [cpointer of uint8];
   // Allocated DIB width in pixels.
   public Width: int32;
   // Allocated DIB height in pixels.
@@ -69,7 +69,7 @@ function CreateDibSection(
   Dc: uint64;
   Info: cpointer of BitmapInfo;
   Usage: uint32;
-  var Bits: option of cpointer of uint8;
+  var Bits: option of [cpointer of uint8];
   Section: uint64;
   Offset: uint32
 ): uint64 external Gdi name 'CreateDIBSection';
@@ -160,7 +160,7 @@ begin
     return false;
   end if;
 
-  using const Info: C.Block of BitmapInfo := C.Allocate(1);
+  using const Info: C.Block of [BitmapInfo] := C.Allocate(1);
   Info.Store(
     0,
     BitmapInfo(
@@ -174,7 +174,7 @@ begin
       )
     )
   );
-  var Bits: option of cpointer of uint8 := None;
+  var Bits: option of [cpointer of uint8] := None;
   const Bitmap: uint64 := CreateDibSection(MemDc, Info.Address(), 0, var Bits, 0, 0);
   if (Bitmap = 0) or (Bits is None) then
     if Bitmap <> 0 then
@@ -204,8 +204,8 @@ public function Present(
   Width: int32;
   Height: int32;
   Stride: int32;
-  Damage: option of Model.DamageRect
-): result of (Model.PresentStatus, Model.WindowError);
+  Damage: option of [Model.DamageRect]
+): result of [Model.PresentStatus, Model.WindowError];
 begin
   const Hwnd: uint64 := C.Load(Data.Id);
   if Hwnd = 0 then
@@ -285,7 +285,7 @@ begin
     return Ok(Model.PresentStatus.Presented);
   end if;
 
-  using const Info: C.Block of BitmapInfo := C.Allocate(1);
+  using const Info: C.Block of [BitmapInfo] := C.Allocate(1);
   Info.Store(
     0,
     BitmapInfo(

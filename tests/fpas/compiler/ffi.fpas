@@ -14,7 +14,9 @@ library Fixture
   macos './libfpas_ffi_missing_fixture.dylib', './libfpas_ffi_fixture.dylib';
 end library;
 
-library Missing 'fpas_ffi_missing_fixture';
+library Missing
+  base 'fpas_ffi_missing_fixture';
+end library;
 
 library WindowsOnly
   windows 'fpas_ffi_fixture.dll';
@@ -55,7 +57,7 @@ begin
   if Arguments.Length() > 0 then
     case Arguments[0] of
       when 'nul':
-        discard CheckText('before'#0'after');
+        discard CheckText('before' + #0 + 'after');
       when 'symbol':
         MissingSymbol();
       when 'library':
@@ -79,7 +81,7 @@ begin
   end if;
 
   const Check: function(Text: string): int32 := CheckText;
-  if (Check('Gr'#252#223'e') <> -42) or (CheckText('') <> 0) then
+  if (Check('Gr' + #252 + #223 + 'e') <> -42) or (CheckText('') <> 0) then
     panic('C text argument or signed return is wrong');
   end if;
 
@@ -113,7 +115,5 @@ begin
   if AddSingle(0.5, 0.75) <> 1.25 then
     panic('C float return is wrong');
   end if;
-end;
-
 end program;
 

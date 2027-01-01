@@ -196,7 +196,7 @@ begin
 
   const Positions: array of Breaks.Boundary := Breaks.Boundaries(Text);
   var Remaining: int64 := Limit;
-  var Kept: ArrayList.Buffer of string := ArrayList.Empty();
+  var Kept: ArrayList.Buffer of [string] := ArrayList.Empty();
   var FirstStart: int64 := Text.Length();
   for Index: int64 := Positions.Length() - 2 downto 0 do
     const Start: int64 := Positions[Index].ScalarOffset;
@@ -247,14 +247,15 @@ begin
       Limit
     end if;
     return array.Generate(
-      Count, function(Index: int64): Glyph begin
+      Count, function(Index: int64): Glyph;
+      begin
         return Glyph(Text := cast Text[Index] as string, Width := 1);
       end function
     );
   end if;
 
   var Remaining: int64 := Limit;
-  var Output: ArrayList.Buffer of Glyph := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Glyph] := ArrayList.Empty();
   var Start: int64 := 0;
   while (Start < Text.Length()) and (Remaining > 0) do
     const Past: int64 := Breaks.Next(Text, Start);

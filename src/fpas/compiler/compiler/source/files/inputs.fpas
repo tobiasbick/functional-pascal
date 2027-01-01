@@ -96,7 +96,7 @@ public var OnActivity: procedure(
 public var OnPulse: procedure() := IgnorePulse;
 
 // Observe routine names and loader imports as the native backend emits them.
-public var OnNativeSymbol: option of procedure(Kind: string; Name: string) := None;
+public var OnNativeSymbol: option of [procedure(Kind: string; Name: string)] := None;
 
 function Remember(
   var Entries: dict of string to array of uint8;
@@ -173,24 +173,22 @@ begin
   end if;
 
   if (Path in Observed.Files) or (Path in Observed.Digests) then
-    Observed := Observed with
-      Consistent := false;
-    end with;
+    Observed := Observed with (Consistent := false);
   end if;
 
   Observed.Missing[Path] := true;
 end procedure;
 
-function Open(Path: string): option of array of uint8;
+function Open(Path: string): option of [array of uint8];
 begin
   return Listings.Live(Path);
 end function;
 
 // Read Path from the configured input source and capture its bytes if enabled. Return None when
 // the path is unavailable.
-public function Read(Path: string): option of array of uint8;
+public function Read(Path: string): option of [array of uint8];
 begin
-  const Found: option of array of uint8 := Open(Path);
+  const Found: option of [array of uint8] := Open(Path);
   case Found of
     when Some(const Data: array of uint8):
       Observe(Path, Data);

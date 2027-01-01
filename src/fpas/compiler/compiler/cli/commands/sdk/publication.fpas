@@ -19,7 +19,7 @@ uses Compiler.Source.Files.PathIdentity as Paths;
 const Work: string := '.bootstrap/install/';
 const Manifest: string := '.bootstrap/sdk-files.txt';
 
-function Validate(Path: string): result of (boolean, string);
+function Validate(Path: string): result of [boolean, string];
 begin
   if (Path = '') or S.StartsWith(
     Path,
@@ -37,7 +37,7 @@ end function;
 public function Installed(
   Name: string;
   var Seen: dict of string to boolean
-): result of (string, string);
+): result of [string, string];
 begin
   discard try Validate(Name);
   const Target: string := 'bin/' + Name;
@@ -45,7 +45,7 @@ begin
   return Storage.Key(Target);
 end function;
 
-function RecordManifest(Data: string): result of (boolean, string);
+function RecordManifest(Data: string): result of [boolean, string];
 begin
   discard try Storage.Save(Manifest, Data);
   return Storage.Save(Manifest + '.sha256', Storage.Digest(Data));
@@ -53,7 +53,7 @@ end function;
 
 // Use the same replacement for installation and recovery. Keep the saved copy until
 // the journal is complete, even when the process stops in the middle of recovery.
-function Change(Name: string; InstallFile: boolean): result of (boolean, string);
+function Change(Name: string; InstallFile: boolean): result of [boolean, string];
 begin
   const Target: string := 'bin/' + Name;
   const Source: string := Work + 'new/' + Name;
@@ -61,7 +61,7 @@ begin
   if InstallFile then
     discard try Storage.Local(Source);
   end if;
-  const Updated: result of (boolean, string) := if InstallFile then
+  const Updated: result of [boolean, string] := if InstallFile then
     Storage.AtPath(File.MoveReplacing(Source, Target), Target)
   else
     Storage.Remove(Target)
@@ -85,7 +85,7 @@ begin
 end function;
 
 // Restore the last complete installation after an interruption. Return true after recovery.
-public function Recover(): result of (boolean, string);
+public function Recover(): result of [boolean, string];
 begin
   discard try Storage.Local(Work + 'pending');
   if not try Storage.Present(Work + 'pending', Fs.EntryKind.RegularFile) then
@@ -122,7 +122,7 @@ function Apply(
   Changes: array of string;
   Files: dict of string to string;
   Next: string
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   for Name: string in Changes do
     discard try Change(Name, Name in Files);
@@ -136,7 +136,7 @@ end function;
 function Install(
   Build: Inputs.Snapshot;
   Files: dict of string to string
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   var Candidates: array of string := Arrays.Sort(Dict.Keys(Files));
   const Next: string := S.Join(Candidates, ';');
@@ -220,7 +220,7 @@ end function;
 public function Publish(
   Build: Inputs.Snapshot;
   Files: dict of string to string
-): result of (result of (boolean, string), Fs.IoError);
+): result of [result of [boolean, string], Fs.IoError];
 requires (Layout.Exe in Files) and (Layout.Runtime in Files) and (Layout.Library in Files);
 begin
   using const Lock: File.Lock := try File.LockWithin('.bootstrap/publish.lock', 180000);

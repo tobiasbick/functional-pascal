@@ -12,7 +12,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Units as Units;
 
-procedure AssertIsOutOfDomain of T(Actual: result of (T, Thermo.PhysicsError));
+procedure AssertIsOutOfDomain of [T](Actual: result of [T, Thermo.PhysicsError]);
 begin
   case Actual of
     when Ok(_):
@@ -27,9 +27,9 @@ begin
   end case;
 end procedure;
 
-procedure AssertThermoError of T(
+procedure AssertThermoError of [T](
   Expected: Thermo.PhysicsError;
-  Actual: result of (T, Thermo.PhysicsError)
+  Actual: result of [T, Thermo.PhysicsError]
 );
 begin
   case Actual of
@@ -40,9 +40,9 @@ begin
   end case;
 end procedure;
 
-procedure AssertElecError of T(
+procedure AssertElecError of [T](
   Expected: Electricity.PhysicsError;
-  Actual: result of (T, Electricity.PhysicsError)
+  Actual: result of [T, Electricity.PhysicsError]
 );
 begin
   case Actual of
@@ -53,9 +53,9 @@ begin
   end case;
 end procedure;
 
-procedure AssertFluidsError of T(
+procedure AssertFluidsError of [T](
   Expected: Fluids.PhysicsError;
-  Actual: result of (T, Fluids.PhysicsError)
+  Actual: result of [T, Fluids.PhysicsError]
 );
 begin
   case Actual of
@@ -66,9 +66,9 @@ begin
   end case;
 end procedure;
 
-procedure AssertOpticsError of T(
+procedure AssertOpticsError of [T](
   Expected: Optics.PhysicsError;
-  Actual: result of (T, Optics.PhysicsError)
+  Actual: result of [T, Optics.PhysicsError]
 );
 begin
   case Actual of
@@ -79,9 +79,9 @@ begin
   end case;
 end procedure;
 
-procedure AssertAcousticsError of T(
+procedure AssertAcousticsError of [T](
   Expected: Acoustics.PhysicsError;
-  Actual: result of (T, Acoustics.PhysicsError)
+  Actual: result of [T, Acoustics.PhysicsError]
 );
 begin
   case Actual of

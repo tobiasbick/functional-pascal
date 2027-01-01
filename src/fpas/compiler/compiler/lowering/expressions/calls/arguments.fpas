@@ -16,7 +16,7 @@ uses Compiler.Syntax.Pool as Syntax;
 // One argument node with any optional field or parameter label unwrapped.
 public type LabeledArg = record
   // Optional label before ':=' when the argument is named.
-  public Label: option of string := None;
+  public Label: option of [string] := None;
   // Expression or var-arg node ID inside the argument.
   public ValueId: int64 := -1;
   // Byte span of the argument for diagnostics.
@@ -153,7 +153,7 @@ end function;
 // Resolve Label against Names or use positional Count when Label is None. Skip Offset receiver
 // slots. Return the declaration slot or report a diagnostic at Position.
 public function FindSlot(
-  Label: option of string;
+  Label: option of [string];
   Names: array of string;
   Offset: int64;
   Count: int64;
@@ -183,7 +183,7 @@ end function;
 // the active specialization and preserve its argument diagnostics.
 public function CheckedSlot(
   Checked: int64;
-  Label: option of string;
+  Label: option of [string];
   Names: array of string;
   Offset: int64;
   Count: int64;
@@ -204,26 +204,10 @@ begin
   return FindSlot(Label, Names, Offset, Count, Position);
 end function;
 
-// Unwrap the optional Value label on payload argument ArgId, diagnosing any other label.
-public function ReadPayloadField(Tree: Syntax.Pool; ArgId: int64): int64;
-begin
-  const Unwrapped: LabeledArg := UnwrapLabel(Tree, ArgId);
-  case Unwrapped.Label of
-    when Some(const Member: string):
-      if Member <> 'Value' then
-        Origin.FailAt(Unwrapped.Start, 'The payload field is Value');
-      end if;
-    when None:
-      null;
-  end case;
-
-  return Unwrapped.ValueId;
-end function;
-
 // Check that FieldLabel matches the Named style. Return its slot in Names or the positional
 // Index. Diagnose invalid fields at Position.
 public function ResolvePayloadField(
-  FieldLabel: option of string;
+  FieldLabel: option of [string];
   Names: array of string;
   Index: int64;
   Named: boolean;

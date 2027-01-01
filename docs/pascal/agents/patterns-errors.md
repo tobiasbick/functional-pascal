@@ -13,8 +13,8 @@ label list (`when Shape.Circle(const R: float64) if R > 0:`).
   Ignore values with `_`. Bare names are compile-time constants.
   Parenthesize compound constant expressions as in
   `when (MaxU64 - 1):`.
-- Payload patterns nest (`when Ok(Some(const X: int64)):`) and are either positional or
-  fully named (`Value` for `Some`/`Ok`/`Error`).
+- Match `Some`, `Ok`, and `Error` with one positional pattern, as in `when Ok(Some(const X: int64)):`.
+  For each user-defined enum or error variant, use positional patterns or name every field.
 - Integers of all widths, subranges, characters, strings and fieldless enums
   support inclusive ranges `Low..High`. Scalar guard bindings use
   `when const N: int64 if N > 0:`.
@@ -29,16 +29,18 @@ label list (`when Shape.Circle(const R: float64) if R > 0:`).
 
 - Use [Options](../std/functional/options.md) or [Results](../std/functional/results.md) for `Map`, `AndThen`, deferred `OrElse`, `Zip`, `Collect` and `Traverse`.
   `Results.MapError` converts an error family. Match a fresh owned result directly to transfer its success.
-- `option of T`: `Some(Value)` (infers `T` or uses expected type) and `None`
+- `option of [T]`: `Some(Value)` (infers `T` or uses expected type) and `None`
   (needs expected type). `Opt.Unwrap(): T` returns the value or panics on `None`.
-- `result of (T, E)`: `Ok(Value)` and `Error(Err)` (need expected type).
+- `result of [T, E]`: `Ok(Value)` and `Error(Err)` (need expected type).
   Use `Res.IsOk(): boolean` to check for success. `Res.Unwrap(): T` panics and prints the error value on `Error`.
   For structured I/O errors, use `Fs.ErrorName(Cause)` and `Fs.Describe(Operation, Path, Cause)`.
-- Without parentheses, `Some`, `Ok`, and `Error` work as callable values when
+- Pass one positional argument to `Some`, `Ok`, or `Error`.
+  Without parentheses, they work as callable values when
   an expected callable signature is present.
 - `try Expr` unwraps `Some`/`Ok` or returns `None`/`Error` from the enclosing
   routine (which must return a compatible `option`/`result` type).
-- `panic('message')` aborts execution (`FP5103`) after running active resource cleanups.
+- Write `panic(Message);` with one string expression in parentheses.
+  The program runs active resource cleanups and stops with `FP5103`.
 
 ## Resources (`using const` and `release procedure`)
 
@@ -78,7 +80,7 @@ program AgentPatterns;
 uses Std.Console as Console;
 uses Std.Test.Assert as Assert;
 
-function Twice(Input: option of int64): option of int64;
+function Twice(Input: option of [int64]): option of [int64];
 begin
   const Value: int64 := try Input;
   return Some(2 * Value);
@@ -88,8 +90,6 @@ begin
   Assert.Equal(8, Twice(Some(4)).Unwrap());
   Assert.IsNone(Twice(None));
   Console.WriteLn('ok');
-end;
-
 end program;
 
 ```

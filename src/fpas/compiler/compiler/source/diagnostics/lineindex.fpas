@@ -35,7 +35,7 @@ begin
   if (Path in Indexed) and (Indexed[Path].Text = Text) then
     Starts := Indexed[Path].Starts;
   else
-    var Lines: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var Lines: ArrayList.Buffer of [int64] := ArrayList.Empty();
     ArrayList.Append(var Lines, 0);
     var Offset: int64 := 0;
     while Offset < Text.Length() do

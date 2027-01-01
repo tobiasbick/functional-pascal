@@ -7,7 +7,9 @@ uses Std.Interop.C as C;
 uses Tests.Reference.Developer.Native as N;
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Draw Count Spans on LaneCount Lanes. Update Range and Selected and return trace changes. Use Options for Id in Ui.
 public function Trace(

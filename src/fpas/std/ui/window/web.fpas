@@ -5,7 +5,9 @@ unit Std.Ui.Window.Web;
 uses Std.Interop.C as C;
 
 #if target.os = 'web'
-library Browser 'cui';
+library Browser
+  base 'cui';
+end library;
 
 // Current entry point. Zero starts the session, 1 delivers input, 2 draws and 3 closes.
 public function Phase(): int32 external Browser name 'web_phase';

@@ -131,7 +131,8 @@ begin
 
   discard Sqlite.WithTransaction(
     Conn,
-    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+    function(Tx: Sqlite.Transaction): result of [int64, Sqlite.SqliteError];
+    begin
       discard Tx;
       discard try Conn.Execute(
         'INSERT INTO items (id, label, flag) VALUES (?, ?, ?);',
@@ -158,8 +159,6 @@ begin
   Console.WriteLn(
     $'count={Rows.Rows.Length()} first_null={First.IsNull(1).Unwrap()} second={Second.GetTextByName('label').Unwrap()}'
   );
-end;
-
 end program;
 
 ```

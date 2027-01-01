@@ -37,9 +37,9 @@ end procedure;
 procedure RejectsInvalidAnnotations(Declaration: string; Message: string);
 begin
   Harness.RejectDeclarations(
-    'uses Std.Reflection as Reflect;'#10
-    '@Reflect.Target([Reflect.ElementType.TypeDeclaration])'#10
-    'type Label = annotation Value: string; end annotation;'#10 + Declaration, [Message]
+    'uses Std.Reflection as Reflect;' + #10 +
+    '@Reflect.Target([Reflect.ElementType.TypeDeclaration])' + #10 +
+    'type Label = annotation Value: string; end annotation;' + #10 + Declaration, [Message]
   );
 end procedure;
 
@@ -47,9 +47,9 @@ end procedure;
 procedure RejectsNormalTypesInAnnotationLookup();
 begin
   Harness.RejectSource(
-    'program Rejected;'#10'uses Std.Reflection as Reflect;'#10
-    'type Example = record end record;'#10
-    'begin discard Example.typeinfo.GetAnnotation(Example.typeinfo); end;'#10'end program;',
+    'program Rejected;' + #10 + 'uses Std.Reflection as Reflect;' + #10 +
+    'type Example = record end record;' + #10 +
+    'begin discard Example.typeinfo.GetAnnotation(Example.typeinfo); end program;',
     ['FP3087: GetAnnotation requires an annotation type literal']
   );
 end procedure;
@@ -58,9 +58,9 @@ end procedure;
 procedure RequiresTypeInfoSuffixInAnnotationLookup();
 begin
   Harness.RejectSource(
-    'program Rejected;'#10'uses Std.Reflection as Reflect;'#10
-    'type Label = annotation end annotation;'#10
-    'begin discard Label.typeinfo.GetAnnotation(Label.class); end;'#10'end program;',
+    'program Rejected;' + #10 + 'uses Std.Reflection as Reflect;' + #10 +
+    'type Label = annotation end annotation;' + #10 +
+    'begin discard Label.typeinfo.GetAnnotation(Label.class); end program;',
     ['Expected typeinfo']
   );
 end procedure;
@@ -69,10 +69,10 @@ end procedure;
 procedure RejectsBoundAnnotationOnFunction();
 begin
   Harness.RejectDeclarations(
-    'uses Std.Reflection as Reflect;'#10
-    '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10
-    '@Reflect.Target([Reflect.ElementType.Routine])'#10
-    '@Reflect.BindArguments type Args = annotation end annotation;'#10
+    'uses Std.Reflection as Reflect;' + #10 +
+    '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)' + #10 +
+    '@Reflect.Target([Reflect.ElementType.Routine])' + #10 +
+    '@Reflect.BindArguments type Args = annotation end annotation;' + #10 +
     '@Args(1) function F(X: int64): int64; begin return X; end function;',
     ['FP3084: BindArguments requires a procedure']
   );
@@ -82,8 +82,8 @@ end procedure;
 procedure TypeInfoNeedsReflectionInTheCurrentUnit();
 begin
   Harness.RejectSource(
-    'program MissingImport; type Example = record end record;'#10
-    'begin discard Example.typeinfo; end; end program;',
+    'program MissingImport; type Example = record end record;' + #10 +
+    'begin discard Example.typeinfo; end program;',
     ['FP3000: Import Std.Reflection to use .typeinfo']
   );
 end procedure;

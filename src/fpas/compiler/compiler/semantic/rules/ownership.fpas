@@ -57,7 +57,7 @@ function MovedChild(
   Node: Nodes.Node;
   Skip: int64;
   Last: boolean
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   var Child: int64 := Node.FirstChild;
   var Position: int64 := 0;
@@ -100,7 +100,7 @@ function CheckFactory(
   Id: int64;
   Node: Nodes.Node;
   Name: string
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Result: Types.TypeInfo := Types.Read(
     State.TypeTable,
@@ -133,7 +133,7 @@ function CheckCall(
   Scope: Rules.Context;
   Id: int64;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Called: Nodes.Node := Model.NodeAt(UnitData, Node.FirstChild);
   const Callee: Model.Expression := Model.ExpressionAt(UnitData, Node.FirstChild);
@@ -177,7 +177,7 @@ public function CheckCallableValue(
   Scope: Rules.Context;
   Node: Nodes.Node;
   Info: Model.Expression
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Info.TypeId);
   if Shape.Tag <> Types.Kind.Callable then
@@ -208,7 +208,7 @@ public function CheckRead(
   Node: Nodes.Node;
   Info: Model.Expression;
   Use: Rules.Role
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   if (Node.Tag = Nodes.Kind.Member) and (Info.SymbolId >= 0)
     and (Model.SymbolAt(State, Info.SymbolId).Kind = Model.SymbolKind.RecordField)
@@ -259,7 +259,7 @@ public function CheckExpression(
   Scope: Rules.Context;
   Id: int64;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   if Node.Tag = Nodes.Kind.Call then
     return CheckCall(State, UnitData, Scope, Id, Node);
@@ -304,7 +304,7 @@ function CheckBinding(
   Scope: Rules.Context;
   Node: Nodes.Node;
   Owned: boolean
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   const Parallel: boolean := Scope.Parallel.StartByte = Node.StartByte;
   if (Node.Tag = Nodes.Kind.UsingStmt) and not Owned then
@@ -335,7 +335,7 @@ function CheckLoop(
   Scope: Rules.Context;
   Node: Nodes.Node;
   Owned: boolean
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   var Child: int64 := Node.FirstChild;
   while Nodes.IsType(Model.NodeAt(UnitData, Child).Tag) do
@@ -356,7 +356,7 @@ public function CheckStatement(
   Scope: Rules.Context;
   Id: int64;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   if Node.Tag in [
     Nodes.Kind.ConstStmt,
@@ -401,7 +401,7 @@ public function CheckPayload(
   Scope: Rules.Context;
   Id: int64;
   Node: Nodes.Node
-): option of Rules.Finding;
+): option of [Rules.Finding];
 begin
   if (Node.Tag in [Nodes.Kind.IgnorePattern, Nodes.Kind.FieldPattern])
     or (Model.ExpressionAt(UnitData, Id).BuiltinName = 'TakeOk')

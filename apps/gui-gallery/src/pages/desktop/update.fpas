@@ -53,7 +53,8 @@ begin
     when 'sidebar', 'wrap', 'minimap', 'bold', 'italic', 'underline', 'list':
       if S.Active(M.Checked, Key) then
         M.Checked := Arrays.Filter(
-          M.Checked, function(Item: string): boolean begin
+          M.Checked, function(Item: string): boolean;
+          begin
             return Item <> Key;
           end function
         );

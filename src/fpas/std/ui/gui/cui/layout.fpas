@@ -84,7 +84,10 @@ begin
 end function;
 
 // Encode Settings and frame-owned Id in the native box format.
-public function Box(Settings: Layout.BoxOptions; Id: option of cpointer of C.Char): Raw.BoxOptions;
+public function Box(
+  Settings: Layout.BoxOptions;
+  Id: option of [cpointer of C.Char]
+): Raw.BoxOptions;
 begin
   return Raw.BoxOptions(
     Id := Id,
@@ -130,7 +133,7 @@ end function;
 // Encode Settings and frame-owned Id in the native scroll area format.
 public function Scroll(
   Settings: Layout.ScrollOptions;
-  Id: option of cpointer of C.Char
+  Id: option of [cpointer of C.Char]
 ): Raw.ScrollOptions;
 begin
   return Raw.ScrollOptions(
@@ -143,7 +146,7 @@ end function;
 // Encode Settings and frame-owned Id in the native card format.
 public function Card(
   Settings: Layout.CardOptions;
-  Id: option of cpointer of C.Char
+  Id: option of [cpointer of C.Char]
 ): Raw.CardOptions;
 begin
   return Raw.CardOptions(

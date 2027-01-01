@@ -17,7 +17,8 @@ Show measurements, plot stacked samples and edit a timeline. Keep the samples an
       8,
       0.25
     ),
-    function(Value: Ins.Event): string begin
+    function(Value: Ins.Event): string;
+    begin
       return 'timeline changed';
     end function
   );

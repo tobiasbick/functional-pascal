@@ -18,7 +18,7 @@ begin
   repeat
     Parts := Parts + [cast (Rest mod Base) as uint64];
     Rest := Rest div Base;
-  until Rest = 0;
+  end repeat until Rest = 0;
 
   return Parts;
 end function;
@@ -28,7 +28,7 @@ function Multiply(Left: array of uint64; Right: array of uint64): array of uint6
 begin
   const LeftLast: int64 := Left.Length() - 1;
   const RightLast: int64 := Right.Length() - 1;
-  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   ArrayList.Reserve(var Output, Left.Length() + Right.Length());
   var Carry: uint64 := 0;
   for Position: int64 := 0 to LeftLast + RightLast do

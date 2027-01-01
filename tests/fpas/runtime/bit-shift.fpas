@@ -5,7 +5,5 @@ program BitShift;
 begin
   var Count: uint8 := 8;
   discard cast 1 as uint8 shl Count;
-end;
-
 end program;
 

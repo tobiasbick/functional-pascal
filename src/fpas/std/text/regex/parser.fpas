@@ -9,8 +9,8 @@ uses Std.Text.Unicode.Tables as Tables;
 
 type State = record
   public Input: Set.Cursor;
-  public Syntax: ArrayList.Buffer of Model.Node := ArrayList.Empty();
-  public Names: ArrayList.Buffer of string := ArrayList.Empty();
+  public Syntax: ArrayList.Buffer of [Model.Node] := ArrayList.Empty();
+  public Names: ArrayList.Buffer of [string] := ArrayList.Empty();
   public Rules: Model.Options;
 end record;
 
@@ -31,7 +31,7 @@ begin
   return Index;
 end function;
 
-function NamedGroup(var Reader: State): result of (string, Model.RegexError);
+function NamedGroup(var Reader: State): result of [string, Model.RegexError];
 begin
   const At: int64 := Reader.Input.At;
   const First: int64 := Set.Peek(Reader.Input);
@@ -56,7 +56,7 @@ begin
   return Ok(Name);
 end function;
 
-function Group(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+function Group(var Reader: State; Depth: int64): result of [int64, Model.RegexError];
 begin
   if Depth = 128 then
     return Error(Model.RegexError.Limit(Reader.Input.At, 'Group nesting exceeds 128'));
@@ -93,7 +93,7 @@ begin
   return Ok(Body);
 end function;
 
-function Atom(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+function Atom(var Reader: State; Depth: int64): result of [int64, Model.RegexError];
 begin
   const At: int64 := Reader.Input.At;
   const Code: int64 := Set.Next(var Reader.Input);
@@ -141,7 +141,7 @@ begin
   end case;
 end function;
 
-function Count(var Input: Set.Cursor): result of (int64, Model.RegexError);
+function Count(var Input: Set.Cursor): result of [int64, Model.RegexError];
 begin
   const At: int64 := Input.At;
   var Value: int64 := 0;
@@ -159,7 +159,7 @@ begin
   return Ok(Value);
 end function;
 
-function Term(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+function Term(var Reader: State; Depth: int64): result of [int64, Model.RegexError];
 begin
   const Child: int64 := try Atom(var Reader, Depth);
   var Minimum: int64 := 0;
@@ -203,7 +203,7 @@ begin
   return Ok(Add(var Reader, Model.Node.Repeat(Child, Minimum, Maximum, Greedy)));
 end function;
 
-function Sequence(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+function Sequence(var Reader: State; Depth: int64): result of [int64, Model.RegexError];
 begin
   var Head: int64 := -1;
   while not (Set.Peek(Reader.Input) in [-1, 41, 124]) do
@@ -222,7 +222,7 @@ begin
   return Ok(Head);
 end function;
 
-function Choice(var Reader: State; Depth: int64): result of (int64, Model.RegexError);
+function Choice(var Reader: State; Depth: int64): result of [int64, Model.RegexError];
 begin
   var Left: int64 := try Sequence(var Reader, Depth);
   while Set.Take(var Reader.Input, 124) do
@@ -234,7 +234,7 @@ begin
 end function;
 
 // Parse Pattern with Rules. Reject patterns longer than 4096 scalars.
-public function Read(Pattern: string; Rules: Model.Options): result of (Tree, Model.RegexError);
+public function Read(Pattern: string; Rules: Model.Options): result of [Tree, Model.RegexError];
 begin
   if Pattern.Length() > 4096 then
     return Error(Model.RegexError.Limit(4096, 'Pattern exceeds 4096 scalars'));

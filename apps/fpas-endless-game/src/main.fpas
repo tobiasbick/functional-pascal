@@ -26,7 +26,7 @@ uses Endless.Scene as Scene;
 uses Endless.Theme as Theme;
 uses Endless.World as World;
 
-type Application = D.Application of (M.Model, M.Action, int64, M.Model);
+type Application = D.Application of [M.Model, M.Action, int64, M.Model];
 
 const KeyF: int32 := 33;
 const KeyG: int32 := 34;
@@ -37,12 +37,12 @@ const KeyS: int32 := 31;
 const KeyD: int32 := 32;
 const PanStep: int32 := 48;
 
-function Silent(Item: Game.Effect of int64): option of D.Cue;
+function Silent(Item: Game.Effect of [int64]): option of [D.Cue];
 begin
   return None;
 end function;
 
-function Send(State: D.Context of M.Model; Value: M.Action): array of Host.Command of M.Action;
+function Send(State: D.Context of [M.Model]; Value: M.Action): array of Host.Command of [M.Action];
 begin
   return [
     Host.Command.Input(
@@ -51,7 +51,7 @@ begin
   ];
 end function;
 
-function Route(Event: W.Event; State: D.Context of M.Model): array of Host.Command of M.Action;
+function Route(Event: W.Event; State: D.Context of [M.Model]): array of Host.Command of [M.Action];
 begin
   if State.Model.Mode = M.ScreenMode.Title then
     if (Event.Kind = W.Kind.Key) and Event.Pressed and (Event.Code = W.Escape) then
@@ -113,7 +113,7 @@ begin
     if Event.Pressed then
       return Send(State, M.Action.BeginPan(Event.X, Event.Y));
     else
-      const Hit: option of Tm.Cell := if State.Display is Some(_) then
+      const Hit: option of [Tm.Cell] := if State.Display is Some(_) then
         World.PickHex(State.Model.Island, State.Display.Unwrap(), Event.X, Event.Y)
       else
         None
@@ -133,7 +133,7 @@ begin
     ];
     const Building: boolean := State.Model.Builder.Tool is Some(_);
     if not State.Model.Island.GodMode and not Targeting and not Building then
-      const Sprite: option of int64 := State.Display.Unwrap().Hit(Event.X, Event.Y);
+      const Sprite: option of [int64] := State.Display.Unwrap().Hit(Event.X, Event.Y);
       if Sprite is Some(_) then
         if Sprite.Unwrap() >= 900 then
           return Send(State, M.Action.BuilderPanel(true));
@@ -144,7 +144,7 @@ begin
         return Send(State, M.Action.ForesterMode(F.Mode.Panel));
       end if;
     end if;
-    const Hit: option of Tm.Cell := World.PickHex(
+    const Hit: option of [Tm.Cell] := World.PickHex(
       State.Model.Island,
       State.Display.Unwrap(),
       Event.X,
@@ -179,10 +179,10 @@ begin
   return (Model.Tick >= 20) or ((Model.Speed = 0) and (Stats.Frames >= 20));
 end function;
 
-function Run(Args: array of string): result of (D.Report of M.Model, D.DesktopError);
+function Run(Args: array of string): result of [D.Report of [M.Model], D.DesktopError];
 begin
-  var Finish: option of function(Model: M.Model; Stats: D.Statistics): boolean := None;
-  var Deadline: option of uint64 := None;
+  var Finish: option of [function(Model: M.Model; Stats: D.Statistics): boolean] := None;
+  var Deadline: option of [uint64] := None;
   if '--once' in Args then
     Finish := Some(Shown);
     Deadline := Some(20000);
@@ -202,7 +202,7 @@ begin
     );
   end if;
 
-  const Choice: option of Ui.FontAsset := Font.Load(Font.Families());
+  const Choice: option of [Ui.FontAsset] := Font.Load(Font.Families());
   const App: Application := D.Application(
     Initial := M.StartSession(InitialModel),
     Assets := Assets.LoadAll(Choice),
@@ -234,7 +234,7 @@ end function;
 begin
   const Args: array of string := Process.Arguments();
   case Run(Args) of
-    when Ok(const Result: D.Report of M.Model):
+    when Ok(const Result: D.Report of [M.Model]):
       const Stats: D.Statistics := Result.Counters;
       Console.WriteLn(
         $'FPas Game closed | ticks {Result.Step} frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites}'
@@ -243,7 +243,5 @@ begin
       Console.WriteErrorLn(Failure);
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 

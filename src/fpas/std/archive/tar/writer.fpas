@@ -30,7 +30,7 @@ begin
 end procedure;
 
 // Validate common entry name and mode constraints before writing headers.
-function ValidateEntry(Name: string; Mode: uint32): result of (array of uint8, Format.TarError);
+function ValidateEntry(Name: string; Mode: uint32): result of [array of uint8, Format.TarError];
 begin
   const NameBytes: array of uint8 := Name.ToUtf8Bytes();
   if (NameBytes.Length() = 0) or Format.HasNulByte(NameBytes) then
@@ -120,7 +120,7 @@ public function AddDirectory(
   var W: Writer;
   Name: string;
   Mode: uint32
-): result of (boolean, Format.TarError);
+): result of [boolean, Format.TarError];
 begin
   if W.Closed then
     return Error(Format.TarError.InvalidState);
@@ -138,7 +138,7 @@ public function AddFile(
   Name: string;
   Data: array of uint8;
   Mode: uint32
-): result of (boolean, Format.TarError);
+): result of [boolean, Format.TarError];
 begin
   if W.Closed then
     return Error(Format.TarError.InvalidState);
@@ -156,7 +156,7 @@ begin
 end function;
 
 // Finalize W by appending two 512-byte zero end-of-archive blocks and returning the archive bytes.
-public function Finish(var W: Writer): result of (array of uint8, Format.TarError);
+public function Finish(var W: Writer): result of [array of uint8, Format.TarError];
 begin
   if W.Closed then
     return Error(Format.TarError.InvalidState);

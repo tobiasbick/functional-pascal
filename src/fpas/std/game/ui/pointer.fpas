@@ -43,7 +43,7 @@ end function;
 
 procedure Slide(var Local: I.State; Screen: Geo.Layout; Rail: Geo.Bar);
 begin
-  const Picked: option of G.Point := Screen.View.Pick(Local.X, Local.Y);
+  const Picked: option of [G.Point] := Screen.View.Pick(Local.X, Local.Y);
   const Y: int64 := if Picked is Some(_) then
     Picked.Unwrap().Y
   else
@@ -61,7 +61,7 @@ end procedure;
 
 function Grab(var Local: I.State; Screen: Geo.Layout; Item: Geo.Node): boolean;
 begin
-  const Rail: option of Geo.Bar := Geo.ScrollBar(Item);
+  const Rail: option of [Geo.Bar] := Geo.ScrollBar(Item);
   if Rail is None then
     return false;
   end if;
@@ -113,13 +113,13 @@ begin
   if not (Item.Spec.Kind in [M.Kind.Window, M.Kind.Dialog]) then
     return false;
   end if;
-  const Pixel: option of G.Point := Screen.View.Pick(Event.X, Event.Y);
+  const Pixel: option of [G.Point] := Screen.View.Pick(Event.X, Event.Y);
   if Pixel is None then
     return false;
   end if;
   const Px: int32 := cast Pixel.Unwrap().X as int32;
   const Py: int32 := cast Pixel.Unwrap().Y as int32;
-  const CloseBtn: option of G.Rect := Geo.CloseRect(Item);
+  const CloseBtn: option of [G.Rect] := Geo.CloseRect(Item);
   if (CloseBtn is Some(_)) and CloseBtn.Unwrap().Contains(Px, Py) then
     I.Cancel(var Local);
     Local.Capture := Item.Spec.Id;
@@ -132,7 +132,7 @@ begin
   if not Item.Spec.Draggable then
     return false;
   end if;
-  const Bar: option of G.Rect := Geo.HeaderRect(Item);
+  const Bar: option of [G.Rect] := Geo.HeaderRect(Item);
   const OnHeader: boolean := (Bar is Some(_)) and Bar.Unwrap().Contains(Px, Py);
   const OpenDialog: boolean := (Item.Spec.Kind = M.Kind.Dialog) and (Bar is None);
   if not OnHeader and not OpenDialog then
@@ -227,7 +227,7 @@ begin
   return true;
 end function;
 
-function Release(var Local: I.State; Screen: Geo.Layout): option of I.Signal;
+function Release(var Local: I.State; Screen: Geo.Layout): option of [I.Signal];
 begin
   const Id: string := Local.Capture;
   const Drag: boolean := Local.Dragging;
@@ -238,8 +238,8 @@ begin
   I.Cancel(var Local);
   if Closing then
     if (Id in Screen.Nodes) and Screen.Nodes[Id].Enabled then
-      const CloseBtn: option of G.Rect := Geo.CloseRect(Screen.Nodes[Id]);
-      const Pixel: option of G.Point := Screen.View.Pick(Local.X, Local.Y);
+      const CloseBtn: option of [G.Rect] := Geo.CloseRect(Screen.Nodes[Id]);
+      const Pixel: option of [G.Point] := Screen.View.Pick(Local.X, Local.Y);
       if (CloseBtn is Some(_)) and (Pixel is Some(_))
         and CloseBtn.Unwrap().Contains(
         cast Pixel.Unwrap().X as int32,
@@ -301,7 +301,7 @@ begin
   const Used: boolean := Captured or (Local.Modal <> '') or (Target <> '');
   var Dirty: boolean := (Before <> Target) or (Row <> Local.HoverRow)
     or (Moved and (Target <> '') and (Screen.Nodes[Target].Spec.Tip <> ''));
-  var Message: option of I.Signal := None;
+  var Message: option of [I.Signal] := None;
 
   if Captured and (Local.ScrollGrip is Some(_)) and Vertical then
     const Rail: Geo.Bar := Geo.ScrollBar(Screen.Nodes[Local.Capture]).Unwrap();

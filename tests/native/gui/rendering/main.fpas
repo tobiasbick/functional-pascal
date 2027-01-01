@@ -15,7 +15,5 @@ begin
   DesktopChecks.RunAll();
   OverlayChecks.RunAll();
   Console.WriteLn('PASS Phase 3 GUI rendering and game overlay');
-end;
-
 end program;
 

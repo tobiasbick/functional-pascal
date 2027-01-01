@@ -91,7 +91,7 @@ begin
 end function;
 
 // Validate an ASCII identifier or dotted symbol search key.
-public function NameKey(Value: string): option of string;
+public function NameKey(Value: string): option of [string];
 begin
   for Byte: uint8 in Value.ToUtf8Bytes() do
     const Code: int64 := cast Byte as int64;
@@ -184,7 +184,7 @@ public function AtPosition(
   World: Model.WorkspaceSemantics;
   UnitId: int64;
   At: int64
-): option of Match;
+): option of [Match];
 begin
   const Source: Model.UnitSemantics := World.Units[UnitId];
   for Page: array of Model.RefRecord in Source.References do
@@ -216,7 +216,7 @@ public function References(
   Limit: int64
 ): ReferencePage;
 begin
-  var Rows: ArrayList.Buffer of Query.Span := ArrayList.Empty();
+  var Rows: ArrayList.Buffer of [Query.Span] := ArrayList.Empty();
   for Source: Model.UnitSemantics in World.Units do
     if Source.Problems.Length() > 0 then
       continue;
@@ -243,7 +243,7 @@ begin
   else
     StartAt + Limit
   end if;
-  var ResultRows: ArrayList.Buffer of Query.Span := ArrayList.Empty();
+  var ResultRows: ArrayList.Buffer of [Query.Span] := ArrayList.Empty();
   for Index: int64 := StartAt to EndAt - 1 do
     ArrayList.Append(var ResultRows, Ordered[Index]);
   end for;

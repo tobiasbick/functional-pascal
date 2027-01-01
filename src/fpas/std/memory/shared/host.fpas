@@ -19,15 +19,15 @@ end record;
 @C.Layout
 type RawAddress = union
   Bits: uint64;
-  Ptr: option of cpointer of C.Untyped;
+  Ptr: option of [cpointer of C.Untyped];
 end union;
 
-function BitsToOptionalPtr(Bits: uint64): option of cpointer of C.Untyped;
+function BitsToOptionalPtr(Bits: uint64): option of [cpointer of C.Untyped];
 begin
   return RawAddress(Bits := Bits).Ptr;
 end function;
 
-function OptionalPtrToBits(Ptr: option of cpointer of C.Untyped): uint64;
+function OptionalPtrToBits(Ptr: option of [cpointer of C.Untyped]): uint64;
 begin
   return RawAddress(Ptr := Ptr).Bits;
 end function;
@@ -47,8 +47,8 @@ const ErrorAlreadyExists: int32 := 183;
 
 @C.Layout
 type MemoryBasicInfo = record
-  BaseAddress: option of cpointer of C.Untyped;
-  AllocationBase: option of cpointer of C.Untyped;
+  BaseAddress: option of [cpointer of C.Untyped];
+  AllocationBase: option of [cpointer of C.Untyped];
   AllocationProtect: uint32;
   PartitionId: uint16;
   Reserved0: uint16;
@@ -61,19 +61,19 @@ end record;
 @C.SaveError
 function WinCreateFileMappingW(
   FileHandle: cpointer of C.Untyped;
-  SecurityAttrs: option of cpointer of C.Untyped;
+  SecurityAttrs: option of [cpointer of C.Untyped];
   Protect: uint32;
   MaxSizeHigh: uint32;
   MaxSizeLow: uint32;
-  Name: option of C.WString
-): option of cpointer of C.Untyped external Kernel32 name 'CreateFileMappingW';
+  Name: option of [C.WString]
+): option of [cpointer of C.Untyped] external Kernel32 name 'CreateFileMappingW';
 
 @C.SaveError
 function WinOpenFileMappingW(
   DesiredAccess: uint32;
   InheritHandle: int32;
   Name: C.WString
-): option of cpointer of C.Untyped external Kernel32 name 'OpenFileMappingW';
+): option of [cpointer of C.Untyped] external Kernel32 name 'OpenFileMappingW';
 
 @C.SaveError
 function WinMapViewOfFile(
@@ -82,7 +82,7 @@ function WinMapViewOfFile(
   OffsetHigh: uint32;
   OffsetLow: uint32;
   BytesToMap: C.Size
-): option of cpointer of C.Untyped external Kernel32 name 'MapViewOfFile';
+): option of [cpointer of C.Untyped] external Kernel32 name 'MapViewOfFile';
 
 @C.SaveError
 function WinVirtualQuery(
@@ -118,9 +118,9 @@ end function;
 function MapAndQuery(
   MappingPtr: cpointer of C.Untyped;
   HandleBits: uint64
-): result of (RawRegion, Layout.SharedError);
+): result of [RawRegion, Layout.SharedError];
 begin
-  const MaybeView: option of cpointer of C.Untyped := WinMapViewOfFile(
+  const MaybeView: option of [cpointer of C.Untyped] := WinMapViewOfFile(
     MappingPtr,
     FileMapAllAccess,
     0,
@@ -194,7 +194,7 @@ end procedure;
 public function CreateExclusive(
   Name: string;
   TotalBytes: int64
-): result of (RawRegion, Layout.SharedError);
+): result of [RawRegion, Layout.SharedError];
 requires TotalBytes >= Layout.HeaderBytes;
 begin
   const FullName: string := ObjectName(Name);
@@ -204,7 +204,7 @@ begin
 
   case BitsToOptionalPtr(InvalidHandleBits) of
     when Some(const InvalidHandle: cpointer of C.Untyped):
-      const MaybeHandle: option of cpointer of C.Untyped := WinCreateFileMappingW(
+      const MaybeHandle: option of [cpointer of C.Untyped] := WinCreateFileMappingW(
         InvalidHandle,
         None,
         PageReadWrite,
@@ -235,10 +235,10 @@ begin
 end function;
 
 // Open an existing user/session-scoped shared memory region and map it.
-public function OpenExisting(Name: string): result of (RawRegion, Layout.SharedError);
+public function OpenExisting(Name: string): result of [RawRegion, Layout.SharedError];
 begin
   const FullName: string := ObjectName(Name);
-  const MaybeHandle: option of cpointer of C.Untyped := WinOpenFileMappingW(
+  const MaybeHandle: option of [cpointer of C.Untyped] := WinOpenFileMappingW(
     FileMapAllAccess,
     0,
     cast FullName as C.WString
@@ -258,7 +258,7 @@ end function;
 
 // Remove the shared memory object name. On Windows, kernel objects disappear automatically
 // when the last handle closes across all processes, so this is a no-op returning Ok(true).
-public function Unlink(Name: string): result of (boolean, Layout.SharedError);
+public function Unlink(Name: string): result of [boolean, Layout.SharedError];
 begin
   discard Name;
   return Ok(true);
@@ -329,13 +329,13 @@ function PosixFstat(Fd: int32; StatBuf: cpointer of C.Untyped): int32 external L
 
 @C.SaveError
 function PosixMmap(
-  Addr: option of cpointer of C.Untyped;
+  Addr: option of [cpointer of C.Untyped];
   Length: C.Size;
   Prot: int32;
   Flags: int32;
   Fd: int32;
   Offset: int64
-): option of cpointer of C.Untyped external LibC name 'mmap';
+): option of [cpointer of C.Untyped] external LibC name 'mmap';
 
 function PosixMunmap(
   Addr: cpointer of C.Untyped;
@@ -401,7 +401,7 @@ end procedure;
 public function CreateExclusive(
   Name: string;
   TotalBytes: int64
-): result of (RawRegion, Layout.SharedError);
+): result of [RawRegion, Layout.SharedError];
 requires TotalBytes >= Layout.HeaderBytes;
 begin
   const FullName: string := ObjectName(Name);
@@ -421,7 +421,7 @@ begin
     return Error(MapPosixError(Code));
   end if;
 
-  const MaybeView: option of cpointer of C.Untyped := PosixMmap(
+  const MaybeView: option of [cpointer of C.Untyped] := PosixMmap(
     None,
     C.ToSize(TotalBytes),
     ProtReadWrite,
@@ -441,7 +441,7 @@ begin
 end function;
 
 // Open an existing user-scoped POSIX shared memory region, verify ownership and size, and map it.
-public function OpenExisting(Name: string): result of (RawRegion, Layout.SharedError);
+public function OpenExisting(Name: string): result of [RawRegion, Layout.SharedError];
 begin
   const FullName: string := ObjectName(Name);
   const Fd: int32 := PosixShmOpen(FullName, OpenReadWrite, 0);
@@ -449,7 +449,7 @@ begin
     return Error(MapPosixError(C.LastError()));
   end if;
 
-  using const StatBlock: C.Block of uint8 := C.Allocate(StatSize);
+  using const StatBlock: C.Block of [uint8] := C.Allocate(StatSize);
   if PosixFstat(Fd, C.Erase(StatBlock.Address())) <> 0 then
     const Code: int32 := C.LastError();
     discard PosixClose(Fd);
@@ -473,7 +473,7 @@ begin
     return Error(Layout.SharedError.SizeMismatch);
   end if;
 
-  const MaybeView: option of cpointer of C.Untyped := PosixMmap(
+  const MaybeView: option of [cpointer of C.Untyped] := PosixMmap(
     None,
     C.ToSize(RegionBytes),
     ProtReadWrite,
@@ -492,7 +492,7 @@ begin
 end function;
 
 // Remove the POSIX shared memory object name while open mappings remain valid.
-public function Unlink(Name: string): result of (boolean, Layout.SharedError);
+public function Unlink(Name: string): result of [boolean, Layout.SharedError];
 begin
   const FullName: string := ObjectName(Name);
   if PosixShmUnlink(FullName) <> 0 then

@@ -61,7 +61,7 @@ begin
   Assert.IsTrue(Actual.Denominator().IsPositive());
 end procedure;
 
-procedure AssertZeroDenominator of T(Outcome: result of (T, Rational.BigRationalError));
+procedure AssertZeroDenominator of [T](Outcome: result of [T, Rational.BigRationalError]);
 begin
   case Outcome of
     when Ok(_):
@@ -71,7 +71,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertOutOfRange of T(Outcome: result of (T, Rational.BigRationalError));
+procedure AssertOutOfRange of [T](Outcome: result of [T, Rational.BigRationalError]);
 begin
   case Outcome of
     when Ok(_):
@@ -81,7 +81,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertInvalidLimit of T(Outcome: result of (T, Rational.BigRationalError));
+procedure AssertInvalidLimit of [T](Outcome: result of [T, Rational.BigRationalError]);
 begin
   case Outcome of
     when Ok(_):
@@ -91,7 +91,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertLimitExceeded of T(Outcome: result of (T, Rational.BigRationalError));
+procedure AssertLimitExceeded of [T](Outcome: result of [T, Rational.BigRationalError]);
 begin
   case Outcome of
     when Ok(_):

@@ -21,16 +21,16 @@ program Counter;
 uses Std.Console as Console;
 uses Std.Ui.Mvu as Mvu;
 
-type Session = Mvu.Session of (int64, int64, string, string);
+type Session = Mvu.Session of [int64, int64, string, string];
 
-type Transition = Mvu.Transition of (int64, int64, string);
+type Transition = Mvu.Transition of [int64, int64, string];
 
 function Update(Model: int64; Added: int64): Transition;
 begin
   return Transition(Model := Model + Added);
 end function;
 
-procedure Notify(Model: int64; Request: Mvu.HostRequest of string);
+procedure Notify(Model: int64; Request: Mvu.HostRequest of [string]);
 begin
   discard Model;
   discard Request;
@@ -45,8 +45,6 @@ begin
   end if;
 
   Mvu.Close(var State);
-end;
-
 end program;
 
 ```
@@ -99,13 +97,13 @@ Use `Command.Cancel(Id)` to invalidate a run and any unconsumed replies.
 
 Return `Command.StartStream(Id, Work)` when the job reports progress.
 `Work` takes an `Emit: procedure(Value: TMsg)` callback and returns
-`option of TMsg`. Each call to `Emit` supplies an intermediate message.
+`option of [TMsg]`. Each call to `Emit` supplies an intermediate message.
 Return `Some(Message)` to submit a final message or `None` to finish without
 one. Call the emitter synchronously while the job runs. Use cancellation
 points in long-running work so the host can stop it.
 
 Use `Mvu.Generate(Next)` as the work routine for an indexed stream or subscription.
-The named function `Next(Index: int64): option of TMsg` receives indices starting at zero.
+The named function `Next(Index: int64): option of [TMsg]` receives indices starting at zero.
 Return `Some(Message)` to emit a message and advance one index. Return `None` to stop without a final message.
 The [browser worker](../../program-structure/compiler/web.md#run-background-jobs) waits for admission between indices.
 Other hosts run the generator synchronously on the calling thread. Check for cancellation in long-running producers.
@@ -134,7 +132,7 @@ reports `Closing` until the host acknowledges all claimed jobs.
 ## Subscriptions
 
 Call `SetSubscriptions(var State, Describe)` on the owner. `Describe(Model)`
-returns an array of `Mvu.Subscription of TMsg` records with an `Id` and a
+returns an array of `Mvu.Subscription of [TMsg]` records with an `Id` and a
 streaming `Work` callable. The session evaluates it for the current model
 and after each committed update. Supply distinct, nonempty IDs.
 

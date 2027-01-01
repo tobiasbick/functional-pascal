@@ -143,7 +143,5 @@ begin
     ['Fe^3+', 'Ce^3+']
   ).Unwrap();
   Console.WriteLn($'Fe^2+ + Ce^4+ -> Fe^3+ + Ce^3+ charge per side={Redox.ChargePerSide}');
-end;
-
 end program;
 

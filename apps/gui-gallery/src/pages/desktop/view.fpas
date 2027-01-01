@@ -13,7 +13,7 @@ uses Pages.Desktop.State as S;
 uses Pages.Desktop.Workspace as Workspace;
 uses Shared.Sections as G;
 
-type Node = Gui.View of S.Message;
+type Node = Gui.View of [S.Message];
 
 function Title(): Node;
   function Tool(Id: string; Icon: string; Hint: string): Node;
@@ -152,7 +152,8 @@ begin
         MinSecond := 120.0
       ),
       M.Ratio,
-      function(Value: float32): S.Message begin
+      function(Value: float32): S.Message;
+      begin
         return S.Message.Resize(Value);
       end function,
       [

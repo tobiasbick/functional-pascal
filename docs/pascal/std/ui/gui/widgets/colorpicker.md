@@ -11,7 +11,8 @@ Choose a brand color. Pass the local ID, current color and change handler.
 ```pascal fragment=gui-view
   const Sample: View := View.ColorPicker(
     'brand', Inputs.Color(Red := 119, Green := 71, Blue := 255),
-    function(Value: Inputs.Color): string begin
+    function(Value: Inputs.Color): string;
+    begin
       return 'color-changed';
     end function
   );

@@ -91,13 +91,13 @@ end record;
 // Optional command-line overrides that take precedence over environment variables.
 public type CliOverrides = record
   // Value supplied for --cache-max-mb.
-  public MaxMb: option of int64 := None;
+  public MaxMb: option of [int64] := None;
   // Value supplied for --cache-max-age-days.
-  public MaxAgeDays: option of int64 := None;
+  public MaxAgeDays: option of [int64] := None;
   // Value supplied for --cache-gc ('on' or 'off').
-  public GcMode: option of string := None;
+  public GcMode: option of [string] := None;
   // Value supplied for --cache-dir.
-  public CacheDir: option of string := None;
+  public CacheDir: option of [string] := None;
 end record;
 
 // Environment variable name for the size limit in MiB.
@@ -143,10 +143,10 @@ end function;
 
 function TrimSetting(Text: string): string;
 begin
-  return Strings.TrimCharacters(Text, ' '#9#10#13);
+  return Strings.TrimCharacters(Text, ' ' + #9 + #10 + #13);
 end function;
 
-function ReadEnv(Name: string): result of (option of string, string);
+function ReadEnv(Name: string): result of [option of [string], string];
 begin
   case Process.Environment(Name) of
     when Ok(const Value: string):
@@ -158,7 +158,7 @@ begin
   end case;
 end function;
 
-function ParseNonNegativeInt(Raw: string; Limit: int64; Label: string): result of (int64, string);
+function ParseNonNegativeInt(Raw: string; Limit: int64; Label: string): result of [int64, string];
 begin
   const Clean: string := TrimSetting(Raw);
   if Clean = '' then
@@ -179,7 +179,7 @@ begin
   end case;
 end function;
 
-function ParseGcMode(Raw: string; Label: string): result of (boolean, string);
+function ParseGcMode(Raw: string; Label: string): result of [boolean, string];
 begin
   const Clean: string := Strings.LowerAscii(TrimSetting(Raw));
   if Clean in ['on', '1', 'true'] then
@@ -191,7 +191,7 @@ begin
   return Error(Label + ' must be on or off.');
 end function;
 
-function ResolveDirPath(Raw: string; Label: string): result of (string, string);
+function ResolveDirPath(Raw: string; Label: string): result of [string, string];
 begin
   const Clean: string := TrimSetting(Raw);
   if Clean = '' then
@@ -208,7 +208,7 @@ end function;
 
 // Resolve and activate cache settings using strict CLI > environment > default precedence.
 // Return an actionable error message when an effective setting is invalid.
-public function Configure(Overrides: CliOverrides): result of (Settings, string);
+public function Configure(Overrides: CliOverrides): result of [Settings, string];
 begin
   var Next: Settings := Settings();
 

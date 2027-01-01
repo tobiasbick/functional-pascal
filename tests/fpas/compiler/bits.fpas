@@ -127,7 +127,5 @@ begin
   AssertTrue(Hits = 0, 'boolean and skips');
   discard cast 0 as uint8 and Touch();
   AssertTrue(Hits = 1, 'integer and evaluates both');
-end;
-
 end program;
 

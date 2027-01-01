@@ -14,7 +14,7 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure RejectsDuplicateProjectReferencePaths();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'main.fpas', 'program App; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'main.fpas', 'program App; begin null; end program;');
   Harness.Write(Work.Directory, 'shared.fpas', 'unit Shared; end unit;');
   Harness.Write(
     Work.Directory, 'library.fpasproj',
@@ -77,9 +77,9 @@ end procedure;
 procedure RejectsCommaSeparatedImports();
 begin
   Harness.RejectSource(
-    'program ImportList;'#10
-    'uses Std.Console as Console, Std.Process as Process;'#10
-    'begin null; end; end program;', ['fixture.fpas:2:28:', 'Expected ;']
+    'program ImportList;' + #10 +
+    'uses Std.Console as Console, Std.Process as Process;' + #10 +
+    'begin null; end program;', ['fixture.fpas:2:28:', 'Expected ;']
   );
 end procedure;
 
@@ -93,23 +93,23 @@ begin
   );
   Harness.Write(
     Work.Directory, 'case-names.fpas', 'program CaseNames; uses Values as V; begin ' +
-      'const Begin: int64 := V.Item + V.item; if Begin <> 3 then panic(''Wrong binding''); end if; end; end program;'
+      'const Begin: int64 := V.Item + V.item; if Begin <> 3 then panic(''Wrong binding''); end if; end program;'
   );
   Harness.Compile(Work.Directory, 'case-names.fpas', 'program.elf');
   Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
 
   Harness.RejectSource(
-    'Program CaseNames; begin null; end; end program;',
+    'Program CaseNames; begin null; end program;',
     ['Expected unit or program']
   );
   Harness.RejectSource(
-    'program CaseNames; begin const Item: int64 := 1; discard item; end; end program;',
+    'program CaseNames; begin const Item: int64 := 1; discard item; end program;',
     ['Unknown name item']
   );
   Harness.Write(
     Work.Directory,
     'wrong-unit.fpas',
-    'program CaseNames; uses values as V; begin null; end; end program;'
+    'program CaseNames; uses values as V; begin null; end program;'
   );
   Harness.Reject(Work.Directory, 'wrong-unit.fpas', ['Expected unit values']);
 end procedure;
@@ -124,7 +124,7 @@ begin
   const Direct: string := 'uses Lib as Api; ';
   const Indirect: string := 'uses Other as Helper; ';
   for Imports: string in [Direct + Indirect, Indirect + Direct] do
-    Harness.Write(Home, 'main.fpas', 'program Demo; ' + Imports + 'begin null; end; end program;');
+    Harness.Write(Home, 'main.fpas', 'program Demo; ' + Imports + 'begin null; end program;');
     Harness.Reject(Home, 'main.fpas', ['FP3000', 'Expected unit LIB, found Lib']);
   end for;
 
@@ -136,12 +136,20 @@ end procedure;
 procedure ReportsCircularImportAtItsUseSite();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'a.fpas', 'unit A;'#10'uses B as Other;'#10'end unit;'#10);
-  Harness.Write(Work.Directory, 'b.fpas', 'unit B;'#10'uses A as Other;'#10'end unit;'#10);
+  Harness.Write(
+    Work.Directory,
+    'a.fpas',
+    'unit A;' + #10 + 'uses B as Other;' + #10 + 'end unit;' + #10
+  );
+  Harness.Write(
+    Work.Directory,
+    'b.fpas',
+    'unit B;' + #10 + 'uses A as Other;' + #10 + 'end unit;' + #10
+  );
   Harness.Write(
     Work.Directory,
     'cycle.fpas',
-    'program Cycle;'#10'uses A as Start;'#10'begin null; end; end program;'
+    'program Cycle;' + #10 + 'uses A as Start;' + #10 + 'begin null; end program;'
   );
   Harness.Reject(Work.Directory, 'cycle.fpas', ['b.fpas:2:6:', 'FP3006: Circular import of A']);
 end procedure;
@@ -153,11 +161,12 @@ begin
   Harness.Write(
     Work.Directory,
     'private.fpas',
-    'unit Private;'#10'const Secret: int64 := 3;'#10'end unit;'#10
+    'unit Private;' + #10 + 'const Secret: int64 := 3;' + #10 + 'end unit;' + #10
   );
   Harness.Write(
     Work.Directory, 'access.fpas',
-    'program Access;'#10'uses Private as Item;'#10'begin discard Item.Secret; end; end program;'
+    'program Access;' + #10 + 'uses Private as Item;' + #10 +
+    'begin discard Item.Secret; end program;'
   );
   Harness.Reject(Work.Directory, 'access.fpas', ['Unit does not export Secret']);
 end procedure;
@@ -168,11 +177,12 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'shapes.fpas',
-    'unit Shapes;'#10'public const Count: int64 := 3;'#10'const Counter: int64 := 4;'#10'end unit;'#10
+    'unit Shapes;' + #10 + 'public const Count: int64 := 3;' + #10 + 'const Counter: int64 := 4;' +
+    #10 + 'end unit;' + #10
   );
   Harness.Write(
     Work.Directory, 'use.fpas',
-    'program Use;'#10'uses Shapes as Item;'#10'begin discard Item.Cout; end; end program;'
+    'program Use;' + #10 + 'uses Shapes as Item;' + #10 + 'begin discard Item.Cout; end program;'
   );
   Harness.Reject(
     Work.Directory,
@@ -195,7 +205,7 @@ end procedure;
 procedure SuggestsCaseDistinctExportsAndFixesOnlyUnambiguousNames();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Source: string := 'program Use; uses Shapes as S; begin discard S.count; end; end program;';
+  const Source: string := 'program Use; uses Shapes as S; begin discard S.count; end program;';
   Harness.Write(Work.Directory, 'use.fpas', Source);
   Harness.Write(
     Work.Directory, 'shapes.fpas',
@@ -228,17 +238,18 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'boxes.fpas',
-    'unit Boxes; public type Box = record public Step: int64 := 1; Count: int64 := 0;'#10 +
-    'static function Make(): Box; begin return Box(Count := 2); end function;'#10 +
-    'function Read(Self: Box): int64; begin return Self.Count; end function; end record;'#10 +
-    'public function Next(B: Box): int64; begin var X: Box := Box.Make();'#10 +
-    'X.Count := X.Count + B.Step; return (X with Count := X.Read() + 1; end with).Read();'#10 +
+    'unit Boxes; public type Box = record public Step: int64 := 1; Count: int64 := 0;' + #10 +
+    'static function Make(): Box; begin return Box(Count := 2); end function;' + #10 +
+    'function Read(Self: Box): int64; begin return Self.Count; end function; end record;' + #10 +
+    'public function Next(B: Box): int64; begin var X: Box := Box.Make();' + #10 +
+    'X.Count := X.Count + B.Step; return (X with ( Count := X.Read() + 1 ) ).Read();' + #10 +
     'end function; end unit;'
   );
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program App; uses Boxes as M; begin var B: M.Box := M.Box(Step := 3); B.Step := B.Step + 1;'#10 +
-    'if M.Next(B) <> 7 then panic(''wrong count''); end if; end; end program;'
+    'program App; uses Boxes as M; begin var B: M.Box := M.Box(Step := 3); B.Step := B.Step + 1;' +
+    #10 +
+    'if M.Next(B) <> 7 then panic(''wrong count''); end if; end program;'
   );
   Harness.Compile(Work.Directory, 'main.fpas', 'program.elf');
   Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
@@ -255,7 +266,8 @@ begin
   ).Unwrap();
   Harness.Write(
     Work.Directory, 'private-method.fpas',
-    'program Access;'#10'uses Geometry as Shape;'#10'begin discard Shape.Point.Create(0).ReadCoordinate(); end; end program;'
+    'program Access;' + #10 + 'uses Geometry as Shape;' + #10 +
+    'begin discard Shape.Point.Create(0).ReadCoordinate(); end program;'
   );
   Harness.Reject(Work.Directory, 'private-method.fpas', ['FP3014: Private method ReadCoordinate']);
 end procedure;
@@ -266,7 +278,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'missing-access.fpas',
-    'program MissingAccess;'#10'uses Missing.Dependency as Item;'#10'begin null; end; end program;'
+    'program MissingAccess;' + #10 + 'uses Missing.Dependency as Item;' + #10 +
+    'begin null; end program;'
   );
   Harness.Reject(
     Work.Directory, 'missing-access.fpas', [
@@ -288,7 +301,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Directory.CreateAll(Harness.Join(Work.Directory, 'lib/inner')).Unwrap();
 
-  Harness.Write(Work.Directory, Path, 'unit Lib.Base;'#10'end unit;'#10);
+  Harness.Write(Work.Directory, Path, 'unit Lib.Base;' + #10 + 'end unit;' + #10);
   Harness.Write(
     Work.Directory, 'library.fpasproj',
     '{"version":1,"name":"library","kind":"tests","namespaces":["Lib"]}'
@@ -310,7 +323,7 @@ procedure AcceptsUnitWhoseNameEndsItsPath();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Directory.CreateAll(Harness.Join(Work.Directory, 'src/lib')).Unwrap();
-  Harness.Write(Work.Directory, 'src/lib/base.fpas', 'unit Lib.Base;'#10'end unit;'#10);
+  Harness.Write(Work.Directory, 'src/lib/base.fpas', 'unit Lib.Base;' + #10 + 'end unit;' + #10);
   Harness.Write(
     Work.Directory, 'library.fpasproj',
     '{"version":1,"name":"library","kind":"units","root":"src","namespaces":["Lib"],"exports":["Lib.Base"]}'
@@ -326,8 +339,8 @@ begin
   // Trigger the compiler's failure path in a child so its panic cannot stop the suite.
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program Probe; uses Compiler.Source.Diagnostics.Origin as Origin;'#10
-    'begin Origin.Fail(''missing lowering''); end; end program;'
+    'program Probe; uses Compiler.Source.Diagnostics.Origin as Origin;' + #10 +
+    'begin Origin.Fail(''missing lowering''); end program;'
   );
   Harness.Write(
     Work.Directory, 'probe.fpasproj',

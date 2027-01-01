@@ -13,7 +13,7 @@ type InputError = error
   Negative(Value: int64);
 end error;
 
-function DoubleValue(Item: int64): result of (int64, InputError);
+function DoubleValue(Item: int64): result of [int64, InputError];
 begin
   if Item < 0 then
     return Error(InputError.Negative(Item));
@@ -22,16 +22,16 @@ begin
   return Ok(2 * Item);
 end function;
 
-function RunCase(Name: string; Data: array of int64): result of (array of int64, InputError);
+function RunCase(Name: string; Data: array of int64): result of [array of int64, InputError];
 begin
   if Name = 'result-traverse' then
     return Results.Traverse(Iterators.FromArray(Data), DoubleValue);
   elsif Name = 'result-eager' then
-    const Wrapped: array of result of (int64, InputError) := Arrays.Map(Data, DoubleValue);
+    const Wrapped: array of result of [int64, InputError] := Arrays.Map(Data, DoubleValue);
     return Results.Collect(Iterators.FromArray(Wrapped));
   end if;
 
-  var Items: List.Buffer of int64 := List.Empty();
+  var Items: List.Buffer of [int64] := List.Empty();
   for Item: int64 in Data do
     case DoubleValue(Item) of
       when Ok(const Value: int64):
@@ -47,7 +47,8 @@ end function;
 function Measure(Name: string; Count: int64; Fail: boolean): int64;
 begin
   const Data: array of int64 := array.Generate(
-    Count, function(Index: int64): int64 begin
+    Count, function(Index: int64): int64;
+    begin
       if Fail and (Index = 2) then
         return -1;
       end if;
@@ -105,7 +106,5 @@ begin
   end if;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

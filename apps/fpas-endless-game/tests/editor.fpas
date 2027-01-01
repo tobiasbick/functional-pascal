@@ -27,7 +27,7 @@ uses Endless.World as World;
 
 function Act(Current: M.Model; Value: M.Action): M.Model;
 begin
-  const Tick: Game.Tick of M.Action := Game.Tick(
+  const Tick: Game.Tick of [M.Action] := Game.Tick(
     Number := 1,
     Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)],
     Keys := Game.Keys()
@@ -102,9 +102,7 @@ begin
   const Center: Tm.Cell := Tm.Cell(X := 0, Y := 0);
   var State: M.Model := Act(Editing(), M.Action.ToggleBrushSize);
   const Coast: int64 := Tm.Cell(X := 0, Y := 1).Id();
-  State.Island.Tiles[Coast] := State.Island.Tiles[Coast] with
-    Elevation := -1;
-  end with;
+  State.Island.Tiles[Coast] := State.Island.Tiles[Coast] with (Elevation := -1);
   State := Act(State, M.Action.ChooseTool(Editor.Tool.Forest));
   State := Act(State, M.Action.PaintHex(Center));
   var Count: int64 := 0;
@@ -236,21 +234,21 @@ begin
       Assert.Equal(Node.Box.Height, Node.Clip.Height);
       Assert.Equal(Node.Box.Width, Node.Clip.Width);
     end for;
-    const Button: Ui.Reply of M.Action := Menu.Handle(
+    const Button: Ui.Reply of [M.Action] := Menu.Handle(
       Ui.Signal.Activate('god-forest'),
       Local,
       State,
       Display
     );
     Assert.IsTrue(Button.Action is Some(M.Action.ChooseTool(Editor.Tool.Forest)));
-    const Apply: Ui.Reply of M.Action := Menu.Handle(
+    const Apply: Ui.Reply of [M.Action] := Menu.Handle(
       Ui.Signal.Activate(Hud.BtnExploreHere),
       Local,
       State,
       Display
     );
     Assert.IsTrue(Apply.Action.Unwrap() is M.Action.PaintHex(_));
-    const Close: Ui.Reply of M.Action := Menu.Handle(
+    const Close: Ui.Reply of [M.Action] := Menu.Handle(
       Ui.Signal.CloseWindow(Palette.WindowId),
       Local,
       State,
@@ -279,9 +277,7 @@ begin
   Assert.Equal(0, State.Tools.History.Length());
   Assert.Equal(
     0, Preview.Controls(
-      State, Local with
-        Hover := 'god-tree';
-      end with, Area
+      State, Local with (Hover := 'god-tree'), Area
     ).Length()
   );
   State.Island.Tiles[State.Island.Focus.Id()].Occupied := true;

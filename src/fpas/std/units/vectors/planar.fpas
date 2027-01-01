@@ -40,7 +40,7 @@ public type Direction2 = record
   end function;
 
   // Construct a unit direction from `(X, Y)`, or return `None` when the input is zero.
-  public static function FromComponents(X: float64; Y: float64): option of Direction2;
+  public static function FromComponents(X: float64; Y: float64): option of [Direction2];
   begin
     const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Abs(Y));
     if MaxComp = 0.0 then
@@ -54,7 +54,7 @@ public type Direction2 = record
   end function;
 
   // Construct a unit direction from `Raw`, or return `None` when `Raw` is zero.
-  public static function FromVector(Raw: Linear.Vector2): option of Direction2;
+  public static function FromVector(Raw: Linear.Vector2): option of [Direction2];
   begin
     return Direction2.FromComponents(Raw.X, Raw.Y);
   end function;
@@ -383,7 +383,7 @@ public type Displacement2 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` when `Self` is zero.
-  public function Direction(Self: Displacement2): option of Direction2;
+  public function Direction(Self: Displacement2): option of [Direction2];
   begin
     return Direction2.FromComponents(Self.XValue, Self.YValue);
   end function;
@@ -476,7 +476,7 @@ public type Velocity2 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` when `Self` is zero.
-  public function Direction(Self: Velocity2): option of Direction2;
+  public function Direction(Self: Velocity2): option of [Direction2];
   begin
     return Direction2.FromComponents(Self.XValue, Self.YValue);
   end function;
@@ -581,7 +581,7 @@ public type Acceleration2 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` when `Self` is zero.
-  public function Direction(Self: Acceleration2): option of Direction2;
+  public function Direction(Self: Acceleration2): option of [Direction2];
   begin
     return Direction2.FromComponents(Self.XValue, Self.YValue);
   end function;
@@ -673,7 +673,7 @@ public type Force2 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` when `Self` is zero.
-  public function Direction(Self: Force2): option of Direction2;
+  public function Direction(Self: Force2): option of [Direction2];
   begin
     return Direction2.FromComponents(Self.XValue, Self.YValue);
   end function;
@@ -886,7 +886,7 @@ end function;
 public function VelocityFromDisplacement2(
   Delta: Displacement2;
   Elapsed: Units.Duration
-): result of (Velocity2, Units.UnitError);
+): result of [Velocity2, Units.UnitError];
 begin
   const Vx: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
   const Vy: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
@@ -899,7 +899,7 @@ end function;
 public function DisplacementFromVelocity2(
   Rate: Velocity2;
   Elapsed: Units.Duration
-): result of (Displacement2, Units.UnitError);
+): result of [Displacement2, Units.UnitError];
 begin
   const Dx: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const Dy: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
@@ -911,7 +911,7 @@ end function;
 public function AccelerationFromVelocityChange2(
   Delta: Velocity2;
   Elapsed: Units.Duration
-): result of (Acceleration2, Units.UnitError);
+): result of [Acceleration2, Units.UnitError];
 begin
   const Ax: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
   const Ay: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
@@ -924,7 +924,7 @@ end function;
 public function VelocityChangeFromAcceleration2(
   Rate: Acceleration2;
   Elapsed: Units.Duration
-): result of (Velocity2, Units.UnitError);
+): result of [Velocity2, Units.UnitError];
 begin
   const Vx: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const Vy: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
@@ -935,7 +935,7 @@ end function;
 public function ForceFromMassAndAcceleration2(
   Matter: Units.Mass;
   Rate: Acceleration2
-): result of (Force2, Units.UnitError);
+): result of [Force2, Units.UnitError];
 begin
   const MassKg: float64 := Matter.ToKilograms();
   const Fx: float64 := try Scale.Product(MassKg, Rate.XValue);
@@ -948,7 +948,7 @@ end function;
 public function Work2(
   Applied: Force2;
   Delta: Displacement2
-): result of (Units.Energy, Units.UnitError);
+): result of [Units.Energy, Units.UnitError];
 begin
   const TermX: float128 := (cast Applied.XValue as float128) * (cast Delta.XValue as float128);
   const TermY: float128 := (cast Applied.YValue as float128) * (cast Delta.YValue as float128);
@@ -961,7 +961,7 @@ end function;
 public function TorqueZ2(
   LeverArm: Displacement2;
   Applied: Force2
-): result of (Units.Torque, Units.UnitError);
+): result of [Units.Torque, Units.UnitError];
 begin
   const TermX: float128 := (cast LeverArm.XValue as float128) * (cast Applied.YValue as float128);
   const TermY: float128 := (cast LeverArm.YValue as float128) * (cast Applied.XValue as float128);

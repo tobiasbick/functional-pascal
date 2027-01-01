@@ -108,8 +108,6 @@ begin
   end;
 
   Console.WriteLn('done');
-end;
-
 end program;
 
 ```

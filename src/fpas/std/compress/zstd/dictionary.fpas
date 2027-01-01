@@ -29,7 +29,7 @@ function Table(
   var Pos: int64;
   MaxSymbol: int64;
   MaxLog: int64
-): option of Fse.DTable;
+): option of [Fse.DTable];
 begin
   case Fse.ReadNCount(Data, Pos, Data.Length(), MaxSymbol, MaxLog) of
     when Error(_):
@@ -46,7 +46,7 @@ begin
 end function;
 
 // Parse the RFC 8878 dictionary in Data. Return None if any table, distance or field is invalid.
-public function Parse(Data: array of uint8): option of Seeds;
+public function Parse(Data: array of uint8): option of [Seeds];
 begin
   if (Data.Length() < 24) or (Codec.DecodeU32(
     Data,

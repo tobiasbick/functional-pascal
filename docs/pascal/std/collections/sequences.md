@@ -73,13 +73,15 @@ begin
 end function;
 
 begin
-  const Values: Iterators.Cursor of int64 := Iterators.FromArray([1, 2, 3, 4, 5, 6]);
-  const Totals: Iterators.Cursor of int64 := Sequences.Scan(Sequences.Filter(Values, Even), 0, Add);
+  const Values: Iterators.Cursor of [int64] := Iterators.FromArray([1, 2, 3, 4, 5, 6]);
+  const Totals: Iterators.Cursor of [int64] := Sequences.Scan(
+    Sequences.Filter(Values, Even),
+    0,
+    Add
+  );
   for Item: int64 in Sequences.Take(Totals, 2) do
     Console.WriteLn(Item);
   end for;
-end;
-
 end program;
 
 ```

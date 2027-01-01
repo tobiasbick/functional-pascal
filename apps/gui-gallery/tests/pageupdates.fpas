@@ -197,7 +197,7 @@ begin
     ).Model;
     Assert.IsTrue(State.Feedback.Upload = F.Status.Busy);
     State := AppUpdate.Update(State, Model.Message.SelectPage(0)).Model;
-    const Timers: array of Events.Timer of Model.Message := Scene.Subscribe(State).Timers;
+    const Timers: array of Events.Timer of [Model.Message] := Scene.Subscribe(State).Timers;
     Assert.Equal(1, Timers.Length());
     Assert.Equal(2000, Timers[0].IntervalMs);
     State := AppUpdate.Update(State, Timers[0].Tick).Model;
@@ -389,14 +389,17 @@ begin
   Assert.Equal(Files.Project, Files.Move(Files.Project, 0, 4));
   Assert.Equal(Files.Project, Files.Move(Files.Project, -1, 0));
   Assert.Equal(Files.Project, Files.Move(Files.Project, 2, 1));
-  Assert.Equal('hello' #10, Files.Reply(None, 'echo hello'));
+  Assert.Equal('hello' + #10, Files.Reply(None, 'echo hello'));
   Assert.Equal('', Files.Reply(None, 'clear'));
   const M: Model.State := Model.State();
   const Reply: Model.State := AppUpdate.Update(
     M,
     Model.Message.Files(Files.Action.Listed(Some(['one'])))
   ).Model;
-  Assert.Equal(M.Files.Output + #27 '[2m> ' #27 '[0mls' #10 'one' #10, Reply.Files.Output);
+  Assert.Equal(
+    M.Files.Output + #27 + '[2m> ' + #27 + '[0mls' + #10 + 'one' + #10,
+    Reply.Files.Output
+  );
 end procedure;
 
 @Test.Fact
@@ -452,14 +455,14 @@ begin
   var M: Model.State := Model.State();
   const Read: Desk.Message := Desk.Message.Request(Dsk.Request.ReadPlacement);
   M := AppUpdate.Update(M, Model.Message.Desktop(Read)).Model;
-  const Op: Dsk.Command of Model.Message := Scene.Subscribe(M).WindowCommand.Unwrap();
+  const Op: Dsk.Command of [Model.Message] := Scene.Subscribe(M).WindowCommand.Unwrap();
   Assert.IsTrue(Op.Operation is Dsk.Request.ReadPlacement);
   M := AppUpdate.Update(M, Op.Complete(Dsk.Reply.Placement(0, 0, 900, 600, 0, false))).Model;
   Assert.ContainsText('900 x 600 place chosen by the system', M.Desktop.Placement);
   Assert.IsTrue(Scene.Subscribe(M).WindowCommand is None);
   const Paste: Desk.Message := Desk.Message.Request(Dsk.Request.Paste);
   M := AppUpdate.Update(M, Model.Message.Desktop(Paste)).Model;
-  const ReadText: Dsk.Command of Model.Message := Scene.Subscribe(M).WindowCommand.Unwrap();
+  const ReadText: Dsk.Command of [Model.Message] := Scene.Subscribe(M).WindowCommand.Unwrap();
   M := AppUpdate.Update(M, ReadText.Complete(Dsk.Reply.Clipboard('café'))).Model;
   Assert.Equal('café', M.Desktop.Pasted);
   Assert.IsTrue(Scene.Subscribe(M).WindowCommand is None);

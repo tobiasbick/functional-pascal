@@ -11,8 +11,11 @@ uses Std.Text.Strings as S;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const UnitText: string := 'unit Math;'#13#10#13#10'// Return the value.'#13#10'public function Read(): int64;'#13#10'begin return 1; end function;'#13#10'end unit;'#13#10;
-const MainText: string := 'program Sample;'#10'uses Math as M;'#10'begin discard M.Read() + M.Read(); end; end program;'#10;
+const UnitText: string := 'unit Math;' + #13 + #10 + #13 + #10 + '// Return the value.' + #13 +
+  #10 + 'public function Read(): int64;' + #13 + #10 + 'begin return 1; end function;' + #13 + #10 +
+  'end unit;' + #13 + #10;
+const MainText: string := 'program Sample;' + #10 + 'uses Math as M;' + #10 +
+  'begin discard M.Read() + M.Read(); end program;' + #10;
 const Signature: array of string := [
   'change-signature',
   'suite.workspace',
@@ -98,9 +101,9 @@ begin
   const Root: string := Work.Directory;
   Setup(Root);
   Save(Root, Signature + Append);
-  Harness.Write(Root, 'math.fpas', UnitText + '// newer'#10);
+  Harness.Write(Root, 'math.fpas', UnitText + '// newer' + #10);
   Assert.ContainsText('"status":"stale_plan"', Apply(Root, 1));
-  Assert.Equal(UnitText + '// newer'#10, Read(Root, 'math.fpas'));
+  Assert.Equal(UnitText + '// newer' + #10, Read(Root, 'math.fpas'));
   Assert.Equal(MainText, Read(Root, 'main.fpas'));
   Harness.Write(Root, 'math.fpas', UnitText);
   discard Dir.Create(Harness.Join(Root, 'math.fpas.fpas-refactor')).Unwrap();
@@ -143,7 +146,7 @@ begin
   );
   discard Apply(Root, 0);
   Assert.ContainsText(
-    'as M; // Arithmetic'#10'uses Std.Text.Strings as S;',
+    'as M; // Arithmetic' + #10 + 'uses Std.Text.Strings as S;',
     Read(Root, 'main.fpas')
   );
 end procedure;
@@ -166,7 +169,7 @@ begin
     '17',
     '--stdin'
   ];
-  const Code: string := 'public function Read(): int64;'#10'begin return 2; end function;';
+  const Code: string := 'public function Read(): int64;' + #10 + 'begin return 2; end function;';
   const Preview: Harness.Execution := Harness.CompilerStdin(Root, Args, Code.ToUtf8Bytes(), 0);
   Harness.Write(Root, 'plan.json', Preview.Output);
   discard Apply(Root, 0);
@@ -174,7 +177,7 @@ begin
   const WithDoc: Harness.Execution := Harness.CompilerStdin(
     Root,
     Args + ['--replace-doc'],
-    ('// Updated.'#10 + Code).ToUtf8Bytes(),
+    ('// Updated.' + #10 + Code).ToUtf8Bytes(),
     0
   );
   Harness.Write(Root, 'plan.json', WithDoc.Output);
@@ -221,7 +224,8 @@ procedure ImportsAndInsertionRespectTheProgramBody();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  const Source: string := 'program Demo;'#10'begin discard $''value {7}''; end; end program;'#10;
+  const Source: string := 'program Demo;' + #10 + 'begin discard $''value {7}''; end program;' +
+    #10;
   Harness.Write(Root, 'demo.fpas', Source);
   const FileArgs: array of string := ['demo.fpas', '--file', 'demo.fpas'];
   const Add: array of string := ['add-use'] + FileArgs + [
@@ -266,7 +270,8 @@ begin
   Harness.Write(
     Root,
     'main.fpas',
-    'program Sample;'#10'procedure Outer();'#10'begin'#10'  null;'#10'  return;'#10'end procedure;'#10'begin Outer(); end; end program;'
+    'program Sample;' + #10 + 'procedure Outer();' + #10 + 'begin' + #10 + '  null;' + #10 +
+    '  return;' + #10 + 'end procedure;' + #10 + 'begin Outer(); end program;'
   );
   Harness.Write(Root, 'math.fpas', S.Replace(UnitText, 'public function', 'function'));
   Save(Root, ['move', 'suite.workspace', '--symbol', 'Math.Read', '--to', 'main.fpas', '--fmt']);
@@ -276,7 +281,8 @@ begin
   Harness.Write(
     Root,
     'main.fpas',
-    'program Sample;'#10'procedure Outer();'#10'begin'#10'  null;'#10'  return;'#10'end procedure;'#10'begin Outer(); end; end program;'
+    'program Sample;' + #10 + 'procedure Outer();' + #10 + 'begin' + #10 + '  null;' + #10 +
+    '  return;' + #10 + 'end procedure;' + #10 + 'begin Outer(); end program;'
   );
   const Args: array of string := [
     'extract',

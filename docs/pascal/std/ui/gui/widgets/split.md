@@ -10,7 +10,8 @@ Divide the available area between two child arrays. Supply an ID, options, initi
 
 ```pascal fragment=gui-view
   const Sample: View := View.Split(
-    'panes', Layout.SplitOptions(MinFirst := 200.0), 0.5, function(Ratio: float32): string begin
+    'panes', Layout.SplitOptions(MinFirst := 200.0), 0.5, function(Ratio: float32): string;
+    begin
       return if Ratio < 0.5 then
         'narrow'
       else

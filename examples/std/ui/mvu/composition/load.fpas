@@ -10,9 +10,9 @@ type LoadError = error
   Missing;
 end error;
 
-type Command = Mvu.Command of (string, string);
+type Command = Mvu.Command of [string, string];
 
-function Load(Name: string): result of (string, LoadError);
+function Load(Name: string): result of [string, LoadError];
 begin
   if Name = '' then
     return Error(LoadError.Missing);
@@ -67,7 +67,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

@@ -52,7 +52,7 @@ end function;
 public function EncodeBinaryFloat(
   Lit: NumLiteral.LiteralSpec;
   Target: int64
-): option of array of uint8;
+): option of [array of uint8];
 begin
   var FractionBits: int64 := 52;
   var Bias: int64 := 1023;

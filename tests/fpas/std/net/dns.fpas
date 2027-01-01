@@ -25,15 +25,16 @@ end procedure;
 function ResolveInScope(
   Scope: Tasks.Scope;
   Address: string
-): result of (array of string, Dns.DnsError);
+): result of [array of string, Dns.DnsError];
 begin
-  const Lookup: Tasks.Handle of (array of string, Dns.DnsError) := Tasks.Start(
-    Scope, function(): result of (array of string, Dns.DnsError) begin
+  const Lookup: Tasks.Handle of [array of string, Dns.DnsError] := Tasks.Start(
+    Scope, function(): result of [array of string, Dns.DnsError];
+    begin
       return Dns.Resolve(Address);
     end function
   );
   case Tasks.Join(Lookup) of
-    when Some(const Answer: result of (array of string, Dns.DnsError)):
+    when Some(const Answer: result of [array of string, Dns.DnsError]):
       return Answer;
     when None:
       panic('The lookup task did not finish');
@@ -44,7 +45,8 @@ end function;
 procedure ResolvesInAnIoTask();
 begin
   const Addresses: array of string := Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (array of string, Dns.DnsError) begin
+    function(WithinScope: Tasks.Scope): result of [array of string, Dns.DnsError];
+    begin
       return ResolveInScope(WithinScope, '127.0.0.1');
     end function, 1
   ).Unwrap();
@@ -56,7 +58,7 @@ procedure RejectsMalformedNames();
 begin
   Assert.IsTrue(Dns.Resolve('') is Error(Dns.DnsError.InvalidName));
   Assert.IsTrue(Dns.Resolve('localhost/other') is Error(Dns.DnsError.InvalidName));
-  Assert.IsTrue(Dns.Resolve('localhost'#0'other') is Error(Dns.DnsError.InvalidName));
+  Assert.IsTrue(Dns.Resolve('localhost' + #0 + 'other') is Error(Dns.DnsError.InvalidName));
   Assert.IsTrue(Dns.Resolve('localhost ') is Error(Dns.DnsError.InvalidName));
   Assert.IsTrue(Dns.Resolve('[::1]') is Error(Dns.DnsError.InvalidName));
   var Name255: string := '';

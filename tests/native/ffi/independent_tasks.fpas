@@ -29,7 +29,7 @@ type Guard = record
   end procedure;
 end record;
 
-function Respond(Suffix: string): result of (int64, Fault);
+function Respond(Suffix: string): result of [int64, Fault];
 begin
   const ReplyPath: string := 'reply-' + Suffix;
   for Attempt: int64 := 1 to 100 do
@@ -45,10 +45,11 @@ begin
   return Error(Fault.NoReply);
 end function;
 
-function Exchange(Scope: Tasks.Scope; Suffix: string): result of (int64, Fault);
+function Exchange(Scope: Tasks.Scope; Suffix: string): result of [int64, Fault];
 begin
-  const Task: Tasks.Handle of (int64, Fault) := Tasks.Start(
-    Scope, function(): result of (int64, Fault) begin
+  const Task: Tasks.Handle of [int64, Fault] := Tasks.Start(
+    Scope, function(): result of [int64, Fault];
+    begin
       return Respond(Suffix);
     end function
   );
@@ -57,12 +58,12 @@ begin
   end if;
 
   return case Tasks.Join(Task) of
-    when Some(const Outcome: result of (int64, Fault)): Outcome;
+    when Some(const Outcome: result of [int64, Fault]): Outcome;
     when None: Error(Fault.NoReply);
   end case;
 end function;
 
-function Hold(Ready: Mailboxes.Mailbox of boolean): result of (boolean, Fault);
+function Hold(Ready: Mailboxes.Mailbox of [boolean]): result of [boolean, Fault];
 begin
   using const Held: Guard := Guard();
   if Mailboxes.Send(Ready, true) <> Mailboxes.Admission.Accepted then
@@ -73,10 +74,14 @@ begin
   return Ok(true);
 end function;
 
-function Leave(Scope: Tasks.Scope; Ready: Mailboxes.Mailbox of boolean): result of (boolean, Fault);
+function Leave(
+  Scope: Tasks.Scope;
+  Ready: Mailboxes.Mailbox of [boolean]
+): result of [boolean, Fault];
 begin
   discard Tasks.Start(
-    Scope, function(): result of (boolean, Fault) begin
+    Scope, function(): result of [boolean, Fault];
+    begin
       return Hold(Ready);
     end function
   );
@@ -91,7 +96,8 @@ begin
   const Suffix: string := Process.Arguments()[0];
   for Round: int64 := 1 to 2 do
     if Threads.Run(
-      function(WithinScope: Threads.Scope): result of (int64, Fault) begin
+      function(WithinScope: Threads.Scope): result of [int64, Fault];
+      begin
         return Exchange(Threads.TaskScope(WithinScope), Suffix);
       end function, 1
     ) <> Ok(42)
@@ -103,9 +109,10 @@ begin
     discard File.Delete('reply-' + Suffix).Unwrap();
   end for;
 
-  const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Ready: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
   if Threads.Run(
-    function(WithinScope: Threads.Scope): result of (boolean, Fault) begin
+    function(WithinScope: Threads.Scope): result of [boolean, Fault];
+    begin
       return Leave(Threads.TaskScope(WithinScope), Ready);
     end function, 1
   ) <> Ok(true)
@@ -116,7 +123,5 @@ begin
   if File.ReadText('released').Unwrap() <> 'yes' then
     panic('The scope must wait for resource cleanup');
   end if;
-end;
-
 end program;
 

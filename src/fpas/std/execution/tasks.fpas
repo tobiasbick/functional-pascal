@@ -13,21 +13,25 @@ end record;
 
 // Reference to one task that a scope started. It is valid only while that scope runs.
 // `A` is the success type and `E` the expected error type of the task.
-public type Handle of (A, E) where E: Error = record
+public type Handle of [A, E] = record
+  where E: Error;
+
   public Token: uint64;
   public Index: int64;
   // The callable supplies the outcome type when the handle is read.
-  public Work: function(): result of (A, E);
+  public Work: function(): result of [A, E];
 end record;
 
 // State of a started task with success type `A` and expected error type `E`.
-public type Status of (A, E) where E: Error = enum
+public type Status of [A, E] = enum
+  where E: Error;
+
   // The scope queued the task. It waits for a free slot below the limit.
   Pending;
   // The task runs or waits.
   Running;
   // The task returned `Outcome`.
-  Finished(Outcome: result of (A, E));
+  Finished(Outcome: result of [A, E]);
   // The task stopped after cancellation and finished its cleanup.
   Cancelled;
 end enum;
@@ -36,15 +40,16 @@ end enum;
 // Started tasks above the limit stay `Pending` in
 // start order. When `Body` returns, the scope cancels unfinished tasks, waits for their cleanup,
 // and returns the result of `Body` with success type `A` and error type `E`.
-public function Run of (A, E)(
-  Body: function(Tasks: Scope): result of (A, E);
+public function Run of [A, E](
+  Body: function(Tasks: Scope): result of [A, E];
   Limit: int64
-): result of (A, E);
+): result of [A, E];
 where E: Error;
 requires Limit > 0;
 begin
   return Native.Open(
-    function(Token: uint64): result of (A, E) begin
+    function(Token: uint64): result of [A, E];
+    begin
       return Body(Scope(Token := Token));
     end function, Limit
   );
@@ -53,10 +58,10 @@ end function;
 // Start `Work` in `Tasks` and return its handle. The task has
 // success type `A` and error type `E`. An expected error stays in the handle. A scope that is
 // ending records the task as cancelled.
-public function Start of (A, E)(
+public function Start of [A, E](
   Tasks: Scope;
-  Work: escaping function(): result of (A, E)
-): Handle of (A, E);
+  Work: escaping function(): result of [A, E]
+): Handle of [A, E];
 where E: Error;
 begin
   return Handle(Token := Tasks.Token, Index := Native.Start(Tasks.Token, Work), Work := Work);
@@ -64,10 +69,10 @@ end function;
 
 // Run Work with at most Limit active tasks and return successes in input order.
 // The first error stops admission and cancels siblings. Wait for their cleanup.
-public function RunBatch of (A, E)(
-  Work: array of function(): result of (A, E);
+public function RunBatch of [A, E](
+  Work: array of function(): result of [A, E];
   Limit: int64
-): result of (array of A, E);
+): result of [array of A, E];
 where E: Error;
 requires Limit > 0;
 begin
@@ -76,19 +81,19 @@ end function;
 
 // Request cancellation of `Task` with success type `A` and error type `E`. Return before the task
 // finishes its cleanup. A stopped task stays unchanged.
-public procedure Cancel of (A, E)(Task: Handle of (A, E));
+public procedure Cancel of [A, E](Task: Handle of [A, E]);
 where E: Error;
 begin
   discard Native.Cancel(Task.Token, Task.Index);
 end procedure;
 
-function Outcome of (A, E)(Task: Handle of (A, E)): result of (A, E);
+function Outcome of [A, E](Task: Handle of [A, E]): result of [A, E];
 where E: Error;
 begin
   return Native.Outcome(Task.Token, Task.Index, Task.Work);
 end function;
 
-function StatusOf of (A, E)(Task: Handle of (A, E); State: int64): Status of (A, E);
+function StatusOf of [A, E](Task: Handle of [A, E]; State: int64): Status of [A, E];
 where E: Error;
 begin
   return case State of
@@ -100,7 +105,7 @@ begin
 end function;
 
 // Return the state of `Task` with success type `A` and error type `E` without waiting.
-public function Poll of (A, E)(Task: Handle of (A, E)): Status of (A, E);
+public function Poll of [A, E](Task: Handle of [A, E]): Status of [A, E];
 where E: Error;
 begin
   return StatusOf(Task, Native.State(Task.Token, Task.Index));
@@ -108,7 +113,7 @@ end function;
 
 // Wait until `Task` with success type `A` and error type `E` stops. Return its outcome, or `None`
 // after cancellation. Cancellation of the waiting task stops the wait.
-public function Join of (A, E)(Task: Handle of (A, E)): option of result of (A, E);
+public function Join of [A, E](Task: Handle of [A, E]): option of [result of [A, E]];
 where E: Error;
 begin
   if Native.Wait(Task.Token, Task.Index) = 2 then
@@ -120,18 +125,18 @@ end function;
 
 // Run Operation once per input with at most Limit active operations and collect successes in
 // input order. An expected error stops admission and cancels siblings. Completed I/O stays visible.
-public function MapBounded of (T, A, E)(
+public function MapBounded of [T, A, E](
   Inputs: array of T;
   Limit: int64;
-  Operation: escaping function(Item: T): result of (A, E)
-): result of (array of A, E);
+  Operation: escaping function(Item: T): result of [A, E]
+): result of [array of A, E];
 where E: Error;
 requires Limit > 0;
-ensures (BatchResult: result of (array of A, E)): not BatchResult.IsOk()
+ensures (BatchResult: result of [array of A, E]): not BatchResult.IsOk()
   or (BatchResult.Unwrap().Length() =
   Inputs.Length());
-  function Bind(Item: T): function(): result of (A, E);
-    function Execute(): result of (A, E);
+  function Bind(Item: T): function(): result of [A, E];
+    function Execute(): result of [A, E];
     begin
       return Operation(Item);
     end function;
@@ -141,7 +146,7 @@ ensures (BatchResult: result of (array of A, E)): not BatchResult.IsOk()
   end function;
 
 begin
-  var Work: ArrayList.Buffer of function(): result of (A, E) := ArrayList.Empty();
+  var Work: ArrayList.Buffer of [function(): result of [A, E]] := ArrayList.Empty();
   for Item: T in Inputs do
     ArrayList.Append(var Work, Bind(Item));
   end for;
@@ -156,9 +161,11 @@ public type WaitOutcome = Combinators.WaitOutcome;
 public type WaitSource = Combinators.WaitSource;
 
 // Outcome of racing multiple tasks in a task scope.
-public type RaceOutcome of (A, E) where E: Error = enum
+public type RaceOutcome of [A, E] = enum
+  where E: Error;
+
   // Task at Index finished first with Outcome (either Ok or Error).
-  Finished(Index: int64; Outcome: result of (A, E));
+  Finished(Index: int64; Outcome: result of [A, E]);
   // Every task was cancelled before returning an outcome.
   AllCancelled;
   // No tasks were provided.
@@ -176,32 +183,32 @@ end function;
 // Start every function in Work inside Tasks, return the first completed outcome (Ok or Error),
 // cancel all siblings, and join every started task before returning.
 // On simultaneous completion, the lowest index wins.
-public function Race of (A, E)(
+public function Race of [A, E](
   Tasks: Scope;
-  Work: array of function(): result of (A, E)
-): RaceOutcome of (A, E);
+  Work: array of function(): result of [A, E]
+): RaceOutcome of [A, E];
 where E: Error;
-  function StartInScope(TaskWork: escaping function(): result of (A, E)): Handle of (A, E);
+  function StartInScope(TaskWork: escaping function(): result of [A, E]): Handle of [A, E];
   begin
     return Start(Tasks, TaskWork);
   end function;
 
-  procedure CancelHandle(Item: Handle of (A, E));
+  procedure CancelHandle(Item: Handle of [A, E]);
   begin
     Cancel(Item);
   end procedure;
 
-  function IsFinished(Item: Handle of (A, E)): boolean;
+  function IsFinished(Item: Handle of [A, E]): boolean;
   begin
     return Poll(Item) is Status.Finished(_);
   end function;
 
-  function IsCancelled(Item: Handle of (A, E)): boolean;
+  function IsCancelled(Item: Handle of [A, E]): boolean;
   begin
     return Poll(Item) is Status.Cancelled;
   end function;
 
-  procedure JoinHandle(Item: Handle of (A, E));
+  procedure JoinHandle(Item: Handle of [A, E]);
   begin
     discard Join(Item);
   end procedure;
@@ -214,7 +221,7 @@ begin
   case Combinators.RaceIndex(
     Work, StartInScope, CancelHandle, IsFinished, IsCancelled, JoinHandle
   ) of
-    when Some(const Winner: Combinators.RaceWinner of Handle of (A, E)):
+    when Some(const Winner: Combinators.RaceWinner of [Handle of [A, E]]):
       return RaceOutcome.Finished(Winner.Index, Outcome(Winner.Task));
     when None:
       return RaceOutcome.AllCancelled;

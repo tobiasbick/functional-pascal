@@ -54,7 +54,7 @@ function ImmReleaseContext(
 function ImmGetCompositionStringW(
   Context: uint64;
   Index: uint32;
-  Buffer: option of cpointer of C.Untyped;
+  Buffer: option of [cpointer of C.Untyped];
   Bytes: uint32
 ): int32 external Imm name 'ImmGetCompositionStringW';
 
@@ -81,7 +81,7 @@ begin
   end if;
 end function;
 
-procedure AppendUtf8(var Out: ArrayList.Buffer of uint8; Scalar: int64);
+procedure AppendUtf8(var Out: ArrayList.Buffer of [uint8]; Scalar: int64);
 begin
   if Scalar < $80 then
     ArrayList.Append(var Out, cast Scalar as uint8);
@@ -144,7 +144,7 @@ begin
     return '';
   end if;
 
-  var Out: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   var Written: int64 := 0;
   var I: int64 := 0;
   while I < Count do
@@ -203,7 +203,7 @@ public function EncodeUtf16(Text: string): array of uint16;
 ensures (Units: array of uint16): (Units.Length() >= 1) and (Units[Units.Length() - 1] = 0);
 begin
   const Bytes: array of uint8 := Text.ToUtf8Bytes();
-  var Units: ArrayList.Buffer of uint16 := ArrayList.Empty();
+  var Units: ArrayList.Buffer of [uint16] := ArrayList.Empty();
   ArrayList.Reserve(var Units, Bytes.Length() + 1);
   var Offset: int64 := 0;
   while Offset < Bytes.Length() do
@@ -236,7 +236,7 @@ end function;
 
 // Return the required IMR_DOCUMENTFEED size in bytes for Data. Fill Buffer
 // with RECONVERTSTRING and UTF-16 text if supplied. Return zero on refusal.
-public function DocumentFeed(Data: Storage.View; Buffer: option of cpointer of uint32): int64;
+public function DocumentFeed(Data: Storage.View; Buffer: option of [cpointer of uint32]): int64;
 ensures (Size: int64): Size >= 0;
 begin
   if not C.Load(Data.Editing) or C.Load(Data.Password) then
@@ -339,7 +339,7 @@ begin
     if ByteCount > 0 then
       const UnitCount: int64 := (cast ByteCount as int64) div 2;
       if UnitCount > 0 then
-        using const Buffer: C.Block of uint16 := C.Allocate(UnitCount);
+        using const Buffer: C.Block of [uint16] := C.Allocate(UnitCount);
         const ReadBytes: int32 := ImmGetCompositionStringW(
           Context,
           $0800,
@@ -381,9 +381,9 @@ end procedure;
 public function SetInputRect(
   Data: Storage.View;
   Area: Model.CaretRect
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 requires (Area.Width >= 0.0) and (Area.Height >= 0.0);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   const RawDpi: int32 := C.Load(Data.Dpi);
   const EffectiveDpi: int32 := if RawDpi > 0 then

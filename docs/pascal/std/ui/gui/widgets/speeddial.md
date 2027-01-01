@@ -13,7 +13,8 @@ Expand a group of creation commands.
     'create',
     [A.Item(Label := 'New note', Icon := Icons.FileText)],
     'Create',
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return 'selected';
     end function
   );

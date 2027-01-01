@@ -11,7 +11,8 @@ Inspect a JSON tree.
 ```pascal fragment=gui-view
   const Sample: View := View.JsonView(
     Code.Document(Id := 'config', Source := '{"prefix":"ui"}'),
-    function(V: Code.Inspection): string begin
+    function(V: Code.Inspection): string;
+    begin
       return if V.Selected is Some(_) then
         V.Selected.Unwrap().Path
       else

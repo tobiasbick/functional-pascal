@@ -155,7 +155,7 @@ public function ArgumentLocation(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Id: int64
-): option of Model.Place;
+): option of [Model.Place];
 begin
   const Found: Outcome := Locate(State, UnitData, Id, Usage.Argument);
   if Found.Message <> '' then
@@ -172,7 +172,7 @@ public function Check(
   var UnitData: Model.UnitSemantics;
   Id: int64;
   Use: Usage
-): option of Model.Place;
+): option of [Model.Place];
 begin
   const Found: Outcome := Locate(State, UnitData, Id, Use);
   if Found.Message <> '' then

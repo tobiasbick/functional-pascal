@@ -12,7 +12,7 @@ uses Tests.Fpas.Std.Game.Navigation.Fixtures as F;
 // The reference relaxes every edge repeatedly. It has no frontier, heuristic or navigation calls.
 type Distances = dict of T.Cell to int64;
 
-function Price(Origin: N.Location; Destination: N.Location): option of int32;
+function Price(Origin: N.Location; Destination: N.Location): option of [int32];
 begin
   if (Destination.Position.Y < Origin.Position.Y) and (Origin.Tile.Terrain = 3) then
     return None;
@@ -25,7 +25,7 @@ begin
   return Some((cast Destination.Tile.Terrain as int32) + Uphill);
 end function;
 
-function Fee(Board: T.Board; A: T.Cell; B: T.Cell; Mode: N.Diagonal): option of int64;
+function Fee(Board: T.Board; A: T.Cell; B: T.Cell; Mode: N.Diagonal): option of [int64];
 begin
   const Value: int64 := Board.Read(B).Unwrap().Terrain;
   if (Value = 0) or ((B.Y < A.Y) and (Board.Read(A).Unwrap().Terrain = 3)) then
@@ -56,7 +56,7 @@ begin
   end if;
   var Changed: boolean := false;
   for B: T.Cell in Board.Config().Grid.Neighbors(A) do
-    const Amount: option of int64 := Fee(Board, A, B, Mode);
+    const Amount: option of [int64] := Fee(Board, A, B, Mode);
     if Amount is Some(_) then
       const Total: int64 := Costs[A] + Amount.Unwrap();
       if not (B in Costs) or (Total < Costs[B]) then
@@ -109,10 +109,7 @@ procedure Compare(Kind: T.Topology; Mode: N.Diagonal; Seed: int32);
 begin
   const Start: T.Cell := F.At(-2, 1);
   const Board: T.Board := Generate(Kind, Seed, Start);
-  const P: N.Rules := F.Rules() with
-    Cost := Price;
-    Diagonals := Mode;
-  end with;
+  const P: N.Rules := F.Rules() with (Cost := Price, Diagonals := Mode);
   const Costs: Distances := Exact(Board, Start, Mode);
   const Budget: int64 := 6 + (cast Seed as int64);
   const Area: N.Area := N.Reachable(Board, Start, Budget, P).Unwrap();

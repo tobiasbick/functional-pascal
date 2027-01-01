@@ -57,7 +57,7 @@ begin
 end function;
 
 // Verify that every limit in Budget is strictly positive.
-public function ValidateLimits(Budget: Limits): result of (boolean, TomlError);
+public function ValidateLimits(Budget: Limits): result of [boolean, TomlError];
 begin
   if (Budget.MaxInputBytes <= 0) or (Budget.MaxDepth <= 0) or (Budget.MaxNodes <= 0)
     or (Budget.MaxStringBytes <= 0) or (Budget.MaxEntries <= 0) or (Budget.MaxOutputBytes <= 0)
@@ -221,7 +221,7 @@ begin
 end function;
 
 // Validate Budget, MaxInputBytes, UTF-8 encoding, and initialize a lexer Cursor.
-public function OpenCursor(Source: array of uint8; Budget: Limits): result of (Cursor, TomlError);
+public function OpenCursor(Source: array of uint8; Budget: Limits): result of [Cursor, TomlError];
 begin
   discard try ValidateLimits(Budget);
   if Source.Length() > Budget.MaxInputBytes then
@@ -406,7 +406,7 @@ begin
 end procedure;
 
 // Skip an optional # comment to the end of line (leaving the newline unconsumed).
-public function SkipComment(var Cur: Cursor; Path: string): result of (boolean, TomlError);
+public function SkipComment(var Cur: Cursor; Path: string): result of [boolean, TomlError];
 begin
   if Peek(Cur) <> 35 then
     return Ok(false);
@@ -443,7 +443,7 @@ begin
 end function;
 
 // Skip horizontal whitespace, comments, and blank lines.
-public function SkipWsAndComments(var Cur: Cursor; Path: string): result of (boolean, TomlError);
+public function SkipWsAndComments(var Cur: Cursor; Path: string): result of [boolean, TomlError];
 begin
   while not AtEnd(Cur) do
     SkipHorizWs(var Cur);
@@ -460,7 +460,7 @@ begin
 end function;
 
 // Require horizontal whitespace, an optional comment, and then a newline or EOF.
-public function ExpectLineEnd(var Cur: Cursor; Path: string): result of (boolean, TomlError);
+public function ExpectLineEnd(var Cur: Cursor; Path: string): result of [boolean, TomlError];
 begin
   SkipHorizWs(var Cur);
   if Peek(Cur) = 35 then
@@ -488,7 +488,7 @@ function CheckedAppendBytes(
   MaxBytes: int64;
   Pos: SourcePos;
   Path: string
-): result of (boolean, TomlError);
+): result of [boolean, TomlError];
 begin
   const Current: int64 := ByteBuf.Length(Out);
   if Bytes.Length() > MaxBytes - Current then
@@ -513,7 +513,7 @@ function CheckedAppendByte(
   MaxBytes: int64;
   Pos: SourcePos;
   Path: string
-): result of (boolean, TomlError);
+): result of [boolean, TomlError];
 begin
   if ByteBuf.Length(Out) >= MaxBytes then
     return Error(
@@ -537,7 +537,7 @@ function CheckedAppendCodePoint(
   MaxBytes: int64;
   Pos: SourcePos;
   Path: string
-): result of (boolean, TomlError);
+): result of [boolean, TomlError];
 begin
   if (CodePoint < 0) or (CodePoint > $10FFFF) or ((CodePoint >= $D800) and (CodePoint <=
     $DFFF))
@@ -562,7 +562,7 @@ function ScanHexEscape(
   Digits: int64;
   EscPos: SourcePos;
   Path: string
-): result of (int64, TomlError);
+): result of [int64, TomlError];
 begin
   var Value: int64 := 0;
   for Index: int64 := 1 to Digits do
@@ -605,7 +605,7 @@ function ScanBasicEscape(
   var Out: ByteBuf.Buffer;
   Multiline: boolean;
   Path: string
-): result of (boolean, TomlError);
+): result of [boolean, TomlError];
 begin
   const EscPos: SourcePos := CurrentPos(Cur);
   AdvanceAscii(var Cur);
@@ -687,7 +687,7 @@ begin
   end case;
 end function;
 
-function ScanSingleBasicString(var Cur: Cursor; Path: string): result of (string, TomlError);
+function ScanSingleBasicString(var Cur: Cursor; Path: string): result of [string, TomlError];
 begin
   const Start: SourcePos := CurrentPos(Cur);
   AdvanceAscii(var Cur);
@@ -747,7 +747,7 @@ begin
   );
 end function;
 
-function ScanMultilineBasicString(var Cur: Cursor; Path: string): result of (string, TomlError);
+function ScanMultilineBasicString(var Cur: Cursor; Path: string): result of [string, TomlError];
 begin
   const Start: SourcePos := CurrentPos(Cur);
   AdvanceAscii(var Cur);
@@ -848,7 +848,7 @@ begin
   );
 end function;
 
-function ScanSingleLiteralString(var Cur: Cursor; Path: string): result of (string, TomlError);
+function ScanSingleLiteralString(var Cur: Cursor; Path: string): result of [string, TomlError];
 begin
   const Start: SourcePos := CurrentPos(Cur);
   AdvanceAscii(var Cur);
@@ -906,7 +906,7 @@ begin
   );
 end function;
 
-function ScanMultilineLiteralString(var Cur: Cursor; Path: string): result of (string, TomlError);
+function ScanMultilineLiteralString(var Cur: Cursor; Path: string): result of [string, TomlError];
 begin
   const Start: SourcePos := CurrentPos(Cur);
   AdvanceAscii(var Cur);
@@ -1006,7 +1006,7 @@ begin
 end function;
 
 // Scan one TOML bare key or single-line quoted key.
-public function ScanKey(var Cur: Cursor; Path: string): result of (KeyToken, TomlError);
+public function ScanKey(var Cur: Cursor; Path: string): result of [KeyToken, TomlError];
 begin
   SkipHorizWs(var Cur);
   const Start: SourcePos := CurrentPos(Cur);
@@ -1094,7 +1094,7 @@ begin
     and (PeekAt(Cur, 2) = 58);
 end function;
 
-function ScanDateOrTimeToken(var Cur: Cursor; Path: string): result of (ScalarToken, TomlError);
+function ScanDateOrTimeToken(var Cur: Cursor; Path: string): result of [ScalarToken, TomlError];
 begin
   const Start: SourcePos := CurrentPos(Cur);
   if IsTimeStart(Cur) then
@@ -1200,7 +1200,7 @@ function ValidatePrefixedInt(
   Radix: Format.Radix;
   Start: SourcePos;
   Path: string
-): result of (int64, TomlError);
+): result of [int64, TomlError];
 begin
   const Bytes: array of uint8 := Raw.ToUtf8Bytes();
   if Bytes.Length() <= 2 then
@@ -1276,7 +1276,7 @@ begin
   end case;
 end function;
 
-function ScanNumberOrSpecial(var Cur: Cursor; Path: string): result of (ScalarToken, TomlError);
+function ScanNumberOrSpecial(var Cur: Cursor; Path: string): result of [ScalarToken, TomlError];
 begin
   const Start: SourcePos := CurrentPos(Cur);
   const RunStart: int64 := Cur.Offset;
@@ -1581,7 +1581,7 @@ begin
 end function;
 
 // Scan one TOML scalar value (string, boolean, integer, float, or date/time).
-public function ScanScalar(var Cur: Cursor; Path: string): result of (ScalarToken, TomlError);
+public function ScanScalar(var Cur: Cursor; Path: string): result of [ScalarToken, TomlError];
 begin
   const Start: SourcePos := CurrentPos(Cur);
   const Byte: int64 := Peek(Cur);

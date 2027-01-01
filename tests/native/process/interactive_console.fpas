@@ -62,9 +62,11 @@ procedure RenderDuringRead(Term: Console.Terminal; First: Console.Event);
 begin
   const Output: Console.TerminalOutput := Console.ShareOutput(Term).Unwrap();
   discard Tasks.Run(
-    function(Within: Tasks.Scope): result of (boolean, Console.IoError) begin
-      const Renderer: Tasks.Handle of (boolean, Console.IoError) := Tasks.Start(
-        Within, function(): result of (boolean, Console.IoError) begin
+    function(Within: Tasks.Scope): result of [boolean, Console.IoError];
+    begin
+      const Renderer: Tasks.Handle of [boolean, Console.IoError] := Tasks.Start(
+        Within, function(): result of [boolean, Console.IoError];
+        begin
           discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
           if not (Console.OpenTerminal() is Error(Console.IoError.Busy)) then
             panic('Renderer acquired a second session');
@@ -106,7 +108,7 @@ begin
     panic('Expected ConPTY console handles');
   end if;
 #endif
-  var Saved: option of Console.TerminalOutput := None;
+  var Saved: option of [Console.TerminalOutput] := None;
   begin
     using const Term: Console.Terminal := Console.OpenTerminal().Unwrap();
     if not (Console.OpenTerminal() is Error(Console.IoError.Busy)) then
@@ -213,7 +215,7 @@ type Fault = error
   Stopped;
 end error;
 
-function ReadInTask(Ready: Mailboxes.Mailbox of int64): result of (int64, Fault);
+function ReadInTask(Ready: Mailboxes.Mailbox of [int64]): result of [int64, Fault];
 begin
   using const Terminal: Console.Terminal := Console.OpenTerminal().Unwrap();
   Console.Write('CON_TASK_READY');
@@ -226,7 +228,7 @@ begin
   return Ok(1);
 end function;
 
-function StopReading(Ready: Mailboxes.Mailbox of int64): result of (int64, Fault);
+function StopReading(Ready: Mailboxes.Mailbox of [int64]): result of [int64, Fault];
 begin
   if Mailboxes.Receive(Ready, 5000) <> Mailboxes.Delivery.Received(0) then
     panic('The terminal task did not start');
@@ -239,17 +241,18 @@ end function;
 
 procedure RunInTask(Cancelled: boolean);
 begin
-  const Ready: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const Ready: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   const Read: function(
-    Environment: Mailboxes.Mailbox of int64
-  ): result of (int64, Fault) := ReadInTask;
+    Environment: Mailboxes.Mailbox of [int64]
+  ): result of [int64, Fault] := ReadInTask;
   if Cancelled then
     if Tasks.MapBounded(
       [Read, StopReading],
       2,
       function(
-        TaskBody: function(Input: Mailboxes.Mailbox of int64): result of (int64, Fault)
-      ): result of (int64, Fault) begin
+        TaskBody: function(Input: Mailboxes.Mailbox of [int64]): result of [int64, Fault]
+      ): result of [int64, Fault];
+      begin
         return TaskBody(Ready);
       end function
     ) <> Error(Fault.Stopped)
@@ -260,8 +263,9 @@ begin
     [Read],
     1,
     function(
-      TaskBody: function(Input: Mailboxes.Mailbox of int64): result of (int64, Fault)
-    ): result of (int64, Fault) begin
+      TaskBody: function(Input: Mailboxes.Mailbox of [int64]): result of [int64, Fault]
+    ): result of [int64, Fault];
+    begin
       return TaskBody(Ready);
     end function
   ) <> Ok([1])
@@ -284,7 +288,7 @@ begin
   );
   var SawWheel: boolean := false;
   for Attempt: int64 := 1 to 3 do
-    const Ev: option of Console.Event := Console.ReadEvent(Term, 0).Unwrap();
+    const Ev: option of [Console.Event] := Console.ReadEvent(Term, 0).Unwrap();
     if Ev = Some(Wheel) then
       SawWheel := true;
       break;
@@ -317,7 +321,5 @@ begin
   else
     RunInteractive();
   end if;
-end;
-
 end program;
 

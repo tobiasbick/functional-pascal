@@ -10,7 +10,7 @@ uses Std.Ui.Gui.Views as Gui;
 
 uses Pages.Audio.State as D;
 
-type View = Gui.View of D.Action;
+type View = Gui.View of [D.Action];
 
 function Control(Id: string; Content: A.Item; Index: int64): View;
   function Change(Value: A.Event): D.Action;

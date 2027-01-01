@@ -62,7 +62,7 @@ public type State = record
   // Registry name of wl_shm.
   public ShmId: uint32;
   // Borrowed pointer to the active Wayland software presenter state, or None.
-  public SoftwareState: option of cpointer of C.Untyped;
+  public SoftwareState: option of [cpointer of C.Untyped];
   // Bound wl_data_device_manager proxy for clipboard and drag-and-drop.
   public DataDeviceManager: uint64;
   // Registry name of wl_data_device_manager.
@@ -100,7 +100,7 @@ public type State = record
   // Monotonic millisecond deadline for an active file drop pipe transfer.
   public DndDeadline: uint64;
   // Heap-owned buffer accumulating text/uri-list bytes during an active drop.
-  public DndBufPtr: option of cpointer of uint8;
+  public DndBufPtr: option of [cpointer of uint8];
   // Valid byte count accumulated in DndBufPtr.
   public DndBufLen: int64;
   // Allocated capacity of DndBufPtr in bytes.

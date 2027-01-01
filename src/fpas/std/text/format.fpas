@@ -215,7 +215,7 @@ public type FormatError = error
   Invalid(Offset: int64; Message: string);
 end error;
 
-function Number(Bytes: array of uint8; var At: int64; Limit: int64): result of (int64, FormatError);
+function Number(Bytes: array of uint8; var At: int64; Limit: int64): result of [int64, FormatError];
 begin
   const Start: int64 := At;
   var Value: int64 := 0;
@@ -265,7 +265,7 @@ function Display(
   Code: string;
   Places: int64;
   Offset: int64
-): result of (string, FormatError);
+): result of [string, FormatError];
 begin
   const Lower: string := Strings.LowerAscii(Code);
   const Base: Radix := case Lower of
@@ -381,7 +381,7 @@ function Field(
   Bytes: array of uint8;
   var At: int64;
   Args: array of Argument
-): result of (string, FormatError);
+): result of [string, FormatError];
 begin
   const Start: int64 := At;
   const Index: int64 := try Number(Bytes, var At, 9223372036854775807);
@@ -437,7 +437,7 @@ begin
 end function;
 
 // Format a runtime Pattern with indexed Args. Return the text or the first error and its byte offset.
-public function TryText(Pattern: string; Args: array of Argument): result of (string, FormatError);
+public function TryText(Pattern: string; Args: array of Argument): result of [string, FormatError];
 begin
   const Bytes: array of uint8 := Pattern.ToUtf8Bytes();
   var Output: Builder.Buffer := Builder.Empty();

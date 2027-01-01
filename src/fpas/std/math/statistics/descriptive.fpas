@@ -133,7 +133,7 @@ public type RunningStats = record
   end function;
 
   // Return the running arithmetic mean, or StatsError.EmptyInput when Self is empty.
-  public function Mean(Self: RunningStats): result of (float64, Model.StatsError);
+  public function Mean(Self: RunningStats): result of [float64, Model.StatsError];
   begin
     if Self.SampleCount = 0 then
       return Error(Model.StatsError.EmptyInput);
@@ -143,7 +143,7 @@ public type RunningStats = record
   end function;
 
   // Return the running minimum, or StatsError.EmptyInput when Self is empty.
-  public function Minimum(Self: RunningStats): result of (float64, Model.StatsError);
+  public function Minimum(Self: RunningStats): result of [float64, Model.StatsError];
   begin
     if Self.SampleCount = 0 then
       return Error(Model.StatsError.EmptyInput);
@@ -153,7 +153,7 @@ public type RunningStats = record
   end function;
 
   // Return the running maximum, or StatsError.EmptyInput when Self is empty.
-  public function Maximum(Self: RunningStats): result of (float64, Model.StatsError);
+  public function Maximum(Self: RunningStats): result of [float64, Model.StatsError];
   begin
     if Self.SampleCount = 0 then
       return Error(Model.StatsError.EmptyInput);
@@ -163,8 +163,8 @@ public type RunningStats = record
   end function;
 
   // Return the population variance divided by Count, or StatsError.EmptyInput when Self is empty.
-  public function PopulationVariance(Self: RunningStats): result of (float64, Model.StatsError);
-  ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+  public function PopulationVariance(Self: RunningStats): result of [float64, Model.StatsError];
+  ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
     or (Result.Unwrap() >= 0.0);
   begin
     if Self.SampleCount = 0 then
@@ -175,8 +175,8 @@ public type RunningStats = record
   end function;
 
   // Return the sample variance divided by Count - 1, or EmptyInput / InsufficientSamples(2, 1).
-  public function SampleVariance(Self: RunningStats): result of (float64, Model.StatsError);
-  ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+  public function SampleVariance(Self: RunningStats): result of [float64, Model.StatsError];
+  ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
     or (Result.Unwrap() >= 0.0);
   begin
     if Self.SampleCount = 0 then
@@ -191,8 +191,8 @@ public type RunningStats = record
   end function;
 
   // Return the population standard deviation, or StatsError.EmptyInput when Self is empty.
-  public function PopulationStdDev(Self: RunningStats): result of (float64, Model.StatsError);
-  ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+  public function PopulationStdDev(Self: RunningStats): result of [float64, Model.StatsError];
+  ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
     or (Result.Unwrap() >= 0.0);
   begin
     const Variance: float64 := try Self.PopulationVariance();
@@ -200,8 +200,8 @@ public type RunningStats = record
   end function;
 
   // Return the sample standard deviation, or EmptyInput / InsufficientSamples(2, 1).
-  public function SampleStdDev(Self: RunningStats): result of (float64, Model.StatsError);
-  ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+  public function SampleStdDev(Self: RunningStats): result of [float64, Model.StatsError];
+  ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
     or (Result.Unwrap() >= 0.0);
   begin
     const Variance: float64 := try Self.SampleVariance();
@@ -209,14 +209,14 @@ public type RunningStats = record
   end function;
 
   // Return a descriptive Summary snapshot of Self, or StatsError.EmptyInput when Self is empty.
-  public function ToSummary(Self: RunningStats): result of (Model.Summary, Model.StatsError);
+  public function ToSummary(Self: RunningStats): result of [Model.Summary, Model.StatsError];
   begin
     if Self.SampleCount = 0 then
       return Error(Model.StatsError.EmptyInput);
     end if;
 
     const PopVar: float64 := Math.Max(0.0, Self.M2Value / (cast Self.SampleCount as float64));
-    const SampVar: option of float64 := if Self.SampleCount = 1 then
+    const SampVar: option of [float64] := if Self.SampleCount = 1 then
       None
     else
       Some(Math.Max(0.0, Self.M2Value / (cast (Self.SampleCount - 1) as float64)))
@@ -264,7 +264,7 @@ begin
   return Math.Max(0.0, SumSqAcc.Total() - Correction);
 end function;
 
-function CheckProbability(Probability: float64): result of (boolean, Model.StatsError);
+function CheckProbability(Probability: float64): result of [boolean, Model.StatsError];
 begin
   if not ((Probability >= 0.0) and (Probability <= 1.0)) then
     return Error(Model.StatsError.InvalidProbability(Probability));
@@ -289,7 +289,7 @@ begin
 end function;
 
 // Return the shifted Neumaier-compensated arithmetic mean of Values, or StatsError.EmptyInput.
-public function Mean(Values: array of float64): result of (float64, Model.StatsError);
+public function Mean(Values: array of float64): result of [float64, Model.StatsError];
 begin
   if Values.Length() = 0 then
     return Error(Model.StatsError.EmptyInput);
@@ -299,7 +299,7 @@ begin
 end function;
 
 // Return the minimum observation in Values, or StatsError.EmptyInput.
-public function Minimum(Values: array of float64): result of (float64, Model.StatsError);
+public function Minimum(Values: array of float64): result of [float64, Model.StatsError];
 begin
   if Values.Length() = 0 then
     return Error(Model.StatsError.EmptyInput);
@@ -314,7 +314,7 @@ begin
 end function;
 
 // Return the maximum observation in Values, or StatsError.EmptyInput.
-public function Maximum(Values: array of float64): result of (float64, Model.StatsError);
+public function Maximum(Values: array of float64): result of [float64, Model.StatsError];
 begin
   if Values.Length() = 0 then
     return Error(Model.StatsError.EmptyInput);
@@ -329,8 +329,8 @@ begin
 end function;
 
 // Return the compensated two-pass population variance divided by Count, or StatsError.EmptyInput.
-public function PopulationVariance(Values: array of float64): result of (float64, Model.StatsError);
-ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+public function PopulationVariance(Values: array of float64): result of [float64, Model.StatsError];
+ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   const Count: int64 := Values.Length();
@@ -344,8 +344,8 @@ begin
 end function;
 
 // Return the compensated two-pass sample variance divided by Count - 1, or EmptyInput / InsufficientSamples(2, 1).
-public function SampleVariance(Values: array of float64): result of (float64, Model.StatsError);
-ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+public function SampleVariance(Values: array of float64): result of [float64, Model.StatsError];
+ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   const Count: int64 := Values.Length();
@@ -363,8 +363,8 @@ begin
 end function;
 
 // Return the compensated two-pass population standard deviation, or StatsError.EmptyInput.
-public function PopulationStdDev(Values: array of float64): result of (float64, Model.StatsError);
-ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+public function PopulationStdDev(Values: array of float64): result of [float64, Model.StatsError];
+ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   const Variance: float64 := try PopulationVariance(Values);
@@ -372,8 +372,8 @@ begin
 end function;
 
 // Return the compensated two-pass sample standard deviation, or EmptyInput / InsufficientSamples(2, 1).
-public function SampleStdDev(Values: array of float64): result of (float64, Model.StatsError);
-ensures (Result: result of (float64, Model.StatsError)): not Result.IsOk()
+public function SampleStdDev(Values: array of float64): result of [float64, Model.StatsError];
+ensures (Result: result of [float64, Model.StatsError]): not Result.IsOk()
   or (Result.Unwrap() >= 0.0);
 begin
   const Variance: float64 := try SampleVariance(Values);
@@ -381,7 +381,7 @@ begin
 end function;
 
 // Return a descriptive Summary of Values using compensated two-pass mean and variance, or StatsError.EmptyInput.
-public function Summarize(Values: array of float64): result of (Model.Summary, Model.StatsError);
+public function Summarize(Values: array of float64): result of [Model.Summary, Model.StatsError];
 begin
   const Count: int64 := Values.Length();
   if Count = 0 then
@@ -402,7 +402,7 @@ begin
   const MeanValue: float64 := Base + ShiftAcc.Total() / (cast Count as float64);
   const M2: float64 := ComputeCompensatedM2(Values, MeanValue);
   const PopVar: float64 := M2 / (cast Count as float64);
-  const SampVar: option of float64 := if Count = 1 then
+  const SampVar: option of [float64] := if Count = 1 then
     None
   else
     Some(M2 / (cast (Count - 1) as float64))
@@ -424,7 +424,7 @@ end function;
 public function QuantileFromSorted(
   Sorted: array of float64;
   Probability: float64
-): result of (float64, Model.StatsError);
+): result of [float64, Model.StatsError];
 begin
   const Count: int64 := Sorted.Length();
   if Count = 0 then
@@ -440,7 +440,7 @@ begin
 end function;
 
 // Return the median (0.5 Type-7 quantile) from an already ascending Sorted array, or EmptyInput.
-public function MedianFromSorted(Sorted: array of float64): result of (float64, Model.StatsError);
+public function MedianFromSorted(Sorted: array of float64): result of [float64, Model.StatsError];
 begin
   return QuantileFromSorted(Sorted, 0.5);
 end function;
@@ -450,7 +450,7 @@ end function;
 public function Quantile(
   Values: array of float64;
   Probability: float64
-): result of (float64, Model.StatsError);
+): result of [float64, Model.StatsError];
 begin
   if Values.Length() = 0 then
     return Error(Model.StatsError.EmptyInput);
@@ -466,7 +466,7 @@ end function;
 public function Quantiles(
   Values: array of float64;
   Probabilities: array of float64
-): result of (array of float64, Model.StatsError);
+): result of [array of float64, Model.StatsError];
 begin
   const Count: int64 := Values.Length();
   if Count = 0 then
@@ -483,7 +483,8 @@ begin
 
   const Sorted: array of float64 := Arrays.Sort(Values);
   const Output: array of float64 := array.Generate(
-    Probabilities.Length(), function(Index: int64): float64 begin
+    Probabilities.Length(), function(Index: int64): float64;
+    begin
       return if Count = 1 then
         Sorted[0]
       else
@@ -495,7 +496,7 @@ begin
 end function;
 
 // Return the median (0.5 Type-7 quantile) of Values without reordering Values, or EmptyInput.
-public function Median(Values: array of float64): result of (float64, Model.StatsError);
+public function Median(Values: array of float64): result of [float64, Model.StatsError];
 begin
   return Quantile(Values, 0.5);
 end function;

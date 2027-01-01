@@ -139,7 +139,7 @@ begin
     Code := Code + 'discard 1 + 2 * 3; ';
   end for;
   const Source: Directives.Document := Directives.Prepare(
-    'many.fpas', (Code + 'end; end program;').ToUtf8Bytes()
+    'many.fpas', (Code + 'end program;').ToUtf8Bytes()
   );
   return Parser.Resume(Source, Parser.ParseHeader(Source, true));
 end function;
@@ -147,11 +147,11 @@ end function;
 @Test.Fact
 procedure OnlyActiveInterpolationImportsFormat();
 begin
-  const Prefix: string := 'program Demo; begin'#10 +
-    '  // $''{ignored}'''#10 +
-    '  discard ''$''; discard ''$''''{text}'''''';'#10 +
+  const Prefix: string := 'program Demo; begin' + #10 +
+    '  // $''{ignored}''' + #10 +
+    '  discard ''$''; discard ''$''''{text}'''''';' + #10 +
     '  discard ';
-  const Tail: string := '; end; end program;';
+  const Tail: string := '; end program;';
   const Plain: Directives.Document := Directives.Prepare(
     'plain.fpas', (Prefix + '$FF' + Tail).ToUtf8Bytes()
   );
@@ -171,10 +171,10 @@ end procedure;
 @Test.Fact
 procedure ResumedLookaheadPreservesTokensAndDiagnostics();
 begin
-  const Prefix: string := 'program Example; uses Std.Console as Console; '#10
+  const Prefix: string := 'program Example; uses Std.Console as Console; ' + #10 +
     'begin Console.WriteLn($''Wert {1 + 2}''); discard ';
   for Tail: string in ['3 * 4', 'true && false'] do
-    const Code: string := Prefix + Tail + '; end; end program;';
+    const Code: string := Prefix + Tail + '; end program;';
     const Source: Directives.Document := Directives.Prepare('resume.fpas', Code.ToUtf8Bytes());
     const Full: Pool.SyntaxFile := Parser.ParseFile(Source);
     if Tail = '3 * 4' then
@@ -324,7 +324,7 @@ end procedure;
 @Test.InlineData('discard case 1 of when 2: 2; else 0; else 1; end case;', 'last case arm')
 procedure RejectsMisplacedCaseArms(Body: string; Expected: string);
 begin
-  const Source: string := 'program Example; begin ' + Body + ' end; end program;';
+  const Source: string := 'program Example; begin ' + Body + ' end program;';
   const Parsed: Pool.SyntaxFile := Parser.ParseFile(
     Directives.Prepare('case.fpas', Source.ToUtf8Bytes())
   );
@@ -335,9 +335,9 @@ end procedure;
 @Test.Fact
 procedure KeepsDirectiveOffsetsAndRecoversAtTheNextDeclaration();
 begin
-  const Code: string := 'unit Demo.Syntax;'#10'// Grüße'#10
-    '#if target.arch = ''never'''#10'this is ignored'#10'#endif'#10
-    'const Broken: int64 := ;'#10'public type Good = array of int64;'#10'end unit;';
+  const Code: string := 'unit Demo.Syntax;' + #10 + '// Grüße' + #10 +
+    '#if target.arch = ''never''' + #10 + 'this is ignored' + #10 + '#endif' + #10 +
+    'const Broken: int64 := ;' + #10 + 'public type Good = array of int64;' + #10 + 'end unit;';
   const Parsed: Pool.SyntaxFile := Parser.ParseFile(
     Directives.Prepare('demo.fpas', Code.ToUtf8Bytes())
   );
@@ -346,9 +346,9 @@ begin
   const Good: Nodes.Node := Pool.Read(Parsed.Tree, Pool.Read(Parsed.Tree, First).NextSibling);
   Assert.IsTrue(Good.Exported and (Good.Tag = Nodes.Kind.TypeAlias));
   Assert.Equal(
-    ('unit Demo.Syntax;'#10'// Grüße'#10
-    '#if target.arch = ''never'''#10'this is ignored'#10'#endif'#10
-    'const Broken: int64 := ;'#10'public type ').ToUtf8Bytes().Length(), Good.NameStart
+    ('unit Demo.Syntax;' + #10 + '// Grüße' + #10 +
+      '#if target.arch = ''never''' + #10 + 'this is ignored' + #10 + '#endif' + #10 +
+      'const Broken: int64 := ;' + #10 + 'public type ').ToUtf8Bytes().Length(), Good.NameStart
   );
   Assert.Equal(Good.NameStart + 4, Good.NamePast);
 end procedure;
@@ -385,7 +385,7 @@ begin
   Assert.Equal(2, State.Projects.Length());
   Assert.IsTrue(State.StandardProjects.Length() > 0);
   const UnitPath: string := Harness.Join(Root, 'same.fpas');
-  const Read: option of Files.Entry := Files.Header(var State.Sources, UnitPath, false);
+  const Read: option of [Files.Entry] := Files.Header(var State.Sources, UnitPath, false);
   if Read = None then
     panic('Missing test source.');
   end if;

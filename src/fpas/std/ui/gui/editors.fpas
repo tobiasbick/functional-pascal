@@ -86,7 +86,7 @@ public type Curve = record
   // Plot height in points. Zero uses the native default.
   public Height: float32 := 0.0;
   // Optional time marker.
-  public Playhead: option of float32 := None;
+  public Playhead: option of [float32] := None;
 end record;
 
 // A gradient stop with straight alpha.

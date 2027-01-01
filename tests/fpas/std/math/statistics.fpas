@@ -10,7 +10,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Math.Statistics.Fixtures as Fixtures;
 
-procedure AssertEmptyInput of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertEmptyInput of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.EmptyInput):
@@ -24,8 +24,8 @@ begin
   end case;
 end procedure;
 
-procedure AssertInsufficientSamples of T(
-  Outcome: result of (T, Stats.StatsError);
+procedure AssertInsufficientSamples of [T](
+  Outcome: result of [T, Stats.StatsError];
   ExpectedRequired: int64;
   ExpectedActual: int64
 );
@@ -43,7 +43,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertInvalidProbability of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertInvalidProbability of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.InvalidProbability(const Prob: float64)):
@@ -57,7 +57,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertLengthMismatch of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertLengthMismatch of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.LengthMismatch(const Expected: int64, const Actual: int64)):
@@ -72,7 +72,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertConstantInput of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertConstantInput of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.ConstantInput):
@@ -86,7 +86,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertSingularFit of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertSingularFit of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.SingularFit):
@@ -100,7 +100,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertNotSquare of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertNotSquare of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.NotSquare(const Rows: int64, const Columns: int64)):
@@ -115,7 +115,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertAsymmetric of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertAsymmetric of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.AsymmetricCovariance(const Row: int64, const Column: int64)):
@@ -130,7 +130,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertNotPsd of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertNotPsd of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.NotPositiveSemidefinite(const Step: int64)):
@@ -144,7 +144,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertInvalidBound of T(Outcome: result of (T, Stats.StatsError));
+procedure AssertInvalidBound of [T](Outcome: result of [T, Stats.StatsError]);
 begin
   case Outcome of
     when Error(Stats.StatsError.InvalidBound(const Lower: float64, const Upper: float64)):
@@ -172,7 +172,8 @@ end function;
 function BuildDesignMatrix(X: array of float64): Dense.Matrix;
 begin
   const Rows: array of array of float64 := array.Generate(
-    X.Length(), function(I: int64): array of float64 begin
+    X.Length(), function(I: int64): array of float64;
+    begin
       return [1.0, X[I]];
     end function
   );
@@ -473,7 +474,8 @@ begin
 
   const Shift: float64 := 1.0e9;
   const XShifted: array of float64 := array.Generate(
-    XBase.Length(), function(I: int64): float64 begin
+    XBase.Length(), function(I: int64): float64;
+    begin
       return Shift + XBase[I];
     end function
   );
@@ -487,7 +489,8 @@ begin
   ).Unwrap();
   const MeanXShift: float64 := Stats.Mean(XShifted).Unwrap();
   const XCentered: array of float64 := array.Generate(
-    XShifted.Length(), function(I: int64): float64 begin
+    XShifted.Length(), function(I: int64): float64;
+    begin
       return XShifted[I] - MeanXShift;
     end function
   );

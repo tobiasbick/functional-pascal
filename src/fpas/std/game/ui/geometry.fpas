@@ -50,7 +50,7 @@ public type Bar = record
 end record;
 
 // Return the shared painting and input geometry of Item's scroll bar, if it fits.
-public function ScrollBar(Item: Node): option of Bar;
+public function ScrollBar(Item: Node): option of [Bar];
 begin
   const Inside: G.Rect := B.Inset(Item.Box, 1);
   if (Item.Limit <= 0) or (Inside.Width < 5) or (Inside.Height < 3) then
@@ -74,10 +74,10 @@ begin
     Size
   end if;
   const Y: int64 := (Span - Height) * (cast Item.Offset as int64) div Limit;
-  const Thumb: G.Rect := Track with
-    Y := Track.Y + (cast Y as int32);
-    Height := cast Height as int32;
-  end with;
+  const Thumb: G.Rect := Track with (
+    Y := Track.Y +
+      (cast Y as int32), Height := cast Height as int32
+  );
   return Some(Bar(Track := Track, Thumb := Thumb));
 end function;
 
@@ -99,7 +99,7 @@ begin
 end function;
 
 // Return the clickable header bar of Item inside its border, or None if it has no title bar.
-public function HeaderRect(Item: Node): option of G.Rect;
+public function HeaderRect(Item: Node): option of [G.Rect];
 begin
   if Item.TitleHeight <= 0 then
     return None;
@@ -127,12 +127,12 @@ begin
 end function;
 
 // Return the close button square inside a closable Window title bar, or None.
-public function CloseRect(Item: Node): option of G.Rect;
+public function CloseRect(Item: Node): option of [G.Rect];
 begin
   if (Item.Spec.Kind <> M.Kind.Window) or not Item.Spec.Closable or (Item.TitleHeight <= 2) then
     return None;
   end if;
-  const Title: option of G.Rect := HeaderRect(Item);
+  const Title: option of [G.Rect] := HeaderRect(Item);
   if Title is None then
     return None;
   end if;
@@ -170,7 +170,7 @@ begin
       Inner.Height := 0;
     end if;
   end if;
-  const Rail: option of Bar := ScrollBar(Item);
+  const Rail: option of [Bar] := ScrollBar(Item);
   if Rail is Some(_) then
     const Width: int32 := Rail.Unwrap().Track.X - 1 - Inner.X;
     if Width < Inner.Width then
@@ -205,7 +205,7 @@ public type Layout = record
   // Return the foremost visible non-label target at drawable X, Y, or the empty string.
   public function Hit(Self: Layout; X: int32; Y: int32): string;
   begin
-    const Position: option of G.Point := Self.View.Pick(X, Y);
+    const Position: option of [G.Point] := Self.View.Pick(X, Y);
     if Position is None then
       return '';
     end if;
@@ -230,7 +230,7 @@ public type Layout = record
     if not Self.Accepts(Id) or (Self.Nodes[Id].Row < 0) then
       return -1;
     end if;
-    const Position: option of G.Point := Self.View.Pick(X, Y);
+    const Position: option of [G.Point] := Self.View.Pick(X, Y);
     if Position is None then
       return -1;
     end if;

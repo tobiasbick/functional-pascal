@@ -10,9 +10,10 @@ type Fault = error
   Unexpected;
 end error;
 
-function Work(Base: float64; Index: int64): function(): result of (int64, Fault);
+function Work(Base: float64; Index: int64): function(): result of [int64, Fault];
 begin
-  return function(): result of (int64, Fault) begin
+  return function(): result of [int64, Fault];
+  begin
     const Magnitude: float64 := Math.Hypot(Math.Pow(Base, cast Index as float64), 0.0);
     const Bucket: float64 := Math.Modulo(Math.Floor(Math.Log2(Magnitude)), 8.0);
     return Ok(Math.ExactInt64(Bucket));
@@ -20,7 +21,7 @@ begin
 end function;
 
 begin
-  const Jobs: array of function(): result of (int64, Fault) := [
+  const Jobs: array of function(): result of [int64, Fault] := [
     Work(2.0, 7),
     Work(2.0, 3),
     Work(2.0, 12),
@@ -34,7 +35,5 @@ begin
   if Format.Float64(-0.0, Format.RealStyle.Fixed(1)) <> '-0.0' then
     panic('Formatting must retain the sign of zero');
   end if;
-end;
-
 end program;
 

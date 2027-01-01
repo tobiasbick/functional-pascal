@@ -120,7 +120,8 @@ begin
 
     const Sorted: array of Scalar := Arrays.SortBy(
       Ordered[First..At - 1],
-      function(Left: Scalar; Right: Scalar): boolean begin
+      function(Left: Scalar; Right: Scalar): boolean;
+      begin
         return Left.Rank < Right.Rank;
       end function
     );
@@ -243,7 +244,8 @@ begin
 
   return Tables.Encode(
     Arrays.Map(
-      Ordered, function(Item: Scalar): int64 begin
+      Ordered, function(Item: Scalar): int64;
+      begin
         return Item.Point;
       end function
     )

@@ -259,46 +259,46 @@ function Totals(
   Base: Model.Report
 ): Model.Report;
 begin
-  return Base with
-    WallNs := IntField(Doc, Summary, 'wallNs');
-    ActiveNs := TimeNs(Doc, Summary, 'activeNs', 'activeMs');
-    ArcNs := IntField(Doc, Summary, 'arcNs');
-    HostNs := TimeNs(Doc, Summary, 'hostNs', 'hostMs');
-    Calls := IntField(Doc, Summary, 'calls');
-    Allocations := IntField(Doc, Summary, 'allocations');
-    AllocatedBytes := IntField(Doc, Summary, 'allocatedBytes');
-    LiveHeapBytes := IntField(Doc, Counters, 'liveHeapBytes');
-    PeakHeapBytes := IntField(Doc, Summary, 'peakHeapBytes');
-    PeakResidentBytes := IntField(Doc, Summary, 'peakResidentBytes');
-    NativeAllocations := IntField(Doc, Summary, 'nativeAllocations');
-    NativeAllocatedBytes := IntField(Doc, Summary, 'nativeAllocatedBytes');
-    NativeFrees := IntField(Doc, Summary, 'nativeFrees');
-    LiveNativeBytes := IntField(Doc, Summary, 'liveNativeBytes');
-    PeakNativeBytes := IntField(Doc, Summary, 'peakNativeBytes');
-    ArcRecovered := IntField(Doc, Summary, 'arcRecovered');
-    ArcReused := IntField(Doc, Summary, 'arcReused');
-    ArcSettles := IntField(Doc, Summary, 'arcSettles');
-    ArcSettleNs := IntField(Doc, Summary, 'arcSettleNs');
-    Sampling := IntField(Doc, Summary, 'sampling');
-    Samples := IntField(Doc, Summary, 'samples');
-    DroppedEdges := IntField(Doc, Summary, 'droppedEdges');
-    DroppedRoutines := IntField(Doc, Summary, 'droppedRoutines');
-    DroppedLines := IntField(Doc, Summary, 'droppedLines');
-    DroppedStacks := IntField(Doc, Summary, 'droppedStacks');
-    HeapBeforeCleanupBytes := IntField(Doc, Summary, 'heapBeforeCleanupBytes');
-    ArcCommits := IntField(Doc, Summary, 'arcCommits');
-    ArcPublished := IntField(Doc, Counters, 'arcPublished');
-    ArcReleased := IntField(Doc, Counters, 'arcReleased');
-    HostCalls := IntField(Doc, Counters, 'hostCalls');
-    TaskSpawns := IntField(Doc, Counters, 'taskSpawns');
-    TaskYields := IntField(Doc, Counters, 'taskYields');
-  end with;
+  return Base with (
+    WallNs := IntField(Doc, Summary, 'wallNs'),
+    ActiveNs := TimeNs(Doc, Summary, 'activeNs', 'activeMs'),
+    ArcNs := IntField(Doc, Summary, 'arcNs'),
+    HostNs := TimeNs(Doc, Summary, 'hostNs', 'hostMs'),
+    Calls := IntField(Doc, Summary, 'calls'),
+    Allocations := IntField(Doc, Summary, 'allocations'),
+    AllocatedBytes := IntField(Doc, Summary, 'allocatedBytes'),
+    LiveHeapBytes := IntField(Doc, Counters, 'liveHeapBytes'),
+    PeakHeapBytes := IntField(Doc, Summary, 'peakHeapBytes'),
+    PeakResidentBytes := IntField(Doc, Summary, 'peakResidentBytes'),
+    NativeAllocations := IntField(Doc, Summary, 'nativeAllocations'),
+    NativeAllocatedBytes := IntField(Doc, Summary, 'nativeAllocatedBytes'),
+    NativeFrees := IntField(Doc, Summary, 'nativeFrees'),
+    LiveNativeBytes := IntField(Doc, Summary, 'liveNativeBytes'),
+    PeakNativeBytes := IntField(Doc, Summary, 'peakNativeBytes'),
+    ArcRecovered := IntField(Doc, Summary, 'arcRecovered'),
+    ArcReused := IntField(Doc, Summary, 'arcReused'),
+    ArcSettles := IntField(Doc, Summary, 'arcSettles'),
+    ArcSettleNs := IntField(Doc, Summary, 'arcSettleNs'),
+    Sampling := IntField(Doc, Summary, 'sampling'),
+    Samples := IntField(Doc, Summary, 'samples'),
+    DroppedEdges := IntField(Doc, Summary, 'droppedEdges'),
+    DroppedRoutines := IntField(Doc, Summary, 'droppedRoutines'),
+    DroppedLines := IntField(Doc, Summary, 'droppedLines'),
+    DroppedStacks := IntField(Doc, Summary, 'droppedStacks'),
+    HeapBeforeCleanupBytes := IntField(Doc, Summary, 'heapBeforeCleanupBytes'),
+    ArcCommits := IntField(Doc, Summary, 'arcCommits'),
+    ArcPublished := IntField(Doc, Counters, 'arcPublished'),
+    ArcReleased := IntField(Doc, Counters, 'arcReleased'),
+    HostCalls := IntField(Doc, Counters, 'hostCalls'),
+    TaskSpawns := IntField(Doc, Counters, 'taskSpawns'),
+    TaskYields := IntField(Doc, Counters, 'taskYields')
+  );
 end function;
 
 // Parse raw runtime profile JSON bytes into a report sorted by direct time.
-public function ParseRaw(RawBytes: array of uint8; Base: Model.Report): option of Model.Report;
+public function ParseRaw(RawBytes: array of uint8; Base: Model.Report): option of [Model.Report];
 begin
-  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(RawBytes);
+  const Parsed: result of [Json.JsonDocument, Json.ParseError] := Json.Parse(RawBytes);
   case Parsed of
     when Error(_):
       return None;
@@ -314,22 +314,22 @@ begin
       var Known: Sources := Sources(Resolve := true);
       const Measured: Model.Report := Totals(Doc, Doc.Root, Doc.Root, Base);
       return Some(
-        Measured with
-          HostCategories := ParseCategories(Doc, Fields.Field(Doc, Doc.Root, 'hostCategories'));
-          GraphJson := Fields.Render(Doc, Graph);
-          Stacks := ParseStacks(Doc, Fields.Field(Doc, Doc.Root, 'stacks'));
+        Measured with (
+          HostCategories := ParseCategories(Doc, Fields.Field(Doc, Doc.Root, 'hostCategories')),
+          GraphJson := Fields.Render(Doc, Graph),
+          Stacks := ParseStacks(Doc, Fields.Field(Doc, Doc.Root, 'stacks')),
           Routines := Arrays.SortBy(
             ParseRoutines(Doc, RoutinesNode, var Known),
             Ranking.RoutineBeforeSelf
-          );
-          Lines := Arrays.SortBy(ParseLines(Doc, LinesNode, var Known), Ranking.LineBeforeSelf);
-        end with
+          ),
+          Lines := Arrays.SortBy(ParseLines(Doc, LinesNode, var Known), Ranking.LineBeforeSelf)
+        )
       );
   end case;
 end function;
 
 // Return a JSON document from Path or None for unreadable or malformed data.
-function ReadDocument(Path: string): option of Json.JsonDocument;
+function ReadDocument(Path: string): option of [Json.JsonDocument];
 begin
   case Fs.ReadBytes(Path) of
     when Ok(const Content: array of uint8):
@@ -354,23 +354,18 @@ begin
         Items := Items + [IntField(Doc, Doc.Root, Key)];
       end for;
 
-      return Data with
-        Phases := Items;
-      end with;
+      return Data with (Phases := Items);
     when None:
       if Data.Status <> 'ok' then
         return Data;
       end if;
 
-      return Data with
-        Status := 'error';
-        Message := 'Missing compiler phase data';
-      end with;
+      return Data with (Status := 'error', Message := 'Missing compiler phase data');
   end case;
 end function;
 
 // Read the validated data from a successful profile at Path. Return None on failure.
-public function Saved(Path: string): option of Model.Report;
+public function Saved(Path: string): option of [Model.Report];
 begin
   case ReadDocument(Path) of
     when None:
@@ -417,14 +412,14 @@ begin
       var Known: Sources := Sources();
       const Measured: Model.Report := Totals(Doc, Summary, Counters, Model.Report());
       return Some(
-        Measured with
-          TargetName := StringField(Doc, Target, 'name');
-          TargetKind := StringField(Doc, Target, 'kind');
-          TargetDigest := StringField(Doc, Target, 'digest');
-          Phases := SavedPhases;
-          Routines := ParseRoutines(Doc, SavedRows(Doc, 'routines'), var Known);
-          Lines := ParseLines(Doc, SavedRows(Doc, 'lines'), var Known);
-        end with
+        Measured with (
+          TargetName := StringField(Doc, Target, 'name'),
+          TargetKind := StringField(Doc, Target, 'kind'),
+          TargetDigest := StringField(Doc, Target, 'digest'),
+          Phases := SavedPhases,
+          Routines := ParseRoutines(Doc, SavedRows(Doc, 'routines'), var Known),
+          Lines := ParseLines(Doc, SavedRows(Doc, 'lines'), var Known)
+        )
       );
   end case;
 end function;

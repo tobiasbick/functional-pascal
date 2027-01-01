@@ -141,7 +141,7 @@ public function OpenRange(
   Offset: int64;
   Size: int64;
   Embedded: boolean
-): option of PackageHeader;
+): option of [PackageHeader];
 begin
   const TrailerSize: int64 := if Embedded then
     0
@@ -247,13 +247,13 @@ begin
 end function;
 
 // Validate a standalone or embedded .fpunit byte array and return its header.
-public function Open(Data: array of uint8; Embedded: boolean): option of PackageHeader;
+public function Open(Data: array of uint8; Embedded: boolean): option of [PackageHeader];
 begin
   return OpenRange(Data, 0, Data.Length(), Embedded);
 end function;
 
 // Return the raw payload bytes for Section, or None if the section is absent or out of range.
-public function SliceSection(Header: PackageHeader; Section: int64): option of array of uint8;
+public function SliceSection(Header: PackageHeader; Section: int64): option of [array of uint8];
 begin
   if (Section < 0) or (Section >= Header.Sections.Length()) then
     return None;

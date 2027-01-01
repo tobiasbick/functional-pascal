@@ -11,7 +11,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Voice.State as Demo;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Demo.Action;
+type View = Gui.View of [Demo.Action];
 
 function Control(Id: string; Content: A.Item; Index: int64): View;
   function Change(Value: A.Event): Demo.Action;
@@ -46,7 +46,7 @@ begin
     Levels := S.Take,
     Seconds := (cast S.Take.Length() as float32) / 20.0
   );
-  const Chat: AI.Scene of (Demo.Action, View) := AI.Scene(
+  const Chat: AI.Scene of [Demo.Action, View] := AI.Scene(
     Id := 'composer',
     Content := AI.Item.ChatComposer(Composer),
     Changed := Some(Compose)

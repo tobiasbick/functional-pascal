@@ -26,20 +26,20 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'uses Std.Collections.ArrayList as List;'#10,
+  'uses Std.Collections.ArrayList as List;' + #10,
   '',
-  'const Items: List.Buffer of int64 := List.Empty();'#10
+  'const Items: List.Buffer of [int64] := List.Empty();' + #10 +
   'for Item: string in Items do null; end for;',
   'The loop variable has a different type',
   'FP3100: The loop variable has a different type'
 )
 @Test.InlineData(
-  'uses Std.Collections.Iterators as Iterators;'#10,
-  'type Custom = record'#10
-  '  public function Iterate(Self: Custom): Iterators.Cursor of int64;'#10
-  '  begin return Iterators.FromArray([1]); end function;'#10
-  'end record;'#10,
-  'const Items: Custom := Custom();'#10
+  'uses Std.Collections.Iterators as Iterators;' + #10,
+  'type Custom = record' + #10 +
+  '  public function Iterate(Self: Custom): Iterators.Cursor of [int64];' + #10 +
+  '  begin return Iterators.FromArray([1]); end function;' + #10 +
+  'end record;' + #10,
+  'const Items: Custom := Custom();' + #10 +
   'for Item: int64 in Items do null; end for;',
   'or Iterable value',
   'or Iterable value'
@@ -53,8 +53,8 @@ procedure RejectsInvalidCollectionLoops(
 );
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Source: string := 'program InvalidLoop;'#10 + Imports + Declarations + 'begin'#10 +
-    Body + #10'end;'#10'end program;'#10;
+  const Source: string := 'program InvalidLoop;' + #10 + Imports + Declarations + 'begin' + #10 +
+    Body + #10 + 'end program;' + #10;
   Harness.Write(Work.Directory, 'fixture.fpas', Source);
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,

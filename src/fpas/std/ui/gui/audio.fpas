@@ -192,7 +192,7 @@ public type Wave = record
   // Fit the whole signal instead of scrolling.
   public Clip: boolean := false;
   // A played fraction enables seeking and implies Clip.
-  public Progress: option of float32 := None;
+  public Progress: option of [float32] := None;
   // Single voice when Data.Owners is empty.
   public Owner: Speaker := Speaker.You;
   // Override the speaker color.
@@ -248,7 +248,7 @@ public type Session = record
   // Remote legend name.
   public Assistant: string := '';
   // Supply a flag to show the mute button.
-  public Muted: option of boolean := None;
+  public Muted: option of [boolean] := None;
   // Hide the end button.
   public NoEnd: boolean := false;
   // Feedback when the user ends a call.
@@ -294,13 +294,13 @@ public type Event = enum
 end enum;
 
 // Audio scene with an optional application message of type M.
-public type Scene of M = record
+public type Scene of [M] = record
   // Local identity.
   public Id: string;
   // Control to draw.
   public Content: Item;
   // Convert an event to an application message.
-  public Changed: option of function(Value: Event): M := None;
+  public Changed: option of [function(Value: Event): M] := None;
 end record;
 
 end unit;

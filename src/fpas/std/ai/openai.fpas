@@ -42,8 +42,8 @@ public type Completion = Model.Completion;
 public type ApiError = Model.ApiError;
 
 // List the model identifiers advertised by Endpoint in server order.
-public function ListModels(Endpoint: Client): result of (array of string, ApiError);
-ensures (Answer: result of (array of string, ApiError)): not Answer.IsOk()
+public function ListModels(Endpoint: Client): result of [array of string, ApiError];
+ensures (Answer: result of [array of string, ApiError]): not Answer.IsOk()
   or not ('' in Answer.Unwrap());
 begin
   const Data: array of uint8 := try Transport.Fetch(Endpoint, 'models', []);
@@ -51,8 +51,8 @@ begin
 end function;
 
 // Submit Input to Endpoint. Return one complete assistant answer or a typed failure.
-public function Chat(Endpoint: Client; Input: ChatRequest): result of (Completion, ApiError);
-ensures (Answer: result of (Completion, ApiError)): not Answer.IsOk()
+public function Chat(Endpoint: Client; Input: ChatRequest): result of [Completion, ApiError];
+ensures (Answer: result of [Completion, ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().FinishReason <> '');
 begin
   const Request: Requests.Prepared := try Requests.Chat(Input, false);
@@ -60,7 +60,8 @@ begin
   const Part: Choices.Choice := try Choices.Decode(try Responses.Parse(Data), false);
   var State: Answers.State := Answers.State();
   discard try Answers.Add(
-    var State, Part, function(Change: Delta): boolean begin
+    var State, Part, function(Change: Delta): boolean;
+    begin
       return true;
     end function
   );
@@ -73,8 +74,8 @@ public function StreamChat(
   Endpoint: Client;
   Input: ChatRequest;
   Consume: escaping function(Change: Delta): boolean
-): result of (Completion, ApiError);
-ensures (Answer: result of (Completion, ApiError)): not Answer.IsOk()
+): result of [Completion, ApiError];
+ensures (Answer: result of [Completion, ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().FinishReason <> '');
 begin
   const Request: Requests.Prepared := try Requests.Chat(Input, true);
@@ -86,8 +87,8 @@ public function Embeddings(
   Endpoint: Client;
   ModelId: string;
   Inputs: array of string
-): result of (array of array of float64, ApiError);
-ensures (Answer: result of (array of array of float64, ApiError)): not Answer.IsOk()
+): result of [array of array of float64, ApiError];
+ensures (Answer: result of [array of array of float64, ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().Length() = Inputs.Length());
 begin
   const Body: array of uint8 := try Requests.Embeddings(ModelId, Inputs);

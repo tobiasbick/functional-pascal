@@ -25,8 +25,6 @@ begin
   if WriteLine('Hello from FPAS on ' + Process.Platform()) <> 0 then
     panic('console_write_line failed');
   end if;
-end;
-
 end program;
 
 ```
@@ -91,8 +89,6 @@ function ByteLength(Text: string): uint64 external Host name 'strlen';
 begin
   const Text: string := 'café';
   Console.WriteLn(ByteLength(Text));
-end;
-
 end program;
 
 ```
@@ -106,9 +102,17 @@ Use `Text.ToUtf8Bytes().Length()` for FPAS text that can contain an embedded zer
 
 ## Library declarations
 
-The short form names a base that follows the platform convention.
-`library Console 'console';` loads `console.dll` on Windows or
-`libconsole.so` on Linux. The base accepts ASCII letters, digits, `_` and `-`.
+Start each block with `library` and a local identifier. Close it with `end library;`.
+Use one `base` entry or list files by operating system. You cannot combine the two in one block.
+
+```pascal fragment=declarations
+library Codec
+  base 'codec';
+end library;
+```
+
+The base name must contain at least one character. Use ASCII letters, digits, `_`, and `-`.
+The compiler derives `codec.dll` for Windows, `libcodec.so` for Linux and FreeBSD, and `libcodec.dylib` for macOS.
 
 List the files per operating system when the names differ or need a version
 or path. The runtime tries the files of its own system in order and keeps the
@@ -142,7 +146,9 @@ position or by name. After the fixed parameters have values, pass extra
 arguments by position. Use a typed value or a `cast` for each extra numeric argument.
 
 ```pascal fragment=declarations
-library Formatting 'formatting';
+library Formatting
+  base 'formatting';
+end library;
 
 function FormatNumber(Template: string; ...): int32 external Formatting name 'format_number';
 
@@ -153,7 +159,7 @@ end function;
 ```
 
 Extra arguments accept C-compatible scalar and pointer types, `string`,
-`option of string`, and C-layout records and unions that can pass by value.
+`option of [string]`, and C-layout records and unions that can pass by value.
 C promotes `int8`, `int16`, `uint8`, `uint16`, and `boolean` to `int32`.
 It promotes `float32` and `C.Float32Bits` to C `double`. FPAS has no `va_list`
 or variadic callback adapter.
@@ -169,7 +175,9 @@ first read. Use `cpointer of T` for a variable declared as `T` in C.
 Use `C.Load` and `C.Store` to access the pointed-to value.
 
 ```pascal fragment=declarations
-library Counters 'counters';
+library Counters
+  base 'counters';
+end library;
 
 const Counter: cpointer of int32 external Counters name 'counter';
 ```
@@ -223,19 +231,19 @@ end function;
 | `boolean` | `_Bool` | Parameter and result |
 | [C target types](../../std/interop-c.md#target-types) | Target-dependent integer types | Parameter and result |
 | Fieldless enum with [`@C.Enum`](../../std/interop-c.md#annotations) | `enum` | Parameter and result |
-| `string`, `option of string` | `const char *` (NUL-terminated UTF-8; `None` maps to `NULL`) | Parameter and result |
-| `C.WString`, `option of C.WString` | `const wchar_t *` (UTF-16, Windows only) | Parameter and result |
+| `string`, `option of [string]` | `const char *` (NUL-terminated UTF-8; `None` maps to `NULL`) | Parameter and result |
+| `C.WString`, `option of [C.WString]` | `const wchar_t *` (UTF-16, Windows only) | Parameter and result |
 | `cpointer of T` | Non-null `T *` for a C-compatible or opaque type | Parameter and result |
-| `option of cpointer of T` | `T *` that can be `NULL` | Parameter and result |
+| `option of [cpointer of T]` | `T *` that can be `NULL` | Parameter and result |
 | [`@C.Layout` record or union](../types/records.md#c-layout-records) | `struct` or `union` by value | Parameter and result |
 | `var` of a C-compatible type `T` | Non-null `T *` pointing to a temporary copy | Parameter |
 | `procedure` | `void` | Result |
 
 Match the widths in the C declaration on each target. For a `string` or
-`option of string` parameter, the runtime supplies a NUL-terminated UTF-8
+`option of [string]` parameter, the runtime supplies a NUL-terminated UTF-8
 buffer or `NULL` for `None`. C can read that buffer until the call returns.
 An embedded NUL byte fails with `FP5206` before the call. On Windows,
-`C.WString` and `option of C.WString` convert between UTF-8 and NUL-terminated
+`C.WString` and `option of [C.WString]` convert between UTF-8 and NUL-terminated
 UTF-16 at the call boundary. Using `C.WString` in a C import on another target
 is a compile-time error.
 
@@ -247,7 +255,7 @@ and call the library's release routine.
 
 A `var` parameter accepts any [C-compatible type](../../std/interop-c.md#c-compatible-types).
 The runtime passes the address of a temporary copy and copies the value back
-after the call. Use `option of cpointer of T` for an optional output.
+after the call. Use `option of [cpointer of T]` for an optional output.
 
 For a record with a flexible array member, declare the parameter or result
 as `cpointer of T`. The rule also applies to function pointers and callbacks.
@@ -284,7 +292,7 @@ A generic declaration can use a type parameter in a C function pointer signature
 The compiler checks each concrete parameter and result type against the C import rules.
 For example, a value parameter can accept `string`, but a `var` parameter cannot.
 
-Use `option of cpointer of function(...): T` if C can supply a null address.
+Use `option of [cpointer of function(...): T]` if C can supply a null address.
 A C layout record can store a function pointer in either form. An FPAS
 callable value can carry a closure environment and has a separate type.
 
@@ -308,9 +316,9 @@ type Buffer = opaque;
 type Address = cpointer of Buffer;
 
 function Resize(
-  Existing: option of Address;
+  Existing: option of [Address];
   Bytes: uint64
-): option of Address external Memory name 'realloc';
+): option of [Address] external Memory name 'realloc';
 
 procedure Free(Value: Address) external Memory name 'free';
 ```

@@ -112,7 +112,7 @@ begin
     );
     return Resolved;
   end if;
-  var ArgumentsBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var ArgumentsBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var Child: int64 := Node.FirstChild;
   while Child >= 0 do
     const Arg: int64 := ResolveNode(var State, var UnitData, Scope, Child, var Context);
@@ -409,7 +409,7 @@ begin
       const ParamCount: int64 := Entry.Parameters.Length();
       var Shapes: array of int64 := array.CreateFilled(ParamCount + 1, Types.Pending);
       var Modes: array of boolean := array.CreateFilled(ParamCount, false);
-      var EscapesBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+      var EscapesBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
       var Labels: array of string := array.CreateFilled(ParamCount, '');
       for Slot: int64 := 0 to ParamCount - 1 do
         const Parameter: Model.Symbol := Model.SymbolAt(State, Entry.Parameters[Slot]);

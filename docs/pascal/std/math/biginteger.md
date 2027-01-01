@@ -17,8 +17,6 @@ begin
   const Text: string := Parts.Quotient.ToDecimal().Unwrap();
   const RemText: string := Parts.Remainder.ToDecimal().Unwrap();
   Console.WriteLn($'q={Text} r={RemText}');
-end;
-
 end program;
 
 ```

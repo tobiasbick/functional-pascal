@@ -6,7 +6,5 @@ uses Isles.Missions.Launch as Launch;
 
 begin
   Launch.Run(false);
-end;
-
 end program;
 

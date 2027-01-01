@@ -25,7 +25,7 @@ public type Request = record
   // Minimum safe skip by trailing byte.
   public Skip: array of int64;
   // Compiled expression if requested.
-  public Expression: option of Regex.Pattern := None;
+  public Expression: option of [Regex.Pattern] := None;
   // Empty, comment, string, or parameter.
   public Kind: string;
   // Number of adjacent lines to include.
@@ -38,7 +38,7 @@ public function Prepare(
   Regular: boolean;
   Kind: string;
   Context: int64
-): result of (Request, string);
+): result of [Request, string];
 begin
   if (Needle = '') or (#10 in Needle) or (#13 in Needle) then
     return Error('Supply nonempty search text on one line.');
@@ -106,7 +106,7 @@ begin
     return [Nodes.Span(StartByte := 0, EndByte := Bytes.Length())];
   end if;
   const Doc: Directives.Document := Directives.Read(Path, Bytes);
-  var Spans: List.Buffer of Nodes.Span := List.Empty();
+  var Spans: List.Buffer of [Nodes.Span] := List.Empty();
   if Kind = 'parameter' then
     const File: Pool.SyntaxFile := Parser.ParseFile(Doc);
     for Id: int64 := 0 to File.Tree.Count - 1 do

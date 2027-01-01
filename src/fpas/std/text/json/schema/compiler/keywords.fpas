@@ -27,7 +27,7 @@ public function CheckVocabulary(
   Doc: Json.JsonDocument;
   NodeIndex: int64;
   Location: string
-): result of (boolean, Model.SchemaError);
+): result of [boolean, Model.SchemaError];
 begin
   case Doc.GetNode(NodeIndex).Value of
     when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
@@ -63,7 +63,7 @@ begin
 end function;
 
 // Parse a single JSON Schema type name into its TypeMask bit.
-public function TypeNameBit(Name: string): option of int64;
+public function TypeNameBit(Name: string): option of [int64];
 begin
   if Name = 'null' then
     return Some(Model.TypeNullBit());
@@ -89,7 +89,7 @@ public function ParseTypeMask(
   Doc: Json.JsonDocument;
   NodeIndex: int64;
   Location: string
-): result of (int64, Model.SchemaError);
+): result of [int64, Model.SchemaError];
 begin
   case Doc.GetNode(NodeIndex).Value of
     when Json.JsonValue.StringValue(const Name: string):
@@ -163,7 +163,7 @@ public function ParseDecimalKeyword(
   NodeIndex: int64;
   Location: string;
   Keyword: string
-): result of (Decimal.Number, Model.SchemaError);
+): result of [Decimal.Number, Model.SchemaError];
 begin
   case Doc.GetNode(NodeIndex).Value of
     when Json.JsonValue.NumberValue(const Text: string):
@@ -188,7 +188,7 @@ public function ParseNonNegIntKeyword(
   NodeIndex: int64;
   Location: string;
   Keyword: string
-): result of (int64, Model.SchemaError);
+): result of [int64, Model.SchemaError];
 begin
   const Num: Decimal.Number := try ParseDecimalKeyword(Doc, NodeIndex, Location, Keyword);
   case Decimal.ToNonNegativeInt(Num) of
@@ -211,11 +211,11 @@ public function ParseStringArray(
   NodeIndex: int64;
   Location: string;
   Keyword: string
-): result of (array of string, Model.SchemaError);
+): result of [array of string, Model.SchemaError];
 begin
   case Doc.GetNode(NodeIndex).Value of
     when Json.JsonValue.ArrayValue(const Items: array of int64):
-      var Out: ArrayList.Buffer of string := ArrayList.Empty();
+      var Out: ArrayList.Buffer of [string] := ArrayList.Empty();
       var Seen: dict of string to boolean := [:];
       for ItemIdx: int64 in Items do
         case Doc.GetNode(ItemIdx).Value of
@@ -256,7 +256,7 @@ public function CompileRegex(
   Source: string;
   Location: string;
   Keyword: string
-): result of (Regex.Pattern, Model.SchemaError);
+): result of [Regex.Pattern, Model.SchemaError];
 begin
   case Regex.Compile(Source) of
     when Ok(const Pat: Regex.Pattern):

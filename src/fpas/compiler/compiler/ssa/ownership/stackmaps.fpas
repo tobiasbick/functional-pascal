@@ -105,8 +105,8 @@ end function;
 
 // Return the id of the map with Key, adding the map when it is new. The empty map has id 0.
 function Intern(
-  var Ids: Maps.Table of (array of int64, int64);
-  var Lists: ArrayList.Buffer of array of int64;
+  var Ids: Maps.Table of [array of int64, int64];
+  var Lists: ArrayList.Buffer of [array of int64];
   Key: array of int64
 ): int64;
 begin
@@ -190,9 +190,9 @@ begin
   const SortBuf: Mem.Address := Scratch.NewIdx(N + Graph.Slots.Length() + Fields.Length());
   var Entry: int64 := 0;
   const TermBuf: Mem.Address := Scratch.NewIdx(BCount);
-  var Ids: Maps.Table of (array of int64, int64) := Maps.Empty(HashSlots);
-  var Lists: ArrayList.Buffer of array of int64 := ArrayList.Empty();
-  var Operations: ArrayList.Buffer of array of int64 := ArrayList.Empty();
+  var Ids: Maps.Table of [array of int64, int64] := Maps.Empty(HashSlots);
+  var Lists: ArrayList.Buffer of [array of int64] := ArrayList.Empty();
+  var Operations: ArrayList.Buffer of [array of int64] := ArrayList.Empty();
   var MaxOps: int64 := 0;
   for Body: Ssa.Block in Graph.Blocks do
     if Body.Operations.Length() > MaxOps then

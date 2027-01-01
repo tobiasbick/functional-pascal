@@ -27,8 +27,8 @@ type Plane = record
   Id: int64;
   Offset: uint32;
   Capacity: uint32;
-  Data: option of cpointer of float32;
-  Bounds: option of cpointer of Chunk;
+  Data: option of [cpointer of float32];
+  Bounds: option of [cpointer of Chunk];
 end record;
 
 @C.Layout
@@ -36,7 +36,7 @@ type Buffer = record
   MetadataCount: uint32;
   PlaneCount: uint32;
   Metadata: uint64;
-  Planes: option of cpointer of Plane;
+  Planes: option of [cpointer of Plane];
 end record;
 
 @C.Layout
@@ -63,7 +63,9 @@ end record;
 
 type Address = cpointer of Entry;
 
-function Take(Stream: uint64): option of Address external PipeWire name 'pw_stream_dequeue_buffer';
+function Take(
+  Stream: uint64
+): option of [Address] external PipeWire name 'pw_stream_dequeue_buffer';
 
 function ReturnEntry(
   Stream: uint64;
@@ -94,10 +96,10 @@ public type Packet = record
   Bounds: cpointer of Chunk;
 end record;
 
-function Map(Item: Address): result of (Packet, Pcm.AudioError);
+function Map(Item: Address): result of [Packet, Pcm.AudioError];
 begin
   const Data: cpointer of Buffer := C.Load(Item.Storage);
-  const Planes: option of cpointer of Plane := C.Load(Data.Planes);
+  const Planes: option of [cpointer of Plane] := C.Load(Data.Planes);
   if (C.Load(Data.PlaneCount) <> 1) or (Planes is None) then
     return Error(Pcm.AudioError.UnsupportedFormat);
   end if;
@@ -126,7 +128,7 @@ begin
 end function;
 
 // Dequeue one writable packet from Stream. Return None if the server still owns every packet.
-public function Acquire(Stream: uint64): result of (option of Packet, Pcm.AudioError);
+public function Acquire(Stream: uint64): result of [option of [Packet], Pcm.AudioError];
 requires Stream <> 0;
 begin
   case Take(Stream) of
@@ -184,10 +186,10 @@ public function Starved(
   Stream: uint64;
   Count: int64;
   var Previous: History
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 requires (Stream <> 0) and (Count >= 0);
 begin
-  using const Data: C.Block of Timing := C.Allocate(1);
+  using const Data: C.Block of [Timing] := C.Allocate(1);
   if Measure(Stream, Data.Address(), cast Data.ElementSize() as uint64) < 0 then
     return Error(Pcm.AudioError.DeviceLost);
   end if;

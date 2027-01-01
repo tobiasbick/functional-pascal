@@ -17,7 +17,7 @@ begin
   end case;
 end function;
 
-function Compare(Within: Threads.Scope): result of (int64, A.AudioError);
+function Compare(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limits: A.Options := A.Options(BlockFrames := 8);
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Limits);
@@ -63,7 +63,7 @@ begin
   Assert.Equal(34, Threads.Run(Compare, 1).Unwrap());
 end procedure;
 
-function Overlap(Within: Threads.Scope): result of (int64, A.AudioError);
+function Overlap(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options(MaxVoices := 3));
   const Short: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0]);
@@ -96,7 +96,7 @@ begin
   Assert.Equal(2, Threads.Run(Overlap, 1).Unwrap());
 end procedure;
 
-function ManyVoices(Within: Threads.Scope): result of (int64, A.AudioError);
+function ManyVoices(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limits: A.Options := A.Options(
     BlockFrames := 4096, MaxVoices := 256, MaxCommands := 4096, MaxReports := 4096
@@ -139,7 +139,7 @@ begin
   Assert.Equal(4096, Threads.Run(ManyVoices, 1).Unwrap());
 end procedure;
 
-function CrossWordReuse(Within: Threads.Scope): result of (int64, A.AudioError);
+function CrossWordReuse(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limits: A.Options := A.Options(
     BlockFrames := 8, MaxVoices := 256, MaxCommands := 512, MaxReports := 512

@@ -52,7 +52,7 @@ procedure Argument(
   Value: int64;
   Target: int64;
   Bounds: Mem.Address;
-  var Pending: ArrayList.Buffer of Link
+  var Pending: ArrayList.Buffer of [Link]
 );
 begin
   var Id: int64 := Value;
@@ -112,7 +112,7 @@ begin
   end for;
 
   const Bounds: Mem.Address := Scratch.NewIdx(Count);
-  var Pending: ArrayList.Buffer of Link := ArrayList.Empty();
+  var Pending: ArrayList.Buffer of [Link] := ArrayList.Empty();
   for I: int64 := 0 to Graphs.Length() - 1 do
     const Graph: Ssa.Graph := Graphs[I];
     var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
@@ -186,14 +186,16 @@ begin
   end while;
 
   const Rows: array of array of int64 := array.Generate(
-    Graphs.Length(), function(I: int64): array of int64 begin
+    Graphs.Length(), function(I: int64): array of int64;
+    begin
       const Base: int64 := Scratch.GetIdx(Bases, I);
       if Base < 0 then
         return [];
       end if;
 
       return array.Generate(
-        Graphs[I].EntryRoles.Length(), function(P: int64): int64 begin
+        Graphs[I].EntryRoles.Length(), function(P: int64): int64;
+        begin
           const Depth: int64 := Scratch.GetIdx(Bounds, Base + P);
           return if Depth >= Unknown then
             -1

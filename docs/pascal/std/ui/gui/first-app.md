@@ -22,9 +22,9 @@ uses Std.Ui.Gui as Gui;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 
-type View = Views.View of boolean;
+type View = Views.View of [boolean];
 
-type Transition = Mvu.Transition of (boolean, boolean, boolean);
+type Transition = Mvu.Transition of [boolean, boolean, boolean];
 
 function Update(Model: boolean; Message: boolean): Transition;
 begin
@@ -41,7 +41,7 @@ begin
   return View.Button('mail', Caption, not Enabled, true);
 end function;
 
-procedure Notify(Model: boolean; Request: Mvu.HostRequest of boolean);
+procedure Notify(Model: boolean; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 
@@ -49,8 +49,6 @@ begin
   discard Gui.Run(
     false, Update, Screen, Notify, Gui.Options(Title := 'Preferences', Width := 360, Height := 180)
   ).Unwrap();
-end;
-
 end program;
 
 ```

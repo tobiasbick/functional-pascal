@@ -63,7 +63,7 @@ public function ResolveObjectId(
   ParentBaseUri: string;
   ParentResIndex: int64;
   Location: string
-): result of (IdScope, Model.SchemaError);
+): result of [IdScope, Model.SchemaError];
 begin
   case Json.Field(Doc, JsonIdx, '$id') of
     when None:

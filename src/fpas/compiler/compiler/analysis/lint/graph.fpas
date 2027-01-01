@@ -19,17 +19,17 @@ type Arc = record
 end record;
 
 type Adjacency = record
-  public Head: ArrayList.Buffer of int64 := ArrayList.Empty();
-  public Tail: ArrayList.Buffer of int64 := ArrayList.Empty();
-  public Items: ArrayList.Buffer of Arc := ArrayList.Empty();
-  public Next: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Head: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  public Tail: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  public Items: ArrayList.Buffer of [Arc] := ArrayList.Empty();
+  public Next: ArrayList.Buffer of [int64] := ArrayList.Empty();
 end record;
 
 // A directed graph with stable vertex IDs and the first source location for each edge.
 public type Edges = record
-  public Ids: Maps.Table of (string, int64);
-  public Names: ArrayList.Buffer of string;
-  public Links: Maps.Table of (Pair, boolean);
+  public Ids: Maps.Table of [string, int64];
+  public Names: ArrayList.Buffer of [string];
+  public Links: Maps.Table of [Pair, boolean];
   public Adjacent: Adjacency;
 end record;
 
@@ -117,7 +117,7 @@ public function Outgoing(Graph: Edges; Name: string): array of Edge;
 begin
   case Maps.TryGet(Graph.Ids, Name) of
     when Some(const Id: int64):
-      var ResultEdges: ArrayList.Buffer of Edge := ArrayList.Empty();
+      var ResultEdges: ArrayList.Buffer of [Edge] := ArrayList.Empty();
       var At: int64 := ArrayList.Get(Graph.Adjacent.Head, Id);
       while At >= 0 do
         const Item: Arc := ArrayList.Get(Graph.Adjacent.Items, At);
@@ -157,11 +157,11 @@ procedure Traverse(
   Graph: Adjacency;
   Seed: int64;
   FinishOrder: boolean;
-  var Seen: ArrayList.Buffer of boolean;
-  var Visited: ArrayList.Buffer of int64
+  var Seen: ArrayList.Buffer of [boolean];
+  var Visited: ArrayList.Buffer of [int64]
 );
 begin
-  var Stack: ArrayList.Buffer of Step := ArrayList.Empty();
+  var Stack: ArrayList.Buffer of [Step] := ArrayList.Empty();
   ArrayList.Append(var Stack, Step(Vertex := Seed));
   while true do
     case ArrayList.Pop(var Stack) of
@@ -201,12 +201,12 @@ end procedure;
 public function Cycles(Graph: Edges): array of array of string;
 begin
   const Reversed: Adjacency := Reverse(Graph);
-  var Unseen: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var Unseen: ArrayList.Buffer of [boolean] := ArrayList.Empty();
   for Id: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
     ArrayList.Append(var Unseen, false);
   end for;
-  var Seen: ArrayList.Buffer of boolean := Unseen;
-  var Ordered: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Seen: ArrayList.Buffer of [boolean] := Unseen;
+  var Ordered: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for Id: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
     if not ArrayList.Get(Seen, Id) then
       Traverse(Graph.Adjacent, Id, true, var Seen, var Ordered);
@@ -214,18 +214,19 @@ begin
   end for;
 
   Seen := Unseen;
-  var Groups: ArrayList.Buffer of array of string := ArrayList.Empty();
+  var Groups: ArrayList.Buffer of [array of string] := ArrayList.Empty();
   for Index: int64 := ArrayList.Length(Ordered) - 1 downto 0 do
     const Id: int64 := ArrayList.Get(Ordered, Index);
     if ArrayList.Get(Seen, Id) then
       continue;
     end if;
-    var Group: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var Group: ArrayList.Buffer of [int64] := ArrayList.Empty();
     Traverse(Reversed, Id, false, var Seen, var Group);
     if ArrayList.Length(Group) > 1 then
       const Members: array of int64 := ArrayList.Finish(Group);
       const Names: array of string := array.Generate(
-        Members.Length(), function(At: int64): string begin
+        Members.Length(), function(At: int64): string;
+        begin
           return ArrayList.Get(Graph.Names, Members[At]);
         end function
       );

@@ -12,7 +12,9 @@ uses Tests.Reference.Feedback.Native as Api;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -23,7 +25,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -43,7 +45,7 @@ end function;
 
 procedure Card(Ui: Raw.Context; Gap: float32);
 begin
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Raw.CardOptions(Gap := Gap));
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
@@ -63,7 +65,7 @@ begin
   Secondary(Ui, Text(Ui, 'Color only when something succeeded, needs attention or failed.'));
   Raw.EndBox(Ui);
   Box(Ui, Raw.BoxOptions(Gap := 10.0));
-  using const Data: C.Block of Api.AlertOptions := C.Allocate(1);
+  using const Data: C.Block of [Api.AlertOptions] := C.Allocate(1);
   Data.Store(
     0,
     Api.AlertOptions(
@@ -107,7 +109,7 @@ procedure Progress(Ui: Raw.Context);
 begin
   Card(Ui, 18.0);
   Native.Heading(Ui, Text(Ui, 'Progress'), 4);
-  using const Data: C.Block of Api.ProgressOptions := C.Allocate(1);
+  using const Data: C.Block of [Api.ProgressOptions] := C.Allocate(1);
   Data.Store(
     0,
     Api.ProgressOptions(
@@ -142,7 +144,7 @@ begin
   Api.Progress(Ui, 0.0, Data.Address());
   Api.Meter(Ui, Text(Ui, 'Storage'), 18.4, 20.0, Text(Ui, 'GB'));
   Row(Ui, 16.0);
-  using const Spin: C.Block of Api.SpinnerOptions := C.Allocate(1);
+  using const Spin: C.Block of [Api.SpinnerOptions] := C.Allocate(1);
   Spin.Store(0, Api.SpinnerOptions());
   for Size: float32 in [16.0, 22.0, 28.0] do
     Api.Spinner(Ui, Size, Spin.Address());
@@ -166,7 +168,7 @@ begin
   Api.Skeleton(Ui, Fill, 88.0);
   Api.Skeleton(Ui, Percent(90.0), 12.0);
   Api.Skeleton(Ui, Percent(60.0), 12.0);
-  using const Data: C.Block of Api.GroupOptions := C.Allocate(1);
+  using const Data: C.Block of [Api.GroupOptions] := C.Allocate(1);
   Data.Store(0, Api.GroupOptions(Dither := true, Gap := 10.0));
   Api.BeginGroup(Ui, Data.Address());
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Center, Width := Fill));
@@ -186,7 +188,7 @@ begin
   Card(Ui, 14.0);
   Native.Heading(Ui, Text(Ui, 'Dither spinners'), 4);
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 20.0, Wrap := true, Align := Center));
-  using const Data: C.Block of Api.SpinnerOptions := C.Allocate(1);
+  using const Data: C.Block of [Api.SpinnerOptions] := C.Allocate(1);
   for Style: F.SpinnerStyle in [
     F.SpinnerStyle.Comet,
     F.SpinnerStyle.DotMatrix,
@@ -222,7 +224,7 @@ begin
   );
   Data.Store(0, Api.SpinnerOptions(Style := F.SpinnerStyle.Comet, Color := Ink));
   Api.Spinner(Ui, 14.0, Data.Address());
-  using const Label: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Label: C.Block of [Native.TextOptions] := C.Allocate(1);
   Label.Store(0, Native.TextOptions(Typeface := Nav.Font.Medium, Color := Ink));
   Native.Text(Ui, Text(Ui, 'Saving…'), Label.Address());
   Raw.EndBox(Ui);
@@ -256,10 +258,10 @@ begin
 
   Raw.EndBox(Ui);
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 10.0, Align := Center));
-  using const Button: C.Block of Native.ButtonOptions := C.Allocate(1);
+  using const Button: C.Block of [Native.ButtonOptions] := C.Allocate(1);
   Button.Store(0, Native.ButtonOptions(Size := Nav.Size.Small));
   discard Raw.Button(Ui, Text(Ui, 'Upload'), Some(C.Erase(Button.Address())));
-  using const Status: C.Block of Api.StatusOptions := C.Allocate(1);
+  using const Status: C.Block of [Api.StatusOptions] := C.Allocate(1);
   Status.Store(0, Api.StatusOptions(Size := 18.0));
   discard Api.StatusSpinner(Ui, Text(Ui, 'upload'), F.Status.Idle, Status.Address());
   Secondary(Ui, Text(Ui, ''));
@@ -272,7 +274,7 @@ begin
   Grid(Ui);
   Card(Ui, 14.0);
   Native.Heading(Ui, Text(Ui, 'Activity'), 4);
-  using const Data: C.Block of Api.TimelineOptions := C.Allocate(1);
+  using const Data: C.Block of [Api.TimelineOptions] := C.Allocate(1);
   Data.Store(
     0,
     Api.TimelineOptions(
@@ -324,7 +326,7 @@ begin
   Raw.EndBox(Ui);
   Card(Ui, 16.0);
   Row(Ui, 8.0);
-  using const Data: C.Block of Native.BadgeOptions := C.Allocate(1);
+  using const Data: C.Block of [Native.BadgeOptions] := C.Allocate(1);
   Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Neutral));
   Native.Badge(Ui, Text(Ui, 'Draft'), Data.Address());
   Data.Store(0, Native.BadgeOptions(Tone := F.Tone.Accent));
@@ -341,14 +343,14 @@ begin
   Native.Badge(Ui, Text(Ui, 'New'), Data.Address());
   Raw.EndBox(Ui);
   Row(Ui, 16.0);
-  using const Person: C.Block of Api.AvatarOptions := C.Allocate(1);
+  using const Person: C.Block of [Api.AvatarOptions] := C.Allocate(1);
   Person.Store(0, Api.AvatarOptions(Size := 40.0, Status := Some(Text(Ui, 'online'))));
   Api.Avatar(Ui, Text(Ui, 'Sam Whitfield'), Person.Address());
   Person.Store(0, Api.AvatarOptions(Size := 40.0, Status := Some(Text(Ui, 'busy'))));
   Api.Avatar(Ui, Text(Ui, 'Daniel Mensah'), Person.Address());
   Person.Store(0, Api.AvatarOptions(Size := 40.0, Square := true));
   Api.Avatar(Ui, Text(Ui, 'Rosa Delgado'), Person.Address());
-  using const Team: C.Block of cpointer of C.Char := C.Allocate(7);
+  using const Team: C.Block of [cpointer of C.Char] := C.Allocate(7);
   Team.Store(0, Text(Ui, 'Kwame Asante'));
   Team.Store(1, Text(Ui, 'Hana Novak'));
   Team.Store(2, Text(Ui, 'Elif Kaya'));
@@ -376,7 +378,7 @@ begin
   Activity(Ui);
   Badges(Ui);
   Card(Ui, 0.0);
-  using const Data: C.Block of Api.EmptyOptions := C.Allocate(1);
+  using const Data: C.Block of [Api.EmptyOptions] := C.Allocate(1);
   Data.Store(
     0,
     Api.EmptyOptions(

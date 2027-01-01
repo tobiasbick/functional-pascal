@@ -81,8 +81,6 @@ begin
 
   Console.WriteLn(Before);
   Console.WriteLn(Count);
-end;
-
 end program;
 
 ```

@@ -24,7 +24,7 @@ type Address = cpointer of C.Untyped;
 
 // Own the allocated XCB reply through all checked exits.
 type Reply = record
-  Data: option of Address;
+  Data: option of [Address];
 
   release procedure Close(Self: Reply);
   begin
@@ -134,7 +134,7 @@ function QueryReply(
   Connection: uint64;
   Request: Cookie;
   Errors: uint64
-): option of Address external Xcb name 'xcb_query_extension_reply';
+): option of [Address] external Xcb name 'xcb_query_extension_reply';
 
 function Translate(
   Connection: uint64;
@@ -148,7 +148,7 @@ function Location(
   Connection: uint64;
   Request: Cookie;
   Errors: uint64
-): option of Address external Xcb name 'xcb_translate_coordinates_reply';
+): option of [Address] external Xcb name 'xcb_translate_coordinates_reply';
 
 function Negotiate(
   Connection: uint64;
@@ -160,7 +160,7 @@ function Negotiated(
   Connection: uint64;
   Request: Cookie;
   Errors: uint64
-): option of Address external RandR name 'xcb_randr_query_version_reply';
+): option of [Address] external RandR name 'xcb_randr_query_version_reply';
 
 function Listen(
   Connection: uint64;
@@ -177,7 +177,7 @@ function ScreenReply(
   Connection: uint64;
   Request: Cookie;
   Errors: uint64
-): option of Address external RandR name 'xcb_randr_get_screen_resources_current_reply';
+): option of [Address] external RandR name 'xcb_randr_get_screen_resources_current_reply';
 
 function Outputs(
   Value: cpointer of Resources
@@ -197,7 +197,7 @@ function OutputReply(
   Connection: uint64;
   Request: Cookie;
   Errors: uint64
-): option of Address external RandR name 'xcb_randr_get_output_info_reply';
+): option of [Address] external RandR name 'xcb_randr_get_output_info_reply';
 
 function Modes(
   Value: cpointer of Monitor
@@ -217,7 +217,7 @@ function CrtcReply(
   Connection: uint64;
   Request: Cookie;
   Errors: uint64
-): option of Address external RandR name 'xcb_randr_get_crtc_info_reply';
+): option of [Address] external RandR name 'xcb_randr_get_crtc_info_reply';
 
 function Attached(
   Value: cpointer of Controller
@@ -240,7 +240,7 @@ function Configured(
   Connection: uint64;
   Request: Cookie;
   Errors: uint64
-): option of Address external RandR name 'xcb_randr_set_crtc_config_reply';
+): option of [Address] external RandR name 'xcb_randr_set_crtc_config_reply';
 
 function Detect(Connection: uint64; Name: string): uint8;
 begin
@@ -341,7 +341,7 @@ function Describe(
   Id: uint32;
   X: int32;
   Y: int32
-): option of OutputState;
+): option of [OutputState];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   const Stamp: uint32 := C.Load(List.Configuration);
@@ -468,7 +468,7 @@ begin
   var Items: array of OutputState := [];
   const Ids: cpointer of uint32 := Outputs(List);
   for I: int64 := 0 to (cast C.Load(List.Outputs) as int64) - 1 do
-    const Item: option of OutputState := Describe(Data, List, C.Load(C.Offset(Ids, I)), X, Y);
+    const Item: option of [OutputState] := Describe(Data, List, C.Load(C.Offset(Ids, I)), X, Y);
     if Item is Some(_) then
       Items := Items + [Item.Unwrap()];
     end if;

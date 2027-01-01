@@ -39,8 +39,6 @@ begin
   Console.WriteLn(
     $'roundtrip_err={RoundTripErr:E2} dft5_dc={OddDft.Real[0]:F1} reject6={NonPow2Ok}'
   );
-end;
-
 end program;
 
 ```

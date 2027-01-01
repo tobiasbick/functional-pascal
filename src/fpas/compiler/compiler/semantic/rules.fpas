@@ -14,14 +14,12 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Units.Atomics as Atomics;
 uses Compiler.Syntax.Nodes as Nodes;
 
-procedure Add(Code: string; var Found: array of Rules.Finding; Item: option of Rules.Finding);
+procedure Add(Code: string; var Found: array of Rules.Finding; Item: option of [Rules.Finding]);
 begin
   case Item of
     when Some(const Fault: Rules.Finding):
       Found := Found + [
-        Fault with
-          Code := Code;
-        end with
+        Fault with (Code := Code)
       ];
     when None:
       null;
@@ -135,13 +133,19 @@ begin
   if (Node.Tag = Nodes.Kind.Closure) and Immediate then
     return Scope;
   elsif Node.Tag in [Nodes.Kind.Closure, Nodes.Kind.Routine, Nodes.Kind.Method] then
-    return Scope with
-      Callable := Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte);
-    end with;
+    return Scope with (
+      Callable := Nodes.Span(
+        StartByte := Node.StartByte,
+        EndByte := Node.EndByte
+      )
+    );
   elsif InParallel then
-    return Scope with
-      Parallel := Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte);
-    end with;
+    return Scope with (
+      Parallel := Nodes.Span(
+        StartByte := Node.StartByte,
+        EndByte := Node.EndByte
+      )
+    );
   end if;
 
   return Scope;

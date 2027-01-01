@@ -110,13 +110,15 @@ public function Picture(): X.Pixels;
 begin
   // The sky gradient depends only on the row outside the sun and hills.
   const Sky: array of uint32 := array.Generate(
-    360, function(Y: int64): uint32 begin
+    360, function(Y: int64): uint32;
+    begin
       return Pixel(0.0, cast Y as float64);
     end function
   );
 
   return Pixels.Picture(
-    288, 360, function(Col: int64; Y: int64): uint32 begin
+    288, 360, function(Col: int64; Y: int64): uint32;
+    begin
       const Top: float64 := cast Y as float64;
       const Left: float64 := cast Col as float64;
       const Hills: boolean := Top + 1.0 >= 360.0 * Horizon;

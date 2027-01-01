@@ -71,11 +71,13 @@ begin
     else
       Model.RoutineDelta(Name := Row.Name)
     end if;
-    Pairs[Row.Name] := Prev with
-      AfterSelfNs := Row.SelfNs;
-      AfterBytes := Row.AllocatedBytes;
-      AfterCalls := Row.Calls;
-    end with;
+    Pairs[
+      Row.Name
+    ] := Prev with (
+      AfterSelfNs := Row.SelfNs,
+      AfterBytes := Row.AllocatedBytes,
+      AfterCalls := Row.Calls
+    );
   end for;
 
   var Diffs: array of Model.RoutineDelta := [];
@@ -85,11 +87,11 @@ begin
       or (Pair.AfterCalls <> Pair.BeforeCalls)
     then
       Diffs := Diffs + [
-        Pair with
-          DeltaSelfNs := Pair.AfterSelfNs - Pair.BeforeSelfNs;
-          DeltaBytes := Pair.AfterBytes - Pair.BeforeBytes;
-          DeltaCalls := Pair.AfterCalls - Pair.BeforeCalls;
-        end with
+        Pair with (
+          DeltaSelfNs := Pair.AfterSelfNs - Pair.BeforeSelfNs,
+          DeltaBytes := Pair.AfterBytes - Pair.BeforeBytes,
+          DeltaCalls := Pair.AfterCalls - Pair.BeforeCalls
+        )
       ];
     end if;
   end for;
@@ -139,9 +141,7 @@ begin
     const Pair: Model.LineDelta := Pairs[Key];
     if Pair.BeforeSelfNs <> Pair.AfterSelfNs then
       Diffs := Diffs + [
-        Pair with
-          DeltaSelfNs := Pair.AfterSelfNs - Pair.BeforeSelfNs;
-        end with
+        Pair with (DeltaSelfNs := Pair.AfterSelfNs - Pair.BeforeSelfNs)
       ];
     end if;
   end for;
@@ -150,7 +150,7 @@ begin
 end function;
 
 // Compute full signed changes between Data and a validated baseline report.
-public function CompareReports(Data: Model.Report; Base: Model.Report): option of Model.Report;
+public function CompareReports(Data: Model.Report; Base: Model.Report): option of [Model.Report];
 begin
   if (Base.TargetName <> Data.TargetName) or (Base.TargetKind <> Data.TargetKind)
     or (Base.Sampling <> Data.Sampling)
@@ -203,8 +203,8 @@ begin
   end if;
 
   return Some(
-    Data with
-      Deltas := Core;
+    Data with (
+      Deltas := Core,
       Compare := Some(
         Model.Comparison(
           BeforeDigest := Base.TargetDigest,
@@ -214,13 +214,13 @@ begin
           RoutineDeltas := ComputeRoutineDeltas(Base.Routines, Data.Routines),
           LineDeltas := ComputeLineDeltas(Base.Lines, Data.Lines)
         )
-      );
-    end with
+      )
+    )
   );
 end function;
 
 // Return Data with signed changes from Path, or None for incompatible reports.
-public function CompareWith(Data: Model.Report; Path: string): option of Model.Report;
+public function CompareWith(Data: Model.Report; Path: string): option of [Model.Report];
 begin
   return case Reader.Saved(Path) of
     when Some(const Base: Model.Report): CompareReports(Data, Base);

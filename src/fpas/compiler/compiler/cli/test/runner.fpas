@@ -70,15 +70,15 @@ public type Options = record
   // Maximum catalog page size, or zero for an unpaged run.
   public Limit: int64;
   // Opaque token from a previous catalog page.
-  public Cursor: option of string;
+  public Cursor: option of [string];
   // Stop admission after a failure.
   public FailFast: boolean;
   // Select cases from the saved failure history.
   public RerunFailed: boolean;
   // Select release or development mode. Without a selection, --no-build accepts either.
-  public Optimize: option of boolean := None;
+  public Optimize: option of [boolean] := None;
   // Debugger command source for a single selected case.
-  public Debug: option of DebugOptions.Session := None;
+  public Debug: option of [DebugOptions.Session] := None;
 end record;
 
 type TestImage = record
@@ -269,10 +269,7 @@ begin
     )
     then
       Selected := Selected + [
-        Invocation with
-          Project := Label;
-          SelectionReason := Reason;
-        end with
+        Invocation with (Project := Label, SelectionReason := Reason)
       ];
     end if;
   end for;
@@ -312,7 +309,7 @@ end function;
 // Settings selects cases, controls execution, and configures reporting.
 public procedure Execute(
   ProjectPath: string;
-  Member: option of Store.Snapshot;
+  Member: option of [Store.Snapshot];
   Exe: string;
   Settings: Options
 );
@@ -421,7 +418,8 @@ begin
   const PreviousFailures: dict of string to boolean := Failed;
   const Roots: array of string := if Settings.RerunFailed then
     Arrays.Filter(
-      Loaded.Roots, function(Project: string): boolean begin
+      Loaded.Roots, function(Project: string): boolean;
+      begin
         return TestCases.HadFailure(Locations.Absolute(Project), PreviousFailures);
       end function
     )

@@ -11,20 +11,17 @@ type Number = union
   Word: uint32;
 end union;
 
-function Reset(var Source: uint32; Value: option of uint8): option of uint8;
+function Reset(var Source: uint32; Value: option of [uint8]): option of [uint8];
 begin
   Source := 0;
   return Value;
 end function;
 
-function Update(Item: Number; Value: option of uint8): option of Number;
+function Update(Item: Number; Value: option of [uint8]): option of [Number];
 begin
   var Source: uint32 := $34567890;
   return Some(
-    Item with
-      Word := Source;
-      Byte := try Reset(var Source, Value);
-    end with
+    Item with (Word := Source, Byte := try Reset(var Source, Value))
   );
 end function;
 
@@ -47,7 +44,5 @@ end procedure;
 
 begin
   Run(Process.Arguments());
-end;
-
 end program;
 

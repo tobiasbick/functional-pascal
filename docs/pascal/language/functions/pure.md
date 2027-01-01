@@ -95,7 +95,8 @@ end function;
 pure function Sum(Items: array of int64; Limit: int64): int64;
 begin
   const Kept: array of int64 := Arrays.Filter(
-    Items, function(Item: int64): boolean begin
+    Items, function(Item: int64): boolean;
+    begin
       return Item > Limit;
     end function
   );
@@ -104,8 +105,6 @@ end function;
 
 begin
   Console.WriteLn($'{Sum([3, 1, 4], 2)}');
-end;
-
 end program;
 
 ```

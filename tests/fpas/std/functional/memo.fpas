@@ -20,7 +20,8 @@ begin
   var Other: dict of int64 to string := [:];
   const Compute: function(
     Key: int64
-  ): result of (string, Problem) := function(Key: int64): result of (string, Problem) begin
+  ): result of [string, Problem] := function(Key: int64): result of [string, Problem];
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     if Key < 0 then
       return Error(Problem.Missing(Key));
@@ -51,13 +52,14 @@ end procedure;
 @Test.Fact
 procedure PresentEmptyOptionIsACachedSuccess();
 begin
-  var Table: dict of string to option of int64 := [:];
+  var Table: dict of string to option of [int64] := [:];
   const Calls: Atomics.I64 := Atomics.NewI64(0);
   const Lookup: function(
     Key: string
-  ): result of (option of int64, Problem) := function(
+  ): result of [option of [int64], Problem] := function(
     Key: string
-  ): result of (option of int64, Problem) begin
+  ): result of [option of [int64], Problem];
+  begin
     discard Atomics.FetchAddI64(Calls, 1);
     Assert.Equal('empty', Key);
     return Ok(None);

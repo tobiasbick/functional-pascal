@@ -89,7 +89,7 @@ begin
 end function;
 
 // Find the image binding that was allocated for checked declaration Id.
-public function CheckedBinding(Id: int64; Position: int64): option of Sym.Symbol;
+public function CheckedBinding(Id: int64; Position: int64): option of [Sym.Symbol];
 begin
   if Id < 0 then
     return None;
@@ -151,7 +151,7 @@ end procedure;
 
 // Return the non-global binding for Name, if present. Use Position if deferred resolution
 // reports a diagnostic.
-public function LookupEnclosingLocal(Name: string; Position: int64): option of Sym.Symbol;
+public function LookupEnclosingLocal(Name: string; Position: int64): option of [Sym.Symbol];
 begin
   const Key: string := UnitSymbols.ScopedName(Name);
   if Key in Sym.DeferredNames then

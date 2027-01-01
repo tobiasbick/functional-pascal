@@ -14,14 +14,14 @@ function Rotate(V: G.Vertex; X: float64; Y: float64; C: float64; Sine: float64):
 begin
   const Dx: float64 := cast V.X as float64 - X;
   const Dy: float64 := cast V.Y as float64 - Y;
-  return V with
-    X := cast (X + Dx * C - Dy * Sine) as float32;
-    Y := cast (Y + Dx * Sine + Dy * C) as float32;
-  end with;
+  return V with (
+    X := cast (X + Dx * C - Dy * Sine) as float32, Y := cast (Y + Dx * Sine + Dy *
+      C) as float32
+  );
 end function;
 
 procedure Tree(
-  var Faces: List.Buffer of Depth.Card;
+  var Faces: List.Buffer of [Depth.Card];
   X: float64;
   Y: float64;
   Size: float64;
@@ -73,7 +73,7 @@ end procedure;
 // Append trees for Tile to Faces at screen center (X, Y) and magnification Zoom.
 // Tick drives growth and the breeze. Fall rotates the tree under the axe around its roots.
 public procedure Draw(
-  var Faces: List.Buffer of Depth.Card;
+  var Faces: List.Buffer of [Depth.Card];
   Tile: World.HexTile;
   X: float64;
   Y: float64;

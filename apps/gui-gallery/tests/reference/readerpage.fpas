@@ -11,7 +11,9 @@ uses Tests.Reference.Layout.Native as Layout;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type Item = record
@@ -83,10 +85,10 @@ begin
     Ui,
     'Components are functions. They draw themselves, handle input and return what happened. Your variables are the source of truth, so there is nothing to keep in sync, and conditional interface is just an if statement. '
   );
-  using const Box: C.Block of Raw.BoxOptions := C.Allocate(1);
-  using const Scroll: C.Block of Raw.ScrollOptions := C.Allocate(1);
-  using const Style: C.Block of Native.TextOptions := C.Allocate(1);
-  using const Rows: C.Block of Item := C.Allocate(8);
+  using const Box: C.Block of [Raw.BoxOptions] := C.Allocate(1);
+  using const Scroll: C.Block of [Raw.ScrollOptions] := C.Allocate(1);
+  using const Style: C.Block of [Native.TextOptions] := C.Allocate(1);
+  using const Rows: C.Block of [Item] := C.Allocate(8);
   Box.Store(0, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
   discard Raw.Box(Ui, Box.Address());
   Native.Heading(Ui, Text(Ui, 'Reader'), 2);

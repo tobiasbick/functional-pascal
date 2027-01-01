@@ -53,7 +53,7 @@ end record;
 function Check(
   Connection: uint64;
   Request: Cookie
-): option of cpointer of C.Untyped external Xcb name 'xcb_request_check';
+): option of [cpointer of C.Untyped] external Xcb name 'xcb_request_check';
 
 function Intern(
   Connection: uint64;
@@ -66,7 +66,7 @@ function AtomValue(
   Connection: uint64;
   Request: Cookie;
   ErrorOut: uint64
-): option of cpointer of AtomReply external Xcb name 'xcb_intern_atom_reply';
+): option of [cpointer of AtomReply] external Xcb name 'xcb_intern_atom_reply';
 
 // Write a window property with checked error reporting on Connection.
 public function Change(
@@ -77,7 +77,7 @@ public function Change(
   Kind: uint32;
   Format: uint8;
   Length: uint32;
-  Value: option of cpointer of C.Untyped
+  Value: option of [cpointer of C.Untyped]
 ): Cookie external Xcb name 'xcb_change_property_checked';
 
 // Write a window property without checked error tracking (for external requestor windows).
@@ -89,7 +89,7 @@ public function ChangeUnchecked(
   Kind: uint32;
   Format: uint8;
   Length: uint32;
-  Value: option of cpointer of C.Untyped
+  Value: option of [cpointer of C.Untyped]
 ): Cookie external Xcb name 'xcb_change_property';
 
 // Delete property Key from window Id on Connection without checked error tracking.
@@ -115,7 +115,7 @@ public function Read(
   Connection: uint64;
   Request: Cookie;
   ErrorOut: uint64
-): option of cpointer of PropertyReply external Xcb name 'xcb_get_property_reply';
+): option of [cpointer of PropertyReply] external Xcb name 'xcb_get_property_reply';
 
 // Return the 32-bit word payload pointer of Reply.
 public function Words(
@@ -141,7 +141,7 @@ public function Flush(Connection: uint64): int32 external Xcb name 'xcb_flush';
 // Return the X11 error code of Request on Connection or zero for success.
 public function Status(Connection: uint64; Request: Cookie): int64;
 begin
-  const Failure: option of cpointer of C.Untyped := Check(Connection, Request);
+  const Failure: option of [cpointer of C.Untyped] := Check(Connection, Request);
   if Failure is None then
     return 0;
   end if;
@@ -155,7 +155,7 @@ end function;
 public function Atom(Connection: uint64; Name: string): uint32;
 begin
   const Request: Cookie := Intern(Connection, 0, cast Name.Length() as uint16, Name);
-  const Found: option of cpointer of AtomReply := AtomValue(Connection, Request, 0);
+  const Found: option of [cpointer of AtomReply] := AtomValue(Connection, Request, 0);
   if Found is None then
     return 0;
   end if;
@@ -173,7 +173,7 @@ begin
   end if;
 
   const Request: Cookie := Get(Connection, 0, Id, Key, 4, 0, 4096);
-  const Found: option of cpointer of PropertyReply := Read(Connection, Request, 0);
+  const Found: option of [cpointer of PropertyReply] := Read(Connection, Request, 0);
   if Found is None then
     return false;
   end if;
@@ -205,7 +205,7 @@ begin
 
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
-  const Found: option of cpointer of PropertyReply := Read(
+  const Found: option of [cpointer of PropertyReply] := Read(
     Connection,
     Get(Connection, 0, Id, StateAtom, 4, 0, 4096),
     0
@@ -263,7 +263,7 @@ public function SetMinSize(
   Data: Storage.View;
   MinWidth: int32;
   MinHeight: int32
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 requires (MinWidth >= 0) and (MinHeight >= 0);
 begin
   if (MinWidth = 0) and (MinHeight = 0) then
@@ -272,7 +272,7 @@ begin
 
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
-  using const Hints: C.Block of uint32 := C.Allocate(18);
+  using const Hints: C.Block of [uint32] := C.Allocate(18);
   Hints.Store(0, cast 16 as uint32);
   Hints.Store(5, cast MinWidth as uint32);
   Hints.Store(6, cast MinHeight as uint32);
@@ -288,7 +288,7 @@ begin
 end function;
 
 // Request initial desktop fullscreen via _NET_WM_STATE on Data before mapping.
-public function SetInitialFullscreen(Data: Storage.View): result of (boolean, Model.WindowError);
+public function SetInitialFullscreen(Data: Storage.View): result of [boolean, Model.WindowError];
 begin
   const StateAtom: uint32 := C.Load(Data.X.WindowState);
   const FullAtom: uint32 := C.Load(Data.X.Fullscreen);
@@ -312,13 +312,13 @@ begin
 end function;
 
 // Update the legacy and EWMH title properties of Data from the UTF-8 bytes of Title.
-public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+public function SetTitle(Data: Storage.View; Title: string): result of [boolean, Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
-  using const Text: C.Block of C.Char := C.TextBlock(Title);
+  using const Text: C.Block of [C.Char] := C.TextBlock(Title);
   const Size: uint32 := cast (Text.Count() - 1) as uint32;
-  const Bytes: option of cpointer of C.Untyped := Some(C.Erase(Text.Address()));
+  const Bytes: option of [cpointer of C.Untyped] := Some(C.Erase(Text.Address()));
   const Legacy: int64 := Status(Connection, Change(Connection, 0, Id, 39, 31, 8, Size, Bytes));
   if Legacy <> 0 then
     return Error(Model.WindowError.Native('WM_NAME', Legacy));
@@ -335,7 +335,7 @@ begin
 end function;
 
 // Register desktop atoms, close protocol, and Title on Data before mapping. Discover EWMH support.
-public function Open(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
+public function Open(Data: Storage.View; Title: string): result of [boolean, Model.WindowError];
 begin
   const Connection: uint64 := C.Load(Data.Instance);
   C.Store(Data.X.Protocols, Atom(Connection, 'WM_PROTOCOLS'));

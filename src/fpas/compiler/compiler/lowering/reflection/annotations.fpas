@@ -60,8 +60,8 @@ end record;
 var Definitions: dict of int64 to Arguments.Definition := [:];
 var Sites: dict of int64 to dict of string to int64 := [:];
 var SiteCount: int64 := 0;
-var Applications: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
-var Catalog: ArrayList.Buffer of Routine := ArrayList.Empty();
+var Applications: ArrayList.Buffer of [Arguments.Application] := ArrayList.Empty();
+var Catalog: ArrayList.Buffer of [Routine] := ArrayList.Empty();
 
 // Clear annotation definitions, sites, retained applications, and the routine catalog.
 public procedure Reset();
@@ -88,7 +88,7 @@ end function;
 // Return retained applications with annotation type Described in registration order.
 public function ApplicationsFor(Described: int64): array of Arguments.Application;
 begin
-  var Matches: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+  var Matches: ArrayList.Buffer of [Arguments.Application] := ArrayList.Empty();
   for I: int64 := 0 to ArrayList.Length(Applications) - 1 do
     const Entry: Arguments.Application := ArrayList.Get(Applications, I);
     if Entry.Described = Described then
@@ -151,9 +151,7 @@ begin
 
       ArrayList.Append(
         var Applications,
-        Entry with
-          Site := Site;
-        end with
+        Entry with (Site := Site)
       );
     end if;
   end for;
@@ -167,7 +165,7 @@ begin
   if (Site = 0) or (Units.ActiveProject() <> Units.RootProject()) then
     return;
   end if;
-  var Bindings: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+  var Bindings: ArrayList.Buffer of [Arguments.Application] := ArrayList.Empty();
   for Entry: Arguments.Application in Marks.Values do
     if Entry.Wrapper >= 0 then
       ArrayList.Append(var Bindings, Entry);
@@ -188,7 +186,7 @@ end procedure;
 public function Read(Tree: Syntax.Pool; Declaration: Nodes.Node; ReserveRoutine: boolean): Markers;
 begin
   var Marks: Markers := Markers(Position := Declaration.StartByte);
-  var Values: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+  var Values: ArrayList.Buffer of [Arguments.Application] := ArrayList.Empty();
   var Seen: dict of int64 to boolean := [:];
   var Child: int64 := Declaration.FirstChild;
   while Child >= 0 do
@@ -313,13 +311,13 @@ end function;
 // Register annotation declaration Decl in Tree under scoped type Key using the policies in Marks.
 public procedure Define(Tree: Syntax.Pool; Decl: Nodes.Node; Key: string; Marks: Markers);
 begin
-  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var Names: ArrayList.Buffer of [string] := ArrayList.Empty();
   var SeenNames: dict of string to boolean := [:];
-  var NameIds: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var ValueTypes: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Defaults: ArrayList.Buffer of option of array of uint8 := ArrayList.Empty();
-  var RecordDefaults: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var PublicFields: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var NameIds: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var ValueTypes: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var Defaults: ArrayList.Buffer of [option of [array of uint8]] := ArrayList.Empty();
+  var RecordDefaults: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var PublicFields: ArrayList.Buffer of [boolean] := ArrayList.Empty();
   var Child: int64 := Decl.FirstChild;
   while Child >= 0 do
     const FieldId: int64 := Child;
@@ -352,7 +350,7 @@ begin
     if not (Element in [Wire.StringType, Wire.BooleanType, Wire.Int64Type]) then
       Origin.FailAt(Item.NameStart, 'Annotation elements require string, boolean or int64');
     end if;
-    var DefaultValue: option of array of uint8 := None;
+    var DefaultValue: option of [array of uint8] := None;
     if (TypeNodeId >= 0) and (TypeNodeId <> Item.LastChild) then
       DefaultValue := Some(Arguments.ReadConstant(Tree, Item.LastChild, Element));
     end if;
@@ -409,12 +407,7 @@ begin
     BindArguments := Marks.BindArguments
   );
   Attach(
-    Marks with
-      Retention := -1;
-      Targets := [];
-      Repeatable := false;
-      BindArguments := false;
-    end with,
+    Marks with (Retention := -1, Targets := [], Repeatable := false, BindArguments := false),
     Described, Arguments.OnType, '', true
   );
 end procedure;

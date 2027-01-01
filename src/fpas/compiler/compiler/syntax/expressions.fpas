@@ -21,6 +21,12 @@ begin
   end case;
 end function;
 
+// Return whether Spelling is an infix operator recognized by the expression parser.
+public function IsBinaryOperator(Spelling: string): boolean;
+begin
+  return Rank(Spelling) > 0;
+end function;
+
 function ArgumentValue(
   var Input: Cursor.State;
   Body: function(var State: Cursor.State; Closing: string): int64;
@@ -113,7 +119,7 @@ begin
       end if;
       const Arg: int64 := Argument(var Input, Body, Annotation);
       Links.Attach(Input.Edges, Parent, Arg);
-    until not Cursor.Accept(var Input, ',');
+    end repeat until not Cursor.Accept(var Input, ',');
   end if;
 
   Cursor.Expect(var Input, ')');
@@ -148,7 +154,7 @@ begin
       end if;
 
       Links.Attach(Input.Edges, Id, Child);
-    until not Cursor.Accept(var Input, ',');
+    end repeat until not Cursor.Accept(var Input, ',');
   end if;
 
   Cursor.Expect(var Input, ']');
@@ -182,7 +188,7 @@ begin
     if Marker = 'else' then
       break;
     end if;
-  until not (Input.Word in ['elsif', 'else']);
+  end repeat until not (Input.Word in ['elsif', 'else']);
 
   Cursor.Expect(var Input, 'end');
   Cursor.Expect(var Input, 'if');
@@ -247,8 +253,16 @@ begin
     Cursor.Problem(var Input, 'Variadic declarations need an external C binding');
   end if;
 
-  const SigPast: int64 := Cursor.Past(Input);
-  Links.SetSignaturePast(Input.Edges, Id, SigPast);
+  if not Cursor.Accept(var Input, ';') then
+    Cursor.Problem(var Input, 'Expected ; after the anonymous ' + Head + ' header.');
+  end if;
+
+  Links.SetSignaturePast(Input.Edges, Id, Cursor.Past(Input));
+  if Input.Word in ['function', 'procedure', 'pure'] then
+    Cursor.Problem(var Input, 'Declare named routines outside the anonymous ' + Head + '.');
+  end if;
+
+  // The enclosing expression or statement supplies the delimiter after the named closer.
   const Block: int64 := Body(var Input, Head);
   Links.Attach(Input.Edges, Id, Block);
   Links.Close(Input.Edges, Id);
@@ -345,6 +359,9 @@ begin
       when '[':
         Left := Indexing(var Input, Body, Left);
       when '(':
+        if Links.IsClosureLiteral(Input.Edges, Left) then
+          Cursor.Problem(var Input, 'Bind the anonymous routine to a name before calling it.');
+        end if;
         const Opening: Tokens.Token := Cursor.Current(Input);
         const Call: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Call, Left);
         Cursor.LabelNode(var Input, Call, Opening, '');
@@ -400,23 +417,20 @@ begin
     return Left;
   end if;
   const Id: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Update, Left);
-  if Cursor.At(Input, 'end') then
+  Cursor.Expect(var Input, '(');
+  if Cursor.At(Input, ')') then
     Cursor.Problem(
       var Input, 'A record update needs a field assignment. Use the original value directly.'
     );
+  else
+    repeat
+      const Field: int64 := ReadBinding(var Input, Body, Nodes.Kind.FieldInit, false);
+      Links.Close(Input.Edges, Field);
+      Links.Attach(Input.Edges, Id, Field);
+    end repeat until not Cursor.Accept(var Input, ',');
   end if;
 
-  while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
-    const Before: int64 := Cursor.First(Input);
-    const Field: int64 := ReadBinding(var Input, Body, Nodes.Kind.FieldInit, false);
-    Cursor.Expect(var Input, ';');
-    Links.Close(Input.Edges, Field);
-    Links.Attach(Input.Edges, Id, Field);
-    Cursor.Recover(var Input, Before);
-  end while;
-
-  Cursor.Expect(var Input, 'end');
-  Cursor.Expect(var Input, 'with');
+  Cursor.Expect(var Input, ')');
   Links.Close(Input.Edges, Id);
   return Id;
 end function;

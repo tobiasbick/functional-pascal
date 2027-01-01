@@ -70,7 +70,8 @@ requires Page.Length() = 79872;
 ensures (Value: S.Asset): Value.Image.IsValid();
 begin
   const Pixels: array of uint8 := array.Generate(
-    Page.Length() * 4, function(Index: int64): uint8 begin
+    Page.Length() * 4, function(Index: int64): uint8;
+    begin
       return cast ((Page[Index div 4] shr (24 - 8 * (Index mod 4))) and 255) as uint8;
     end function
   );

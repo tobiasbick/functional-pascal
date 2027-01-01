@@ -12,11 +12,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -31,7 +33,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
 function Lift(Value: int64): int64;
 begin
@@ -69,7 +71,7 @@ begin
       // Release Ctrl after Ctrl+A. CUI samples modifiers separately from key releases.
       Key(Ui, 0, false, 0);
     elsif (Tick = 6) and (Finish <> 0) then
-      using const Ch: C.Block of C.Char := C.TextBlock('42');
+      using const Ch: C.Block of [C.Char] := C.TextBlock('42');
       InputText(Ui, Ch.Address());
     elsif ((Tick = 9) or (Tick = 10)) and (Finish <> 0) then
       Key(Ui, Finish, Tick = 9, 0);
@@ -95,7 +97,8 @@ end procedure;
 public procedure Run();
 begin
   const Title: View := View.InlineEdit(
-    'value', 'old', Inputs.InlineStyle(), function(Value: string): int64 begin
+    'value', 'old', Inputs.InlineStyle(), function(Value: string): int64;
+    begin
       Assert.Equal('42', Value);
       return 10;
     end function
@@ -106,7 +109,8 @@ begin
     'value',
     11.5,
     Inputs.ScrubStyle(Label := 'Radius', Maximum := 12.0, Step := 1.0),
-    function(Value: float32): int64 begin
+    function(Value: float32): int64;
+    begin
       Assert.Equal(12.0, Value);
       return 20;
     end function
@@ -114,7 +118,8 @@ begin
   Replay(Radius, 8, 0, [21]);
   Replay(Radius, 2, 3, []);
   const Money: View := View.MoneyInput(
-    'value', 12.5, Inputs.MoneyStyle(), function(Value: float64): int64 begin
+    'value', 12.5, Inputs.MoneyStyle(), function(Value: float64): int64;
+    begin
       Assert.Equal(42.0, Value);
       return 30;
     end function

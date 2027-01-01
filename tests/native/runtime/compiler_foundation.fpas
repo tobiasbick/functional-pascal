@@ -66,7 +66,7 @@ begin
   // Use the reserved file path so path normalization does not dominate the ARC measurement.
   using const Scratch: Temp.Entry := Temp.CreateFile('.', '.native-foundation-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
-  const Data: array of uint8 := ('a'#0'b').ToUtf8Bytes();
+  const Data: array of uint8 := ('a' + #0 + 'b').ToUtf8Bytes();
   discard Fs.WriteBytes(Path, Data).Unwrap();
   if Fs.ReadBytes(Path).Unwrap() <> Data then
     panic('File bytes changed');
@@ -90,7 +90,5 @@ begin
   end if;
 
   Console.WriteLn('native-foundation-ok');
-end;
-
 end program;
 

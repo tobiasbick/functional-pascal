@@ -42,8 +42,6 @@ uses Std.Text.Parse as Parse;
 begin
   const Value: int32 := Parse.Int32('7f', Format.Radix.Hexadecimal).Unwrap();
   Console.WriteLn(Value);
-end;
-
 end program;
 
 ```

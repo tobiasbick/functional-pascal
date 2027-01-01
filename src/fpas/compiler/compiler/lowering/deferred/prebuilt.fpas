@@ -410,8 +410,8 @@ begin
     end if;
 
     Pos := Pos + 1;
-    var Params: ArrayList.Buffer of int64 := ArrayList.Empty();
-    var Modes: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var Params: ArrayList.Buffer of [int64] := ArrayList.Empty();
+    var Modes: ArrayList.Buffer of [int64] := ArrayList.Empty();
     while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
       const Mode: int64 := ParseUnsigned(Bytes, var Pos);
       if (Mode < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 58 as uint8) then
@@ -454,7 +454,7 @@ begin
 
     const TemplateKey: string := DecodeSlice(Bytes, NameStart, Pos);
     Pos := Pos + 1;
-    var Args: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var Args: ArrayList.Buffer of [int64] := ArrayList.Empty();
     while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
       const Arg: int64 := ParseTypeKey(Bytes, var Pos);
       if (Arg < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
@@ -664,7 +664,7 @@ begin
 
   const TemplateKey: string := DecodeSlice(Bytes, 2, Pos);
   Pos := Pos + 1;
-  var Args: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Args: ArrayList.Buffer of [int64] := ArrayList.Empty();
   while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
     const Arg: int64 := ParseTypeKey(Bytes, var Pos);
     if (Arg < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
@@ -802,7 +802,7 @@ begin
 
   const TemplateKey: string := DecodeSlice(Bytes, 2, Pos);
   Pos := Pos + 1;
-  var Args: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Args: ArrayList.Buffer of [int64] := ArrayList.Empty();
   while (Pos < Bytes.Length()) and (Bytes[Pos] <> cast 41 as uint8) do
     const Arg: int64 := ParseTypeKey(Bytes, var Pos);
     if (Arg < 0) or (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 44 as uint8) then
@@ -871,8 +871,8 @@ function PlanLocalHelper(
   EnclosingKey: string;
   CalleeName: string;
   var Seen: dict of string to boolean;
-  var Planned: ArrayList.Buffer of PlannedLocal;
-  var CalleeSlots: ArrayList.Buffer of int64
+  var Planned: ArrayList.Buffer of [PlannedLocal];
+  var CalleeSlots: ArrayList.Buffer of [int64]
 ): boolean;
 begin
   if (CalleeName = EnclosingKey) or (CalleeName in Seen) then
@@ -961,7 +961,7 @@ function VerifyAndFinish(
   Signature: int64;
   CaptureCount: int64;
   Hit: PrebuiltHit
-): option of array of int64;
+): option of [array of int64];
 begin
   if not Hit.Matched then
     return None;
@@ -973,7 +973,7 @@ begin
       return Some([]);
     end if;
 
-    var DirectCallees: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var DirectCallees: ArrayList.Buffer of [int64] := ArrayList.Empty();
     ArrayList.Reserve(var DirectCallees, Hit.CalledRoutines.Length());
     for CalleeName: string in Hit.CalledRoutines do
       if CalleeName = EnclosingKey then
@@ -1002,11 +1002,11 @@ begin
     return Some([]);
   end if;
 
-  var CalleeSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var CalleeSlots: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Reserve(var CalleeSlots, Hit.CalledRoutines.Length());
   var HasLocals: boolean := false;
   var SeenLocals: dict of string to boolean := [:];
-  var PlannedLocals: ArrayList.Buffer of PlannedLocal := ArrayList.Empty();
+  var PlannedLocals: ArrayList.Buffer of [PlannedLocal] := ArrayList.Empty();
   for CalleeName: string in Hit.CalledRoutines do
     if CalleeName = EnclosingKey then
       continue;
@@ -1075,7 +1075,7 @@ public function TrySkipConcrete(
   ScopedName: string;
   FromRuntime: boolean;
   EagerAll: boolean
-): option of array of int64;
+): option of [array of int64];
 begin
   if not HookActive or EagerAll or Debug.Enabled or FromRuntime
     or Entries.HasApplicationEntries()
@@ -1114,7 +1114,7 @@ public function TrySkipGeneric(
   DisplayName: string;
   CaptureCount: int64;
   EagerAll: boolean
-): option of array of int64;
+): option of [array of int64];
 begin
   if not HookActive or EagerAll or Debug.Enabled or Entries.HasApplicationEntries()
     or not (Slot in Generics.RoutineGenericOrigins)

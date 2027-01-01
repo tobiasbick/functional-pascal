@@ -40,26 +40,26 @@ public type Packet = enum
   // The stream contains Frames at the source Layout.
   Opened(Layout: Pcm.Format; Frames: int64);
   // Data contains the next complete samples for Version, or a read error.
-  Read(Version: int64; Data: result of (array of float32, Pcm.AudioError));
+  Read(Version: int64; Data: result of [array of float32, Pcm.AudioError]);
   // The file or decoder failed to open with Reason.
   Failed(Reason: Pcm.AudioError);
 end enum;
 
 // A decoder thread belongs to the enclosing session scope.
-public type Decoder = Threads.Handle of (int64, Pcm.AudioError);
+public type Decoder = Threads.Handle of [int64, Pcm.AudioError];
 
 // One reply to the owner waiting for the native playback queue to drain.
-public type IdleReply = Boxes.Mailbox of result of (boolean, Pcm.AudioError);
+public type IdleReply = Boxes.Mailbox of [result of [boolean, Pcm.AudioError]];
 
 // One reply to the owner requesting an interval of playback statistics.
-public type MeasurementReply = Boxes.Mailbox of Metrics.Measurements;
+public type MeasurementReply = Boxes.Mailbox of [Metrics.Measurements];
 
 // Information returned by the worker after successful initialization.
 public type Startup = record
   // The worker's reservation keys for the owner.
   public Keys: Pool.Reservations;
   // Actual endpoint properties, absent on a simulated device.
-  public Info: option of Model.OutputInfo;
+  public Info: option of [Model.OutputInfo];
 end record;
 
 // Work for the output thread. A device request follows earlier commands in the same FIFO.
@@ -87,23 +87,23 @@ public type Channels = record
   // Native wait resources. The owner releases these after all threads exit.
   public Signals: Signals.Pair;
   // The worker publishes its voice identity after opening the output.
-  public Ready: Boxes.Mailbox of result of (Startup, Pcm.AudioError);
+  public Ready: Boxes.Mailbox of [result of [Startup, Pcm.AudioError]];
   // One reservation for each open or retiring file.
   public Streams: Atomics.I64;
   // The owner joins retired decoder threads before reusing their reservations.
-  public Retired: Boxes.Mailbox of Decoder;
+  public Retired: Boxes.Mailbox of [Decoder];
   // Commands, one device request and one outstanding reply per decoder.
-  public Inbox: Boxes.Mailbox of Request;
+  public Inbox: Boxes.Mailbox of [Request];
   // One response to the only outstanding device request.
-  public Output: Boxes.Mailbox of result of (Model.Block, Pcm.AudioError);
+  public Output: Boxes.Mailbox of [result of [Model.Block, Pcm.AudioError]];
   // Freed slot indices returned by the worker before their terminal events.
-  public Released: Boxes.Mailbox of int64;
+  public Released: Boxes.Mailbox of [int64];
   // One entry per accepted play until its terminal report is collected.
   public Reports: Atomics.I64;
   // One entry per pending command or unread rejection.
   public Pending: Atomics.I64;
   // Two events per play, one rejection per command and one output failure.
-  public Events: Boxes.Mailbox of Event;
+  public Events: Boxes.Mailbox of [Event];
   // The owner sets this flag before closing the inbox and waking the worker.
   public Stop: Atomics.U32;
 
@@ -140,7 +140,7 @@ public type Channels = record
 end record;
 
 // Offer Value of type T to Box after reserving its position. Never wait for a reader.
-public procedure Publish of T(Box: Boxes.Mailbox of T; Value: T);
+public procedure Publish of [T](Box: Boxes.Mailbox of [T]; Value: T);
 begin
   if Boxes.Offer(Box, Value) <> Boxes.Admission.Accepted then
     panic('Missing reserved audio mailbox position');
@@ -148,8 +148,8 @@ begin
 end procedure;
 
 // Queue Item on the open Link. Return immediately with the admission result.
-public function Submit(Link: Channels; Item: Request): result of (boolean, Pcm.AudioError);
-ensures (Value: result of (boolean, Pcm.AudioError)): not Value.IsOk() or Value.Unwrap();
+public function Submit(Link: Channels; Item: Request): result of [boolean, Pcm.AudioError];
+ensures (Value: result of [boolean, Pcm.AudioError]): not Value.IsOk() or Value.Unwrap();
 begin
   if not Reservations.Take(Link.Pending, Link.Settings.MaxCommands) then
     return Error(Pcm.AudioError.Full);
@@ -173,7 +173,7 @@ begin
 end function;
 
 // Collect the oldest event in Link and release the corresponding reservation.
-public function Poll(Link: Channels): option of Event;
+public function Poll(Link: Channels): option of [Event];
 begin
   case Boxes.Receive(Link.Events, 0) of
     when Boxes.Delivery.Received(const Item: Event):

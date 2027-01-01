@@ -23,13 +23,13 @@ public function Handle(
   Local: Ui.State;
   Current: M.Model;
   Display: S.Display
-): Ui.Reply of M.Action;
+): Ui.Reply of [M.Action];
 begin
   case Item of
     when Ui.Signal.Activate(const Id: string):
-      const Edit: option of M.Action := Palette.Activate(Id, Current);
-      const Resident: option of M.Action := Card.Activate(Id, Current.Keeper);
-      const Timber: option of M.Action := Wood.Activate(Id, Current.Timber);
+      const Edit: option of [M.Action] := Palette.Activate(Id, Current);
+      const Resident: option of [M.Action] := Card.Activate(Id, Current.Keeper);
+      const Timber: option of [M.Action] := Wood.Activate(Id, Current.Timber);
       if Id = 'build-workshop' then
         return Ui.Reply(Action := Some(M.Action.PlanSite(B.Kind.Workshop)));
       elsif Id = 'build-close' then
@@ -183,9 +183,9 @@ begin
 end function;
 
 // Capture the startup Style in the view for the start screen, HUD and pause dialog.
-public function Binding(Style: Ui.Theme): Ui.Binding of (M.Model, M.Action);
+public function Binding(Style: Ui.Theme): Ui.Binding of [M.Model, M.Action];
 requires Style.IsValid();
-ensures (Controls: Ui.Binding of (M.Model, M.Action)): Controls.PauseDialog = Hud.DialogPause;
+ensures (Controls: Ui.Binding of [M.Model, M.Action]): Controls.PauseDialog = Hud.DialogPause;
   function Page(Current: M.Model; Local: Ui.State; View: G.Viewport): Ui.Page;
   begin
     return V.Build(Current, Local, View, Style);

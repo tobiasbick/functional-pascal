@@ -94,7 +94,8 @@ begin
     [
       Ssa.Block(
         Parameters := array.Generate(
-          35, function(I: int64): int64 begin
+          35, function(I: int64): int64;
+          begin
             return I;
           end function
         ),
@@ -103,7 +104,8 @@ begin
       ),
       Ssa.Block(
         Operations := array.Generate(
-          33, function(I: int64): Ssa.Instruction begin
+          33, function(I: int64): Ssa.Instruction;
+          begin
             return Read(35 + I, 0, 2 + I);
           end function
         ),
@@ -111,7 +113,8 @@ begin
       ),
       Ssa.Block(
         Operations := array.Generate(
-          32, function(I: int64): Ssa.Instruction begin
+          32, function(I: int64): Ssa.Instruction;
+          begin
             return Read(68 + I, 0, 2 + I);
           end function
         ),

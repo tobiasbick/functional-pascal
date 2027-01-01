@@ -61,8 +61,6 @@ begin
   if Snap.Contains('path') then
     Console.WriteLn($'count={Snap.Count()}, skipped={Snap.SkippedCount()}');
   end if;
-end;
-
 end program;
 
 ```

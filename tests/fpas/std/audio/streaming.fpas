@@ -14,7 +14,8 @@ uses Std.Time as Time;
 function Word(Value: int64): array of uint8;
 begin
   return array.Generate(
-    4, function(I: int64): uint8 begin
+    4, function(I: int64): uint8;
+    begin
       return cast ((Value shr (I * 8)) and 255) as uint8;
     end function
   );
@@ -70,7 +71,7 @@ begin
   );
 end function;
 
-function ShortMusic(Within: Threads.Scope): result of (int64, A.AudioError);
+function ShortMusic(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'music-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -124,7 +125,7 @@ begin
   panic('Seek did not resume');
 end function;
 
-function Seek(Within: Threads.Scope): result of (int64, A.AudioError);
+function Seek(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'seek-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -170,7 +171,7 @@ begin
   Assert.Equal(6, Threads.Run(Seek, 2).Unwrap());
 end procedure;
 
-function Pair(Within: Threads.Scope): result of (int64, A.AudioError);
+function Pair(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'pair-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -178,16 +179,11 @@ begin
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options(MaxVoices := 2));
   const Loop: A.Playback := A.Playback(Repeat := Some(A.Loop(First := 0, Past := 1)));
   const Left: A.Voice := try Audio.PlayStream(
-    Path, Loop with
-      Pan := -1.0;
-    end with
+    Path, Loop with (Pan := -1.0)
   );
   Assert.Equal(A.Event.Started(Left, 0), Next(Audio));
   const Right: A.Voice := try Audio.PlayStream(
-    Path, Loop with
-      Pan := 1.0;
-      Gain := 0.5;
-    end with
+    Path, Loop with (Pan := 1.0, Gain := 0.5)
   );
   Assert.Equal(A.Event.Started(Right, 0), Next(Audio));
   Assert.IsTrue(Audio.PlayStream(Path, Loop) is Error(A.AudioError.StreamLimit));
@@ -217,7 +213,7 @@ begin
   Assert.Equal(2, Threads.Run(Pair, 3).Unwrap());
 end procedure;
 
-function Failures(Within: Threads.Scope): result of (int64, A.AudioError);
+function Failures(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'errors-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -281,7 +277,7 @@ begin
   Assert.Equal(4, Threads.Run(Failures, 2).Unwrap());
 end procedure;
 
-function Saturated(Within: Threads.Scope): result of (int64, A.AudioError);
+function Saturated(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'full-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();

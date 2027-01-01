@@ -106,7 +106,7 @@ public function Analyze(Prog: Program.Module; Graph: Ssa.Graph; Nested: boolean)
 begin
   const N: int64 := Graph.ValueTypes.Length();
   const Exposed: array of boolean := Mem2Reg.ExposedSlots(Graph, false);
-  var Flows: ArrayList.Buffer of Flow := ArrayList.Empty();
+  var Flows: ArrayList.Buffer of [Flow] := ArrayList.Empty();
   var Indirect: boolean := false;
   var Calls: boolean := false;
   var CallResults: Mem.Address := Mem.NullAddress;
@@ -431,7 +431,7 @@ end function;
 
 function Parameters(Graph: Ssa.Graph; Flags: Mem.Address): array of boolean;
 begin
-  var Params: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var Params: ArrayList.Buffer of [boolean] := ArrayList.Empty();
   var EntryValue: int64 := 0;
   for Index: int64 := 0 to Graph.EntrySlots.Length() - 1 do
     const InValue: boolean := Graph.EntrySlots[Index] < 0;
@@ -470,8 +470,8 @@ public function Summarize(
   CanNest: function(Graph: Ssa.Graph): boolean
 ): array of array of boolean;
 begin
-  var Rows: ArrayList.Buffer of array of boolean := ArrayList.Empty();
-  var Plans: ArrayList.Buffer of Plan := ArrayList.Empty();
+  var Rows: ArrayList.Buffer of [array of boolean] := ArrayList.Empty();
+  var Plans: ArrayList.Buffer of [Plan] := ArrayList.Empty();
   for Graph: Ssa.Graph in Graphs do
     const Initial: array of boolean := if Graph.Runtime or Graph.Debugging
       or (Graph.Blocks.Length() = 0)

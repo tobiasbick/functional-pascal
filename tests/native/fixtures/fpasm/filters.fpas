@@ -52,7 +52,5 @@ begin
   end for;
 
   Console.WriteLn('filters ok');
-end;
-
 end program;
 

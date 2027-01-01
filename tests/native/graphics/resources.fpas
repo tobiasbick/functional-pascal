@@ -30,7 +30,7 @@ begin
   Released := Released + [Handle];
 end procedure;
 
-function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+function Resolve(Object: uint64; Name: string): option of [cpointer of C.Untyped];
 begin
   if Name in ['vkDestroyImageView', 'vkDestroyImage', 'vkFreeMemory'] then
     const Target: ReleaseObject := C.Callback(Drop);
@@ -126,9 +126,7 @@ end procedure;
 
 procedure Shaders(Context: Canvas.Context; Slot: Canvas.Slot; Item: G.Quad);
 begin
-  const Distance: G.Quad := Item with
-    Shader := G.Shader.Sdf;
-  end with;
+  const Distance: G.Quad := Item with (Shader := G.Shader.Sdf);
   const Sprite: G.Frame := G.Frame(Revision := 1, Quads := [Item]);
   const Mixed: G.Frame := G.Frame(Revision := 1, Quads := [Item, Distance]);
   Require(
@@ -232,9 +230,9 @@ end procedure;
 
 begin
   MemoryTypes();
-  using const Block: C.Block of Driver.State := C.Allocate(1);
-  using const Owner: C.Block of Storage.State := C.Allocate(1);
-  using const Renderer: C.Block of Canvas.State := C.Allocate(1);
+  using const Block: C.Block of [Driver.State] := C.Allocate(1);
+  using const Owner: C.Block of [Storage.State] := C.Allocate(1);
+  using const Renderer: C.Block of [Canvas.State] := C.Allocate(1);
   const Lookup: Driver.Resolver := C.Callback(Resolve);
   const Session: Driver.Context := Driver.Context(
     Root := Lookup,
@@ -253,7 +251,5 @@ begin
     )
   );
   Console.WriteLn('texture resource checks passed');
-end;
-
 end program;
 

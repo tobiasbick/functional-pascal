@@ -132,7 +132,5 @@ begin
   Require('RootSpanCount', Layout.RootSpanCount, cast 8 as uint64);
   Require('Header', Header(), cast 80 as uint64);
   Console.WriteLn('layout');
-end;
-
 end program;
 

@@ -17,7 +17,5 @@ begin
   const Passed: int64 := ExecuteSuite();
   Assert.Equal(9, Passed);
   Console.WriteLn('PASS Phase 0 GUI contract probe');
-end;
-
 end program;
 

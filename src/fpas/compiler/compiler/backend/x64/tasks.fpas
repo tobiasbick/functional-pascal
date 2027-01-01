@@ -16,7 +16,7 @@ uses Runtime.Memory as Mem;
 public function CpuSafe(Prog: Program.Module; GraphIndex: uint64): boolean;
 begin
   const GraphItem: Program.Graph := Prog.Graphs[cast GraphIndex as int64];
-  var Pending: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Pending: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   for Node: Program.GraphNode in GraphItem.Nodes do
     ArrayList.Append(var Pending, Node.Target);
   end for;

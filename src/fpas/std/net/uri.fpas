@@ -11,27 +11,27 @@ uses Std.Text.Utf8 as Utf8;
 // A URI authority as written, with the host brackets stored separately.
 public type Authority = record
   // Optional user information, in its original percent-encoded form.
-  public UserInfo: option of string;
+  public UserInfo: option of [string];
   // Host name, IPv4 address, or the contents of an IP literal.
   public Host: string;
   // True if Host was enclosed in brackets.
   public IpLiteral: boolean;
   // Optional port text, including an explicit empty port or leading zeroes.
-  public Port: option of string;
+  public Port: option of [string];
 end record;
 
 // An RFC 3986 URI reference. Components retain their original encoding.
 public type Reference = record
   // Scheme without its colon. A missing scheme indicates a relative reference.
-  public Scheme: option of string;
+  public Scheme: option of [string];
   // Optional authority after //.
-  public Origin: option of Authority;
+  public Origin: option of [Authority];
   // Path, including any leading and trailing slashes.
   public Path: string;
   // Optional query without its question mark.
-  public Query: option of string;
+  public Query: option of [string];
   // Optional fragment without its hash sign.
-  public Fragment: option of string;
+  public Fragment: option of [string];
 end record;
 
 // Failure to parse, resolve, or percent-decode a URI component.
@@ -53,9 +53,9 @@ begin
   return true;
 end function;
 
-function ReadAuthority(Value: string): result of (Authority, UriError);
+function ReadAuthority(Value: string): result of [Authority, UriError];
 begin
-  var UserInfo: option of string := None;
+  var UserInfo: option of [string] := None;
   var HostPort: string := Value;
   case Strings.SplitOnce(Value, '@') of
     when Some(const Fields: Strings.SplitResult):
@@ -69,7 +69,7 @@ begin
       null;
   end case;
   var Host: string := HostPort;
-  var Port: option of string := None;
+  var Port: option of [string] := None;
   const Literal: boolean := Strings.StartsWith(HostPort, '[');
   if Literal then
     case Strings.SplitOnce(HostPort, ']') of
@@ -116,11 +116,11 @@ begin
 end function;
 
 // Parse Text as an absolute or relative URI reference. Preserve empty components.
-public function Parse(Text: string): result of (Reference, UriError);
+public function Parse(Text: string): result of [Reference, UriError];
 begin
   var Rest: string := Text;
-  var Fragment: option of string := None;
-  var Query: option of string := None;
+  var Fragment: option of [string] := None;
+  var Query: option of [string] := None;
   case Strings.SplitOnce(Rest, '#') of
     when Some(const Fields: Strings.SplitResult):
       Rest := Fields.Before;
@@ -145,7 +145,7 @@ begin
     return Error(UriError.InvalidReference);
   end if;
 
-  var Scheme: option of string := None;
+  var Scheme: option of [string] := None;
   case Strings.SplitOnce(Rest, ':') of
     when Some(const Fields: Strings.SplitResult):
       if Strings.IndexOf(Fields.Before, '/') is None then
@@ -159,7 +159,7 @@ begin
     when None:
       null;
   end case;
-  var Origin: option of Authority := None;
+  var Origin: option of [Authority] := None;
   if Strings.StartsWith(Rest, '//') then
     const After: string := Strings.Slice(Rest, 2, Rest.Length() - 2);
     case Strings.SplitOnce(After, '/') of
@@ -187,7 +187,7 @@ begin
   );
 end function;
 
-function OptionalText(Part: option of string): string;
+function OptionalText(Part: option of [string]): string;
 begin
   return case Part of
     when Some(const Present: string): Present;
@@ -195,7 +195,7 @@ begin
   end case;
 end function;
 
-function AddDelimiter(Part: option of string; Before: string; After: string): string;
+function AddDelimiter(Part: option of [string]; Before: string; After: string): string;
 begin
   return case Part of
     when Some(const Present: string): Before + Present + After;
@@ -228,7 +228,7 @@ begin
 end function;
 
 // Resolve Link against absolute Base using the RFC 3986 component merge rules.
-public function Resolve(Base: Reference; Link: Reference): result of (Reference, UriError);
+public function Resolve(Base: Reference; Link: Reference): result of [Reference, UriError];
 begin
   if Base.Scheme is None then
     return Error(UriError.BaseNotAbsolute);
@@ -255,7 +255,7 @@ begin
       )
     );
   elsif Link.Path = '' then
-    const Query: option of string := if Link.Query is None then
+    const Query: option of [string] := if Link.Query is None then
       Base.Query
     else
       Link.Query
@@ -291,7 +291,7 @@ public function EncodeComponent(Value: string): string;
 begin
   const Hex: array of uint8 := '0123456789ABCDEF'.ToUtf8Bytes();
   const Input: array of uint8 := Value.ToUtf8Bytes();
-  var Output: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   ArrayList.Reserve(var Output, Input.Length());
   for Byte: uint8 in Input do
     const Bits: int64 := cast Byte as int64;
@@ -308,10 +308,10 @@ begin
 end function;
 
 // Decode percent escapes once and return UTF-8 text. Keep a literal plus sign.
-public function DecodeComponent(Value: string): result of (string, UriError);
+public function DecodeComponent(Value: string): result of [string, UriError];
 begin
   const Bytes: array of uint8 := Value.ToUtf8Bytes();
-  var Output: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   var Index: int64 := 0;
   while Index < Bytes.Length() do
     if Bytes[Index] <> 37 then

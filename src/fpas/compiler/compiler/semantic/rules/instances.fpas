@@ -113,7 +113,7 @@ end function;
 
 function Reaches(Links: dict of int64 to array of int64; Start: int64; Goal: int64): boolean;
 begin
-  var Queue: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Queue: ArrayList.Buffer of [int64] := ArrayList.Empty();
   ArrayList.Append(var Queue, Start);
   var Seen: dict of int64 to boolean := [Start: true];
   var Position: int64 := 0;

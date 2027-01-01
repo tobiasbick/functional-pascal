@@ -23,7 +23,8 @@ requires Saved.Pending.Length() <= 128;
 ensures (Text: string): Text <> '';
 begin
   const Held: array of W.Value := array.Generate(
-    Saved.Held.Length(), function(I: int64): W.Value begin
+    Saved.Held.Length(), function(I: int64): W.Value;
+    begin
       return W.Integer(cast Saved.Held[I] as int128);
     end function
   );
@@ -40,7 +41,7 @@ begin
   );
 end function;
 
-function Restore(Doc: J.JsonDocument; Land: World.Model): option of Rules.Session;
+function Restore(Doc: J.JsonDocument; Land: World.Model): option of [Rules.Session];
 begin
   const Root: int64 := Doc.Root;
   if (try V.ReadNumber(Doc, Root, 'lantern')) <> Version then
@@ -61,8 +62,8 @@ begin
   for Index: int64 in Codes do
     Held := Held + [try V.Small(Doc.GetNode(Index).Value)];
   end for;
-  const Queue: array of G.Action of O.Order := try Input.Decode(Doc, Land.Board().Config().Grid);
-  for Item: G.Action of O.Order in Queue do
+  const Queue: array of G.Action of [O.Order] := try Input.Decode(Doc, Land.Board().Config().Grid);
+  for Item: G.Action of [O.Order] in Queue do
     // Bound the replay horizon and leave sequence space for new desktop events.
     if (Item.Target <= Step) or (Item.Target - Step > 128) or (Item.Sequence =
       9223372036854775807)
@@ -90,8 +91,8 @@ begin
 end function;
 
 // Decode at most 64 KiB of Bytes on Land. Reject broken saves before starting any device.
-public function Decode(Bytes: array of uint8; Land: World.Model): option of Rules.Session;
-ensures (Result: option of Rules.Session): (Result is None) or (Result.Unwrap().TurnBased() =
+public function Decode(Bytes: array of uint8; Land: World.Model): option of [Rules.Session];
+ensures (Result: option of [Rules.Session]): (Result is None) or (Result.Unwrap().TurnBased() =
   World.Hex(
   Land.Style
 ));
@@ -108,7 +109,7 @@ begin
   end case;
 end function;
 
-function Read(Path: string): result of (array of uint8, Fs.IoError);
+function Read(Path: string): result of [array of uint8, Fs.IoError];
 begin
   using const InputFile: File.Reader := try File.OpenRead(Path);
   const Size: uint64 := try File.Size(InputFile);
@@ -133,7 +134,7 @@ begin
 end function;
 
 // Read Path for Land or return None for an unreadable or invalid file.
-public function Load(Path: string; Land: World.Model): option of Rules.Session;
+public function Load(Path: string; Land: World.Model): option of [Rules.Session];
 requires Path <> '';
 begin
   case Read(Path) of

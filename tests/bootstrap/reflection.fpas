@@ -6,9 +6,9 @@ uses Std.Reflection as Reflect;
 
 uses Example.Api as Api;
 
-type StringBox = Api.Box of string;
+type StringBox = Api.Box of [string];
 
-type IntegerBox = Api.Box of int64;
+type IntegerBox = Api.Box of [int64];
 
 type SaveAction = procedure(Value: int64);
 
@@ -21,7 +21,7 @@ begin
   end if;
 end procedure;
 
-function RouteFor(Member: string): option of Api.Route;
+function RouteFor(Member: string): option of [Api.Route];
 begin
   const Method: Reflect.MethodInfo := try Api.Users.typeinfo.GetMethod(Member);
   return Method.GetAnnotation(Api.Route.typeinfo);
@@ -136,7 +136,5 @@ begin
   Check(Api.Saved = 5, 'First bound call');
   Bound[1].Run();
   Check(Api.Saved = 42, 'Second bound call');
-end;
-
 end program;
 

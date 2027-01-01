@@ -7,10 +7,10 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Start: string := 'program Compose;'#10
-  'uses Std.Functional.Functions as F;'#10
-  'uses Std.Functional.Options as Options;'#10
-  'pure function Twice(X: int64): int64; begin return X * 2; end function;'#10;
+const Start: string := 'program Compose;' + #10 +
+  'uses Std.Functional.Functions as F;' + #10 +
+  'uses Std.Functional.Options as Options;' + #10 +
+  'pure function Twice(X: int64): int64; begin return X * 2; end function;' + #10;
 
 const Check: array of string := ['check', '--cache-dir', 'cache', 'app.fpas'];
 const Build: array of string := ['build', '--cache-dir', 'cache', 'app.fpas', 'app.exe'];
@@ -21,10 +21,10 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'app.fpas', Start +
-      'pure function Run(X: int64): int64; begin'#10
-      '  return Options.Map(Options.Map(Some(X), Twice), Twice).Unwrap(); end function;'#10
-      'begin const Both: function(X: int64): int64 := F.Compose(Twice, Twice);'#10
-      '  if (Run(3) <> 12) or (Both(3) <> 12) then panic(''result''); end if; end; end program;'
+      'pure function Run(X: int64): int64; begin' + #10 +
+      '  return Options.Map(Options.Map(Some(X), Twice), Twice).Unwrap(); end function;' + #10 +
+      'begin const Both: function(X: int64): int64 := F.Compose(Twice, Twice);' + #10 +
+      '  if (Run(3) <> 12) or (Both(3) <> 12) then panic(''result''); end if; end program;'
   );
   for Pass: int64 := 1 to 2 do
     discard Harness.Compiler(Work.Directory, Check, 0);
@@ -35,31 +35,32 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'function Bad(First: function(X: int64): int64): function(X: int64): int64; '#10
+  'function Bad(First: function(X: int64): int64): function(X: int64): int64; ' + #10 +
   'begin return F.Compose(First, Twice); end function;',
   'FP3061', 'Callback may escape'
 )
 @Test.InlineData(
-  'type Handle = record Id: int64; release procedure Close(Self: Handle); begin null; end procedure; end record;'#10
-  'function Bad(H: Handle): function(X: int64): int64; begin'#10
-  '  return F.Compose(function(X: int64): int64 begin return X + H.Id; end function, Twice); end function;',
+  'type Handle = record Id: int64; release procedure Close(Self: Handle); begin null; end procedure; end record;' +
+  #10 +
+  'function Bad(H: Handle): function(X: int64): int64; begin' + #10 +
+  '  return F.Compose(function(X: int64): int64; begin return X + H.Id; end function, Twice); end function;',
   'FP3064', 'Closures cannot capture resource bindings'
 )
 @Test.InlineData(
-  'pure function Bad(X: int64): int64; begin'#10
+  'pure function Bad(X: int64): int64; begin' + #10 +
   '  return Options.Map(Some(X), F.Compose(Twice, Twice)).Unwrap(); end function;',
   'FP3076', 'non-pure imported routine Std.Functional.Functions.Compose'
 )
 @Test.InlineData(
-  'var Calls: int64 := 0;'#10
-  'function Observe(X: int64): int64; begin Calls := Calls + 1; return X; end function;'#10
+  'var Calls: int64 := 0;' + #10 +
+  'function Observe(X: int64): int64; begin Calls := Calls + 1; return X; end function;' + #10 +
   'pure function Bad(X: int64): int64; begin return Options.Map(Some(X), Observe).Unwrap(); end function;',
   'FP3076', 'Map requires a pure callback for Transform, received Observe'
 )
 procedure RejectEscapesAndUnprovenPurity(Body: string; Code: string; Reason: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'app.fpas', Start + Body + #10'begin null; end; end program;');
+  Harness.Write(Work.Directory, 'app.fpas', Start + Body + #10 + 'begin null; end program;');
   for Pass: int64 := 1 to 2 do
     const Checked: Harness.Execution := Harness.Compiler(Work.Directory, Check, 1);
     const Built: Harness.Execution := Harness.Compiler(Work.Directory, Build, 1);

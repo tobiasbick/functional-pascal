@@ -9,13 +9,13 @@ uses Std.Process as Process;
 uses Std.Time as Time;
 uses Std.Ui.Window as Window;
 
-type Outcome = result of (boolean, G.GraphicsError);
+type Outcome = result of [boolean, G.GraphicsError];
 
 const IndexBytes: int64 := 16;
 const SpriteBytes: int64 := 80;
 const TriangleBytes: int64 := 108;
 
-var Saved: option of G.Texture := None;
+var Saved: option of [G.Texture] := None;
 
 procedure Require(Value: boolean; Reason: string);
 begin
@@ -65,7 +65,7 @@ begin
     const Report: G.Report := G.Draw(View, Frame).Unwrap();
     Uploaded := Uploaded + Report.UploadedBytes;
     if Report.Status = G.Status.Presented then
-      const Expected: option of G.Viewport := G.Fit(
+      const Expected: option of [G.Viewport] := G.Fit(
         G.Grid(),
         State.Width,
         State.Height,
@@ -324,7 +324,5 @@ begin
   discard G.WithRenderer(Owner, Settings, Exercise).Unwrap();
   discard G.WithRenderer(Owner, Settings, Reopen).Unwrap();
   Console.WriteLn('texture lifecycle passed');
-end;
-
 end program;
 

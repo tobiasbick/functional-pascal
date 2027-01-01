@@ -33,11 +33,11 @@ end procedure;
 procedure RejectsTheRemovedEffectSyntax();
 begin
   Harness.RejectDeclarations(
-    'type Bad = effect of (int64, int64, string);',
+    'type Bad = effect of [int64, int64, string];',
     ['Unknown type effect']
   );
   Harness.RejectStatements(
-    'discard effect.Defer(function(): int64 begin return 1; end function);',
+    'discard effect.Defer(function(): int64; begin return 1; end function);',
     ['Unknown name effect']
   );
 end procedure;
@@ -46,9 +46,10 @@ end procedure;
 procedure LeavesParallelInitializersRestricted();
 begin
   Harness.RejectDeclarations(
-    'type Fault = error Rejected; end error;'#10 +
-    'function RunWork(Work: function(): result of (int64, Fault)): result of (int64, Fault); begin'#10 +
-    '  parallel const Value: result of (int64, Fault) := Work(); end parallel;'#10 +
+    'type Fault = error Rejected; end error;' + #10 +
+    'function RunWork(Work: function(): result of [int64, Fault]): result of [int64, Fault]; begin' +
+    #10 +
+    '  parallel const Value: result of [int64, Fault] := Work(); end parallel;' + #10 +
     '  return Value; end function;', ['forbidden effect', 'unresolved indirect call']
   );
 end procedure;

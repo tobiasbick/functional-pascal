@@ -71,7 +71,5 @@ begin
   end for;
 
   Pairs.Run('filter,size,count', Labels, Batch);
-end;
-
 end program;
 

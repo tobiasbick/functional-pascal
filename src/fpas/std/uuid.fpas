@@ -58,7 +58,7 @@ const Version7Bits: uint64 := $0000000000007000;
 const VariantMask: uint64 := $3FFFFFFFFFFFFFFF;
 const VariantRfc9562Bits: uint64 := $8000000000000000;
 
-function ReadBigEndianU64(Data: array of uint8; Offset: int64): result of (uint64, UuidError);
+function ReadBigEndianU64(Data: array of uint8; Offset: int64): result of [uint64, UuidError];
 begin
   case Binary.GetU64(Data, Offset, Binary.ByteOrder.BigEndian) of
     when Ok(const Value: uint64):
@@ -68,7 +68,7 @@ begin
   end case;
 end function;
 
-function CheckHyphen(Data: array of uint8; At: int64): result of (boolean, UuidError);
+function CheckHyphen(Data: array of uint8; At: int64): result of [boolean, UuidError];
 begin
   if At >= Data.Length() then
     return Error(UuidError.InvalidSyntax(Data.Length()));
@@ -85,7 +85,7 @@ function ParseHexGroup(
   Data: array of uint8;
   Start: int64;
   Count: int64
-): result of (array of uint8, UuidError);
+): result of [array of uint8, UuidError];
 begin
   if Start >= Data.Length() then
     return Error(UuidError.InvalidSyntax(Data.Length()));
@@ -128,7 +128,7 @@ begin
   end case;
 end function;
 
-function UnixMillisecondsFromInstant(Timestamp: Time.Instant): result of (uint64, UuidError);
+function UnixMillisecondsFromInstant(Timestamp: Time.Instant): result of [uint64, UuidError];
 begin
   if (Timestamp.Seconds < 0) or (Timestamp.Seconds > MaxTimestampSeconds) then
     return Error(UuidError.TimestampOutOfRange);
@@ -148,8 +148,8 @@ begin
 end function;
 
 // Decode 16 raw network-order bytes into a UUID, preserving all bits.
-public function FromBytes(Data: array of uint8): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Ok(_)) = (Data.Length() = 16);
+public function FromBytes(Data: array of uint8): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Ok(_)) = (Data.Length() = 16);
 begin
   if Data.Length() <> 16 then
     return Error(UuidError.InvalidLength(Data.Length()));
@@ -212,8 +212,8 @@ begin
 end function;
 
 // Return the embedded 48-bit Unix millisecond timestamp for an RFC 9562 version 7 UUID.
-public function UnixMilliseconds(Value: Uuid): option of uint64;
-ensures (Ms: option of uint64): (Ms is Some(_)) =
+public function UnixMilliseconds(Value: Uuid): option of [uint64];
+ensures (Ms: option of [uint64]): (Ms is Some(_)) =
   ((Version(Value) = 7) and (VariantOf(Value) = Variant.Rfc9562));
 begin
   if (Version(Value) = 7) and (VariantOf(Value) = Variant.Rfc9562) then
@@ -225,8 +225,8 @@ end function;
 
 // Parse a canonical 36-byte hyphenated UUID string (hex digits in either case), preserving all
 // bits.
-public function Parse(Text: string): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+public function Parse(Text: string): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Error(_))
   or (Text.ToUtf8Bytes().Length() = CanonicalLength);
 begin
   const Data: array of uint8 := Text.ToUtf8Bytes();
@@ -281,9 +281,9 @@ end function;
 
 // Construct an RFC 9562 version 4 UUID from 16 bytes of Entropy, setting the version and variant
 // bits.
-public function FromRandomV4(Entropy: array of uint8): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Ok(_)) = (Entropy.Length() = 16);
-ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+public function FromRandomV4(Entropy: array of uint8): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Ok(_)) = (Entropy.Length() = 16);
+ensures (Result: result of [Uuid, UuidError]): (Result is Error(_))
   or ((Version(Result.Unwrap()) = 4) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
 begin
   const Raw: Uuid := try FromBytes(Entropy);
@@ -297,8 +297,8 @@ end function;
 public function FromPartsV7(
   Timestamp: Time.Instant;
   Entropy: array of uint8
-): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Error(_))
   or ((Version(Result.Unwrap()) = 7) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
 begin
   const Ms: uint64 := try UnixMillisecondsFromInstant(Timestamp);
@@ -315,9 +315,9 @@ end function;
 
 // Generate an RFC 9562 version 4 UUID using SupplyRandom to obtain 16 bytes of entropy.
 public function NewV4With(
-  SupplyRandom: function(Count: int64): result of (array of uint8, Random.RandomError)
-): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  SupplyRandom: function(Count: int64): result of [array of uint8, Random.RandomError]
+): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Error(_))
   or ((Version(Result.Unwrap()) = 4) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
 begin
   case SupplyRandom(16) of
@@ -330,10 +330,10 @@ end function;
 
 // Generate an RFC 9562 version 7 UUID using SupplyTime and SupplyRandom.
 public function NewV7With(
-  SupplyTime: function(): result of (Time.Instant, Time.IoError);
-  SupplyRandom: function(Count: int64): result of (array of uint8, Random.RandomError)
-): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  SupplyTime: function(): result of [Time.Instant, Time.IoError];
+  SupplyRandom: function(Count: int64): result of [array of uint8, Random.RandomError]
+): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Error(_))
   or ((Version(Result.Unwrap()) = 7) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
 begin
   var Timestamp: Time.Instant := Time.Instant(Seconds := 0, Fraction := 0);
@@ -354,16 +354,16 @@ begin
 end function;
 
 // Generate a random RFC 9562 version 4 UUID from the operating system entropy source.
-public function NewV4(): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+public function NewV4(): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Error(_))
   or ((Version(Result.Unwrap()) = 4) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
 begin
   return NewV4With(Random.RandomBytes);
 end function;
 
 // Generate a time-ordered RFC 9562 version 7 UUID from the system clock and entropy source.
-public function NewV7(): result of (Uuid, UuidError);
-ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+public function NewV7(): result of [Uuid, UuidError];
+ensures (Result: result of [Uuid, UuidError]): (Result is Error(_))
   or ((Version(Result.Unwrap()) = 7) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
 begin
   return NewV7With(Time.Now, Random.RandomBytes);

@@ -1,7 +1,7 @@
 # Std.Collections.PersistentMap
 
 Import with `uses Std.Collections.PersistentMap as Map;`.
-Use `Map.Table of (K, V)` to keep several versions of an ordered map.
+Use `Map.Table of [K, V]` to keep several versions of an ordered map.
 Keys must implement `Comparable`. Use non-owning keys and values.
 
 | Operation | Result |
@@ -32,13 +32,11 @@ uses Std.Collections.PersistentMap as Map;
 uses Std.Console as Console;
 
 begin
-  const Initial: Map.Table of (string, int64) := Map.Empty();
-  const Old: Map.Table of (string, int64) := Map.Set(Initial, 'tea', 3);
-  const NewPrice: Map.Table of (string, int64) := Map.Set(Old, 'tea', 4);
+  const Initial: Map.Table of [string, int64] := Map.Empty();
+  const Old: Map.Table of [string, int64] := Map.Set(Initial, 'tea', 3);
+  const NewPrice: Map.Table of [string, int64] := Map.Set(Old, 'tea', 4);
   Console.WriteLn(Map.TryGet(Old, 'tea').Unwrap());
   Console.WriteLn(Map.TryGet(NewPrice, 'tea').Unwrap());
-end;
-
 end program;
 
 ```

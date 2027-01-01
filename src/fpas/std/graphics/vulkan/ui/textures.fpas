@@ -104,15 +104,16 @@ function UploadRegion(
   Width: int32;
   Height: int32;
   Bpp: int64;
-  Pixels: option of cpointer of uint8;
+  Pixels: option of [cpointer of uint8];
   Stride: int64
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   const RowBytes: int64 := (cast Width as int64) * Bpp;
   const TotalBytes: int64 := RowBytes * (cast Height as int64);
   return Transfers.Region(
     Session, Image, InitialUpload, X, Y, Width, Height, TotalBytes,
-    procedure(Dst: cpointer of uint8) begin
+    procedure(Dst: cpointer of uint8);
+    begin
       case Pixels of
         when None:
           for I: int64 := 0 to TotalBytes - 1 do
@@ -146,8 +147,8 @@ function FillSlot(
   Width: int32;
   Height: int32;
   Format: uint32;
-  Pixels: option of cpointer of uint8
-): result of (boolean, Vulkan.VulkanError);
+  Pixels: option of [cpointer of uint8]
+): result of [boolean, Vulkan.VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   discard try Images.Open(
@@ -200,11 +201,11 @@ begin
   C.Store(Table.Ready, false);
 end procedure;
 
-function OpenBody(Session: Driver.Context; Table: View): result of (boolean, Vulkan.VulkanError);
+function OpenBody(Session: Driver.Context; Table: View): result of [boolean, Vulkan.VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   discard try Samplers.Create(Data, Table.Sampler, true);
-  using const Sets: C.Block of uint64 := C.Allocate(MaxSlots);
+  using const Sets: C.Block of [uint64] := C.Allocate(MaxSlots);
   discard try Samplers.AllocateImages(
     Data, Table.SetLayout, Table.Layout, Table.Pool,
     Abi.PushRange(Stages := $11, Size := PushConstantBytes), MaxSlots, Sets.Address()
@@ -226,13 +227,13 @@ begin
 end function;
 
 // Initialize the linear clamp sampler, descriptor pool, pipeline layout, and 1x1 fallback texture.
-public function Open(Session: Driver.Context; Table: View): result of (boolean, Vulkan.VulkanError);
+public function Open(Session: Driver.Context; Table: View): result of [boolean, Vulkan.VulkanError];
 begin
   if C.Load(Table.Ready) then
     return Ok(true);
   end if;
 
-  const Outcome: result of (boolean, Vulkan.VulkanError) := OpenBody(Session, Table);
+  const Outcome: result of [boolean, Vulkan.VulkanError] := OpenBody(Session, Table);
   if not Outcome.IsOk() then
     ReleaseHandles(Session.Data, Table);
   end if;
@@ -247,8 +248,8 @@ public function Create(
   Width: int32;
   Height: int32;
   Format: UiModel.PixelFormat;
-  Pixels: option of cpointer of uint8
-): result of (uint64, Vulkan.VulkanError);
+  Pixels: option of [cpointer of uint8]
+): result of [uint64, Vulkan.VulkanError];
 begin
   if (Width <= 0) or (Height <= 0) or (Width > 16384) or (Height > 16384) then
     return Error(Vulkan.VulkanError.Unsupported('UI texture dimensions'));
@@ -259,7 +260,7 @@ begin
   discard try Transfers.Wait(Data);
   Collect(Data, Table, false);
 
-  var Chosen: option of cpointer of Slot := None;
+  var Chosen: option of [cpointer of Slot] := None;
   for I: int64 := 1 to MaxSlots - 1 do
     const Entry: cpointer of Slot := C.Element(Table.Slots, I);
     if (not C.Load(Entry.Live)) and (not C.Load(Entry.Retired))
@@ -289,7 +290,7 @@ begin
   return Ok(Handle);
 end function;
 
-function FindSlot(Table: View; Handle: uint64): option of cpointer of Slot;
+function FindSlot(Table: View; Handle: uint64): option of [cpointer of Slot];
 begin
   if (Handle = 0) or not C.Load(Table.Ready) then
     return None;
@@ -317,9 +318,9 @@ public function Update(
   Height: int32;
   Pixels: cpointer of uint8;
   Stride: int32
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
-  const Found: option of cpointer of Slot := FindSlot(Table, Handle);
+  const Found: option of [cpointer of Slot] := FindSlot(Table, Handle);
   if Found is None then
     return Error(Vulkan.VulkanError.Unsupported('unknown UI texture handle'));
   end if;
@@ -367,7 +368,7 @@ end function;
 // Mark UI texture Handle for retirement. Reclaims immediately if idle and not deferred-held.
 public procedure Destroy(Data: Driver.View; Table: View; Handle: uint64);
 begin
-  const Found: option of cpointer of Slot := FindSlot(Table, Handle);
+  const Found: option of [cpointer of Slot] := FindSlot(Table, Handle);
   if Found is None then
     return;
   end if;
@@ -392,7 +393,7 @@ end procedure;
 // Resolve the combined image sampler descriptor for Handle, falling back to the 1x1 black slot.
 public function DescriptorFor(Table: View; Handle: uint64): uint64;
 begin
-  const Found: option of cpointer of Slot := FindSlot(Table, Handle);
+  const Found: option of [cpointer of Slot] := FindSlot(Table, Handle);
   case Found of
     when Some(const Entry: cpointer of Slot):
       if C.Load(Entry.Allocation.Object) <> 0 then

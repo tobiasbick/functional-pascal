@@ -36,7 +36,5 @@ begin
   if (Calls <> 1) or (Chosen <> 2) then
     panic('case evaluation');
   end if;
-end;
-
 end program;
 

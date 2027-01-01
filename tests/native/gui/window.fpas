@@ -28,7 +28,7 @@ type Change = enum
   Cancel;
 end enum;
 
-type Transition = Mvu.Transition of (string, Change, boolean);
+type Transition = Mvu.Transition of [string, Change, boolean];
 
 function FailWindow(): boolean;
 begin
@@ -83,7 +83,7 @@ begin
   panic('Unexpected event after ' + Model);
 end function;
 
-function Describe(Model: string): Views.View of Change;
+function Describe(Model: string): Views.View of [Change];
 begin
   return Views.View.Scope(
     'form',
@@ -91,15 +91,15 @@ begin
   );
 end function;
 
-procedure Notify(Model: string; Request: Mvu.HostRequest of boolean);
+procedure Notify(Model: string; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 
 // Exercise the same scoped button without sending any OS input.
-function Click(var Host: Driver.Driver): Driver.Snapshot of Change;
+function Click(var Host: Driver.Driver): Driver.Snapshot of [Change];
 begin
-  const Tree: Views.View of Change := Describe('interactive');
-  const First: Driver.Snapshot of Change := Driver.Step(var Host, Tree, [], 0.016);
+  const Tree: Views.View of [Change] := Describe('interactive');
+  const First: Driver.Snapshot of [Change] := Driver.Step(var Host, Tree, [], 0.016);
   const Area: Driver.Bounds := Driver.Find(First, 'form/go').Unwrap().Area;
   discard Driver.Step(var Host, Tree, [Driver.Input.MoveTo(Area.X + 4.0, Area.Y + 4.0)], 0.016);
   discard Driver.Step(var Host, Tree, [Driver.Input.Button(0, true)], 0.016);
@@ -108,11 +108,11 @@ end function;
 
 // Exercise the real window thread before the input scenario. Xvfb can have no window manager.
 procedure CheckWindowCommands(
-  Displays: Mailboxes.Mailbox of boolean;
-  Backends: Mailboxes.Mailbox of string
+  Displays: Mailboxes.Mailbox of [boolean];
+  Backends: Mailboxes.Mailbox of [string]
 );
 
-  procedure Inspect(Display: option of cpointer of C.Untyped);
+  procedure Inspect(Display: option of [cpointer of C.Untyped]);
   begin
     discard Mailboxes.Offer(Displays, Display is Some(_));
   end procedure;
@@ -120,7 +120,7 @@ procedure CheckWindowCommands(
   function Advance(
     Model: int64;
     Reply: Desktop.Reply
-  ): Mvu.Transition of (int64, Desktop.Reply, boolean);
+  ): Mvu.Transition of [int64, Desktop.Reply, boolean];
   begin
     if Model in [0, 3, 5] then
       Assert.IsTrue(Reply is Desktop.Reply.State(_));
@@ -136,19 +136,19 @@ procedure CheckWindowCommands(
     end if;
 
     if Model = 7 then
-      const Close: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+      const Close: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(Mvu.HostAction.Close);
       return Mvu.Transition(Model := Model, Commands := [Mvu.Command.Host(Close)]);
     end if;
 
     return Mvu.Transition(Model := Model + 1);
   end function;
 
-  function Scene(Model: int64): Views.View of Desktop.Reply;
+  function Scene(Model: int64): Views.View of [Desktop.Reply];
   begin
     return Views.View.Text('Window state');
   end function;
 
-  procedure Ignore(Model: int64; Request: Mvu.HostRequest of boolean);
+  procedure Ignore(Model: int64; Request: Mvu.HostRequest of [boolean]);
   begin
   end procedure;
 
@@ -159,7 +159,7 @@ procedure CheckWindowCommands(
     end if;
   end procedure;
 
-  function SelectCommand(Model: int64): Events.Subscriptions of Desktop.Reply;
+  function SelectCommand(Model: int64): Events.Subscriptions of [Desktop.Reply];
     function Complete(Value: Desktop.Reply): Desktop.Reply;
     begin
       return Value;
@@ -173,7 +173,7 @@ procedure CheckWindowCommands(
       when 6: Desktop.Request.SetSoftwareThreads(1);
       else Desktop.Request.SetSoftwareThreads(4);
     end case;
-    const Next: Desktop.Command of Desktop.Reply := Desktop.Command(
+    const Next: Desktop.Command of [Desktop.Reply] := Desktop.Command(
       Operation := Operation,
       Complete := Complete
     );
@@ -189,7 +189,7 @@ begin
   Assert.IsTrue(
     Gui.RunWithSubscriptions(Start, Advance, Scene, Ignore, Settings, SelectCommand).Unwrap()
   );
-  const Display: Mailboxes.Delivery of boolean := Mailboxes.Receive(Displays, 0);
+  const Display: Mailboxes.Delivery of [boolean] := Mailboxes.Receive(Displays, 0);
   case Mailboxes.Receive(Backends, 0) of
     when Mailboxes.Delivery.Received(const Backend: string):
       Assert.Equal(Mailboxes.Delivery.Received(Backend in ['x11', 'wayland']), Display);
@@ -200,8 +200,8 @@ begin
   Assert.IsTrue(Mailboxes.Receive(Displays, 0) is Mailboxes.Delivery.TimedOut);
 end procedure;
 
-procedure Exercise(Run: Window.Launch; First: Mailboxes.Mailbox of int64);
-  function Subscribe(Model: string): Events.Subscriptions of Change;
+procedure Exercise(Run: Window.Launch; First: Mailboxes.Mailbox of [int64]);
+  function Subscribe(Model: string): Events.Subscriptions of [Change];
     procedure Observe(Frame: Events.Completed);
     begin
       if Frame.Number = 1 then
@@ -220,12 +220,14 @@ procedure Exercise(Run: Window.Launch; First: Mailboxes.Mailbox of int64);
         Some(Observe)
       end if,
       FocusChanged := Some(
-        function(Active: boolean): Change begin
+        function(Active: boolean): Change;
+        begin
           return Change.Focus(Active);
         end function
       ),
       ViewportChanged := Some(
-        function(Size: Events.Viewport): Change begin
+        function(Size: Events.Viewport): Change;
+        begin
           return Change.Size(Size);
         end function
       ),
@@ -243,7 +245,7 @@ begin
   end if;
 
   CheckWindowCommands(Mailboxes.Open(2), Mailboxes.Open(1));
-  const Snapshot: Driver.Snapshot of Change := Driver.RunWindow(
+  const Snapshot: Driver.Snapshot of [Change] := Driver.RunWindow(
     Gui.Options(Title := 'Controlled input', Width := 480, Height := 320), Click
   );
   Assert.Equal(4, Snapshot.Number);
@@ -263,7 +265,7 @@ end procedure;
 
 procedure Open(Run: Window.Launch);
 begin
-  const First: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const First: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   Exercise(Run, First);
   Assert.Equal(Mailboxes.Delivery.Received(1), Mailboxes.Receive(First, 0));
 end procedure;
@@ -289,7 +291,5 @@ begin
       )
     ], Open
   );
-end;
-
 end program;
 

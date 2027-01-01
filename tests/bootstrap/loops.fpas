@@ -58,7 +58,5 @@ begin
   if Seen <> [$FFFFFFFFFFFFFFFF, $10000000000000000] then
     panic('Wide loop must compare both words and preserve its original bound');
   end if;
-end;
-
 end program;
 

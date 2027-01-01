@@ -113,9 +113,9 @@ end function;
 public function Restore(
   Source: M.Source;
   Plain: array of uint8
-): result of (Graphics.Image, M.PngError);
+): result of [Graphics.Image, M.PngError];
 requires Plain.Length() = Source.FilteredBytes();
-ensures (Result: result of (Graphics.Image, M.PngError)): not Result.IsOk()
+ensures (Result: result of [Graphics.Image, M.PngError]): not Result.IsOk()
   or Result.Unwrap().IsValid();
 begin
   const Scans: array of M.Pass := Source.Passes();

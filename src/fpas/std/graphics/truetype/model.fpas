@@ -63,7 +63,7 @@ public type Segment = record
   // Last on-curve point.
   public Finish: Point;
   // Off-curve control point for a quadratic. None denotes a line.
-  public Control: option of Point := None;
+  public Control: option of [Point] := None;
 end record;
 
 // Unhinted horizontal glyph data in design units.

@@ -1,7 +1,7 @@
 # Std.Collections.TreeSet
 
 Import with `uses Std.Collections.TreeSet as TreeSet;`.
-Use `var Items: TreeSet.Set of int64 := TreeSet.Empty();` for an empty
+Use `var Items: TreeSet.Set of [int64] := TreeSet.Empty();` for an empty
 set of `Comparable` values in ascending order.
 
 `Add(var Items, Item)` inserts a value. `Contains(Items, Item)` tests

@@ -57,7 +57,7 @@ function DecodeInChunks(
   Wire: array of uint8;
   Step: int64;
   Options: Zstd.DecoderOptions
-): result of (array of uint8, Zstd.ZstdError);
+): result of [array of uint8, Zstd.ZstdError];
 begin
   var Dec: Zstd.Decoder := Zstd.StartDecoder(Options);
   var Out: Bytes.Buffer := Bytes.Empty();
@@ -105,7 +105,7 @@ begin
         '200'
       else
         '300'
-      end if) + '}'#10).ToUtf8Bytes()
+      end if) + '}' + #10).ToUtf8Bytes()
     );
   end for;
 

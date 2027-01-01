@@ -13,11 +13,11 @@ uses Std.Ui.Tui.Headless as Headless;
 uses Std.Ui.Tui.Host as Host;
 uses Std.Ui.Tui.Views as Views;
 
-type View = Views.View of boolean;
+type View = Views.View of [boolean];
 
-type Transition = Mvu.Transition of (boolean, boolean, boolean);
+type Transition = Mvu.Transition of [boolean, boolean, boolean];
 
-type Options = Headless.Options of (boolean, boolean);
+type Options = Headless.Options of [boolean, boolean];
 
 function Update(Model: boolean; Message: boolean): Transition;
 begin
@@ -36,8 +36,6 @@ end function;
 
 begin
   discard Host.Run(false, Update, Screen, Options(CloseOnQ := true)).Unwrap();
-end;
-
 end program;
 
 ```
@@ -92,13 +90,13 @@ uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Tui.Headless as Headless;
 uses Std.Ui.Tui.Views as Views;
 
-type View = Views.View of boolean;
+type View = Views.View of [boolean];
 
-type Transition = Mvu.Transition of (boolean, boolean, boolean);
+type Transition = Mvu.Transition of [boolean, boolean, boolean];
 
-type Session = Headless.Session of (boolean, boolean, boolean);
+type Session = Headless.Session of [boolean, boolean, boolean];
 
-type Options = Headless.Options of (boolean, boolean);
+type Options = Headless.Options of [boolean, boolean];
 
 function Update(Model: boolean; Message: boolean): Transition;
 begin

@@ -14,9 +14,9 @@ uses Isles.Controls as Controls;
 uses Isles.View as View;
 uses Isles.World as World;
 
-type Session = Game.Session of (World.Model, World.Action, int64, World.Model);
+type Session = Game.Session of [World.Model, World.Action, int64, World.Model];
 
-type Command = Host.Command of World.Action;
+type Command = Host.Command of [World.Action];
 
 // Return the viewport at the initial window size.
 public function Port(): G.Viewport;
@@ -60,7 +60,7 @@ end function;
 
 function Queue(var State: Session; Frame: S.Display; Event: W.Event; Sequence: int64): boolean;
 begin
-  const Input: Desktop.Context of World.Model := Desktop.Context(
+  const Input: Desktop.Context of [World.Model] := Desktop.Context(
     Model := State.Model(), Step := State.StepNumber(), Sequence := Sequence, Paused := false,
     Display := Some(Frame), Animating := false, TurnBased := true
   );
@@ -70,7 +70,7 @@ begin
   end if;
 
   case Commands[0] of
-    when Command.Input(const Action: Game.Action of World.Action):
+    when Command.Input(const Action: Game.Action of [World.Action]):
       return Game.QueueAction(var State, Action) = Game.Admission.Accepted;
     when Command.Step, Command.Replay, Command.Animate(_, _), Command.Skip, Command.Pause(_), Command.Suspend(_), Command.Redraw, Command.FrameAt(_), Command.Defer(_, _, _), Command.Cancel(_), Command.Close:
       return false;

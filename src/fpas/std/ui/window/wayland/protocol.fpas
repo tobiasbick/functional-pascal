@@ -14,35 +14,35 @@ end library;
 @C.Layout
 public type Item = record
   // Null for a scalar argument.
-  public Value: option of cpointer of C.Untyped;
+  public Value: option of [cpointer of C.Untyped];
 end record;
 
 // A wl_message description. Types contains one interface slot per argument.
 @C.Layout
 public type Message = record
   // Protocol message name.
-  public Name: option of cpointer of C.Char;
+  public Name: option of [cpointer of C.Char];
   // Wayland argument signature.
-  public Signature: option of cpointer of C.Char;
+  public Signature: option of [cpointer of C.Char];
   // Per-argument interface pointers, or null entries for scalar arguments.
-  public Types: option of cpointer of Item;
+  public Types: option of [cpointer of Item];
 end record;
 
 // Native wl_interface description for a proxy class.
 @C.Layout
 public type Interface = record
   // NUL-terminated interface name.
-  public Name: option of cpointer of C.Char;
+  public Name: option of [cpointer of C.Char];
   // Highest supported version.
   public Version: int32;
   // Number of request descriptions.
   public Requests: int32;
   // Request table in opcode order.
-  public Methods: option of cpointer of Message;
+  public Methods: option of [cpointer of Message];
   // Number of event descriptions.
   public Count: int32;
   // Event table in opcode order.
-  public Events: option of cpointer of Message;
+  public Events: option of [cpointer of Message];
 end record;
 
 // Borrowed protocol definition for proxy construction.
@@ -69,7 +69,7 @@ public type Values = record
   // Allocated bytes.
   public Capacity: uint64;
   // Borrowed elements of a state or key array.
-  public Data: option of cpointer of uint32;
+  public Data: option of [cpointer of uint32];
 end record;
 
 // A native wl_argument. Only the member given by the message signature is valid.
@@ -82,9 +82,9 @@ public type Argument = union
   // Signed, fixed-point or descriptor field.
   public Signed: int32;
   // NUL-terminated UTF-8 argument.
-  public Text: option of cpointer of C.Char;
+  public Text: option of [cpointer of C.Char];
   // Array of values valid until the callback returns.
-  public ArrayValue: option of cpointer of Values;
+  public ArrayValue: option of [cpointer of Values];
 end union;
 
 // Core interfaces exported as data by the installed Wayland client.

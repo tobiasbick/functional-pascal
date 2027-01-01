@@ -12,8 +12,8 @@ The compiler uses these declarations when it checks expressions.
 | --- | --- |
 | `const Small: uint8 := 7;` | The annotation selects the integer width. The literal must fit. |
 | `const Names: array of string := [];` | The annotation supplies the element type of the empty array. |
-| `const Name: option of string := None;` | The annotation supplies the missing payload type. |
-| `const Copy: Box of string := Box(Value := 'A');` | Both the field and the expected record type identify the type argument. |
+| `const Name: option of [string] := None;` | The annotation supplies the missing payload type. |
+| `const Copy: Box of [string] := Box(Value := 'A');` | Both the field and the expected record type identify the type argument. |
 | `const Larger: int64 := MaxValue(2, 4);` | The arguments and expected result constrain the generic routine. |
 
 Without an expected type, whole numbers default to `int64` and fractional literals to `float64`.
@@ -44,8 +44,6 @@ begin
 
   Console.WriteLn(Earlier[0]);
   Console.WriteLn(Current[0]);
-end;
-
 end program;
 
 ```

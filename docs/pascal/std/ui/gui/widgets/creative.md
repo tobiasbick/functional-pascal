@@ -16,7 +16,8 @@ to retain it across redraws. Live resize sends no messages.
       Id := 'variations',
       Label := 'Variations',
       Content := Art.Item.Steps(3, 1, 4, Art.Tool()),
-      Changed := function(Value: Art.Event): string begin
+      Changed := function(Value: Art.Event): string;
+      begin
         return 'variation changed';
       end function
     )

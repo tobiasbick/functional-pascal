@@ -290,7 +290,7 @@ begin
     Mem.StoreU8(Wide, Index * cast 2 as uint64, Byte);
     Mem.StoreU8(Wide, Index * cast 2 as uint64 + cast 1 as uint64, cast 0 as uint8);
     Index := Index + cast 1 as uint64;
-  until Mem.LoadU8(Name, Index - cast 1 as uint64) = cast 0 as uint8;
+  end repeat until Mem.LoadU8(Name, Index - cast 1 as uint64) = cast 0 as uint8;
 end procedure;
 
 // Advance a handshake. First selects a new context. Name holds the wide server name.

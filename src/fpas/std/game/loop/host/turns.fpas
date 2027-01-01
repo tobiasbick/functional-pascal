@@ -21,7 +21,7 @@ public type Motion = record
   // The committed order. A zero duration means that the view has arrived.
   public Move: Order := Order();
   // Last active reading. Clear this value during a pause.
-  public Last: option of uint64 := None;
+  public Last: option of [uint64] := None;
   Elapsed: uint64 := 0;
 
   // Return the last scheduled fraction of Self, or one after arrival.
@@ -38,9 +38,9 @@ end record;
 
 // Append a move of Duration nanoseconds at sample Interval to Pending for State.
 // Return false for a timed game or invalid timing. TModel, TAction, TEffect and TFrame describe the game.
-public function Enqueue of (TModel, TAction, TEffect, TFrame)(
-  State: Game.Session of (TModel, TAction, TEffect, TFrame);
-  var Pending: Queue.Queue of Order;
+public function Enqueue of [TModel, TAction, TEffect, TFrame](
+  State: Game.Session of [TModel, TAction, TEffect, TFrame];
+  var Pending: Queue.Queue of [Order];
   Duration: uint64;
   Interval: uint64
 ): boolean;
@@ -58,7 +58,7 @@ end function;
 public procedure Skip(
   var Animation: Motion;
   var Target: Schedule.Screen;
-  var Pending: Queue.Queue of Order
+  var Pending: Queue.Queue of [Order]
 );
 ensures Animation.Move.Duration = 0;
 begin
@@ -73,8 +73,8 @@ end procedure;
 
 // Return the TFrame of State at the current display sample of Animation.
 // TModel, TAction and TEffect identify the model, action and effects.
-public function Describe of (TModel, TAction, TEffect, TFrame)(
-  State: Game.Session of (TModel, TAction, TEffect, TFrame);
+public function Describe of [TModel, TAction, TEffect, TFrame](
+  State: Game.Session of [TModel, TAction, TEffect, TFrame];
   Animation: Motion
 ): TFrame;
 requires (Animation.Move.Duration = 0) or (Animation.Move.Interval > 0);
@@ -92,10 +92,10 @@ public function AdvanceMove(
   var Animation: Motion;
   var Target: Schedule.Screen;
   Now: uint64
-): option of uint64;
+): option of [uint64];
 requires (Animation.Move.Duration > 0) and (Animation.Move.Interval > 0)
   and ((Animation.Last is None) or (Animation.Last.Unwrap() <= Now));
-ensures (Next: option of uint64): (Next is None) or (Next.Unwrap() >= Now);
+ensures (Next: option of [uint64]): (Next is None) or (Next.Unwrap() >= Now);
 begin
   const Delta: uint64 := if Animation.Last is None then
     0

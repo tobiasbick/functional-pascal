@@ -71,7 +71,7 @@ public type ParseError = error
   Invalid(CommandPath: string; Message: string);
 end error;
 
-function FindCommand(App: Application; Parents: array of string; Word: string): option of Command;
+function FindCommand(App: Application; Parents: array of string; Word: string): option of [Command];
 begin
   for Child: Command in App.Subcommands do
     if (Child.Name = Word) and (Child.Parent = Parents) then
@@ -82,7 +82,7 @@ begin
   return None;
 end function;
 
-function FindOption(Spec: Command; Name: string): option of OptionSpec;
+function FindOption(Spec: Command; Name: string): option of [OptionSpec];
 begin
   for Switch: OptionSpec in Spec.Options do
     if (Switch.Name = Name) or (Name in Switch.Aliases) then
@@ -102,7 +102,7 @@ function ValidateCommand(
   Spec: Command;
   Path: string;
   HasVersion: boolean
-): result of (boolean, ParseError);
+): result of [boolean, ParseError];
 begin
   var OptionNames: dict of string to boolean := ['--': true, '--help': true, '-h': true];
   if HasVersion then
@@ -132,7 +132,7 @@ begin
   return Ok(true);
 end function;
 
-function ReadValue(Spec: OptionSpec; Text: string; Path: string): result of (Value, ParseError);
+function ReadValue(Spec: OptionSpec; Text: string; Path: string): result of [Value, ParseError];
 begin
   if (Spec.Choices.Length() > 0) and not (Text in Spec.Choices) then
     var Choices: string := Spec.Choices[0];
@@ -180,7 +180,7 @@ end function;
 
 type OptionToken = record
   public Name: string;
-  public Attached: option of string := None;
+  public Attached: option of [string] := None;
 end record;
 
 function SplitOption(Word: string): OptionToken;
@@ -199,7 +199,7 @@ function ReadOption(
   Words: array of string;
   var Next: int64;
   Path: string
-): result of (Value, ParseError);
+): result of [Value, ParseError];
 begin
   case Token.Attached of
     when Some(const Text: string):
@@ -225,7 +225,7 @@ begin
   return Error(ParseError.Invalid(Path, 'Missing ' + Spec.ValueName + ' for ' + Token.Name));
 end function;
 
-function CheckArguments(Spec: Command; Count: int64; Path: string): result of (boolean, ParseError);
+function CheckArguments(Spec: Command; Count: int64; Path: string): result of [boolean, ParseError];
 begin
   for I: int64 := Count to Spec.Arguments.Length() - 1 do
     if Spec.Arguments[I].Required then
@@ -238,12 +238,10 @@ end function;
 
 // Interpret argument `Words` against `App`. Return a parsed invocation, the requested help or
 // version text, or a parse error.
-public function Parse(App: Application; Words: array of string): result of (Outcome, ParseError);
+public function Parse(App: Application; Words: array of string): result of [Outcome, ParseError];
 begin
   const Globals: Model.Command := Command(Name := App.Root.Name, Options := App.GlobalOptions);
-  var Spec: Model.Command := App.Root with
-    Options := App.Root.Options + App.GlobalOptions;
-  end with;
+  var Spec: Model.Command := App.Root with (Options := App.Root.Options + App.GlobalOptions);
   var Path: string := Spec.Name;
   var Parents: array of string := [];
   var Positionals: array of string := [];
@@ -274,9 +272,7 @@ begin
       if CanSelect then
         case FindCommand(App, Parents, Word) of
           when Some(const Child: Model.Command):
-            Spec := Child with
-              Options := Child.Options + App.GlobalOptions;
-            end with;
+            Spec := Child with (Options := Child.Options + App.GlobalOptions);
             Path := Path + ' ' + Child.Name;
             Parents := Parents + [Child.Name];
             discard try ValidateCommand(Spec, Path, App.Version <> '');

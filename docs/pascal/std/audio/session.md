@@ -23,8 +23,8 @@ uses Std.Audio as A;
 uses Std.Console as Console;
 uses Std.Execution.Threads as Threads;
 
-function Play(Within: Threads.Scope): result of (int64, A.AudioError);
-ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unwrap() = 3);
+function Play(Within: Threads.Scope): result of [int64, A.AudioError];
+ensures (Value: result of [int64, A.AudioError]): not Value.IsOk() or (Value.Unwrap() = 3);
 begin
   const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0, 0.5, -1.0]);
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
@@ -38,8 +38,6 @@ end function;
 
 begin
   Console.WriteLn(Threads.Run(Play, 1).Unwrap());
-end;
-
 end program;
 
 ```

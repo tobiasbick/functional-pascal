@@ -74,7 +74,7 @@ function Reachable(
   Specs: dict of string to Model.ProjectSpec
 ): dict of string to boolean;
 begin
-  var Pending: ArrayList.Buffer of string := ArrayList.Empty();
+  var Pending: ArrayList.Buffer of [string] := ArrayList.Empty();
   ArrayList.Append(var Pending, Root);
   var Seen: dict of string to boolean := [Root: true];
   var Slot: int64 := 0;
@@ -100,7 +100,7 @@ function Overlap(
   FirstLower: array of string;
   Second: Model.ProjectSpec;
   SecondLower: array of string
-): option of string;
+): option of [string];
 begin
   for LeftIdx: int64 := 0 to First.Namespaces.Length() - 1 do
     const Outer: string := FirstLower[LeftIdx];
@@ -127,11 +127,12 @@ function Conflicts(
 begin
   const Lowered: array of array of string := Arrays.Map(
     Projects,
-    function(Spec: Model.ProjectSpec): array of string begin
+    function(Spec: Model.ProjectSpec): array of string;
+    begin
       return Arrays.Map(Spec.Namespaces, Strings.LowerAscii);
     end function
   );
-  var SharedBuf: ArrayList.Buffer of Conflict := ArrayList.Empty();
+  var SharedBuf: ArrayList.Buffer of [Conflict] := ArrayList.Empty();
   for First: int64 := 0 to Projects.Length() - 2 do
     for Second: int64 := First + 1 to Projects.Length() - 1 do
       case Overlap(Projects[First], Lowered[First], Projects[Second], Lowered[Second]) of
@@ -158,7 +159,8 @@ begin
   if Standard then
     return Arrays.Map(
       Shared,
-      function(Item: Conflict): Diagnostics.Diagnostic begin
+      function(Item: Conflict): Diagnostics.Diagnostic;
+      begin
         return Problem(Item.First, Item.Message);
       end function
     );

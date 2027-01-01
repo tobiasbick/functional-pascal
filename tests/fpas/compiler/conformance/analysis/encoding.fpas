@@ -14,7 +14,7 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 const Bom: array of uint8 := [239, 187, 191];
 const InvalidByte: array of uint8 := [255];
 const Surrogate: array of uint8 := [237, 160, 128];
-const Importer: string := 'program Importer; uses Example as Ex; begin end; end program;';
+const Importer: string := 'program Importer; uses Example as Ex; begin end program;';
 
 procedure CheckRange(Prefix: array of uint8; Tail: array of uint8; Width: int64);
 begin
@@ -33,7 +33,7 @@ procedure RecognizesMarkersAndReportsFullInvalidByteRanges();
 begin
   for Size: int64 := 0 to 65 do
     const Pad: array of uint8 := array.CreateFilled(Size, cast 65 as uint8);
-    const Start: array of uint8 := Bom + Pad + '#13#10'.ToUtf8Bytes();
+    const Start: array of uint8 := Bom + Pad + '#13 + #10'.ToUtf8Bytes();
     for Suffix: string in ['', '#', '$', '#0', '$42', '$"', '😀'] do
       Assert.IsFalse(Lexeme.Validate(Start + Suffix.ToUtf8Bytes(), 'sample.fpas').Unwrap());
     end for;
@@ -56,7 +56,7 @@ end procedure;
 procedure AcceptsBomAndUnicodeScalarsInSource();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Content: string := 'program Encoding; begin const _Cache: string := ''é漢😀''; end; end program;';
+  const Content: string := 'program Encoding; begin const _Cache: string := ''é漢😀''; end program;';
   Harness.WriteBytes(Work.Directory, 'encoding.fpas', Bom + Content.ToUtf8Bytes());
   Harness.Compile(Work.Directory, 'encoding.fpas', 'program.elf');
   Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
@@ -76,7 +76,7 @@ end procedure;
 procedure RejectsInvalidUtf8InProgramComment();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Prefix: array of uint8 := 'program Encoding; begin end; end program; // '.ToUtf8Bytes();
+  const Prefix: array of uint8 := 'program Encoding; begin end program; // '.ToUtf8Bytes();
   Harness.WriteBytes(Work.Directory, 'encoding.fpas', Prefix + InvalidByte);
   Harness.Reject(Work.Directory, 'encoding.fpas', ['Invalid UTF-8 source encoding']);
 end procedure;
@@ -88,7 +88,7 @@ begin
   Harness.Write(Work.Directory, 'import.fpas', Importer);
   Harness.WriteBytes(
     Work.Directory, 'example.fpas',
-    'unit Example; // '.ToUtf8Bytes() + InvalidByte + (#10'end unit;').ToUtf8Bytes()
+    'unit Example; // '.ToUtf8Bytes() + InvalidByte + (#10 + 'end unit;').ToUtf8Bytes()
   );
   Harness.Reject(Work.Directory, 'import.fpas', ['example.fpas:', 'Invalid UTF-8 source encoding']);
 end procedure;
@@ -101,7 +101,7 @@ begin
   Harness.WriteBytes(
     Work.Directory,
     'encoding.fpas',
-    Prefix + Surrogate + '''; end; end program;'.ToUtf8Bytes()
+    Prefix + Surrogate + '''; end program;'.ToUtf8Bytes()
   );
   Harness.Reject(Work.Directory, 'encoding.fpas', ['Invalid UTF-8 source encoding']);
 end procedure;

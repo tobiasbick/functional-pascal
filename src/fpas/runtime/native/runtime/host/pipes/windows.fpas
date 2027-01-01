@@ -66,7 +66,7 @@ begin
     Faults.Local(Reply, cast 9 as uint64);
     return Mem.NullAddress;
   end if;
-  const Prefix: Mem.Address := Mem.Text(#92#92'.'#92'pipe'#92'fpas-');
+  const Prefix: Mem.Address := Mem.Text(#92 + #92 + '.' + #92 + 'pipe' + #92 + 'fpas-');
   const PrefixCount: uint64 := cast 14 as uint64;
   const Name: Mem.Address := Mem.Allocate(
     (PrefixCount + Count + cast 1 as uint64) * cast 2 as uint64

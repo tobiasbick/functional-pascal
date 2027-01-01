@@ -66,8 +66,6 @@ begin
 
   using const View: Mapping.ReadMapping := Mapping.OpenReadRange(Path, 1, 2).Unwrap();
   Assert.Equal([cast 2 as uint8, 3], View.ReadAll().Unwrap());
-end;
-
 end program;
 
 ```

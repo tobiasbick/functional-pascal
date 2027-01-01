@@ -16,9 +16,9 @@ uses Std.Console as Console;
 uses Std.Graphics.TrueType as T;
 uses Std.Process as Process;
 
-function Page(Path: string): result of (T.Atlas, T.FontError);
+function Page(Path: string): result of [T.Atlas, T.FontError];
 requires Path <> '';
-ensures (Result: result of (T.Atlas, T.FontError)): not Result.IsOk()
+ensures (Result: result of [T.Atlas, T.FontError]): not Result.IsOk()
   or Result.Unwrap().Image.IsValid();
 begin
   const Bounds: T.Limits := T.Limits();
@@ -42,8 +42,6 @@ begin
       Console.WriteErrorLn('Cannot load the font or bake the page.');
       Process.SetExitCode(1);
   end case;
-end;
-
 end program;
 
 ```
@@ -58,7 +56,7 @@ If the face lacks A, the program prints the measurements of glyph zero.
 
 ## Load a face
 
-All three routines return `result of (Font, FontError)`. Pass `Limits()` for the default budgets.
+All three routines return `result of [Font, FontError]`. Pass `Limits()` for the default budgets.
 A `Font` owns its immutable bytes. The loader closes files before returning.
 
 | Routine | Behavior |

@@ -10,7 +10,7 @@ The browser host completes native window commands with `Desktop.Reply.Unavailabl
 ## Desktop window events
 
 Pass `Subscribe(Model)` to `Gui.RunWithSubscriptions`. Return an
-`Events.Subscriptions of TMsg` from `Std.Ui.Gui.Events`. The selector reads the
+`Events.Subscriptions of [TMsg]` from `Std.Ui.Gui.Events`. The selector reads the
 committed model and describes the sources active for that model.
 
 | Field | Delivery |

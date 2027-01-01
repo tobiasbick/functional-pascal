@@ -81,8 +81,8 @@ end record;
 
 type RunOutcome = record
   public Status: string := 'ok';
-  public ExitCode: option of int64 := None;
-  public Signal: option of int64 := None;
+  public ExitCode: option of [int64] := None;
+  public Signal: option of [int64] := None;
   public Message: string := '';
   public ElapsedNs: uint64 := 0;
   public ProcessExit: uint8 := 0;
@@ -128,7 +128,7 @@ function Collect(
 ): RunOutcome;
 begin
   const Started: uint64 := Time.MonotonicNanoseconds().Unwrap();
-  var ExitInfo: option of Child.ExitStatus := None;
+  var ExitInfo: option of [Child.ExitStatus] := None;
   var Closed: boolean := Redirected;
   var TimedOut: boolean := false;
   Progress.Activity('phase.started', 'Run', '', 0, 0);
@@ -159,7 +159,7 @@ begin
 end function;
 
 function FinishOutcome(
-  ExitInfo: option of Child.ExitStatus;
+  ExitInfo: option of [Child.ExitStatus];
   TimedOut: boolean;
   Elapsed: uint64
 ): RunOutcome;
@@ -221,7 +221,7 @@ function RunChild(
   RelayStreams: boolean;
   Sample: boolean;
   PhasePath: string
-): result of (RunOutcome, Fs.IoError);
+): result of [RunOutcome, Fs.IoError];
 begin
   var Env: dict of string to string := [:];
   Env['FPAS_PROFILE_OUTPUT'] := RawPath;
@@ -338,18 +338,12 @@ begin
           Final := Parsed;
         when None:
           if Final.Message = '' then
-            Final := Final with
-              Status := 'error';
-              Message := 'Cannot parse runtime profile data';
-            end with;
+            Final := Final with (Status := 'error', Message := 'Cannot parse runtime profile data');
           end if;
       end case;
     when Error(_):
       if Final.Status = 'ok' then
-        Final := Final with
-          Status := 'error';
-          Message := 'Runtime did not produce profile data';
-        end with;
+        Final := Final with (Status := 'error', Message := 'Runtime did not produce profile data');
       end if;
   end case;
 
@@ -428,7 +422,7 @@ begin
     Diagnostics.OnError := CliDiagnostics.ReportTextFailure;
   end if;
 
-  var Project: option of Workspace.Snapshot := None;
+  var Project: option of [Workspace.Snapshot] := None;
   var TargetKind: string := 'source';
   var Seed: Inputs.Snapshot := Inputs.Snapshot();
   if Req.SelfBuild then
@@ -469,7 +463,7 @@ begin
   end if;
 
   // Validate --compare baseline before compiling or running the target.
-  var Baseline: option of Report.Report := None;
+  var Baseline: option of [Report.Report] := None;
   const TargetDisplay: string := OutputPaths.Absolute(Input);
   if Req.Compare <> '' then
     case Reader.Saved(Req.Compare) of
@@ -601,11 +595,11 @@ begin
     Steps[Stats.RepresentativeIndex]
   end if;
   const Outcome: RunOutcome := Selected.Outcome;
-  var Final: Report.Report := Selected.ReportData with
-    Runs := Steps.Length();
-    Warmup := Req.Warmup;
-    RunTimings := Stats;
-  end with;
+  var Final: Report.Report := Selected.ReportData with (
+    Runs := Steps.Length(),
+    Warmup := Req.Warmup,
+    RunTimings := Stats
+  );
   Progress.ClearActivity();
   if Progress.Mode <> 'off' then
     Progress.Event(
@@ -618,9 +612,7 @@ begin
     );
   end if;
 
-  Final := Final with
-    Findings := Findings.Derive(Final);
-  end with;
+  Final := Final with (Findings := Findings.Derive(Final));
   case Baseline of
     when Some(const BaseReport: Report.Report) if Final.Status = 'ok':
       case Difference.CompareReports(Final, BaseReport) of

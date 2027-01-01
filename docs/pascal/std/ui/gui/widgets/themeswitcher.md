@@ -10,7 +10,8 @@ Select light, dark or system mode.
 
 ```pascal fragment=gui-view
   const Sample: View := View.ThemeSwitcher(
-    'theme', 0, function(Value: int32): string begin
+    'theme', 0, function(Value: int32): string;
+    begin
       return 'theme';
     end function
   );

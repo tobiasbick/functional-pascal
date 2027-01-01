@@ -6,6 +6,7 @@ uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Expressions.Calls.Arguments as Calls;
 uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
+uses Compiler.Semantic.Expressions.Calls.Diagnostics as Diagnostics;
 uses Compiler.Semantic.Expressions.Calls.Intrinsics as Intrinsics;
 uses Compiler.Semantic.Expressions.Members as Members;
 uses Compiler.Semantic.Expressions.Visitor as Visitor;
@@ -35,8 +36,6 @@ begin
   var Args: array of Binding.Argument := [];
   const Offset: int64 := Binding.ReceiverOffset(State, Target);
   const Labels: array of string := Binding.Names(State, Target);
-  var Next: int64 := Offset;
-  var Used: dict of int64 to boolean := [:];
   var Child: int64 := First;
   while Child >= 0 do
     const Item: Nodes.Node := Model.NodeAt(UnitData, Child);
@@ -46,10 +45,11 @@ begin
       ''
     end if;
     const Slot: int64 := if LabelText = '' then
-      Next
+      Offset + Args.Length()
     else
       Binding.Slot(Labels, LabelText, Offset)
     end if;
+
     const Hint: int64 := Binding.Expected(var State, Target, LabelText, Slot, Args, Expected);
     var Actual: Model.Expression := Visitor.Visit(
       Nested,
@@ -95,13 +95,12 @@ begin
         NumericLiteral := IsNumber, Fractional := Fractional, Slot := Slot
       )
     ];
-    Used[Slot] := true;
-    while Next in Used do
-      Next := Next + 1;
-    end while;
-
     Child := Item.NextSibling;
   end while;
+
+  if not Target.TypeValue and (Args.Length() > 1) then
+    Diagnostics.VerifyOrder(State, var UnitData, Target, Args);
+  end if;
 
   return Args;
 end function;
@@ -469,9 +468,7 @@ begin
       Codes.ProcedureValue,
       'A procedure call has no value'
     );
-    return Resolved with
-      TypeId := Types.Pending;
-    end with;
+    return Resolved with (TypeId := Types.Pending);
   end if;
 
   return Resolved;

@@ -39,7 +39,7 @@ begin
   const Count: uint64 := Mem.LoadU64(Session, Layout.DebugEventCount) + cast 1 as uint64;
   Mem.StoreU64(Session, Layout.DebugEventCount, Count);
   if Count = cast 256 as uint64 then
-    Text.Append(Out, Mem.Text('{"event":"error","message":"Debugger event limit reached"}'#10));
+    Text.Append(Out, Mem.Text('{"event":"error","message":"Debugger event limit reached"}' + #10));
     Send(Session, Out);
   end if;
 end procedure;

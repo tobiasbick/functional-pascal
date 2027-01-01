@@ -29,7 +29,8 @@ Mark a heading.
           Nav.TocItem(Title := 'Next', Anchor := 'end')
         ],
         0,
-        function(Index: int64): string begin
+        function(Index: int64): string;
+        begin
           return if Index = 0 then
             'intro'
           else

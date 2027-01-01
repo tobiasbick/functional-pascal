@@ -77,8 +77,8 @@ type Staging = record
 end record;
 
 // Wait for the last frame on Data before reusing the command pool or collecting retired textures.
-public function Wait(Data: Driver.View): result of (boolean, Model.VulkanError);
-ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
+public function Wait(Data: Driver.View): result of [boolean, Model.VulkanError];
+ensures (Answer: result of [boolean, Model.VulkanError]): not (Answer is Ok(false));
 begin
   if C.Load(Data.InFlight) then
     if not (try Resources.Wait(Data, Data.Submitted, $ffffffffffffffff)) then
@@ -106,9 +106,7 @@ procedure Generate(
 begin
   var W: int32 := Width;
   var H: int32 := Height;
-  var Edge: Abi.ImageBarrier := Barrier with
-    Levels := 1;
-  end with;
+  var Edge: Abi.ImageBarrier := Barrier with (Levels := 1);
   for I: uint32 := 1 to Levels - 1 do
     Edge.BaseMip := I - 1;
     Edge.Before := 7;
@@ -154,9 +152,9 @@ public function Region(
   Height: int32;
   Bytes: int64;
   Fill: procedure(Address: cpointer of uint8)
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires (Image <> 0) and (X >= 0) and (Y >= 0) and (Width > 0) and (Height > 0) and (Bytes > 0);
-ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
+ensures (Answer: result of [boolean, Model.VulkanError]): not (Answer is Ok(false));
 begin
   return StageRegion(Session, Image, Initial, X, Y, Width, Height, Bytes, 1, Fill);
 end function;
@@ -172,14 +170,14 @@ function StageRegion(
   Bytes: int64;
   Levels: uint32;
   Fill: procedure(Address: cpointer of uint8)
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   if C.Load(Data.InFlight) then
     return Error(Model.VulkanError.InvalidReply('busy upload command pool'));
   end if;
 
-  using const Block: C.Block of Memory.Allocation := C.Allocate(1);
+  using const Block: C.Block of [Memory.Allocation] := C.Allocate(1);
   using const Stage: Staging := Staging(Device := Data, Target := Block.Address());
   discard try Memory.Buffer(Session, Stage.Target, Bytes, Memory.Usage.Upload);
   discard try Mapping.Access(Data, Stage.Target, false, Fill);
@@ -234,7 +232,7 @@ public function Upload(
   Session: Driver.Context;
   Image: uint64;
   Source: Graphics.Image
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires Source.IsValid() and (Image <> 0);
 begin
   const Row: int64 := (cast Source.Width as int64) * 4;
@@ -242,7 +240,8 @@ begin
   const Rows: int64 := cast Source.Height as int64;
   return StageRegion(
     Session, Image, true, 0, 0, Source.Width, Source.Height, Row * Rows, Source.Levels,
-    procedure(Address: cpointer of uint8) begin
+    procedure(Address: cpointer of uint8);
+    begin
       for Y: int64 := 0 to Rows - 1 do
         const Offset: int64 := Y * Stride;
         const Line: cpointer of uint32 := C.Assume(C.Erase(C.Offset(Address, Y * Row)));

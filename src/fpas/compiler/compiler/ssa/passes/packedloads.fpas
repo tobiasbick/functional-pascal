@@ -145,11 +145,13 @@ begin
         end for;
 
         At := First + 5 * N - 3;
-        const Read: Ssa.Instruction := Ops[First + N - 1] with
-          Destination := Ops[At - 1].Destination;
-          Aux0 := cast N as uint64;
-          Pc := Ops[First].Pc;
-        end with;
+        const Read: Ssa.Instruction := Ops[
+          First + N - 1
+        ] with (
+          Destination := Ops[
+            At - 1
+          ].Destination, Aux0 := cast N as uint64, Pc := Ops[First].Pc
+        );
         NewOps := NewOps + [Read];
         Kept := At;
       end if;

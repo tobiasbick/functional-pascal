@@ -14,7 +14,7 @@ uses Tests.Driver as H;
 
 type Key = Console.Key;
 
-type Job = Mvu.Job of G.Msg;
+type Job = Mvu.Job of [G.Msg];
 
 function Work(var S: H.Session): Job;
 begin

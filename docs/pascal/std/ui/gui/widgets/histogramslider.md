@@ -14,7 +14,8 @@ Filter a distribution with two handles.
     [2.0, 4.0, 3.0],
     Selection.Interval(Low := 40.0, High := 160.0),
     P.HistogramStyle(Label := 'Price', Minimum := 0.0, Maximum := 240.0, Dollars := true),
-    function(Value: Selection.Interval): string begin
+    function(Value: Selection.Interval): string;
+    begin
       return 'changed';
     end function
   );

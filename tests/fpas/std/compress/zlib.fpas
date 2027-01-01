@@ -68,8 +68,8 @@ function DecodeStepped(
   Wire: array of uint8;
   InputStep: int64;
   OutputStep: int64;
-  MaxOut: option of uint64
-): result of (array of uint8, Zlib.ZlibError);
+  MaxOut: option of [uint64]
+): result of [array of uint8, Zlib.ZlibError];
 begin
   var Dec: Zlib.Decoder := try Zlib.StartDecoder(
     Zlib.DecoderOptions(MaxOutputBytes := MaxOut, MaxStepOutputBytes := OutputStep)
@@ -140,7 +140,8 @@ begin
 
   // Verify NMAX=5552 modulo boundary matches Python zlib.adler32.
   const Boundary: array of uint8 := array.Generate(
-    6000, function(I: int64): uint8 begin
+    6000, function(I: int64): uint8;
+    begin
       return cast ((I * 7 + 3) and 255) as uint8;
     end function
   );

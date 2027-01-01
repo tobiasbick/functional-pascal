@@ -87,12 +87,13 @@ end procedure;
 procedure Stop(Issue: Diagnostics.Diagnostic);
 begin
   panic(Diagnostics.Report(
-    Issue with
-      Message := 'Internal compiler error: ' + Issue.Message;
-      Code := Codes.InternalError;
-      Phase := 'lower';
-      Help := 'The semantic check accepted this code. Report the source as a compiler defect.';
-    end with
+    Issue with (
+      Message := 'Internal compiler error: ' +
+        Issue.Message,
+      Code := Codes.InternalError,
+      Phase := 'lower',
+      Help := 'The semantic check accepted this code. Report the source as a compiler defect.'
+    )
   ));
 end procedure;
 

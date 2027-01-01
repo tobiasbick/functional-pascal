@@ -32,8 +32,6 @@ begin
       Console.WriteErrorLn(Message + '. See ' + Path + ' --help.');
       Process.SetExitCode(2);
   end case;
-end;
-
 end program;
 
 ```

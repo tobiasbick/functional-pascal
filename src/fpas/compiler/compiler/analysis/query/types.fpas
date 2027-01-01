@@ -27,7 +27,7 @@ public function TypeAt(
   World: Model.WorkspaceSemantics;
   Source: Model.UnitSemantics;
   At: int64
-): option of TypedSite;
+): option of [TypedSite];
 begin
   for Id: int64 in Source.Symbols do
     const Entity: Model.Symbol := Model.SymbolAt(World, Id);
@@ -41,7 +41,7 @@ begin
       );
     end if;
   end for;
-  var Answer: option of TypedSite := None;
+  var Answer: option of [TypedSite] := None;
   var Width: int64 := Source.Source.Document.Text.Length() + 1;
   for Id: int64 := 0 to Source.Source.Tree.Count - 1 do
     const Info: Model.Expression := Model.ExpressionAt(Source, Id);

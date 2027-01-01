@@ -11,7 +11,8 @@ Edit the lower and upper limits together.
 ```pascal fragment=gui-view
   const Sample: View := View.RangeSlider(
     'price', 'Price range', 0.0, 100.0, Selection.Interval(Low := 20.0, High := 75.0),
-    function(Value: Selection.Interval): string begin
+    function(Value: Selection.Interval): string;
+    begin
       return 'changed';
     end function
   );

@@ -13,8 +13,8 @@ end function;
 
 procedure Run();
 begin
-  var Requests: ArrayDeque.Queue of string := ArrayDeque.Empty();
-  var Deadlines: PriorityQueue.Queue of int64 := PriorityQueue.Empty(Earlier);
+  var Requests: ArrayDeque.Queue of [string] := ArrayDeque.Empty();
+  var Deadlines: PriorityQueue.Queue of [int64] := PriorityQueue.Empty(Earlier);
 
   ArrayDeque.PushBack(var Requests, 'regular request');
   ArrayDeque.PushFront(var Requests, 'urgent request');
@@ -38,7 +38,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

@@ -667,7 +667,7 @@ function SolveDirectRaw(
   ModelName: string;
   A: float64;
   F: float64
-): result of (Model.DirectResult, Model.GeographyError);
+): result of [Model.DirectResult, Model.GeographyError];
 begin
   const DistanceMeters: float64 := Distance.ToMeters();
   if not Model.IsFiniteFloat64(DistanceMeters) then
@@ -825,7 +825,7 @@ function SolveInverseRaw(
   ModelName: string;
   A: float64;
   F: float64
-): result of (Model.DistanceResult, Model.GeographyError);
+): result of [Model.DistanceResult, Model.GeographyError];
 begin
   if not Model.SameSystem(Start.System, Finish.System) then
     return Error(
@@ -1240,7 +1240,7 @@ public function GeodesicDirect(
   InitialBearing: Units.Angle;
   Distance: Units.Length;
   Surface: Model.Ellipsoid
-): result of (Model.DirectResult, Model.GeographyError);
+): result of [Model.DirectResult, Model.GeographyError];
 begin
   const A: float64 := Surface.SemiMajorAxis.ToMeters();
   const F: float64 := Surface.Flattening;
@@ -1316,7 +1316,7 @@ public function GeodesicInverse(
   Start: Model.GeographicCoordinate;
   Finish: Model.GeographicCoordinate;
   Surface: Model.Ellipsoid
-): result of (Model.DistanceResult, Model.GeographyError);
+): result of [Model.DistanceResult, Model.GeographyError];
 begin
   const A: float64 := Surface.SemiMajorAxis.ToMeters();
   const F: float64 := Surface.Flattening;
@@ -1394,7 +1394,7 @@ public function Direct(
   Start: Model.GeographicCoordinate;
   InitialBearing: Units.Angle;
   Distance: Units.Length
-): result of (Model.DirectResult, Model.GeographyError);
+): result of [Model.DirectResult, Model.GeographyError];
 begin
   return case Start.System of
     when Model.CoordinateReferenceSystem.Sphere(const RadiusMeters: float64): if (not Model.IsFiniteFloat64(
@@ -1434,7 +1434,7 @@ end function;
 public function Inverse(
   Start: Model.GeographicCoordinate;
   Finish: Model.GeographicCoordinate
-): result of (Model.DistanceResult, Model.GeographyError);
+): result of [Model.DistanceResult, Model.GeographyError];
 begin
   if not Model.SameSystem(Start.System, Finish.System) then
     return Error(

@@ -14,29 +14,29 @@ var BNameCounts: dict of string to int64 := [:];
 var BRoutineNames: array of string := [];
 var BTypeKeyCache: dict of uint64 to string := [:];
 var BStringIds: dict of string to int64 := [:];
-var BStrings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+var BStrings: ArrayList.Buffer of [array of uint8] := ArrayList.Empty();
 var BLinkNameIds: dict of string to int64 := [:];
-var BLinkNames: ArrayList.Buffer of string := ArrayList.Empty();
+var BLinkNames: ArrayList.Buffer of [string] := ArrayList.Empty();
 var BTypeIds: dict of string to int64 := [:];
-var BTypeKeys: ArrayList.Buffer of string := ArrayList.Empty();
+var BTypeKeys: ArrayList.Buffer of [string] := ArrayList.Empty();
 var BGlobalIds: dict of string to int64 := [:];
-var BGlobals: ArrayList.Buffer of string := ArrayList.Empty();
-var BGlobalInits: ArrayList.Buffer of string := ArrayList.Empty();
-var BOwnedGlobalInits: ArrayList.Buffer of string := ArrayList.Empty();
+var BGlobals: ArrayList.Buffer of [string] := ArrayList.Empty();
+var BGlobalInits: ArrayList.Buffer of [string] := ArrayList.Empty();
+var BOwnedGlobalInits: ArrayList.Buffer of [string] := ArrayList.Empty();
 var BSeenReleases: dict of string to boolean := [:];
-var BReleaseRoutines: ArrayList.Buffer of string := ArrayList.Empty();
+var BReleaseRoutines: ArrayList.Buffer of [string] := ArrayList.Empty();
 var BCImportIds: dict of string to int64 := [:];
-var BCImports: ArrayList.Buffer of string := ArrayList.Empty();
+var BCImports: ArrayList.Buffer of [string] := ArrayList.Empty();
 var BCLibIds: dict of string to int64 := [:];
-var BCLibraries: ArrayList.Buffer of string := ArrayList.Empty();
+var BCLibraries: ArrayList.Buffer of [string] := ArrayList.Empty();
 var BSeenTypes: dict of string to boolean := [:];
-var BManifestTypes: ArrayList.Buffer of UnitObject.ManifestType := ArrayList.Empty();
+var BManifestTypes: ArrayList.Buffer of [UnitObject.ManifestType] := ArrayList.Empty();
 var BSeenGlobals: dict of string to boolean := [:];
-var BManifestGlobals: ArrayList.Buffer of UnitObject.ManifestGlobal := ArrayList.Empty();
+var BManifestGlobals: ArrayList.Buffer of [UnitObject.ManifestGlobal] := ArrayList.Empty();
 var BSeenCLibs: dict of string to boolean := [:];
-var BManifestCLibs: ArrayList.Buffer of UnitObject.ManifestCLibrary := ArrayList.Empty();
+var BManifestCLibs: ArrayList.Buffer of [UnitObject.ManifestCLibrary] := ArrayList.Empty();
 var BSeenCImports: dict of string to boolean := [:];
-var BManifestCImports: ArrayList.Buffer of UnitObject.ManifestCImport := ArrayList.Empty();
+var BManifestCImports: ArrayList.Buffer of [UnitObject.ManifestCImport] := ArrayList.Empty();
 
 // Clear all symbol and manifest entries for one output bundle.
 public procedure ResetUnitTables();
@@ -330,7 +330,7 @@ begin
 end procedure;
 
 // Add the UTF-8 bytes Data to the bundle. Return the string slot or a decoding error.
-public function InternString(Data: array of uint8): result of (int64, string);
+public function InternString(Data: array of uint8): result of [int64, string];
 begin
   case Utf8.Decode(Data) of
     when Ok(const Key: string):
@@ -375,7 +375,7 @@ begin
 end function;
 
 // Return the bundle slot of GlobalId in Prog, or None if the global has no stable key.
-public function InternGlobal(Prog: Program.Module; GlobalId: uint64): option of int64;
+public function InternGlobal(Prog: Program.Module; GlobalId: uint64): option of [int64];
 begin
   const Key: string := ObjectKeys.GlobalKeyCached(Prog, GlobalId, var BTypeKeyCache);
   if Key = '' then
@@ -402,7 +402,7 @@ begin
 end function;
 
 // Return the bundle slot of ImportId in Prog, or None if the import has no stable key.
-public function InternCImport(Prog: Program.Module; ImportId: uint64): option of int64;
+public function InternCImport(Prog: Program.Module; ImportId: uint64): option of [int64];
 begin
   const Key: string := ObjectKeys.CImportKeyCached(Prog, ImportId, var BTypeKeyCache);
   if Key = '' then
@@ -438,7 +438,7 @@ end function;
 public procedure BuildNames(Prog: Program.Module);
 begin
   ResetBuilder();
-  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var Names: ArrayList.Buffer of [string] := ArrayList.Empty();
   ArrayList.Reserve(var Names, Prog.Routines.Length());
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
     const Name: string := ObjectKeys.RoutineKeyCached(Prog, cast I as uint64, var BTypeKeyCache);

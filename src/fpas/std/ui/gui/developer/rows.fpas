@@ -15,9 +15,9 @@ begin
 end function;
 
 // Reserve space for Count values of T through the end of Ui's frame.
-public function Space of T(Ui: Raw.Context; Count: int64): cpointer of T;
+public function Space of [T](Ui: Raw.Context; Count: int64): cpointer of T;
 begin
-  using const Element: C.Block of T := C.Allocate(1);
+  using const Element: C.Block of [T] := C.Allocate(1);
   return C.Assume(
     Raw.FrameAlloc(
       Ui, C.ToSize(
@@ -36,7 +36,7 @@ begin
   return Raw.FrameText(Ui, Value).Unwrap();
 end function;
 
-function Optional(Ui: Raw.Context; Value: string): option of N.Text;
+function Optional(Ui: Raw.Context; Value: string): option of [N.Text];
 begin
   if Value = '' then
     return None;

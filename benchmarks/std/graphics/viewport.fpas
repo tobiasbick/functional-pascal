@@ -50,11 +50,11 @@ begin
   for I: int64 := 0 to Iterations - 1 do
     const X: int32 := cast ((I * 13) mod (cast DrawW as int64)) as int32;
     const Y: int32 := cast ((I * 7) mod (cast DrawH as int64)) as int32;
-    const Hit: option of G.Point := View.Pick(X, Y);
+    const Hit: option of [G.Point] := View.Pick(X, Y);
     if Hit is Some(_) then
       Sink := Sink + Hit.Unwrap().X;
     end if;
-    const Box: option of G.Rect := G.Project(
+    const Box: option of [G.Rect] := G.Project(
       View,
       G.Rect(
         X := cast (I mod 900) as int32,
@@ -219,7 +219,5 @@ begin
     $'viewport cover pick+project: {Cover.NsPerOp} ns/op ({TransformIterations} iters)'
   );
   Console.WriteLn($'ui 3-window    arrange+draw: {UiRun.NsPerOp} ns/op ({UiIterations} iters)');
-end;
-
 end program;
 

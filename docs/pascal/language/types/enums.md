@@ -33,9 +33,8 @@ end enum;
 - If any variant declares fields, no variant in that enum may declare an
   explicit backing value.
 - Fieldless variants take no parentheses (`Packet.Empty`).
-- Payload variants accept positional and named arguments, including mixed calls
-  such as `Packet.Data(2, Text := 'hi')`. Arguments
-  evaluate in written order.
+- Supply payload arguments in declaration order. Put positional arguments before named arguments,
+  as in `Packet.Data(2, Text := 'hi')`.
 
 See [recursive data types](recursive.md) for enum payloads that contain more values of the same type.
 
@@ -57,8 +56,16 @@ end error;
   (a single nonempty quoted string literal).
 - Ordinary payload fields must satisfy `Printable`. A field named `Cause` must
   have an error family type or an `Error`-constrained type parameter.
-- Error families support exhaustive `case` and `is` matching and can be generic
-  (`type WrapError of E where E: Error = error Wrapped(Cause: E); end error;`).
+- Error families support exhaustive `case` and `is` matching.
+  For a generic error family, put each `where` clause before the first variant.
+
+```pascal fragment=declarations
+type WrapError of [E] = error
+  where E: Error;
+
+  Wrapped(Cause: E);
+end error;
+```
 
 The [payload enum example](../../../../tests/fpas/compiler/payload_enum_values.fpas) constructs variants. See [types](README.md) for generic declarations.
 
@@ -84,8 +91,6 @@ begin
     when Seat.Taken(const Name: string):
       Console.WriteLn(Name);
   end case;
-end;
-
 end program;
 
 ```

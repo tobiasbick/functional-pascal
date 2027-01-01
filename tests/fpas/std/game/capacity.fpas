@@ -17,11 +17,12 @@ uses Std.Time as Time;
 
 uses Tests.Fpas.Std.Game.Counter as Counter;
 
-type Signal = Boxes.Mailbox of boolean;
+type Signal = Boxes.Mailbox of [boolean];
 
 function Hold(Started: Signal; Release: Signal): function(): string;
 begin
-  return function(): string begin
+  return function(): string;
+  begin
     discard Boxes.Offer(Started, true);
     if Boxes.Receive(Release, 10000) is Boxes.Delivery.Received(true) then
       return 'done';
@@ -31,11 +32,11 @@ begin
   end function;
 end function;
 
-function Next(Audio: A.Session): option of A.Event;
+function Next(Audio: A.Session): option of [A.Event];
 begin
   const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
   while Time.MonotonicMilliseconds().Unwrap() < Deadline do
-    const Item: option of A.Event := Audio.Poll();
+    const Item: option of [A.Event] := Audio.Poll();
     if Item is Some(_) then
       return Item;
     end if;
@@ -51,7 +52,7 @@ begin
   return Desktop.Options(Workers := 1, Audio := Some(A.Options(MaxStreams := 1)));
 end function;
 
-function Play(Within: Threads.Scope): result of (boolean, A.AudioError);
+function Play(Within: Threads.Scope): result of [boolean, A.AudioError];
 begin
   using const Scratch: Temp.Entry := Temp.CreateFile('', 'game-song-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
@@ -66,7 +67,7 @@ begin
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Settings.Audio.Unwrap());
   const Started: Signal := Boxes.Open(1);
   const Release: Signal := Boxes.Open(1);
-  var State: Host.Session of (int64, string, string, Counter.Frame) := Host.Open(
+  var State: Host.Session of [int64, string, string, Counter.Frame] := Host.Open(
     Within,
     Counter.Open(G.Options(Mode := G.Mode.TurnBased)),
     Settings.Workers,
@@ -87,7 +88,7 @@ begin
 
   Assert.Equal(Boxes.Admission.Accepted, Boxes.Offer(Release, true));
   Assert.IsTrue(Host.Wait(var State, 5000));
-  const Batch: Host.Pass of string := Host.Pump(var State, 1).Unwrap();
+  const Batch: Host.Pass of [string] := Host.Pump(var State, 1).Unwrap();
   Assert.Equal('done', Batch.Effects[0].Value);
   Host.Close(var State);
   Boxes.Close(Release);

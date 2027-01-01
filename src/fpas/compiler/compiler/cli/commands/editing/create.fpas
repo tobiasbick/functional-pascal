@@ -21,7 +21,7 @@ uses Compiler.Source.Units.Names as Names;
 uses Compiler.Workspace.Members as Members;
 uses Compiler.Workspace.ProjectModel as Model;
 
-function Location(Call: Cli.Invocation; Name: string): result of (string, string);
+function Location(Call: Cli.Invocation; Name: string): result of [string, string];
 begin
   for Part: string in S.Split(Name, '.') do
     if not Scan.IsIdentifier(Part) then
@@ -80,7 +80,7 @@ public function Run(
   Call: Cli.Invocation;
   Preview: boolean;
   JsonMode: boolean
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   const Name: string := Call.Arguments[0];
   const Path: string := try Location(Call, Name);
@@ -99,12 +99,14 @@ begin
       return Error('Cannot inspect ' + Path);
   end case;
   const Body: string := if Call.CommandName = 'test' then
-    'uses Std.Test as Test;'#10'uses Std.Test.Assert as Assert;'#10#10'@Test.Fact'#10'procedure Example();'#10'begin'#10'  Assert.Equal(4, 2 + 2);'#10'end procedure;'#10#10
+    'uses Std.Test as Test;' + #10 + 'uses Std.Test.Assert as Assert;' + #10 + #10 + '@Test.Fact' +
+    #10 + 'procedure Example();' + #10 + 'begin' + #10 + '  Assert.Equal(4, 2 + 2);' + #10 +
+    'end procedure;' + #10 + #10
   else
     ''
   end if;
-  const Content: array of uint8 := ('unit ' + Name + ';'#10#10 + Body +
-    'end unit;'#10#10).ToUtf8Bytes();
+  const Content: array of uint8 := ('unit ' + Name + ';' + #10 + #10 + Body +
+    'end unit;' + #10 + #10).ToUtf8Bytes();
   if not Preview then
     const Parent: string := Paths.Parent(Path, Paths.NativeStyle());
     if Dir.CreateAll(Parent) is Error(_) then

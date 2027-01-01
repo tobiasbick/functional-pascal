@@ -11,7 +11,5 @@ begin
   Console.WriteLn($'Hello, {Name}!');
   Console.WriteLn($'Price: {Price:F2} EUR');
   Console.WriteLn($'Color: #{Color:X6}');
-end;
-
 end program;
 

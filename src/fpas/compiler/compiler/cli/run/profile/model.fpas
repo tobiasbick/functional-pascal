@@ -185,7 +185,7 @@ public type Finding = record
   // Supporting measurements with explicit units.
   public Evidence: array of EvidenceItem;
   // Optional primary location for the finding.
-  public Location: option of FindingLocation := None;
+  public Location: option of [FindingLocation] := None;
   // Suggested follow-up actions.
   public NextSteps: array of string;
 end record;
@@ -195,9 +195,9 @@ public type Report = record
   // Outcome status: ok, error, or timeout.
   public Status: string := 'ok';
   // Process exit status when exited normally.
-  public ExitCode: option of int64 := None;
+  public ExitCode: option of [int64] := None;
   // Terminating signal number when killed by a signal.
-  public Signal: option of int64 := None;
+  public Signal: option of [int64] := None;
   // Optional failure or timeout explanation.
   public Message: string := '';
   // Target kind: source, project, or compiler.
@@ -280,7 +280,7 @@ public type Report = record
   // Signed core differences from the selected baseline (6 summary metrics).
   public Deltas: array of int64 := [];
   // Full structured comparison against the selected baseline.
-  public Compare: option of Comparison := None;
+  public Compare: option of [Comparison] := None;
   // Number of measured runs performed (1 unless --runs > 1).
   public Runs: int64 := 1;
   // Number of warmup runs discarded before measurement.

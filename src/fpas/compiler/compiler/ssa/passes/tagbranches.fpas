@@ -222,8 +222,8 @@ begin
       and (Output.Blocks[TrueT].Parameters.Length() = 0);
     const CanFeedFalse: boolean := (Scratch.GetU64(Preds, FalseT) = cast 1 as uint64)
       and (Output.Blocks[FalseT].Parameters.Length() = 0);
-    var TrueBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
-    var FalseBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+    var TrueBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
+    var FalseBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
     var CanPartition: boolean := true;
     for P: int64 := 0 to Body.Parameters.Length() - 1 do
       if not ValueUsedOutside(Output, M, Body.Parameters[P]) then
@@ -247,7 +247,7 @@ begin
     const TruePos: array of int64 := ArrayList.Finish(TrueBuf);
     const FalsePos: array of int64 := ArrayList.Finish(FalseBuf);
     if TruePos.Length() > 0 then
-      var NewTrueParams: ArrayList.Buffer of int64 := ArrayList.Empty();
+      var NewTrueParams: ArrayList.Buffer of [int64] := ArrayList.Empty();
       for Pos: int64 in TruePos do
         ArrayList.Append(var NewTrueParams, Body.Parameters[Pos]);
       end for;
@@ -256,7 +256,7 @@ begin
     end if;
 
     if FalsePos.Length() > 0 then
-      var NewFalseParams: ArrayList.Buffer of int64 := ArrayList.Empty();
+      var NewFalseParams: ArrayList.Buffer of [int64] := ArrayList.Empty();
       for Pos: int64 in FalsePos do
         ArrayList.Append(var NewFalseParams, Body.Parameters[Pos]);
       end for;
@@ -291,7 +291,7 @@ begin
         end if;
         var NextArgs: array of int64 := [];
         if KeepPos.Length() > 0 then
-          var ArgBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+          var ArgBuf: ArrayList.Buffer of [int64] := ArrayList.Empty();
           for Pos: int64 in KeepPos do
             ArrayList.Append(var ArgBuf, OldArgs[Pos]);
           end for;

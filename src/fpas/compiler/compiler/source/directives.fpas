@@ -34,7 +34,7 @@ public type Document = record
   // Directives and inactive ranges in source order.
   public Hidden: array of HiddenRange := [];
   // First encoding or directive failure, if present.
-  public Failure: option of Diagnostics.Diagnostic := None;
+  public Failure: option of [Diagnostics.Diagnostic] := None;
 end record;
 
 // Target properties used to select source.
@@ -59,7 +59,7 @@ end record;
 type Selection = record
   public Frames: array of Branch := [];
   public Depth: int64 := 0;
-  public Failure: option of Diagnostics.Diagnostic := None;
+  public Failure: option of [Diagnostics.Diagnostic] := None;
 end record;
 
 function Active(State: Selection): boolean;
@@ -222,7 +222,8 @@ end function;
 function MaskRange(Text: array of uint8; Range: HiddenRange): array of uint8;
 begin
   return array.Generate(
-    Range.Past - Range.First, function(Index: int64): uint8 begin
+    Range.Past - Range.First, function(Index: int64): uint8;
+    begin
       const Byte: uint8 := Text[Range.First + Index];
       if (Byte = 10) or (Byte = 13) then
         return Byte;
@@ -266,7 +267,7 @@ function ReadSelected(
   Path: string;
   Text: array of uint8;
   Selected: Platform;
-  var Choices: option of Conditions.Values
+  var Choices: option of [Conditions.Values]
 ): Document;
 begin
   case Lexeme.Validate(Text, Path) of
@@ -340,7 +341,7 @@ end function;
 // Select source bytes from Path with the given target properties and return source diagnostics.
 public function ReadTarget(Path: string; Text: array of uint8; Selected: Platform): Document;
 begin
-  var Choices: option of Conditions.Values := None;
+  var Choices: option of [Conditions.Values] := None;
   return ReadSelected(Path, Text, Selected, var Choices);
 end function;
 
@@ -367,7 +368,7 @@ public function FormattingViews(Path: string; Text: array of uint8): array of Vi
 begin
   // Use a fixed discovery target and consider comparisons in source order on every host.
   const Initial: Conditions.Platform := Conditions.Platform(Os := 'windows', Arch := 'x86_64');
-  var Found: option of Conditions.Values := Some(Conditions.Values());
+  var Found: option of [Conditions.Values] := Some(Conditions.Values());
   const First: Document := ReadSelected(Path, Text, Initial, var Found);
   case First.Failure of
     when Some(const Issue: Diagnostics.Diagnostic) if Issue.Code <> Codes.ActiveError:

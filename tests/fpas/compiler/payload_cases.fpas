@@ -29,9 +29,9 @@ begin
 end function;
 
 begin
-  const Item: option of Packet := Some(Packet.Data(42, Location.Somewhere(1, 2)));
+  const Item: option of [Packet] := Some(Packet.Data(42, Location.Somewhere(1, 2)));
   case Item of
-    when Some(Packet.Data(Origin := Location.Somewhere(Y := const Y: int64, X := 1), Value := const Amount: int64)) if Amount >
+    when Some(Packet.Data(Value := const Amount: int64, Origin := Location.Somewhere(X := 1, Y := const Y: int64))) if Amount >
       0:
       if (Y <> 2) or (Amount <> 42) then
         panic('nested named payloads');
@@ -53,7 +53,5 @@ begin
   if not Shared then
     panic('payload binding shared across alternatives');
   end if;
-end;
-
 end program;
 

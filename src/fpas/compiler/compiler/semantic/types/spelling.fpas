@@ -102,19 +102,15 @@ begin
         ' length ' + Shape.Name
       end if);
     when Types.Kind.OptionValue:
-      return 'option of ' + Parts[0];
+      return 'option of [' + Parts[0] + ']';
     when Types.Kind.DictionaryValue:
       return 'dict of ' + Parts[0] + ' to ' + Parts[1];
     when Types.Kind.ResultValue:
-      return 'result of (' + Parts[0] + ', ' + Parts[1] + ')';
+      return 'result of [' + Parts[0] + ', ' + Parts[1] + ']';
     when Types.Kind.ForeignPointer:
       return 'cpointer of ' + Parts[0];
     when Types.Kind.Instance:
-      if Parts.Length() = 1 then
-        return Name + ' of ' + Parts[0];
-      end if;
-
-      return Name + ' of (' + Strings.Join(Parts, ', ') + ')';
+      return Name + ' of [' + Strings.Join(Parts, ', ') + ']';
     when Types.Kind.Callable:
       if (Shape.Name = '...') or (Parts.Length() = 0) then
         return '';

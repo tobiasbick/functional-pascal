@@ -72,7 +72,7 @@ public type Source = record
   Rng: Random.Generator := Random.Seed(0);
   Input: array of Choice := [];
   Cursor: int64 := 0;
-  Recorded: ArrayList.Buffer of Choice := ArrayList.Empty();
+  Recorded: ArrayList.Buffer of [Choice] := ArrayList.Empty();
   MaxChoices: int64 := 4096;
   MaxDepth: int64 := 16;
   MaxLength: int64 := 64;
@@ -259,7 +259,7 @@ begin
 end procedure;
 
 // Enter one level of recursive generation depth, enforcing MaxDepth.
-public function EnterDepth(var Src: Source): result of (boolean, ChoiceError);
+public function EnterDepth(var Src: Source): result of [boolean, ChoiceError];
 begin
   if Src.CurrentDepth >= Src.MaxDepth then
     return Error(ChoiceError.DepthExceeded(Src.MaxDepth));
@@ -282,7 +282,7 @@ public function NextUInt64(
   var Src: Source;
   Low: uint64;
   High: uint64
-): result of (uint64, ChoiceError);
+): result of [uint64, ChoiceError];
 begin
   if Low > High then
     return Error(ChoiceError.InvalidRange(Low, High));
@@ -334,7 +334,7 @@ begin
 end function;
 
 // Draw or replay a Boolean choice encoded as 0 (false) or 1 (true).
-public function NextBool(var Src: Source): result of (boolean, ChoiceError);
+public function NextBool(var Src: Source): result of [boolean, ChoiceError];
 begin
   const Bit: uint64 := try NextUInt64(var Src, 0, 1);
   return Ok(Bit = 1);
@@ -342,7 +342,7 @@ end function;
 
 // Draw or replay an int64 in the inclusive interval [Low, High] without overflow.
 // Mixed-sign ranges draw a sign bit and magnitude so shrinking moves values toward zero.
-public function NextInt64(var Src: Source; Low: int64; High: int64): result of (int64, ChoiceError);
+public function NextInt64(var Src: Source; Low: int64; High: int64): result of [int64, ChoiceError];
 begin
   if Low > High then
     return Error(ChoiceError.InvalidRange(Int64ToBits(Low), Int64ToBits(High)));
@@ -372,7 +372,7 @@ begin
 end function;
 
 // Draw or replay an index in [0, Count - 1]. Rejects non-positive Count.
-public function NextChoiceIndex(var Src: Source; Count: int64): result of (int64, ChoiceError);
+public function NextChoiceIndex(var Src: Source; Count: int64): result of [int64, ChoiceError];
 begin
   if Count <= 0 then
     return Error(ChoiceError.InvalidRange(0, Int64ToBits(Count)));
@@ -383,7 +383,7 @@ begin
 end function;
 
 // Validate a requested [MinLen, MaxLen] against Src.MaxLength and return the clamped upper bound.
-function ClampLength(Src: Source; MinLen: int64; MaxLen: int64): result of (int64, ChoiceError);
+function ClampLength(Src: Source; MinLen: int64; MaxLen: int64): result of [int64, ChoiceError];
 begin
   if (MinLen < 0) or (MaxLen < MinLen) then
     return Error(ChoiceError.InvalidRange(Int64ToBits(MinLen), Int64ToBits(MaxLen)));
@@ -407,12 +407,12 @@ public function NextBytes(
   var Src: Source;
   MinLen: int64;
   MaxLen: int64
-): result of (array of uint8, ChoiceError);
+): result of [array of uint8, ChoiceError];
 begin
   const ClampedMax: int64 := try ClampLength(Src, MinLen, MaxLen);
   const Group: int64 := BeginGroup(var Src);
   var Items: array of uint8 := [];
-  var Failure: option of ChoiceError := None;
+  var Failure: option of [ChoiceError] := None;
 
   case NextUInt64(var Src, cast MinLen as uint64, cast ClampedMax as uint64) of
     when Error(const Err: ChoiceError):
@@ -441,7 +441,7 @@ begin
 end function;
 
 // Draw or replay a valid Unicode scalar value (excluding surrogates $D800..$DFFF).
-public function NextScalar(var Src: Source): result of (uint32, ChoiceError);
+public function NextScalar(var Src: Source): result of [uint32, ChoiceError];
 begin
   const Slot: uint64 := try NextUInt64(var Src, 0, UnicodeScalarCount - 1);
   if Slot < SurrogateStart then
@@ -456,12 +456,12 @@ public function NextString(
   var Src: Source;
   MinScalars: int64;
   MaxScalars: int64
-): result of (string, ChoiceError);
+): result of [string, ChoiceError];
 begin
   const ClampedMax: int64 := try ClampLength(Src, MinScalars, MaxScalars);
   const Group: int64 := BeginGroup(var Src);
   var Output: Bytes.Buffer := Bytes.Empty();
-  var Failure: option of ChoiceError := None;
+  var Failure: option of [ChoiceError] := None;
 
   case NextUInt64(var Src, cast MinScalars as uint64, cast ClampedMax as uint64) of
     when Error(const Err: ChoiceError):
@@ -493,12 +493,12 @@ public function NextAsciiString(
   var Src: Source;
   MinLen: int64;
   MaxLen: int64
-): result of (string, ChoiceError);
+): result of [string, ChoiceError];
 begin
   const ClampedMax: int64 := try ClampLength(Src, MinLen, MaxLen);
   const Group: int64 := BeginGroup(var Src);
   var Output: Bytes.Buffer := Bytes.Empty();
-  var Failure: option of ChoiceError := None;
+  var Failure: option of [ChoiceError] := None;
 
   case NextUInt64(var Src, cast MinLen as uint64, cast ClampedMax as uint64) of
     when Error(const Err: ChoiceError):
@@ -526,7 +526,7 @@ begin
 end function;
 
 // Verify that a replay source consumed every saved choice.
-public function FinishReplay(Src: Source): result of (boolean, ChoiceError);
+public function FinishReplay(Src: Source): result of [boolean, ChoiceError];
 begin
   if Src.ReplayMode and (Src.Cursor < Src.Input.Length()) then
     return Error(ChoiceError.ExtraChoices(Src.Cursor, Src.Input.Length()));

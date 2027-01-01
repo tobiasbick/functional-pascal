@@ -162,9 +162,7 @@ begin
   var Owner: U.Session := U.Session.Start(U.State());
   const Original: U.Page := Choices(U.Kind.List);
   discard F.Show(var Owner, Original);
-  const External: U.Control := Original.Controls[0] with
-    Selected := Some(1);
-  end with;
+  const External: U.Control := Original.Controls[0] with (Selected := Some(1));
   const Page: U.Page := U.Page(Controls := [External]);
   const View: G.Viewport := F.View(160, 90);
   const Proposed: U.Layout := U.Arrange(Page, View, Owner.Snapshot()).Unwrap();
@@ -176,9 +174,7 @@ begin
   Assert.Equal(Some(U.Signal.Choose('orders', 1)), F.Key(var Owner, W.Enter, false).Message);
   const Bad: U.Page := U.Page(
     Controls := [
-      External with
-        Selected := Some(5);
-      end with
+      External with (Selected := Some(5))
     ]
   );
   Assert.IsTrue(U.Arrange(Bad, View, Owner.Snapshot()) is Error(U.UiError.InvalidControl(_)));
@@ -236,9 +232,7 @@ begin
   const First: U.Page := Choices(U.Kind.List);
   discard F.Show(var Owner, First);
   discard U.Route(var Owner, F.Button(30, 12, true));
-  const Next: U.Control := First.Controls[0] with
-    Rows := ['Island'];
-  end with;
+  const Next: U.Control := First.Controls[0] with (Rows := ['Island']);
   discard F.Show(var Owner, U.Page(Controls := [Next]));
   Assert.Equal('', Owner.Snapshot().Capture);
   const Released: U.Delivery := U.Route(var Owner, F.Button(30, 12, false));
@@ -292,9 +286,7 @@ begin
   Assert.Equal('notes', Screen.Hit(88, 12));
   discard U.Route(var Owner, F.Button(88, 12, true));
   Assert.IsTrue(Owner.Snapshot().ScrollGrip is Some(_));
-  const Short: U.Control := Area with
-    Extent := 0;
-  end with;
+  const Short: U.Control := Area with (Extent := 0);
   discard F.Show(var Owner, U.Page(Controls := [Short, Large]));
   Assert.IsTrue(Owner.Snapshot().ScrollGrip is None);
   Assert.Equal('', Owner.Snapshot().Capture);

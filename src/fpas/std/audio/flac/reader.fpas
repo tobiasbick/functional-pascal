@@ -24,7 +24,7 @@ public type Cursor = record
   public Table: array of int64 := [];
 end record;
 
-function Window(ReadAt: IO.Reader; At: int64; N: int64): result of (array of uint8, P.AudioError);
+function Window(ReadAt: IO.Reader; At: int64; N: int64): result of [array of uint8, P.AudioError];
 begin
   if N <= 65536 then
     return IO.Exact(ReadAt, At, N);
@@ -52,7 +52,7 @@ function Advance(
   Song: M.Track;
   ReadAt: IO.Reader;
   Expected: int64
-): result of (int64, P.AudioError);
+): result of [int64, P.AudioError];
 begin
   const Offset: int64 := State.Next;
   if Offset >= Song.Size then
@@ -130,8 +130,8 @@ end function;
 
 // Read metadata and the first header of a native FLAC of Size bytes through ReadAt.
 // Count frames in a bounded pass when STREAMINFO has no sample count.
-public function Open(Size: uint64; ReadAt: IO.Reader): result of (M.Track, P.AudioError);
-ensures (R: result of (M.Track, P.AudioError)): not R.IsOk() or (R.Unwrap().Length > 0);
+public function Open(Size: uint64; ReadAt: IO.Reader): result of [M.Track, P.AudioError];
+ensures (R: result of [M.Track, P.AudioError]): not R.IsOk() or (R.Unwrap().Length > 0);
 begin
   var Song: M.Track := try M.Open(Size, ReadAt);
   const First: H.Info := try Seek.Header(Song, ReadAt, Song.Start);
@@ -161,11 +161,11 @@ public function Read(
   ReadAt: IO.Reader;
   First: int64;
   Count: int64
-): result of (array of float32, P.AudioError);
+): result of [array of float32, P.AudioError];
 requires (First >= 0) and (Count >= 0) and (First <= Song.Length - Count) and (Count <=
   P.MaxBytes div
   (4 * Song.Layout.Channels));
-ensures (R: result of (array of float32, P.AudioError)): not R.IsOk() or (R.Unwrap().Length() =
+ensures (R: result of [array of float32, P.AudioError]): not R.IsOk() or (R.Unwrap().Length() =
   Count * Song.Layout.Channels);
 begin
   if Count = 0 then

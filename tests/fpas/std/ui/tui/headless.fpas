@@ -11,15 +11,15 @@ uses Std.Ui.Tui.Frames as Frames;
 uses Std.Ui.Tui.Headless as Headless;
 uses Std.Ui.Tui.Views as Views;
 
-type View = Views.View of int64;
+type View = Views.View of [int64];
 
-type Session = Headless.Session of (int64, int64, string);
+type Session = Headless.Session of [int64, int64, string];
 
-type Options = Headless.Options of (int64, string);
+type Options = Headless.Options of [int64, string];
 
-type Command = Mvu.Command of (int64, string);
+type Command = Mvu.Command of [int64, string];
 
-type Transition = Mvu.Transition of (int64, int64, string);
+type Transition = Mvu.Transition of [int64, int64, string];
 
 function Deferred(): int64;
 begin
@@ -132,8 +132,8 @@ begin
   );
   Assert.Equal(4, Headless.Snapshot(State).Model);
 
-  const Before: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
-  const Controls: array of Frames.Control of int64 := Frames.Controls(Before.Picture);
+  const Before: Headless.SessionSnapshot of [int64, int64] := Headless.Snapshot(State);
+  const Controls: array of Frames.Control of [int64] := Frames.Controls(Before.Picture);
   const Disabled: Console.Cell := Console.Cell(Column := Controls[1].Area.Column, Row := 0);
   Assert.Equal(
     Headless.StepResult.Unchanged, Input(
@@ -190,7 +190,7 @@ begin
   discard Input(var State, Console.Event.KeyPressed(Console.Key.Enter, Plain));
   Assert.Equal(1, Headless.Snapshot(State).Model);
   discard Input(var State, Console.Event.Resized(Console.Dimensions(Columns := 56, Rows := 25)));
-  const Picture: Frames.Frame of int64 := Headless.Snapshot(State).Picture;
+  const Picture: Frames.Frame of [int64] := Headless.Snapshot(State).Picture;
   Assert.Equal(Some('go'), Headless.Snapshot(State).FocusId);
   Assert.Equal('D', Frames.CellAt(Picture, Console.Cell(Column := 0, Row := 1)).Unwrap().Text);
   discard Input(
@@ -218,7 +218,7 @@ begin
 
   const Narrow: Console.Dimensions := Console.Dimensions(Columns := 8, Rows := 2);
   Assert.Equal(Headless.StepResult.Rendered, Input(var State, Console.Event.Resized(Narrow)));
-  const After: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
+  const After: Headless.SessionSnapshot of [int64, int64] := Headless.Snapshot(State);
   Assert.Equal(Narrow, Frames.Size(After.Picture));
   Assert.Equal(Some('one'), After.FocusId);
   Assert.Equal(2, Frames.Controls(After.Picture).Length());
@@ -287,7 +287,7 @@ begin
   discard Headless.Post(var State, 60);
   discard Headless.Step(var State).Unwrap();
   case Headless.TakeWork(var State) of
-    when Some(const Work: Mvu.Job of int64):
+    when Some(const Work: Mvu.Job of [int64]):
       Assert.Equal(Mvu.Admission.Accepted, Headless.Post(var State, 1));
       const Reply: int64 := Mvu.Run(Work);
       Assert.Equal(Mvu.Admission.Full, Headless.Complete(var State, Work, Some(Reply)));
@@ -305,10 +305,10 @@ end procedure;
 procedure KeepsTheLastFrameAndStopsAdmissionOnRenderError();
 begin
   var State: Session := Start(1);
-  const Before: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
+  const Before: Headless.SessionSnapshot of [int64, int64] := Headless.Snapshot(State);
   discard Headless.Post(var State, -1);
   Assert.IsTrue(Headless.Step(var State) is Error(Frames.RenderError.DuplicateId('one')));
-  const After: Headless.SessionSnapshot of (int64, int64) := Headless.Snapshot(State);
+  const After: Headless.SessionSnapshot of [int64, int64] := Headless.Snapshot(State);
   Assert.Equal(-1, After.Model);
   Assert.Equal(Frames.Controls(Before.Picture), Frames.Controls(After.Picture));
   Assert.Equal(Mvu.Admission.Closed, Headless.Post(var State, 2));

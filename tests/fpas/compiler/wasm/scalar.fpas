@@ -28,7 +28,5 @@ begin
   end while;
 
   Process.SetExitCode(cast Sum as uint8);
-end;
-
 end program;
 

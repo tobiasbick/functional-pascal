@@ -93,7 +93,5 @@ begin
   end for;
 
   Pairs.Run('needles,size,start,hit,count', Labels, Batch);
-end;
-
 end program;
 

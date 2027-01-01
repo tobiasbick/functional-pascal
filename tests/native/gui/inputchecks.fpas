@@ -17,7 +17,9 @@ uses Gui.Cui.Editors as Editors;
 uses Gui.Navigation.Native as Nav;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Rect(Ui: Raw.Context; Id: uint32): Nav.Rect external Cui name 'cui_get_rect';
 
@@ -49,7 +51,7 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of string;
+type View = Gui.View of [string];
 
 const Empty: array of string := [];
 
@@ -134,13 +136,14 @@ begin
     View.Popover('bad/id', 280.0, View.Empty),
     View.Popover('filters', -1.0, View.Empty),
     View.Icon('', 18.0, Layout.Color.Default),
-    View.ListItem('activity', 'Recent', 'a'#0'b', '', 'open'),
+    View.ListItem('activity', 'Recent', 'a' + #0 + 'b', '', 'open'),
     View.ContextMenu(
-      '', [], function(Index: int64): string begin
+      '', [], function(Index: int64): string;
+      begin
         return 'invalid';
       end function
     ),
-    View.PasswordStrength('a'#0'b'),
+    View.PasswordStrength('a' + #0 + 'b'),
     View.PillTabs('tabs', [], 0, Choice),
     View.Breadcrumb([], false, Choice),
     View.Pagination('pages', 12, 12, Choice),
@@ -167,7 +170,7 @@ begin
     View.CodeInput('otp', '12!', 6, '', Change),
     View.CodeInput('otp', '123', 2, '', Change),
     View.Field('name', 'é', Fields.FieldStyle(Capacity := 2), Change),
-    View.Field('name', '', Fields.FieldStyle(Placeholder := 'x'#0'y'), Change),
+    View.Field('name', '', Fields.FieldStyle(Placeholder := 'x' + #0 + 'y'), Change),
     View.Field(
       'pw',
       '',
@@ -201,7 +204,7 @@ end procedure;
 
 // Exercise native input and proposed model changes without opening a window.
 public procedure Run(Ui: Raw.Context);
-  function Draw(Tree: View; Focus: option of string; Live: boolean): array of string;
+  function Draw(Tree: View; Focus: option of [string]; Live: boolean): array of string;
   begin
     var Buffers: Editors.Table := Editors.Open();
     BeginFrame(Ui, 0.016);
@@ -230,7 +233,7 @@ public procedure Run(Ui: Raw.Context);
     const Tree: View := Mapping.MapView(Child, Lift, '');
     Assert.Equal(Empty, Draw(Tree, None, false));
     Assert.Equal(Empty, Draw(Tree, None, false));
-    using const Name: C.Block of C.Char := C.TextBlock('###' + Id);
+    using const Name: C.Block of [C.Char] := C.TextBlock('###' + Id);
     const Target: uint32 := if Id = '' then
       Raw.LastId(Ui)
     else
@@ -270,7 +273,7 @@ public procedure Run(Ui: Raw.Context);
   procedure Pick(Tree: View; Id: string; Offset: float32; Expected: string);
   begin
     FocusOn(Tree, Id);
-    using const Trigger: C.Block of C.Char := C.TextBlock('###' + Id);
+    using const Trigger: C.Block of [C.Char] := C.TextBlock('###' + Id);
     const Bounds: Nav.Rect := Rect(Ui, Raw.MakeId(Ui, Trigger.Address()));
     Assert.IsTrue(Bounds.Height > 0.0);
     Key(Ui, 2, true, 0);

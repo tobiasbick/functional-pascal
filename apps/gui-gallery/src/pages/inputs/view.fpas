@@ -35,7 +35,7 @@ const Languages: array of string := [
   'Rust'
 ];
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Grid(Children: array of View): View;
 begin
@@ -72,7 +72,8 @@ begin
         Placeholder := 'Maya Okafor',
         Capacity := 64
       ),
-      function(Value: string): Local.Message begin
+      function(Value: string): Local.Message;
+      begin
         return Local.Message.Name(Value);
       end function
     ),
@@ -95,7 +96,8 @@ begin
         Hint := 'We never share your email.',
         Capacity := 96
       ),
-      function(Value: string): Local.Message begin
+      function(Value: string): Local.Message;
+      begin
         return Local.Message.Email(Value);
       end function
     ),
@@ -114,7 +116,8 @@ begin
         Placeholder := 'Search projects',
         Capacity := 64
       ),
-      function(Value: string): Local.Message begin
+      function(Value: string): Local.Message;
+      begin
         return Local.Message.Query(Value);
       end function
     )
@@ -124,7 +127,8 @@ begin
       Mode := Fields.Kind.Multiline, Label := 'About',
       Height := 96.0, Hint := 'Markdown is supported.', Capacity := 512
     ),
-    function(Value: string): Local.Message begin
+    function(Value: string): Local.Message;
+    begin
       return Local.Message.About(Value);
     end function
   );
@@ -135,13 +139,15 @@ function Credentials(S: Local.State): View;
 begin
   const Tags: View := View.TagInput(
     'tags', S.Topics, 'Topics', 'Add a topic', 256,
-    function(Value: string): Local.Message begin
+    function(Value: string): Local.Message;
+    begin
       return Local.Message.Topics(Value);
     end function
   );
   const Code: View := View.CodeInput(
     'otp', S.Code, 6, 'Code entered',
-    function(Value: string): Local.Message begin
+    function(Value: string): Local.Message;
+    begin
       return Local.Message.Code(Value);
     end function
   );
@@ -164,7 +170,8 @@ begin
   const Items: array of View := [
     View.Select(
       'country', Countries, S.Country, Fields.SelectStyle(Label := 'Country'),
-      function(Value: int64): Local.Message begin
+      function(Value: int64): Local.Message;
+      begin
         return Local.Message.Country(Value);
       end function
     ),
@@ -173,23 +180,27 @@ begin
       Languages,
       S.Language,
       Fields.SelectStyle(Label := 'Language', Searchable := true, Placeholder := 'Pick a language'),
-      function(Value: int64): Local.Message begin
+      function(Value: int64): Local.Message;
+      begin
         return Local.Message.Language(Value);
       end function
     ),
     View.DatePicker(
-      'due', S.Due, 'Due date', function(Value: Fields.Date): Local.Message begin
+      'due', S.Due, 'Due date', function(Value: Fields.Date): Local.Message;
+      begin
         return Local.Message.Due(Value);
       end function
     ),
     View.NumberInput(
-      'qty', S.Seats, 0.0, 99.0, 'Seats', function(Value: float64): Local.Message begin
+      'qty', S.Seats, 0.0, 99.0, 'Seats', function(Value: float64): Local.Message;
+      begin
         return Local.Message.Seats(Value);
       end function
     )
   ];
   const Color: View := View.ColorPicker(
-    'brand', S.Brand, function(Value: Fields.Color): Local.Message begin
+    'brand', S.Brand, function(Value: Fields.Color): Local.Message;
+    begin
       return Local.Message.Brand(Value);
     end function
   );

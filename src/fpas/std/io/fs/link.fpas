@@ -12,7 +12,7 @@ public type TargetKind = enum
 end enum;
 
 // Read the stored target path of the symbolic link at Path.
-public function ReadTarget(Path: string): result of (string, Fs.IoError);
+public function ReadTarget(Path: string): result of [string, Fs.IoError];
 begin
   return Native.ReadLink(Path);
 end function;
@@ -22,7 +22,7 @@ public function CreateSymbolic(
   Path: string;
   Target: string;
   Kind: TargetKind
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   const Mode: uint64 := if Kind = TargetKind.Directory then
     1
@@ -33,7 +33,7 @@ begin
 end function;
 
 // Create another name at Path for ExistingFile, a regular file on the same filesystem.
-public function CreateHard(Path: string; ExistingFile: string): result of (boolean, Fs.IoError);
+public function CreateHard(Path: string; ExistingFile: string): result of [boolean, Fs.IoError];
 begin
   return Native.CreateLink(Path, ExistingFile, 2);
 end function;

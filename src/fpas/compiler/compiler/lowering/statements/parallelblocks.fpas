@@ -242,9 +242,7 @@ begin
       end if;
     end for;
 
-    GraphNodes[Index] := Node with
-      Arguments := Arguments;
-    end with;
+    GraphNodes[Index] := Node with (Arguments := Arguments);
   end for;
 
   const GraphIndex: int64 := Graphs.AddGraph(UsedTypes, GraphNodes);

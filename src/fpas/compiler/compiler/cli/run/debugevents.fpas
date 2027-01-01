@@ -66,7 +66,7 @@ begin
   end case;
 end function;
 
-function FileLine(FilePath: string; Line: int64): option of string;
+function FileLine(FilePath: string; Line: int64): option of [string];
 begin
   if Line < 1 then
     return None;
@@ -98,7 +98,7 @@ begin
   const Reason: string := Value(Doc, Doc.Root, 'reason');
   const Routine: string := Value(Doc, Doc.Root, 'routine');
   const Place: string := Progress.Display(Path) + ':' + Line + '  ' + Progress.Display(Routine);
-  const Snippet: option of string := FileLine(Path, Number);
+  const Snippet: option of [string] := FileLine(Path, Number);
   const Encoded: string := case Snippet of
     when Some(const Code: string): Json.Quote(Code);
     when None: 'null';
@@ -113,7 +113,7 @@ begin
   end if;
   const Header: string := '  STOP      ' + Reason + '  ' + Place;
   const SourceRow: string := case Snippet of
-    when Some(const Code: string): #10'    > ' + Line + ' | ' + Progress.Display(Code);
+    when Some(const Code: string): #10 + '    > ' + Line + ' | ' + Progress.Display(Code);
     when None: '';
   end case;
   if Human then

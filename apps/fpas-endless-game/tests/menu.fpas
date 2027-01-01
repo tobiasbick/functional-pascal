@@ -38,7 +38,7 @@ end function;
 @Test.Fact
 procedure StartSessionTicksAndClampsSettings();
 begin
-  var Session: Game.Session of (M.Model, M.Action, int64, M.Model) := M.StartSession(M.Model());
+  var Session: Game.Session of [M.Model, M.Action, int64, M.Model] := M.StartSession(M.Model());
   Assert.Equal(0, Session.StepNumber());
   Assert.IsFalse(Session.Model().HasSave());
   Assert.Equal(70, cast Session.Model().Config.MusicVolume as int64);
@@ -115,7 +115,7 @@ begin
   const Empty: M.Model := M.Model();
   const Local: Ui.State := Ui.State();
 
-  const StartGame: Ui.Reply of M.Action := MenuState.Handle(
+  const StartGame: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnStart), Local, Empty, Display
   );
   Assert.Equal(4, StartGame.Changes.Length());
@@ -125,17 +125,17 @@ begin
   Assert.IsTrue(StartGame.Changes[3] is Ui.Change.Panel(Hud.WinInspector, false));
   Assert.IsTrue(StartGame.Action is Some(M.Action.StartNewGame));
 
-  const OpenLoad: Ui.Reply of M.Action := MenuState.Handle(
+  const OpenLoad: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnLoad), Local, Empty, Display
   );
   Assert.IsTrue(OpenLoad.Changes[0] is Ui.Change.Open(MenuView.DialogLoad));
 
-  const OpenSettings: Ui.Reply of M.Action := MenuState.Handle(
+  const OpenSettings: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnSettings), Local, Empty, Display
   );
   Assert.IsTrue(OpenSettings.Changes[0] is Ui.Change.Open(MenuView.DialogSettings));
 
-  const OpenCredits: Ui.Reply of M.Action := MenuState.Handle(
+  const OpenCredits: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnCredits), Local, Empty, Display
   );
   Assert.Equal(3, OpenCredits.Changes.Length());
@@ -157,17 +157,17 @@ begin
     Assert.Equal(Node.Box.Width, Node.Clip.Width);
   end for;
 
-  const CloseWin: Ui.Reply of M.Action := MenuState.Handle(
+  const CloseWin: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.CloseWindow(MenuView.WinCredits), TwoWins, Empty, Display
   );
   Assert.IsTrue(CloseWin.Changes[0] is Ui.Change.Panel(MenuView.WinCredits, false));
 
-  const QuitReply: Ui.Reply of M.Action := MenuState.Handle(
+  const QuitReply: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnQuit), Local, Empty, Display
   );
   Assert.IsTrue(QuitReply.Close);
 
-  const IgnoredContinue: Ui.Reply of M.Action := MenuState.Handle(
+  const IgnoredContinue: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnContinue), Local, Empty, Display
   );
   Assert.Equal(0, IgnoredContinue.Changes.Length());
@@ -214,7 +214,7 @@ end procedure;
 @Test.Fact
 procedure BitmapAssetsKeepTheSkinWithoutAFontTexture();
 begin
-  const Missing: option of Ui.FontAsset := Font.Load([]);
+  const Missing: option of [Ui.FontAsset] := Font.Load([]);
   Assert.IsTrue(Missing is None);
   const Items: array of S.Asset := Assets.LoadAll(Missing);
   Assert.Equal(Assets.ArtCount, Items.Length());

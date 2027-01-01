@@ -10,7 +10,8 @@ Display raw RGBA pixels or an encoded image.
 
 ```pascal fragment=gui-view
   const Sample: View := View.Image(
-    'red', function(): X.Pixels begin
+    'red', function(): X.Pixels;
+    begin
       return X.Pixels(Width := 1, Height := 1, Data := [255, 0, 0, 255]);
     end function, X.Picture(Width := Layout.Extent.Fixed(32.0), Height := Layout.Extent.Fixed(32.0))
   );

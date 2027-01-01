@@ -108,8 +108,8 @@ public type Mixer = record
   end function;
 
   // Return an empty mixer with the requested Settings. No device or thread is opened.
-  public static function Create(Settings: Options): result of (Mixer, AudioError);
-  ensures (Value: result of (Mixer, AudioError)): not Value.IsOk()
+  public static function Create(Settings: Options): result of [Mixer, AudioError];
+  ensures (Value: result of [Mixer, AudioError]): not Value.IsOk()
     or ((Value.Unwrap().Frames() = 0) and (Value.Unwrap().ActiveVoices() = 0));
   begin
     if not Settings.IsValid() then
@@ -120,8 +120,8 @@ public type Mixer = record
   end function;
 
   // Return the current state of Id in Self or a stale voice error.
-  public function State(Self: Mixer; Id: Voice): result of (VoiceState, AudioError);
-  ensures (Value: result of (VoiceState, AudioError)): not Value.IsOk()
+  public function State(Self: Mixer; Id: Voice): result of [VoiceState, AudioError];
+  ensures (Value: result of [VoiceState, AudioError]): not Value.IsOk()
     or (Value.Unwrap().Buffered >=
     0);
   begin
@@ -140,8 +140,8 @@ public type Mixer = record
   public static function Apply(
     var Output: Mixer;
     Commands: array of Command
-  ): result of (boolean, AudioError);
-  ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+  ): result of [boolean, AudioError];
+  ensures (Value: result of [boolean, AudioError]): not Value.IsOk() or Value.Unwrap();
   begin
     if Commands.Length() > Output.Data.Tracks.Settings.MaxCommands then
       return Error(AudioError.LimitExceeded);
@@ -171,8 +171,8 @@ public type Feed = record
     var Output: Mixer;
     Layout: Format;
     Settings: Playback
-  ): result of (Feed, AudioError);
-  ensures (Value: result of (Feed, AudioError)): not Value.IsOk() or (Output.ActiveVoices() > 0);
+  ): result of [Feed, AudioError];
+  ensures (Value: result of [Feed, AudioError]): not Value.IsOk() or (Output.ActiveVoices() > 0);
   begin
     const Id: Voice := try Pool.Admit(var Output.Data.Tracks, Layout, [], Settings);
     return Ok(Feed(Key := Id));
@@ -184,7 +184,7 @@ public type Feed = record
     return Self.Key;
   end function;
 
-  function WritableSlot(Self: Feed; Output: Mixer): result of (int64, AudioError);
+  function WritableSlot(Self: Feed; Output: Mixer): result of [int64, AudioError];
   begin
     const Slot: int64 := try Pool.Lookup(Output.Data.Tracks, Self.Key);
     if Output.Data.Tracks.Slots[Slot].Stopping then
@@ -195,16 +195,16 @@ public type Feed = record
   end function;
 
   // Append Chunk to Self in Output. Return true on success or an error without consuming frames.
-  public function Push(Self: Feed; var Output: Mixer; Chunk: Clip): result of (boolean, AudioError);
-  ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+  public function Push(Self: Feed; var Output: Mixer; Chunk: Clip): result of [boolean, AudioError];
+  ensures (Value: result of [boolean, AudioError]): not Value.IsOk() or Value.Unwrap();
   begin
     const Slot: int64 := try Self.WritableSlot(Output);
     return Voices.Push(var Output.Data.Tracks.Slots[Slot], Chunk.SourceFormat(), Chunk.Samples());
   end function;
 
   // End input to Self in Output. Return true when accepted. A short final feed starts without further prefill.
-  public function Finish(Self: Feed; var Output: Mixer): result of (boolean, AudioError);
-  ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+  public function Finish(Self: Feed; var Output: Mixer): result of [boolean, AudioError];
+  ensures (Value: result of [boolean, AudioError]): not Value.IsOk() or Value.Unwrap();
   begin
     const Slot: int64 := try Self.WritableSlot(Output);
     const Done: boolean := try Voices.Finish(var Output.Data.Tracks.Slots[Slot]);
@@ -222,8 +222,8 @@ public function Play(
   var Output: Mixer;
   Sound: Clip;
   Settings: Playback
-): result of (Voice, AudioError);
-ensures (Value: result of (Voice, AudioError)): not Value.IsOk() or (Output.ActiveVoices() > 0);
+): result of [Voice, AudioError];
+ensures (Value: result of [Voice, AudioError]): not Value.IsOk() or (Output.ActiveVoices() > 0);
 begin
   if Sound.Frames() = 0 then
     return Error(AudioError.InvalidData);
@@ -237,15 +237,15 @@ public function Control(
   var Output: Mixer;
   Id: Voice;
   Action: Change
-): result of (boolean, AudioError);
-ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+): result of [boolean, AudioError];
+ensures (Value: result of [boolean, AudioError]): not Value.IsOk() or Value.Unwrap();
 begin
   return Engine.Control(var Output.Data, Id, Action);
 end function;
 
 // Collect the oldest terminal report in Output or return None.
-public function Poll(var Output: Mixer): option of Completion;
-ensures (Value: option of Completion): (Value is Some(_)) or (Output.Data.Tracks.Pending = 0);
+public function Poll(var Output: Mixer): option of [Completion];
+ensures (Value: option of [Completion]): (Value is Some(_)) or (Output.Data.Tracks.Pending = 0);
 begin
   return Pool.Poll(var Output.Data.Tracks);
 end function;
@@ -256,15 +256,15 @@ public function SetBusGain(
   Group: Bus;
   Gain: float64;
   Frames: int64
-): result of (boolean, AudioError);
-ensures (Value: result of (boolean, AudioError)): not Value.IsOk() or Value.Unwrap();
+): result of [boolean, AudioError];
+ensures (Value: result of [boolean, AudioError]): not Value.IsOk() or Value.Unwrap();
 begin
   return Engine.SetBusGain(var Output.Data, Group, Gain, Frames);
 end function;
 
 // Render Frames from Output in stable slot order. Return exactly Frames stereo pairs on success.
-public function Render(var Output: Mixer; Frames: int64): result of (Block, AudioError);
-ensures (Value: result of (Block, AudioError)): not Value.IsOk() or (Value.Unwrap().Frames() =
+public function Render(var Output: Mixer; Frames: int64): result of [Block, AudioError];
+ensures (Value: result of [Block, AudioError]): not Value.IsOk() or (Value.Unwrap().Frames() =
   Frames);
 begin
   return Engine.Render(var Output.Data, Frames);

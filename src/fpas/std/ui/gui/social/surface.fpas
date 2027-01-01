@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Navigation.Native as N;
 uses Std.Ui.Gui.Social as S;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 #if target.os = 'web'
 // Read an alternate gesture for this fitted image. A zero result keeps pointer handling.
@@ -140,12 +142,12 @@ begin
 end procedure;
 
 // Report gestures in normalized image coordinates, excluding the margins.
-public procedure Draw of M(
-  var F: W.FrameState of M;
+public procedure Draw of [M](
+  var F: W.FrameState of [M];
   Key: cpointer of C.Char;
   Pic: S.Image;
   Handle: uint64;
-  Start: option of S.Point;
+  Start: option of [S.Point];
   Area: boolean;
   Change: function(Value: S.Gesture): M
 );
@@ -153,7 +155,7 @@ begin
   const Aspect: float32 := (cast Pic.Width as float32) / (cast Pic.Height as float32);
   const Id: uint32 := R.MakeId(F.Ui, Key);
   const Fill: R.Extent := R.Extent(Kind := R.SizeKind.Grow, Value := 1.0);
-  using const Data: C.Block of SurfaceData := C.Allocate(1);
+  using const Data: C.Block of [SurfaceData] := C.Allocate(1);
   var Origin: S.Point := S.Point();
   if Start is Some(_) then
     Origin := Start.Unwrap();

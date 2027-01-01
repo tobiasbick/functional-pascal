@@ -32,7 +32,7 @@ function RunExclusion(Limit: int64): boolean;
     Total: Atomics.I64;
     Overlap: Atomics.I64;
     Id: int64
-  ): result of (boolean, Fault);
+  ): result of [boolean, Fault];
   begin
     for Step: int64 := 0 to 19 do
       using const Guard: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
@@ -62,25 +62,30 @@ begin
   const MaxActive: Atomics.I64 := Atomics.NewI64(0);
   const Total: Atomics.I64 := Atomics.NewI64(0);
   const Overlap: Atomics.I64 := Atomics.NewI64(0);
-  const Outcome: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const T0: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+  const Outcome: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const T0: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           return Worker(Lock, Active, MaxActive, Total, Overlap, 0);
         end function
       );
-      const T1: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const T1: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           return Worker(Lock, Active, MaxActive, Total, Overlap, 1);
         end function
       );
-      const T2: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const T2: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           return Worker(Lock, Active, MaxActive, Total, Overlap, 2);
         end function
       );
-      const T3: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const T3: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           return Worker(Lock, Active, MaxActive, Total, Overlap, 3);
         end function
       );
@@ -102,16 +107,18 @@ end function;
 procedure RunCancelBeforeAndAfter(Limit: int64);
 begin
   const Lock: Mutex.Mutex := Mutex.Open();
-  const Entered: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const Acquired: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Entered: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const Acquired: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
   const Unwound: Atomics.I64 := Atomics.NewI64(0);
 
-  const Outcome: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+  const Outcome: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
       // Phase 1: Cancel a waiter before it acquires the mutex.
       using const Holder: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
-      const Waiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const Waiter: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Mailboxes.Offer(Entered, true);
           using const Inner: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
           discard Mailboxes.Offer(Acquired, true);
@@ -134,12 +141,14 @@ begin
 
   // Re-test using explicit nested scope for Holder so we verify acquisition after cancel AND cancel after acquisition.
   const Lock2: Mutex.Mutex := Mutex.Open();
-  const WaiterReady: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const HolderReady: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const AfterResult: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
-      const HolderTask: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+  const WaiterReady: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const HolderReady: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const AfterResult: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
+      const HolderTask: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           using const G: Mutex.Guard := Mutex.Lock(Lock2).Unwrap();
           using const Track: UnlockCounter := UnlockCounter(Releases := Unwound);
           discard Mailboxes.Offer(HolderReady, true);
@@ -152,8 +161,9 @@ begin
       Assert.IsTrue(Mutex.TryLock(Lock2).Unwrap() is None);
 
       // Queue a waiter that should be cancelled BEFORE acquisition.
-      const CancelledWaiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const CancelledWaiter: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Mailboxes.Offer(WaiterReady, true);
           using const G: Mutex.Guard := Mutex.Lock(Lock2).Unwrap();
           return Ok(true);
@@ -189,8 +199,9 @@ end procedure;
 procedure RunTimeoutAndClose(Limit: int64);
 begin
   const Lock: Mutex.Mutex := Mutex.Open();
-  const Outcome: result of (boolean, Fault) := Tasks.Run(
-    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+  const Outcome: result of [boolean, Fault] := Tasks.Run(
+    function(Scope: Tasks.Scope): result of [boolean, Fault];
+    begin
       using const Held: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
       // Repeated timeouts must leave zero leaked waiter registrations.
       for I: int64 := 0 to 9 do
@@ -198,9 +209,10 @@ begin
         Assert.IsTrue(Mutex.LockWithin(Lock, 15) is Error(Mutex.MutexError.TimedOut));
       end for;
 
-      const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-      const Blocked: Tasks.Handle of (boolean, Fault) := Tasks.Start(
-        Scope, function(): result of (boolean, Fault) begin
+      const Ready: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+      const Blocked: Tasks.Handle of [boolean, Fault] := Tasks.Start(
+        Scope, function(): result of [boolean, Fault];
+        begin
           discard Mailboxes.Offer(Ready, true);
           return case Mutex.Lock(Lock) of
             when Ok(_): Ok(false);

@@ -5,9 +5,13 @@ program LibraryFeatures;
 uses Std.Interop.C as C;
 uses Std.Process as Process;
 
-library Features 'fpas-ffi-features';
+library Features
+  base 'fpas-ffi-features';
+end library;
 
-library Absent 'fpas-ffi-features-absent';
+library Absent
+  base 'fpas-ffi-features-absent';
+end library;
 
 @C.Layout
 type Pair = record
@@ -59,7 +63,5 @@ begin
   if Total() <> 60 then
     panic('C did not receive the writes to its variables');
   end if;
-end;
-
 end program;
 

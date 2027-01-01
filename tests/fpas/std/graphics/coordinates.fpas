@@ -249,7 +249,7 @@ begin
     720,
     G.Camera(X := 100, Y := 50, Zoom := 2)
   ).Unwrap();
-  const Clipped: option of G.Rect := G.Project(
+  const Clipped: option of [G.Rect] := G.Project(
     CamCover,
     G.Rect(X := 110, Y := 60, Width := 50, Height := 40),
     Some(G.Rect(X := 40, Y := 30, Width := 60, Height := 50))
@@ -271,37 +271,21 @@ begin
   const BaseCover: G.Viewport := WideCover;
   Assert.IsTrue(BaseCover.IsValid());
 
-  var Bad: G.Viewport := BaseCover with
-    ScaleX := 0.0;
-  end with;
+  var Bad: G.Viewport := BaseCover with (ScaleX := 0.0);
   Assert.IsFalse(Bad.IsValid());
-  Bad := BaseCover with
-    ScaleX := 32769.0;
-  end with;
+  Bad := BaseCover with (ScaleX := 32769.0);
   Assert.IsFalse(Bad.IsValid());
-  Bad := BaseCover with
-    ScaleY := 0.0;
-  end with;
+  Bad := BaseCover with (ScaleY := 0.0);
   Assert.IsFalse(Bad.IsValid());
-  Bad := BaseCover with
-    ScaleY := 32769.0;
-  end with;
+  Bad := BaseCover with (ScaleY := 32769.0);
   Assert.IsFalse(Bad.IsValid());
-  Bad := BaseCover with
-    CropOriginX := -0.5;
-  end with;
+  Bad := BaseCover with (CropOriginX := -0.5);
   Assert.IsFalse(Bad.IsValid());
-  Bad := BaseCover with
-    CropOriginX := 16385.0;
-  end with;
+  Bad := BaseCover with (CropOriginX := 16385.0);
   Assert.IsFalse(Bad.IsValid());
-  Bad := BaseCover with
-    CropOriginY := -0.5;
-  end with;
+  Bad := BaseCover with (CropOriginY := -0.5);
   Assert.IsFalse(Bad.IsValid());
-  Bad := BaseCover with
-    CropOriginY := 16385.0;
-  end with;
+  Bad := BaseCover with (CropOriginY := 16385.0);
   Assert.IsFalse(Bad.IsValid());
 end procedure;
 

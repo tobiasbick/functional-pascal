@@ -34,7 +34,7 @@ begin
   return 'Missing runtime archive ' + Path + '. Run fpas runtime build --force.';
 end function;
 
-function Publish(Path: string; Data: array of uint8): result of (boolean, Fs.IoError);
+function Publish(Path: string; Data: array of uint8): result of [boolean, Fs.IoError];
 begin
   discard try Dir.CreateAll(Paths.Parent(Path, Paths.NativeStyle()));
   return Cache.Publish(Path, Data);
@@ -93,14 +93,14 @@ begin
   end case;
 end function;
 
-function SelectArchive(Data: array of uint8; Digest: array of uint8): result of (boolean, string);
+function SelectArchive(Data: array of uint8; Digest: array of uint8): result of [boolean, string];
 begin
   Archive.Selected := try Archive.Decode(Data);
   Analysis.ArchiveId := Fingerprints.Text(Digest);
   return Ok(true);
 end function;
 
-function Load(Path: string; Custom: boolean; Exe: string): result of (boolean, string);
+function Load(Path: string; Custom: boolean; Exe: string): result of [boolean, string];
 begin
   if not Custom then
     case Fs.Stat(Path) of
@@ -142,14 +142,14 @@ function Rebuild(
   Custom: boolean;
   Force: boolean;
   Exe: string
-): result of (boolean, string);
+): result of [boolean, string];
 begin
   if not Force and (try Load(Path, Custom, Exe)) then
     return Ok(false);
   end if;
 
   Inputs.BeginBuildCapture();
-  const Built: result of (array of uint8, string) := Native.BuildArchive();
+  const Built: result of [array of uint8, string] := Native.BuildArchive();
   const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
   const Data: array of uint8 := try Built;
   if not Snapshot.Consistent or not Inputs.MatchesAll(Snapshot.Files) then
@@ -180,7 +180,7 @@ function BuildWithLock(
   Custom: boolean;
   Force: boolean;
   Exe: string
-): result of (result of (boolean, string), Fs.IoError);
+): result of [result of [boolean, string], Fs.IoError];
 begin
   using const Lock: FileNative.FileLock := try File.LockWithin(Path + '.lock', 120000);
   return Ok(Rebuild(Path, Custom, Force, Exe));
@@ -193,7 +193,7 @@ public function Prepare(
   Custom: boolean;
   Force: boolean;
   Exe: string
-): result of (boolean, string);
+): result of [boolean, string];
 requires Path <> '';
 begin
   if not Force and (try Load(Path, Custom, Exe)) then
@@ -205,7 +205,7 @@ begin
   end if;
 
   return case BuildWithLock(Path, Custom, Force, Exe) of
-    when Ok(const Built: result of (boolean, string)): Built;
+    when Ok(const Built: result of [boolean, string]): Built;
     when Error(_): Error('Cannot lock runtime archive ' + Path);
   end case;
 end function;

@@ -10,16 +10,16 @@ uses Std.Ui.Tui.Views as Views;
 uses Gallery.Pages.DataGrid.State as Local;
 uses Shared.People as P;
 
-function Line of M(Text: string): Views.View of M;
+function Line of [M](Text: string): Views.View of [M];
 begin
   return Views.View.Text(Text, Tui.Style());
 end function;
 
-function Headings of M(
+function Headings of [M](
   Editing: boolean;
   Lift: escaping function(Value: Local.Message): M
-): Views.View of M;
-  function Heading(Key: string; Name: string; Width: int64): Views.View of M;
+): Views.View of [M];
+  function Heading(Key: string; Name: string; Width: int64): Views.View of [M];
   begin
     const Caption: string := Views.Cell(Name + ' [' + Key + ']', Width);
     if Editing then
@@ -41,12 +41,12 @@ begin
   );
 end function;
 
-function RecordRow of M(
+function RecordRow of [M](
   S: Local.State;
   Index: int64;
   Ink: Tui.Style;
   Lift: function(Value: Local.Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   const Id: int64 := S.Rows[Index];
   const Person: P.Person := S.Data.Items[Id];
@@ -90,11 +90,11 @@ begin
   );
 end function;
 
-function Contributors of M(
+function Contributors of [M](
   S: Local.State;
   Ink: Tui.Style;
   Lift: escaping function(Value: Local.Message): M
-): array of Views.View of M;
+): array of Views.View of [M];
 begin
   const Names: array of string := ['Name', '', 'Team', 'Commits', 'Score'];
   const Count: int64 := S.Rows.Length();
@@ -109,7 +109,7 @@ begin
   else
     ' ↑'
   end if) + '   Row ' + P.Num(Position) + ' / ' + P.Num(Count);
-  const Lines: array of Views.View of M := [
+  const Lines: array of Views.View of [M] := [
     if (Count = 0) or (S.Editing <> Local.Mode.Browse) then
       Views.View.Link('first', Header, Lift(Local.Message.Find), Ink)
     else
@@ -118,8 +118,9 @@ begin
     Headings(S.Editing <> Local.Mode.Browse, Lift)
   ];
   const Start: int64 := (S.Cursor div Local.PageSize) * Local.PageSize;
-  const Rows: array of Views.View of M := array.Generate(
-    Local.PageSize, function(Offset: int64): Views.View of M begin
+  const Rows: array of Views.View of [M] := array.Generate(
+    Local.PageSize, function(Offset: int64): Views.View of [M];
+    begin
       const I: int64 := Start + Offset;
       if I < Count then
         return RecordRow(S, I, Ink, Lift);
@@ -149,12 +150,12 @@ begin
   return Lines + Rows + [Views.View.Text('Selected: ' + P.Num(Selected) + '   ' + Email, Ink)];
 end function;
 
-function Commands of M(
+function Commands of [M](
   S: Local.State;
   Width: int64;
   Ink: Tui.Style;
   Lift: function(Value: Local.Message): M
-): array of Views.View of M;
+): array of Views.View of [M];
 begin
   if S.Editing = Local.Mode.Filter then
     return [
@@ -175,7 +176,7 @@ begin
   else
     '/ Filter: ' + Tui.Clip(S.Query, Width - 10)
   end if;
-  const Filter: Views.View of M := Views.View.Link(
+  const Filter: Views.View of [M] := Views.View.Link(
     'filter',
     Hint,
     Lift(Local.Message.Find),
@@ -192,11 +193,11 @@ begin
   ];
 end function;
 
-function Files of M(
+function Files of [M](
   S: Local.State;
   Ink: Tui.Style;
   Lift: function(Value: Local.Message): M
-): array of Views.View of M;
+): array of Views.View of [M];
 begin
   const Names: array of string := ['src', 'ui', '      button.c', '    main.c', '  README.md'];
   const Sizes: array of string := [
@@ -208,8 +209,8 @@ begin
   ];
   const Paths: array of string := ['', '', 'src/ui/button.c', 'src/main.c', 'README.md'];
   const Rows: array of int64 := Local.Tree(S);
-  var Lines: array of Views.View of M := [
-    Views.View.Text(#10'File tree               Files        Size', Ink)
+  var Lines: array of Views.View of [M] := [
+    Views.View.Text(#10 + 'File tree               Files        Size', Ink)
   ];
   for I: int64 := 0 to Rows.Length() - 1 do
     const Id: int64 := Rows[I];
@@ -255,12 +256,12 @@ end function;
 
 // Show the current table page and tree from S. Limit editors to Width cells and mark cursors in Ink.
 // Lift converts each page event to message type M.
-public function Content of M(
+public function Content of [M](
   S: Local.State;
   Width: int64;
   Ink: Tui.Style;
   Lift: escaping function(Value: Local.Message): M
-): Views.View of M;
+): Views.View of [M];
 begin
   var Preview: Local.State := S;
   if (S.Editing = Local.Mode.Filter) and (S.Draft.Text <> S.Query) then

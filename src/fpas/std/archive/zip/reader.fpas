@@ -21,7 +21,7 @@ end enum;
 type Source = record
   Kind: SourceKind;
   Data: array of uint8;
-  Channel: option of File.FileChannel;
+  Channel: option of [File.FileChannel];
   FileSize: uint64;
 end record;
 
@@ -73,7 +73,7 @@ function ReadRange(
   Src: Source;
   Offset: uint64;
   Count: uint64
-): result of (array of uint8, Format.ZipError);
+): result of [array of uint8, Format.ZipError];
 begin
   if Src.Kind = SourceKind.Memory then
     return Format.ReadSliceBytes(Src.Data, Offset, Count);
@@ -88,7 +88,7 @@ begin
 end function;
 
 // Locate and validate the single-volume ZIP32 end of central directory record.
-function FindEocd(Src: Source; Budget: Format.Limits): result of (EocdInfo, Format.ZipError);
+function FindEocd(Src: Source; Budget: Format.Limits): result of [EocdInfo, Format.ZipError];
 begin
   if Src.FileSize < Format.EocdMinSize then
     return Error(Format.ZipError.Truncated);
@@ -188,7 +188,7 @@ begin
   );
 end function;
 
-function CheckUnsupportedFlags(Flags: uint16): result of (boolean, Format.ZipError);
+function CheckUnsupportedFlags(Flags: uint16): result of [boolean, Format.ZipError];
 begin
   const Forbidden: uint16 := Format.FlagEncrypted or Format.FlagStrongEncrypted
     or Format.FlagMaskedHeader;
@@ -199,7 +199,7 @@ begin
   return Ok(true);
 end function;
 
-function DecodeMethod(MethodCode: uint16): result of (Format.Method, Format.ZipError);
+function DecodeMethod(MethodCode: uint16): result of [Format.Method, Format.ZipError];
 begin
   if MethodCode = Format.MethodStored then
     return Ok(Format.Method.Stored);
@@ -217,12 +217,12 @@ function ParseCentralDirectory(
   Src: Source;
   Eocd: EocdInfo;
   Budget: Format.Limits
-): result of (array of PendingLocal, Format.ZipError);
+): result of [array of PendingLocal, Format.ZipError];
 begin
   const CdBytes: array of uint8 := try ReadRange(Src, Eocd.CdOffset, Eocd.CdSize);
   const CdLen: int64 := CdBytes.Length();
   var Cursor: int64 := 0;
-  var Entries: ArrayList.Buffer of PendingLocal := ArrayList.Empty();
+  var Entries: ArrayList.Buffer of [PendingLocal] := ArrayList.Empty();
   var EntryIdx: uint64 := 0;
   while EntryIdx < Eocd.TotalEntries do
     if CdLen - Cursor < cast Format.CentralHeaderFixedSize as int64 then
@@ -350,7 +350,7 @@ function ValidateLocalEntry(
   Src: Source;
   Item: PendingLocal;
   CdOffset: uint64
-): result of (VerifiedLocal, Format.ZipError);
+): result of [VerifiedLocal, Format.ZipError];
 begin
   var HeaderEnd: uint64 := 0;
   case Format.CheckedAddU64(Item.Info.LocalHeaderOffset, Format.LocalHeaderFixedSize) of
@@ -501,10 +501,7 @@ begin
     end if;
   end if;
 
-  const Verified: Format.EntryInfo := Item.Info with
-    DataOffset := DataOffset;
-    DataEnd := DataEnd;
-  end with;
+  const Verified: Format.EntryInfo := Item.Info with (DataOffset := DataOffset, DataEnd := DataEnd);
   return Ok(
     VerifiedLocal(
       Span := EntrySpan(Start := Item.Info.LocalHeaderOffset, Stop := SpanEnd),
@@ -522,7 +519,7 @@ begin
   return Left.Stop < Right.Stop;
 end function;
 
-function CheckOverlaps(Spans: array of EntrySpan): result of (boolean, Format.ZipError);
+function CheckOverlaps(Spans: array of EntrySpan): result of [boolean, Format.ZipError];
 begin
   if Spans.Length() <= 1 then
     return Ok(true);
@@ -541,13 +538,13 @@ end function;
 function InspectSource(
   Src: Source;
   Options: Format.ReadOptions
-): result of (Format.Archive, Format.ZipError);
+): result of [Format.Archive, Format.ZipError];
 begin
   discard try Format.ValidateBudget(Options.Budget);
   const Eocd: EocdInfo := try FindEocd(Src, Options.Budget);
   const Pending: array of PendingLocal := try ParseCentralDirectory(Src, Eocd, Options.Budget);
-  var Entries: ArrayList.Buffer of Format.EntryInfo := ArrayList.Empty();
-  var Spans: ArrayList.Buffer of EntrySpan := ArrayList.Empty();
+  var Entries: ArrayList.Buffer of [Format.EntryInfo] := ArrayList.Empty();
+  var Spans: ArrayList.Buffer of [EntrySpan] := ArrayList.Empty();
   for Item: PendingLocal in Pending do
     const Checked: VerifiedLocal := try ValidateLocalEntry(Src, Item, Eocd.CdOffset);
     ArrayList.Append(var Spans, Checked.Span);
@@ -565,7 +562,7 @@ end function;
 public function InspectBytes(
   Data: array of uint8;
   Options: Format.ReadOptions
-): result of (Format.Archive, Format.ZipError);
+): result of [Format.Archive, Format.ZipError];
 begin
   return InspectSource(MemorySource(Data), Options);
 end function;
@@ -575,7 +572,7 @@ public function InspectFile(
   Channel: File.FileChannel;
   FileSize: uint64;
   Options: Format.ReadOptions
-): result of (Format.Archive, Format.ZipError);
+): result of [Format.Archive, Format.ZipError];
 begin
   return InspectSource(FileSource(Channel, FileSize), Options);
 end function;
@@ -584,7 +581,7 @@ function ValidateEntryBounds(
   Src: Source;
   Info: Format.EntryInfo;
   Options: Format.ReadOptions
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   discard try Format.ValidateBudget(Options.Budget);
   if Format.IsSpecialEntry(Info) then
@@ -613,7 +610,7 @@ end function;
 function ReadStoredToBuffer(
   Src: Source;
   Info: Format.EntryInfo
-): result of (array of uint8, Format.ZipError);
+): result of [array of uint8, Format.ZipError];
 begin
   if Info.CompressedSize <> Info.UncompressedSize then
     return Error(Format.ZipError.SizeMismatch);
@@ -643,7 +640,7 @@ function ReadDeflatedToBuffer(
   Src: Source;
   Info: Format.EntryInfo;
   Options: Format.ReadOptions
-): result of (array of uint8, Format.ZipError);
+): result of [array of uint8, Format.ZipError];
 begin
   const DecOpts: Deflate.DecoderOptions := Deflate.DecoderOptions(
     MaxOutputBytes := Some(Info.UncompressedSize),
@@ -743,7 +740,7 @@ function ReadEntryFromSource(
   Src: Source;
   Info: Format.EntryInfo;
   Options: Format.ReadOptions
-): result of (array of uint8, Format.ZipError);
+): result of [array of uint8, Format.ZipError];
 begin
   discard try ValidateEntryBounds(Src, Info, Options);
   return case Info.Method of
@@ -756,7 +753,7 @@ function VerifyDirectoryPayload(
   Src: Source;
   Info: Format.EntryInfo;
   Options: Format.ReadOptions
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   if Info.UncompressedSize <> 0 then
     return Error(Format.ZipError.SizeMismatch);
@@ -791,7 +788,7 @@ public function ReadEntryBytes(
   Data: array of uint8;
   Info: Format.EntryInfo;
   Options: Format.ReadOptions
-): result of (array of uint8, Format.ZipError);
+): result of [array of uint8, Format.ZipError];
 begin
   return ReadEntryFromSource(MemorySource(Data), Info, Options);
 end function;
@@ -802,7 +799,7 @@ public function ReadEntryFile(
   FileSize: uint64;
   Info: Format.EntryInfo;
   Options: Format.ReadOptions
-): result of (array of uint8, Format.ZipError);
+): result of [array of uint8, Format.ZipError];
 begin
   return ReadEntryFromSource(FileSource(Channel, FileSize), Info, Options);
 end function;
@@ -810,7 +807,7 @@ end function;
 function WriteStageChunk(
   var Stage: Extract.Session;
   Chunk: array of uint8
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   if Chunk.Length() = 0 then
     return Ok(true);
@@ -828,7 +825,7 @@ function StreamStoredToStage(
   Src: Source;
   Info: Format.EntryInfo;
   var Stage: Extract.Session
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   if Info.CompressedSize <> Info.UncompressedSize then
     return Error(Format.ZipError.SizeMismatch);
@@ -858,7 +855,7 @@ function StreamDeflatedToStage(
   Info: Format.EntryInfo;
   Budget: Format.Limits;
   var Stage: Extract.Session
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   const DecOpts: Deflate.DecoderOptions := Deflate.DecoderOptions(
     MaxOutputBytes := Some(Info.UncompressedSize),
@@ -957,7 +954,7 @@ function PrevalidateForExtract(
   Arch: Format.Archive;
   Options: Format.ExtractOptions;
   PathLim: Paths.PathLimits
-): result of (boolean, Format.ZipError);
+): result of [boolean, Format.ZipError];
 begin
   if cast Arch.Entries.Length() as uint64 > Options.Budget.MaxEntries then
     return Error(Format.ZipError.LimitExceeded);
@@ -1011,7 +1008,7 @@ function CreateStageOrZipError(
   Destination: string;
   Limits: Extract.ExtractLimits;
   Policy: Paths.PathPolicy
-): result of (Extract.Session, Format.ZipError);
+): result of [Extract.Session, Format.ZipError];
 begin
   case Extract.CreateStageWithPolicy(Destination, Limits, Policy) of
     when Ok(const Created: Extract.Session):
@@ -1025,7 +1022,7 @@ function ExtractSourceToDirectory(
   Src: Source;
   Destination: string;
   Options: Format.ExtractOptions
-): result of (uint64, Format.ZipError);
+): result of [uint64, Format.ZipError];
 begin
   const ReadOpts: Format.ReadOptions := Format.ReadOptions(
     Budget := Options.Budget,
@@ -1063,7 +1060,7 @@ begin
         when Error(const Cause: Extract.ExtractError):
           return Format.RollbackAndFail(var Stage, Format.ZipError.ExtractFailed(Cause));
       end case;
-      const StreamOutcome: result of (boolean, Format.ZipError) := case Entry.Method of
+      const StreamOutcome: result of [boolean, Format.ZipError] := case Entry.Method of
         when Format.Method.Stored: StreamStoredToStage(Src, Entry, var Stage);
         when Format.Method.Deflated: StreamDeflatedToStage(Src, Entry, Options.Budget, var Stage);
       end case;
@@ -1096,7 +1093,7 @@ public function ExtractBytesToDirectory(
   Data: array of uint8;
   Destination: string;
   Options: Format.ExtractOptions
-): result of (uint64, Format.ZipError);
+): result of [uint64, Format.ZipError];
 begin
   return ExtractSourceToDirectory(MemorySource(Data), Destination, Options);
 end function;
@@ -1107,7 +1104,7 @@ public function ExtractFileToDirectory(
   FileSize: uint64;
   Destination: string;
   Options: Format.ExtractOptions
-): result of (uint64, Format.ZipError);
+): result of [uint64, Format.ZipError];
 begin
   return ExtractSourceToDirectory(FileSource(Channel, FileSize), Destination, Options);
 end function;

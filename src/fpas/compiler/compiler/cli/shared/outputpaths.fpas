@@ -51,9 +51,7 @@ end function;
 public function Location(Place: Diagnostics.Location): string;
 begin
   return Diagnostics.FormatLocation(
-    Place with
-      FilePath := Absolute(Place.FilePath);
-    end with
+    Place with (FilePath := Absolute(Place.FilePath))
   );
 end function;
 
@@ -75,12 +73,12 @@ begin
   if (Path = '') or (#0 in Path) or ('..' in S.Split(S.Replace(Path, #92, '/'), '/')) then
     return false;
   end if;
-  const Root: result of (string, Fs.IoError) := Paths.Absolute('.');
-  const Full: result of (string, Fs.IoError) := Paths.Absolute(Path);
+  const Root: result of [string, Fs.IoError] := Paths.Absolute('.');
+  const Full: result of [string, Fs.IoError] := Paths.Absolute(Path);
   if (Root is Error(_)) or (Full is Error(_)) then
     return false;
   end if;
-  const Relative: option of string := Paths.RelativeTo(Root.Unwrap(), Full.Unwrap(), Style);
+  const Relative: option of [string] := Paths.RelativeTo(Root.Unwrap(), Full.Unwrap(), Style);
   if Relative = None then
     return false;
   end if;

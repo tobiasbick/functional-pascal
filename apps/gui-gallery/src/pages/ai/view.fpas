@@ -13,11 +13,11 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Ai.State as D;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of A.Event;
+type View = Gui.View of [A.Event];
 
-type SocialItem = S.Item of (A.Event, View);
+type SocialItem = S.Item of [A.Event, View];
 
-type Scene = A.Scene of (A.Event, View);
+type Scene = A.Scene of [A.Event, View];
 
 function Change(E: A.Event): A.Event;
 begin

@@ -50,7 +50,7 @@ begin
   end if;
 
   return if (Past + 1 < Data.Length()) and (Data[Past + 1] = 10) then
-    #13#10
+    #13 + #10
   else
     #13
   end if;
@@ -61,7 +61,7 @@ begin
   const Data: array of uint8 := Document.Text;
   var At: int64 := First;
   var Lines: int64 := 0;
-  var Pieces: ArrayList.Buffer of Piece := ArrayList.Empty();
+  var Pieces: ArrayList.Buffer of [Piece] := ArrayList.Empty();
   while At < Past do
     const Stop: int64 := Directives.HiddenPast(Document.Hidden, At);
     if Stop > At then
@@ -96,8 +96,8 @@ public function Read(Document: Directives.Document): Source;
 begin
   const Prefix: int64 := Utf8.BomLength(Document.Text);
   var At: int64 := Prefix;
-  var Words: ArrayList.Buffer of Tokens.Token := ArrayList.Empty();
-  var Gaps: ArrayList.Buffer of Gap := ArrayList.Empty();
+  var Words: ArrayList.Buffer of [Tokens.Token] := ArrayList.Empty();
+  var Gaps: ArrayList.Buffer of [Gap] := ArrayList.Empty();
   repeat
     const Token: Tokens.Token := Tokens.Read(Document, At);
     ArrayList.Append(var Gaps, ReadGap(Document, At, Token.At));
@@ -106,7 +106,7 @@ begin
     if Token.Tag = Tokens.Kind.Eof then
       break;
     end if;
-  until false;
+  end repeat until false;
 
   return Source(
     Document := Document, Words := ArrayList.Finish(Words), Gaps := ArrayList.Finish(Gaps),
@@ -147,6 +147,12 @@ begin
     and (Input.Document.Tokens[Word.At] = 36);
 end function;
 
+// Return true if Index starts the closing 'end unit' of Input.
+public function IsUnitEnd(Input: Source; Index: int64): boolean;
+begin
+  return (Index = Input.Words.Length() - 4) and (Input.Words[Index + 1].Word = 'unit');
+end function;
+
 // Test whether the original gap at Index contains a line ending or a target region.
 public function HasBreak(Input: Source; Index: int64): boolean;
 begin
@@ -157,7 +163,8 @@ begin
 
   return Arrays.Any(
     Trivia.Pieces,
-    function(Part: Piece): boolean begin
+    function(Part: Piece): boolean;
+    begin
       return Part.Hidden or (Part.Lines > 0);
     end function
   );
@@ -234,7 +241,7 @@ begin
       end if;
     end for;
     const Last: int64 := FirstGap.Pieces.Length() - 1;
-    if (Last >= 0) and not FirstGap.Pieces[Last].Hidden and (Index <> Before.Words.Length() - 4)
+    if (Last >= 0) and not FirstGap.Pieces[Last].Hidden and not IsUnitEnd(Before, Index)
       and (Left.Tag <> Tokens.Kind.Eof) and ((Index = 0) or (FirstGap.Pieces[Last].Lines > 0))
       and ((FirstGap.Lines > 1) <> (SecondGap.Lines > 1))
     then

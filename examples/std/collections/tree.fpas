@@ -7,7 +7,7 @@ uses Std.Console as Console;
 
 procedure Run();
 begin
-  var Menu: Tree.Arena of string := Tree.Empty();
+  var Menu: Tree.Arena of [string] := Tree.Empty();
   const OpenItem: Tree.NodeId := Tree.Leaf(var Menu, 'Open');
   const SaveItem: Tree.NodeId := Tree.Leaf(var Menu, 'Save');
 
@@ -20,7 +20,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

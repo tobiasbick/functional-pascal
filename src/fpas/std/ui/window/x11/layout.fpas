@@ -99,15 +99,15 @@ public type State = record
   // Core keyboard XKB device identifier, or -1 when unavailable.
   public XkbDeviceId: int32;
   // Owned xkb_context handle when XKB text resolution is active.
-  public XkbContext: option of cpointer of C.Untyped;
+  public XkbContext: option of [cpointer of C.Untyped];
   // Owned xkb_keymap handle for the active keyboard layout.
-  public XkbKeymap: option of cpointer of C.Untyped;
+  public XkbKeymap: option of [cpointer of C.Untyped];
   // Owned xkb_state handle tracking active modifiers and layout group.
-  public XkbState: option of cpointer of C.Untyped;
+  public XkbState: option of [cpointer of C.Untyped];
   // Owned xkb_compose_table handle when locale compose is available.
-  public XkbComposeTable: option of cpointer of C.Untyped;
+  public XkbComposeTable: option of [cpointer of C.Untyped];
   // Owned xkb_compose_state handle tracking dead-key sequences.
-  public XkbComposeState: option of cpointer of C.Untyped;
+  public XkbComposeState: option of [cpointer of C.Untyped];
   // Active XDND drag source window ID, or zero outside a drag.
   public XdndSource: uint32;
   // Protocol version advertised by the active XDND drag source.

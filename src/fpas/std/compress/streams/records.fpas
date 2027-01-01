@@ -9,9 +9,11 @@ uses Std.Text.Json as Json;
 uses Std.Text.Json.Lines as Lines;
 
 // Failure to consume records from a source with error E.
-public type Failure of E where E: Error = error
+public type Failure of [E] = error
+  where E: Error;
+
   // Input, deadline or codec failure.
-  ReadFailed(Cause: Streams.ReadFailure of E);
+  ReadFailed(Cause: Streams.ReadFailure of [E]);
   // CSV syntax or row limit failure.
   CsvFailed(Cause: Csv.CsvError);
   // JSON syntax or line limit failure.
@@ -25,7 +27,7 @@ end error;
 // Feed decoded bytes from S and Input (handle H, error E) through Pull to Parser under Limit.
 // Call Visit once per provisional row. Return true at verified end or false to resume after a pause.
 // Discard both states on failure or if Visit rejects a record.
-public function CsvRows of (H, E)(
+public function CsvRows of [H, E](
   var S: Streams.Stream;
   Input: H;
   var Parser: Csv.Reader;
@@ -36,15 +38,15 @@ public function CsvRows of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E);
+  ): result of [Transfer.ReadStep, E];
   Visit: function(Item: array of string): boolean
-): result of (boolean, Failure of E);
+): result of [boolean, Failure of [E]];
 where E: Error;
 begin
   while true do
     var Final: boolean := false;
     case Streams.Fill(var S, Input, Limit, Pull) of
-      when Error(const Cause: Streams.ReadFailure of E):
+      when Error(const Cause: Streams.ReadFailure of [E]):
         return Error(Failure.ReadFailed(Cause));
       when Ok(Transfer.ReadStep.WouldBlock):
         return Ok(false);
@@ -53,7 +55,7 @@ begin
       when Ok(Transfer.ReadStep.Data(_)):
         null;
     end case;
-    const Rows: result of (array of array of string, Csv.CsvError) := if Final then
+    const Rows: result of [array of array of string, Csv.CsvError] := if Final then
       Csv.Finish(var Parser)
     else
       Csv.Feed(var Parser, Streams.Take(var S))
@@ -83,7 +85,7 @@ end function;
 // Feed decoded bytes from S and Input (handle H, error E) through Pull to Parser under Limit.
 // Call Visit once per provisional document. Return true at verified end or false to resume after a pause.
 // Discard both states on failure or if Visit rejects a record.
-public function JsonLines of (H, E)(
+public function JsonLines of [H, E](
   var S: Streams.Stream;
   Input: H;
   var Parser: Lines.Reader;
@@ -94,15 +96,15 @@ public function JsonLines of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (Transfer.ReadStep, E);
+  ): result of [Transfer.ReadStep, E];
   Visit: function(Item: Json.JsonDocument): boolean
-): result of (boolean, Failure of E);
+): result of [boolean, Failure of [E]];
 where E: Error;
 begin
   while true do
     var Final: boolean := false;
     case Streams.Fill(var S, Input, Limit, Pull) of
-      when Error(const Cause: Streams.ReadFailure of E):
+      when Error(const Cause: Streams.ReadFailure of [E]):
         return Error(Failure.ReadFailed(Cause));
       when Ok(Transfer.ReadStep.WouldBlock):
         return Ok(false);
@@ -114,7 +116,7 @@ begin
     const Data: array of uint8 := Streams.Take(var S);
     var Cursor: int64 := 0;
     while Final or (Cursor < Data.Length()) do
-      const Parsed: result of (option of Json.JsonDocument, Lines.LineError) := if Final then
+      const Parsed: result of [option of [Json.JsonDocument], Lines.LineError] := if Final then
         Lines.Finish(var Parser)
       else
         Lines.Feed(var Parser, Data, var Cursor)

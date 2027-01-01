@@ -25,9 +25,9 @@ unit Shop.Prices;
 
 // Return the total in cents for the given number of items.
 // Return None for a negative quantity or a negative unit price.
-public function Total(Count: int64; Cents: int64): option of int64;
+public function Total(Count: int64; Cents: int64): option of [int64];
 requires (Count <= 1000) and (Cents <= 1000000);
-ensures (Amount: option of int64): (Amount is Some(_)) = ((Count >= 0) and (Cents >= 0));
+ensures (Amount: option of [int64]): (Amount is Some(_)) = ((Count >= 0) and (Cents >= 0));
 begin
   if (Count < 0) or (Cents < 0) then
     return None;
@@ -73,8 +73,6 @@ begin
     when None:
       Console.WriteLn('invalid order');
   end case;
-end;
-
 end program;
 
 ```

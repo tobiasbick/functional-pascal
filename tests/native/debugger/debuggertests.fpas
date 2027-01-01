@@ -67,7 +67,7 @@ begin
   Harness.Write(
     Work.Directory, 'character.fpas',
     'program Character; begin const Value: char := ''Ω''; ' +
-    'if Value <> ''Ω'' then panic(''unexpected character''); end if; end; end program;'
+    'if Value <> ''Ω'' then panic(''unexpected character''); end if; end program;'
   );
   const Session: Harness.Execution := Harness.Compiler(
     Work.Directory, ['debug', 'character.fpas', '--command', 'continue'], 0
@@ -82,8 +82,9 @@ begin
   Prepare(Work.Directory);
   Harness.Write(
     Work.Directory, 'commands.txt',
-    'step'#10'locals'#10'break debugger.fpas:13'#10'continue'#10'stack'#10'locals'#10 +
-    'next'#10'locals'#10'out'#10'locals'#10'continue'#10
+    'step' + #10 + 'locals' + #10 + 'break debugger.fpas:13' + #10 + 'continue' + #10 + 'stack' +
+    #10 + 'locals' + #10 +
+    'next' + #10 + 'locals' + #10 + 'out' + #10 + 'locals' + #10 + 'continue' + #10
   );
   const Session: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -133,18 +134,19 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'conditional.fpas',
-    'program Conditional;'#10 +
-    'function Seen(Index: int64; Limit: uint64): int64;'#10 +
-    'begin'#10 +
-    '  const Other: int64 := Index * 10;'#10 +
-    '  const Ready: boolean := Index = 2;'#10 +
-    '  return Other;'#10 +
-    'end function;'#10 +
-    'begin'#10 +
-    '  for Index: int64 := -2 to 3 do'#10 +
-    '    if Seen(Index, 18446744073709551615) <> Index * 10 then panic(''unexpected''); end if;'#10 +
-    '  end for;'#10 +
-    'end; end program;'#10
+    'program Conditional;' + #10 +
+    'function Seen(Index: int64; Limit: uint64): int64;' + #10 +
+    'begin' + #10 +
+    '  const Other: int64 := Index * 10;' + #10 +
+    '  const Ready: boolean := Index = 2;' + #10 +
+    '  return Other;' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  for Index: int64 := -2 to 3 do' + #10 +
+    '    if Seen(Index, 18446744073709551615) <> Index * 10 then panic(''unexpected''); end if;' +
+    #10 +
+    '  end for;' + #10 +
+    'end program;' + #10
   );
   const Session: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -254,9 +256,10 @@ begin
   end for;
 
   Harness.Write(
-    Work.Directory, 'Befehle-é.txt', Oversized + #13#10 +
-      '  # skip this command'#13#10'locals 4294967296'#10'break debugger.fpas:4294967296'#10 +
-      'break debugger.fpas:13'#10'clear'#10'  stack  '#13#10'detach'#10
+    Work.Directory, 'Befehle-é.txt', Oversized + #13 + #10 +
+      '  # skip this command' + #13 + #10 + 'locals 4294967296' + #10 +
+      'break debugger.fpas:4294967296' + #10 +
+      'break debugger.fpas:13' + #10 + 'clear' + #10 + '  stack  ' + #13 + #10 + 'detach' + #10
   );
   const Report: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -299,15 +302,15 @@ begin
   end for;
 
   Harness.Write(
-    Work.Directory, 'previews.fpas', 'program Previews;'#10'begin'#10 +
-      '  const Caption: string := ''' + Prefix + '🌟'';'#10 +
-      '  const Minimum: int64 := -9223372036854775808;'#10 +
-      '  const Maximum: uint64 := 18446744073709551615;'#10 +
-      '  const DecimalValue: float64 := 1.25;'#10 +
-      '  const Enabled: boolean := true;'#10 +
-      '  const Items: array of int64 := [3, 4];'#10 +
-      '  if Enabled and (Caption.Length() <> 256) then panic(''Invalid fixture''); end if;'#10 +
-      'end;'#10'end program;'#10
+    Work.Directory, 'previews.fpas', 'program Previews;' + #10 + 'begin' + #10 +
+      '  const Caption: string := ''' + Prefix + '🌟'';' + #10 +
+      '  const Minimum: int64 := -9223372036854775808;' + #10 +
+      '  const Maximum: uint64 := 18446744073709551615;' + #10 +
+      '  const DecimalValue: float64 := 1.25;' + #10 +
+      '  const Enabled: boolean := true;' + #10 +
+      '  const Items: array of int64 := [3, 4];' + #10 +
+      '  if Enabled and (Caption.Length() <> 256) then panic(''Invalid fixture''); end if;' + #10 +
+      'end program;' + #10
   );
   const Report: Harness.Execution := Harness.Compiler(
     Work.Directory, [
@@ -353,16 +356,16 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'rawout.fpas',
-    'program RawOut;'#10 +
-    'uses Std.Io.Fs.File as File;'#10 +
-    'uses Std.Io.Streams as Streams;'#10 +
-    'begin'#10 +
-    '  const Data: array of uint8 := [255, 254, 10];'#10 +
-    '  using const Out: File.Writer := Streams.OpenStdout().Unwrap();'#10 +
-    '  discard File.WriteAll(Out, Data).Unwrap();'#10 +
-    '  using const Err: File.Writer := Streams.OpenStderr().Unwrap();'#10 +
-    '  discard File.WriteAll(Err, Data).Unwrap();'#10 +
-    'end; end program;'#10
+    'program RawOut;' + #10 +
+    'uses Std.Io.Fs.File as File;' + #10 +
+    'uses Std.Io.Streams as Streams;' + #10 +
+    'begin' + #10 +
+    '  const Data: array of uint8 := [255, 254, 10];' + #10 +
+    '  using const Out: File.Writer := Streams.OpenStdout().Unwrap();' + #10 +
+    '  discard File.WriteAll(Out, Data).Unwrap();' + #10 +
+    '  using const Err: File.Writer := Streams.OpenStderr().Unwrap();' + #10 +
+    '  discard File.WriteAll(Err, Data).Unwrap();' + #10 +
+    'end program;' + #10
   );
   const Session: Harness.Execution := Harness.Compiler(
     Work.Directory, ['debug', 'rawout.fpas', '--command', 'continue'], 0

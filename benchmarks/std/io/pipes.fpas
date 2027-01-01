@@ -15,7 +15,8 @@ const Deadline: uint64 := 30000;
 procedure Send(Address: string; Blocks: int64);
 begin
   const Block: array of uint8 := array.Generate(
-    4096, function(Index: int64): uint8 begin
+    4096, function(Index: int64): uint8;
+    begin
       return cast (Index mod 251) as uint8;
     end function
   );
@@ -88,7 +89,5 @@ begin
   else
     Console.WriteLn($'checksum={Receive(Blocks)}');
   end if;
-end;
-
 end program;
 

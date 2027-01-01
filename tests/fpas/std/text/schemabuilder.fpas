@@ -161,7 +161,8 @@ begin
     Schema.DefaultOptions()
   ).Unwrap();
 
-  const StreamWire: array of uint8 := ('{"seq":1,"delta":"hel"}'#10'{"seq":2,"delta":"lo"}'#10'{"seq":0,"delta":"bad"}'#10).ToUtf8Bytes();
+  const StreamWire: array of uint8 := ('{"seq":1,"delta":"hel"}' + #10 + '{"seq":2,"delta":"lo"}' +
+    #10 + '{"seq":0,"delta":"bad"}' + #10).ToUtf8Bytes();
 
   var Reader: JsonLines.Reader := JsonLines.Reader();
   var ValidCount: int64 := 0;

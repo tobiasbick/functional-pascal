@@ -49,10 +49,8 @@ uses Std.Console as Console;
 uses Std.Text.Unicode as Unicode;
 
 begin
-  Console.WriteLn(Unicode.Normalize('A'#778, Unicode.Form.NFC));
+  Console.WriteLn(Unicode.Normalize('A' + #778, Unicode.Form.NFC));
   Console.WriteLn(Unicode.CaseFold('Straße'));
-end;
-
 end program;
 
 ```

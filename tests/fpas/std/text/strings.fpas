@@ -19,7 +19,7 @@ begin
     Prefix := Prefix + 'x';
   end for;
 
-  Assert.Equal(Some(1), Strings.IndexOf('🙂'#0'X', #0));
+  Assert.Equal(Some(1), Strings.IndexOf('🙂' + #0 + 'X', #0));
 end procedure;
 
 @Test.Fact
@@ -82,10 +82,10 @@ end procedure;
 @Test.Fact
 procedure TrimsWhitespaceAndTransformsAsciiCase();
 begin
-  Assert.Equal('hello', Strings.Trim('  '#9#10#13'hello '#11#12' '));
-  Assert.Equal('hello  ', Strings.TrimStart(' '#9'hello  '));
-  Assert.Equal('  hello', Strings.TrimEnd('  hello '#10#13));
-  Assert.Equal('', Strings.Trim(' '#9#10#13));
+  Assert.Equal('hello', Strings.Trim('  ' + #9 + #10 + #13 + 'hello ' + #11 + #12 + ' '));
+  Assert.Equal('hello  ', Strings.TrimStart(' ' + #9 + 'hello  '));
+  Assert.Equal('  hello', Strings.TrimEnd('  hello ' + #10 + #13));
+  Assert.Equal('', Strings.Trim(' ' + #9 + #10 + #13));
   Assert.Equal('hello', Strings.TrimCharacters('--hello!!', '-!'));
 
   Assert.Equal('abc-123-äöü', Strings.LowerAscii('AbC-123-äöü'));

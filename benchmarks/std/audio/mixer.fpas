@@ -19,7 +19,8 @@ begin
   const Step: float64 := Math.Tau * Hertz / (cast SampleRate as float64);
   const Data: array of float32 := array.Generate(
     Frames,
-    function(I: int64): float32 begin
+    function(I: int64): float32;
+    begin
       return cast Math.Sin((cast I as float64) * Step) as float32;
     end function
   );
@@ -93,7 +94,8 @@ begin
   ];
   const Pattern: array of uint8 := [0, 128, 0, 32, 0, 96, 0, 224];
   const Input: array of uint8 := Header + array.Generate(
-    8192, function(I: int64): uint8 begin
+    8192, function(I: int64): uint8;
+    begin
       return Pattern[I mod 8];
     end function
   );
@@ -227,7 +229,5 @@ begin
     TimeMix(32, 2);
     TimeMix(64, 0);
   end if;
-end;
-
 end program;
 

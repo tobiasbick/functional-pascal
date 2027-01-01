@@ -32,62 +32,51 @@ type Completed = record
   Index: int64;
   Slot: int64;
   Elapsed: int64;
-  Output: result of (Child.RunOutput, Fs.IoError);
+  Output: result of [Child.RunOutput, Fs.IoError];
 end record;
 
 function CompletedCase(
   Row: Report.TestResult;
   Data: Assertions.Context;
-  Captured: result of (Child.RunOutput, Fs.IoError)
+  Captured: result of [Child.RunOutput, Fs.IoError]
 ): Report.TestResult;
 begin
   case Captured of
     when Ok(const Output: Child.RunOutput):
       case Output.Status of
         when Child.ExitStatus.Exited(const ExitCode: int64):
-          var Initial: Report.TestResult := Row with
-            ExitCode := Some(ExitCode);
-          end with;
+          var Initial: Report.TestResult := Row with (ExitCode := Some(ExitCode));
           if ExitCode <> 0 then
-            Initial := Initial with
-              Status := 'failed';
-              Message := 'Test exited with status ' + Diagnostics.FormatDecimal(ExitCode);
-            end with;
+            Initial := Initial with (
+              Status := 'failed', Message := 'Test exited with status ' +
+                Diagnostics.FormatDecimal(
+                ExitCode
+              )
+            );
           end if;
           var ErrorText: string := Report.Decode(Output.Stderr);
           if ExitCode = 1 then
-            Initial := Initial with
-              Assertion := Assertions.Extract(var ErrorText, Data);
-            end with;
+            Initial := Initial with (Assertion := Assertions.Extract(var ErrorText, Data));
           end if;
 
-          return Initial with
-            Stdout := Report.Decode(Output.Stdout);
-            Stderr := ErrorText;
-          end with;
+          return Initial with (Stdout := Report.Decode(Output.Stdout), Stderr := ErrorText);
         when Child.ExitStatus.Signaled(const Number: uint64):
-          return Row with
-            Status := 'signal';
-            Message := 'Terminated by signal ' + Diagnostics.FormatDecimal(cast Number as int64);
-            Stdout := Report.Decode(Output.Stdout);
-            Stderr := Report.Decode(Output.Stderr);
-          end with;
+          return Row with (
+            Status := 'signal', Message := 'Terminated by signal ' +
+              Diagnostics.FormatDecimal(
+              cast Number as int64
+            ), Stdout := Report.Decode(Output.Stdout), Stderr := Report.Decode(Output.Stderr)
+          );
       end case;
     when Error(Fs.IoError.Timeout):
-      return Row with
-        Status := 'timeout';
-        Message := 'Test exceeded its time limit';
-      end with;
+      return Row with (Status := 'timeout', Message := 'Test exceeded its time limit');
     when Error(Fs.IoError.Limit):
-      return Row with
-        Status := 'output-limit';
-        Message := 'Test exceeded its captured output limit';
-      end with;
+      return Row with (
+        Status := 'output-limit',
+        Message := 'Test exceeded its captured output limit'
+      );
     when Error(_):
-      return Row with
-        Status := 'runner-error';
-        Message := 'Could not run the native test';
-      end with;
+      return Row with (Status := 'runner-error', Message := 'Could not run the native test');
   end case;
 end function;
 
@@ -95,7 +84,7 @@ end function;
 procedure Launch(
   var Display: Live.State;
   Scope: Tasks.Scope;
-  Done: Mailboxes.Mailbox of Completed;
+  Done: Mailboxes.Mailbox of [Completed];
   Item: Command;
   Options: Child.StartOptions;
   Index: int64;
@@ -104,9 +93,10 @@ procedure Launch(
 begin
   Live.Start(var Display, Index, Slot);
   discard Tasks.Start(
-    Scope, function(): result of (boolean, Fs.IoError) begin
+    Scope, function(): result of [boolean, Fs.IoError];
+    begin
       const Started: uint64 := Clock.Clock().Unwrap();
-      const Output: result of (Child.RunOutput, Child.IoError) := Child.RunWithOptions(
+      const Output: result of [Child.RunOutput, Child.IoError] := Child.RunWithOptions(
         Item.Image, Item.Arguments, Options,
         Child.RunLimits(TimeoutMs := Item.TimeoutMs, MaxOutputBytes := 65536)
       );
@@ -154,16 +144,18 @@ begin
   );
 
   const Initial: array of Report.TestResult := array.Generate(
-    Commands.Length(), function(I: int64): Report.TestResult begin
+    Commands.Length(), function(I: int64): Report.TestResult;
+    begin
       return Commands[I].Row;
     end function
   );
   const Prepared: Live.State := Live.Prepare(Initial, Project, Count);
   return Tasks.Run(
-    function(Scope: Tasks.Scope): result of (array of Report.TestResult, Fs.IoError) begin
+    function(Scope: Tasks.Scope): result of [array of Report.TestResult, Fs.IoError];
+    begin
       var Rows: array of Report.TestResult := Initial;
       var Display: Live.State := Prepared;
-      const Done: Mailboxes.Mailbox of Completed := Mailboxes.Open(Count);
+      const Done: Mailboxes.Mailbox of [Completed] := Mailboxes.Open(Count);
       for Slot: int64 := 0 to Count - 1 do
         Launch(var Display, Scope, Done, Commands[Slot], Options, Slot, Slot);
       end for;
@@ -175,9 +167,7 @@ begin
         case Mailboxes.Receive(Done, Live.WaitTime(var Display)) of
           when Mailboxes.Delivery.Received(const Item: Completed):
             const Row: Report.TestResult := CompletedCase(
-              Rows[Item.Index] with
-                DurationMs := Item.Elapsed;
-              end with, Sources, Item.Output
+              Rows[Item.Index] with (DurationMs := Item.Elapsed), Sources, Item.Output
             );
             Rows[Item.Index] := Row;
             Live.Finish(var Display, Item.Index, Item.Slot, Row);

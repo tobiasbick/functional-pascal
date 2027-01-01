@@ -106,7 +106,7 @@ type Parent = record
   Modal: boolean := false;
 end record;
 
-function Container(Screen: Geo.Layout; Spec: M.Control): result of (Parent, M.UiError);
+function Container(Screen: Geo.Layout; Spec: M.Control): result of [Parent, M.UiError];
 begin
   if Spec.Parent = '' then
     return Ok(Parent(Bounds := Screen.View.Crop, Clip := Screen.View.Crop));
@@ -153,10 +153,7 @@ begin
     Next[Spec.Parent] := Offset + Box.Y + Box.Height + Area.Gap;
   end if;
 
-  return Box with
-    X := X;
-    Y := Y;
-  end with;
+  return Box with (X := X, Y := Y);
 end function;
 
 function ClampBoxToCrop(Box: G.Rect; Crop: G.Rect): G.Rect;
@@ -185,10 +182,7 @@ begin
     Y := Crop.Y;
   end if;
 
-  return Box with
-    X := X;
-    Y := Y;
-  end with;
+  return Box with (X := X, Y := Y);
 end function;
 
 function SortWindows(
@@ -257,8 +251,8 @@ public function Arrange(
   Page: M.Page;
   View: G.Viewport;
   Local: I.State
-): result of (Geo.Layout, M.UiError);
-ensures (Value: result of (Geo.Layout, M.UiError)): not Value.IsOk()
+): result of [Geo.Layout, M.UiError];
+ensures (Value: result of [Geo.Layout, M.UiError]): not Value.IsOk()
   or (Value.Unwrap().Order.Length() = Page.Controls.Length());
 begin
   if not View.IsValid() or (View.Camera <> G.Camera()) then

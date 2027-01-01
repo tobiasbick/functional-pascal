@@ -101,13 +101,15 @@ begin
   ).Unwrap();
   const View: File.FileChannel := File.Share(Output).Unwrap();
   const Indices: array of int64 := array.Generate(
-    96, function(I: int64): int64 begin
+    96, function(I: int64): int64;
+    begin
       return I;
     end function
   );
   const Path: string := Harness.Join(Work.Directory, 'batch');
   const Values: array of int64 := Tasks.MapBounded(
-    Indices, 96, function(Index: int64): result of (int64, Fs.IoError) begin
+    Indices, 96, function(Index: int64): result of [int64, Fs.IoError];
+    begin
       const Offset: uint64 := cast Index as uint64 * 2;
       discard try View.WriteAt(Offset, [cast Index as uint8, 42]);
       const Bytes: array of uint8 := try View.ReadAt(Offset, 2);

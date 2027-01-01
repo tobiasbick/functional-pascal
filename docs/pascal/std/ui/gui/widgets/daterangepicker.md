@@ -13,7 +13,8 @@ Choose an inclusive date range in a popup.
     'range',
     P.DateRange(),
     P.RangeStyle(Width := Layout.Extent.Fixed(300.0)),
-    function(Value: P.DateRange): string begin
+    function(Value: P.DateRange): string;
+    begin
       return 'changed';
     end function
   );

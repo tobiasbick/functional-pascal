@@ -21,10 +21,10 @@ begin
 end procedure;
 
 // Read standard input through EOF, keeping original line endings and any BOM.
-public function ReadStdin(): result of (array of uint8, Fs.IoError);
+public function ReadStdin(): result of [array of uint8, Fs.IoError];
 begin
   using const Input: File.Reader := try Streams.OpenStdin();
-  var Bytes: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Bytes: ArrayList.Buffer of [uint8] := ArrayList.Empty();
   while true do
     const Block: array of uint8 := try File.ReadChunk(Input, 65536);
     if Block.Length() = 0 then
@@ -46,7 +46,7 @@ begin
 end function;
 
 // Return the integer of Name in Call, or None when absent.
-public function OptionalInteger(Call: Cli.Invocation; Name: string): option of int64;
+public function OptionalInteger(Call: Cli.Invocation; Name: string): option of [int64];
 begin
   return if Call.IsSupplied(Name) then
     Some(IntegerOption(Call, Name))
@@ -65,7 +65,7 @@ begin
 end function;
 
 // Return the text of Name in Call, or None when absent.
-public function OptionalText(Call: Cli.Invocation; Name: string): option of string;
+public function OptionalText(Call: Cli.Invocation; Name: string): option of [string];
 begin
   return if Call.IsSupplied(Name) then
     Some(TextOption(Call, Name))
@@ -75,7 +75,7 @@ begin
 end function;
 
 // Return the optional paging cursor in Call.
-public function CursorOption(Call: Cli.Invocation): option of string;
+public function CursorOption(Call: Cli.Invocation): option of [string];
 begin
   return OptionalText(Call, '--cursor');
 end function;

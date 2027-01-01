@@ -19,13 +19,13 @@ type Board = record
   Houses: int64 := 0;
 end record;
 
-type Session = G.Session of (Board, Order, string, int64);
+type Session = G.Session of [Board, Order, string, int64];
 
-function Update(Model: Board; Batch: G.Tick of Order): G.Transition of (Board, string);
+function Update(Model: Board; Batch: G.Tick of [Order]): G.Transition of [Board, string];
 begin
   var Next: Board := Model;
   var Log: array of string := [];
-  for Item: G.Action of Order in Batch.Actions do
+  for Item: G.Action of [Order] in Batch.Actions do
     case Item.Value of
       when Order.Move:
         Next.Position := Next.Position + 1;

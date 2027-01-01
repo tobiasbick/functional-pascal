@@ -8,7 +8,9 @@ uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Mvu.Composition as Composition;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type Entry = record
@@ -30,11 +32,11 @@ function List(
 ): int32 external Cui name 'cui_toc';
 
 // CUI hashes anchors independently of its ID stack.
-function Name of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+function Name of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string
-): option of cpointer of C.Char;
+): option of [cpointer of C.Char];
 begin
   if (Id = '') or ('/' in Id) then
     Frame.Failure := Some('Invalid heading anchor.');
@@ -45,9 +47,13 @@ begin
 end function;
 
 // Mark the position of Id in Frame under Scope.
-public procedure Anchor of TMsg(var Frame: Widgets.FrameState of TMsg; Scope: string; Id: string);
+public procedure Anchor of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
+  Scope: string;
+  Id: string
+);
 begin
-  const Key: option of cpointer of C.Char := Name(var Frame, Scope, Id);
+  const Key: option of [cpointer of C.Char] := Name(var Frame, Scope, Id);
   if Key is Some(_) then
     const First: int32 := Widgets.Mark(Frame);
     Marker(Frame.Ui, Key.Unwrap());
@@ -56,8 +62,8 @@ begin
 end procedure;
 
 // Render Items for scroll area Id in Frame under Scope. Report changes from Active through Change.
-public procedure Contents of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure Contents of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Items: array of Nav.TocItem;
@@ -65,7 +71,7 @@ public procedure Contents of TMsg(
   Change: function(V: int64): TMsg
 );
 begin
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Key is None then
     return;
   end if;
@@ -77,7 +83,7 @@ begin
     return;
   end if;
 
-  using const Rows: C.Block of Entry := C.Allocate(Items.Length());
+  using const Rows: C.Block of [Entry] := C.Allocate(Items.Length());
   for I: int64 := 0 to Items.Length() - 1 do
     const Item: Nav.TocItem := Items[I];
     if (Item.Level < 0) or (Item.Level > 4) then
@@ -91,8 +97,8 @@ begin
         return;
       end if;
     end for;
-    const Label: option of cpointer of C.Char := Widgets.Text(var Frame, Item.Title);
-    const Target: option of cpointer of C.Char := Name(var Frame, Scope, Item.Anchor);
+    const Label: option of [cpointer of C.Char] := Widgets.Text(var Frame, Item.Title);
+    const Target: option of [cpointer of C.Char] := Name(var Frame, Scope, Item.Anchor);
     if Frame.Failure is Some(_) then
       return;
     end if;

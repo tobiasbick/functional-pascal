@@ -26,7 +26,7 @@ public type Cell = record
   end function;
 
   // Return Self translated by Offset, or None outside the signed coordinate range.
-  public function Shift(Self: Cell; Offset: Cell): option of Cell;
+  public function Shift(Self: Cell; Offset: Cell): option of [Cell];
   begin
     const X: int64 := (cast Self.X as int64) + (cast Offset.X as int64);
     const Y: int64 := (cast Self.Y as int64) + (cast Offset.Y as int64);
@@ -117,7 +117,7 @@ public type Grid = record
     var Items: array of Cell := array.CreateFilled(Offsets.Length(), Position);
     var Count: int64 := 0;
     for Offset: Cell in Offsets do
-      const Other: option of Cell := Position.Shift(Offset);
+      const Other: option of [Cell] := Position.Shift(Offset);
       if (Other is Some(_)) and Self.Contains(Other.Unwrap()) then
         Items[Count] := Other.Unwrap();
         Count := Count + 1;

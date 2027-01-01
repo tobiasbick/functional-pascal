@@ -80,7 +80,7 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Main; uses Item as ItemUnit; begin discard ItemUnit.Value(); end; end program;'
+    'program Main; uses Item as ItemUnit; begin discard ItemUnit.Value(); end program;'
   );
   const Args: array of string := ['build', '--json', '--progress=jsonl', 'main.fpas', 'app.exe'];
   const Main: string := '"file":' + Harness.JsonPath(Work.Directory, 'main.fpas');
@@ -139,7 +139,7 @@ procedure FormatsLargeSelectionsWithAbsoluteProgressPaths();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Count: int64 := 1000;
-  const UnitText: string := 'unit Item;'#10#10'end unit;'#10#10;
+  const UnitText: string := 'unit Item;' + #10 + #10 + 'end unit;' + #10 + #10;
   for Index: int64 := 1 to Count do
     Harness.Write(
       Work.Directory,
@@ -184,7 +184,8 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Main; uses Std.Console as Console;'#10'begin'#10'  const Value: int64 := 42;'#10'  Console.WriteLn(''done'');'#10'end;'#10'end program;'
+    'program Main; uses Std.Console as Console;' + #10 + 'begin' + #10 +
+    '  const Value: int64 := 42;' + #10 + '  Console.WriteLn(''done'');' + #10 + 'end program;'
   );
   const Args: array of string := [
     'debug',
@@ -226,10 +227,10 @@ procedure ParallelTestEventsArriveBeforeTheSlowTestCanFinish();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'slow.fpas', 'program Slow; uses Std.Io.Fs as Fs;'#10 +
-      'begin while not Fs.Exists(''release'').Unwrap() do null; end while; end; end program;'
+    Work.Directory, 'slow.fpas', 'program Slow; uses Std.Io.Fs as Fs;' + #10 +
+      'begin while not Fs.Exists(''release'').Unwrap() do null; end while; end program;'
   );
-  Harness.Write(Work.Directory, 'fast.fpas', 'program Fast; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'fast.fpas', 'program Fast; begin null; end program;');
   Harness.Write(
     Work.Directory,
     'suite.fpasproj',
@@ -256,7 +257,7 @@ begin
   var Released: boolean := false;
   var Started: boolean := false;
   var Closed: boolean := false;
-  var Status: option of Child.ExitStatus := None;
+  var Status: option of [Child.ExitStatus] := None;
   var Deadline: uint64 := Clock.Clock().Unwrap() + 120000;
   while not Closed or (Status = None) do
     Assert.IsTrue(Clock.Clock().Unwrap() < Deadline);
@@ -318,9 +319,11 @@ begin
   Harness.Write(
     Work.Directory,
     'cases.fpas',
-    'unit Cases;'#10'uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
-    'procedure Compare();'#10'begin'#10'  Assert.Equal('#10'    [''eins'', ''zwei''],'#10'    [''eins'', ''drei'']);'#10'end procedure;'#10 +
-    '@Test.Fact procedure First(); begin Compare(); end procedure;'#10 +
+    'unit Cases;' + #10 + 'uses Std.Test as Test; uses Std.Test.Assert as Assert;' + #10 +
+    'procedure Compare();' + #10 + 'begin' + #10 + '  Assert.Equal(' + #10 +
+    '    [''eins'', ''zwei''],' + #10 + '    [''eins'', ''drei'']);' + #10 + 'end procedure;' +
+    #10 +
+    '@Test.Fact procedure First(); begin Compare(); end procedure;' + #10 +
     '@Test.Fact procedure Second(); begin null; end procedure; end unit;'
   );
   const RunArgs: array of string := ['test', '--jobs', '2', 'suite.fpasproj'];
@@ -328,8 +331,8 @@ begin
     Work.Directory,
     'cases.fpas'
   ) + ':5: assertion failed: Values differ';
-  const Block: string := Header + #10'  5 |   Assert.Equal('#10#10 +
-    '  Expected  ["eins", "zwei"]'#10'  Actual    ["eins", "drei"]';
+  const Block: string := Header + #10 + '  5 |   Assert.Equal(' + #10 + #10 +
+    '  Expected  ["eins", "zwei"]' + #10 + '  Actual    ["eins", "drei"]';
   const Human: Harness.Execution := Harness.Compiler(
     Work.Directory,
     RunArgs + ['--progress=text'],
@@ -337,7 +340,7 @@ begin
   );
   Harness.ExpectText(
     Human.Diagnostic, [
-      'FAIL', #10#10 + Block
+      'FAIL', #10 + #10 + Block
     ]
   );
   Assert.DoesNotContainText('fpas-native: FP5106', Human.Diagnostic);
@@ -347,7 +350,7 @@ begin
     RunArgs + ['--no-build', '--progress=off'],
     1
   );
-  Harness.ExpectText(Plain.Diagnostic, ['FAIL', 'First', #10#10 + Block]);
+  Harness.ExpectText(Plain.Diagnostic, ['FAIL', 'First', #10 + #10 + Block]);
   Assert.ContainsText('1 passed, 1 failed', Plain.Output);
   const Verbose: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -399,11 +402,13 @@ begin
   Harness.Write(
     Work.Directory,
     'cases.fpas',
-    'unit Cases; uses Std.Test as Test; uses Std.Test.Assert as Assert;'#10 +
-    'type Reading = record public Enabled: boolean; public Amount: float128; end record;'#10 +
-    '@Test.Fact procedure Mismatch(); begin'#10 +
-    '  const Wanted: option of Reading := Some(Reading(Enabled := true, Amount := cast 1.5 as float128));'#10 +
-    '  const Got: option of Reading := Some(Reading(Enabled := false, Amount := cast 2.75 as float128));'#10 +
+    'unit Cases; uses Std.Test as Test; uses Std.Test.Assert as Assert;' + #10 +
+    'type Reading = record public Enabled: boolean; public Amount: float128; end record;' + #10 +
+    '@Test.Fact procedure Mismatch(); begin' + #10 +
+    '  const Wanted: option of [Reading] := Some(Reading(Enabled := true, Amount := cast 1.5 as float128));' +
+    #10 +
+    '  const Got: option of [Reading] := Some(Reading(Enabled := false, Amount := cast 2.75 as float128));' +
+    #10 +
     '  Assert.Equal(Wanted, Got); end procedure; end unit;'
   );
   const Run: Harness.Execution := Harness.Compiler(
@@ -427,8 +432,8 @@ begin
   Harness.Write(
     Work.Directory,
     'distance.fpas',
-    'program Distance;'#10'uses Std.Test.Assert as Assert;'#10 +
-    'begin'#10'  Assert.CloseTo(1.0e308, -1.0e308, 1.0e308);'#10'end;'#10'end program;'#10
+    'program Distance;' + #10 + 'uses Std.Test.Assert as Assert;' + #10 +
+    'begin' + #10 + '  Assert.CloseTo(1.0e308, -1.0e308, 1.0e308);' + #10 + 'end program;' + #10
   );
   Harness.Compile(Work.Directory, 'distance.fpas', 'distance.exe');
   Harness.Run(

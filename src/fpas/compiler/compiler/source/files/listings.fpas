@@ -35,8 +35,8 @@ function Scan(
   Folder: string;
   Actual: string;
   Prefix: string;
-  var Rows: ArrayList.Buffer of string
-): result of (boolean, Fs.IoError);
+  var Rows: ArrayList.Buffer of [string]
+): result of [boolean, Fs.IoError];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   for Name: string in try Native.ListDirectory(Folder) do
@@ -60,7 +60,7 @@ begin
   return Ok(true);
 end function;
 
-procedure AddSiblings(Folder: string; var Rows: ArrayList.Buffer of string);
+procedure AddSiblings(Folder: string; var Rows: ArrayList.Buffer of [string]);
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Name: string := Paths.Name(Folder, Style);
@@ -101,7 +101,7 @@ begin
 end procedure;
 
 // Read the listing at Path from disk. Return None if a directory cannot be read.
-public function Read(Path: string): option of array of uint8;
+public function Read(Path: string): option of [array of uint8];
 begin
   const Parent: string := Paths.Parent(Path, Paths.NativeStyle());
   const Folder: string := if Parent = '' then
@@ -109,7 +109,7 @@ begin
   else
     Parent
   end if;
-  var Rows: ArrayList.Buffer of string := ArrayList.Empty();
+  var Rows: ArrayList.Buffer of [string] := ArrayList.Empty();
   AddSiblings(Folder, var Rows);
 
   case Paths.Canonical(Folder) of
@@ -133,7 +133,7 @@ end function;
 public function Sources(Folder: string; Data: array of uint8): array of string;
 begin
   const Style: Paths.Style := Paths.NativeStyle();
-  var Found: ArrayList.Buffer of string := ArrayList.Empty();
+  var Found: ArrayList.Buffer of [string] := ArrayList.Empty();
   case Utf8.Decode(Data) of
     when Ok(const Text: string):
       for Row: string in Strings.Split(Text, #10) do
@@ -153,7 +153,7 @@ begin
 end function;
 
 // Read the live bytes of the file or source listing at Path. Return None if it is unavailable.
-public function Live(Path: string): option of array of uint8;
+public function Live(Path: string): option of [array of uint8];
 begin
   if IsListing(Path) then
     return Read(Path);

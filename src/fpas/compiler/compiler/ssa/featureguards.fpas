@@ -48,7 +48,7 @@ begin
         end if;
       end for;
     end for;
-  until not Changed;
+  end repeat until not Changed;
 
   return Masks;
 end function;

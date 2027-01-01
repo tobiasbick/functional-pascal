@@ -42,7 +42,8 @@ begin
   if N.PeopleList.Order.Length() = 0 then
     People.Sort(var N.PeopleList, 3, true);
     N.Grid.Selected := array.Generate(
-      People.Count, function(I: int64): boolean begin
+      People.Count, function(I: int64): boolean;
+      begin
         return false;
       end function
     );

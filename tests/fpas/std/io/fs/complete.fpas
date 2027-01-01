@@ -24,7 +24,8 @@ procedure CheckExactRead(Base: string);
 begin
   const Path: string := Base + '/exact.bin';
   const Data: array of uint8 := array.Generate(
-    65553, function(I: int64): uint8 begin
+    65553, function(I: int64): uint8;
+    begin
       return cast (I mod 251) as uint8;
     end function
   );
@@ -153,8 +154,8 @@ end procedure;
 procedure CheckLines(Base: string);
 begin
   const Path: string := Base + '/lines.txt';
-  var Content: array of uint8 := ('Grüße'#13#10#10'long'#10).ToUtf8Bytes();
-  Content := Content + [255, 10] + ('ü'#13#10'last').ToUtf8Bytes();
+  var Content: array of uint8 := ('Grüße' + #13 + #10 + #10 + 'long' + #10).ToUtf8Bytes();
+  Content := Content + [255, 10] + ('ü' + #13 + #10 + 'last').ToUtf8Bytes();
   discard File.CreateBytes(Path, Content).Unwrap();
   Check(Streams.NewLines(0) is Error(Fs.IoError.Limit), 'Reject a zero-byte buffer');
   for Size: uint64 in [cast 1 as uint64, 3, 64] do
@@ -395,7 +396,11 @@ begin
     'Double star matches zero directories'
   );
   Check(
-    Dir.MatchesPath('src'#92'nested'#92'test.fpas', 'src/**/*.fpas', Paths.Style.Windows),
+    Dir.MatchesPath(
+      'src' + #92 + 'nested' + #92 + 'test.fpas',
+      'src/**/*.fpas',
+      Paths.Style.Windows
+    ),
     'A relative glob accepts native Windows separators'
   );
   Check(
@@ -407,7 +412,7 @@ begin
     'Skip redundant separators and match complete Unicode scalars'
   );
   Check(
-    not Dir.MatchesPath('src'#92'ü.fpas', 'src/?.fpas', Paths.Style.Posix),
+    not Dir.MatchesPath('src' + #92 + 'ü.fpas', 'src/?.fpas', Paths.Style.Posix),
     'A POSIX backslash stays inside its component'
   );
   begin
@@ -608,7 +613,5 @@ begin
   using const Held: Native.FileLock := File.LockWithin(LockPath, 1000).Unwrap();
   Check(File.LockWithin(LockPath, 0) is Error(Fs.IoError.Busy), 'A zero wait attempts once');
   Check(File.LockWithin(LockPath, 20) is Error(Fs.IoError.Timeout), 'A busy lock expires');
-end;
-
 end program;
 

@@ -55,7 +55,8 @@ function Digest(Seed: uint8): array of uint8;
 begin
   return array.Generate(
     FpUnit.DigestLength,
-    function(Index: int64): uint8 begin
+    function(Index: int64): uint8;
+    begin
       return cast ((cast Seed as int64 + Index) mod 256) as uint8;
     end function
   );
@@ -88,7 +89,7 @@ begin
   const Code: array of uint8 := [10, 20, 30];
   const Body: array of uint8 := [9, 8, 7];
   const Bytes: array of uint8 := FpUnit.Encode(SamplePackage('Demo.Unit', Iface, Code), false);
-  const Opened: option of FpUnit.PackageHeader := FpUnit.Open(Bytes, false);
+  const Opened: option of [FpUnit.PackageHeader] := FpUnit.Open(Bytes, false);
   Assert.IsTrue(Opened is Some(_));
 
   const Header: FpUnit.PackageHeader := Opened.Unwrap();
@@ -175,7 +176,7 @@ begin
     ]
   );
 
-  const Opened: option of FpLib.ArchiveIndex := FpLib.Open(ArchiveBytes);
+  const Opened: option of [FpLib.ArchiveIndex] := FpLib.Open(ArchiveBytes);
   Assert.IsTrue(Opened is Some(_));
   const Index: FpLib.ArchiveIndex := Opened.Unwrap();
   Assert.IsTrue(FpLib.SliceManifest(Index).Unwrap() = Manifest);
@@ -207,9 +208,7 @@ begin
     Payload := FpUnit.Encode(Data, true)
   );
   for Key: string in ['', 'g:', 'p:Std.Alpha.Map(p5,)', 'g.Std.Alpha.Map(p5,)'] do
-    const Bad: FpLib.UnitEntry := Entry with
-      Specializations := [Key];
-    end with;
+    const Bad: FpLib.UnitEntry := Entry with (Specializations := [Key]);
     const Bytes: array of uint8 := FpLib.Encode(
       Data.TargetName, Data.CompilerDigest, Digest(7), [1], [Bad]
     );
@@ -230,21 +229,11 @@ procedure RejectsEmbeddedHeadersThatDisagreeWithTheIndex();
 begin
   const UnitData: FpUnit.UnitPackage := SamplePackage('Std.Alpha', [1], [2]);
   for Wrong: FpUnit.UnitPackage in [
-    UnitData with
-      UnitName := 'Std.Beta';
-    end with,
-    UnitData with
-      TargetName := 'linux-x86_64';
-    end with,
-    UnitData with
-      CompilerDigest := Digest(11);
-    end with,
-    UnitData with
-      InterfaceDigest := Digest(12);
-    end with,
-    UnitData with
-      BodyDigest := Digest(13);
-    end with
+    UnitData with (UnitName := 'Std.Beta'),
+    UnitData with (TargetName := 'linux-x86_64'),
+    UnitData with (CompilerDigest := Digest(11)),
+    UnitData with (InterfaceDigest := Digest(12)),
+    UnitData with (BodyDigest := Digest(13))
   ] do
     const Entry: FpLib.UnitEntry := FpLib.UnitEntry(
       UnitName := UnitData.UnitName, RelPath := 'alpha.fpas',
@@ -265,9 +254,14 @@ end procedure;
 procedure ReadsLargeUnitsAndLibrariesWithinTheirDeclaredRanges();
 begin
   const Block: array of uint8 := array.CreateFilled(64 * 1024 * 1024, cast 42 as uint8);
-  const UnitData: FpUnit.UnitPackage := SamplePackage('Std.Large', [1], [2]) with
-    Sections := [[1], [2], Block, []];
-  end with;
+  const UnitData: FpUnit.UnitPackage := SamplePackage('Std.Large', [1], [2]) with (
+    Sections := [
+      [1],
+      [2],
+      Block,
+      []
+    ]
+  );
   const Payload: array of uint8 := FpUnit.Encode(UnitData, true);
   const Entry: FpLib.UnitEntry := FpLib.UnitEntry(
     UnitName := UnitData.UnitName, RelPath := 'large.fpas',

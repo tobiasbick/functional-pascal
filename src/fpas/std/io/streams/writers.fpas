@@ -8,21 +8,23 @@ uses Std.Io.Streams.Ranges as Ranges;
 uses Std.Io.Streams.Transfer as Transfer;
 
 // Bounded buffer for a handle H with adapter errors E. Keep one state per destination.
-public type Writer of (H, E) where E: Error = record
+public type Writer of [H, E] = record
+  where E: Error;
+
   Push: function(
     Output: H;
     Data: array of uint8;
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, E);
+  ): result of [int64, E];
   Data: array of uint8;
   First: int64 := 0;
   Last: int64 := 0;
 end record;
 
 // Return the number of unconfirmed bytes in State for handle H and error E.
-public function Pending of (H, E)(State: Writer of (H, E)): int64;
+public function Pending of [H, E](State: Writer of [H, E]): int64;
 where E: Error;
 ensures (N: int64): (N >= 0) and (N <= State.Data.Length());
 begin
@@ -30,7 +32,7 @@ begin
 end function;
 
 // Allocate Capacity bytes for Push on a borrowed handle H with error E. Return Limit for invalid sizes.
-public function Create of (H, E)(
+public function Create of [H, E](
   Capacity: int64;
   Push: escaping function(
     Output: H;
@@ -38,10 +40,10 @@ public function Create of (H, E)(
     Offset: int64;
     Count: int64;
     WaitMs: uint64
-  ): result of (int64, E)
-): result of (Writer of (H, E), Fs.IoError);
+  ): result of [int64, E]
+): result of [Writer of [H, E], Fs.IoError];
 where E: Error;
-ensures (Opened: result of (Writer of (H, E), Fs.IoError)): not Opened.IsOk() or (Pending(
+ensures (Opened: result of [Writer of [H, E], Fs.IoError]): not Opened.IsOk() or (Pending(
   Opened.Unwrap()
 ) = 0);
 begin
@@ -54,19 +56,19 @@ end function;
 
 // Send pending bytes in State to Output of type H under Limit. Return the confirmed count or error E.
 // Retain only the unsent suffix after an error. Leave any host synchronization to the caller.
-public function Flush of (H, E)(
-  var State: Writer of (H, E);
+public function Flush of [H, E](
+  var State: Writer of [H, E];
   Output: H;
   Limit: Transfer.Deadline
-): result of (int64, Transfer.Failure of E);
+): result of [int64, Transfer.Failure of [E]];
 where E: Error;
-ensures (Sent: result of (int64, Transfer.Failure of E)): not Sent.IsOk() or (Pending(State) = 0);
+ensures (Sent: result of [int64, Transfer.Failure of [E]]): not Sent.IsOk() or (Pending(State) = 0);
 begin
   const Count: int64 := Pending(State);
   if Count = 0 then
     return Ok(0);
   end if;
-  const Sent: result of (int64, Transfer.Failure of E) := Transfer.WriteAll(
+  const Sent: result of [int64, Transfer.Failure of [E]] := Transfer.WriteAll(
     Output,
     State.Data,
     State.First,
@@ -78,7 +80,7 @@ begin
     when Ok(_):
       State.First := 0;
       State.Last := 0;
-    when Error(const Failure: Transfer.Failure of E):
+    when Error(const Failure: Transfer.Failure of [E]):
       State.First := State.First + case Failure of
         when Transfer.Failure.InvalidRange: 0;
         when Transfer.Failure.NoProgress(const N: int64): N;
@@ -94,16 +96,16 @@ end function;
 // Queue a prefix of Count bytes of Data at Offset in State for Output of type H.
 // Flush a full buffer under Limit before accepting new bytes. On error E no new bytes are queued.
 // Return the queued count. A short success leaves the remaining input with the caller.
-public function Write of (H, E)(
-  var State: Writer of (H, E);
+public function Write of [H, E](
+  var State: Writer of [H, E];
   Output: H;
   Data: array of uint8;
   Offset: int64;
   Count: int64;
   Limit: Transfer.Deadline
-): result of (int64, Transfer.Failure of E);
+): result of [int64, Transfer.Failure of [E]];
 where E: Error;
-ensures (Queued: result of (int64, Transfer.Failure of E)): not Queued.IsOk()
+ensures (Queued: result of [int64, Transfer.Failure of [E]]): not Queued.IsOk()
   or ((Queued.Unwrap() >=
   0) and (Queued.Unwrap() <= Count));
 begin

@@ -27,7 +27,7 @@ end record;
 // Board settings and values.
 public type Board = record
   // Optional toast for a card ID.
-  public Opened: option of function(Id: int32): Nav.Notice := None;
+  public Opened: option of [function(Id: int32): Nav.Notice] := None;
   // Stable control ID.
   public Id: string;
   // Lanes from left to right.
@@ -239,7 +239,7 @@ public type MonthChange = record
 end record;
 
 // Planning views with messages M and card content V.
-public type Item of (M, V) = enum
+public type Item of [M, V] = enum
   // Display Style with Build for each card ID. Send actions through Change.
   Kanban(Style: Board; Build: function(Id: int32): V; Change: function(Value: BoardAction): M);
   // Display Style. Send actions through Change.

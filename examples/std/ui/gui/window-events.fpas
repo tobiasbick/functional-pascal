@@ -26,13 +26,13 @@ type Model = record
   public ConfirmClose: boolean := false;
 end record;
 
-type Transition = Mvu.Transition of (Model, Message, boolean);
+type Transition = Mvu.Transition of [Model, Message, boolean];
 
-type Screen = Views.View of Message;
+type Screen = Views.View of [Message];
 
-type Sources = Events.Subscriptions of Message;
+type Sources = Events.Subscriptions of [Message];
 
-type ClockSource = Events.Timer of Message;
+type ClockSource = Events.Timer of [Message];
 
 function Edited(Value: string): Message;
 begin
@@ -61,7 +61,7 @@ end function;
 
 function Close(Current: Model): Transition;
 begin
-  const Request: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+  const Request: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(Mvu.HostAction.Close);
   return Transition(Model := Current, Commands := [Mvu.Command.Host(Request)]);
 end function;
 
@@ -70,27 +70,19 @@ begin
   case Action of
     when Message.Edited(const Value: string):
       return Transition(
-        Model := Current with
-          Memo := Value;
-        end with
+        Model := Current with (Memo := Value)
       );
     when Message.Focused(const Value: boolean):
       return Transition(
-        Model := Current with
-          HasFocus := Value;
-        end with
+        Model := Current with (HasFocus := Value)
       );
     when Message.Dropped(const Paths: array of string):
       return Transition(
-        Model := Current with
-          DroppedFiles := Paths;
-        end with
+        Model := Current with (DroppedFiles := Paths)
       );
     when Message.Tick:
       return Transition(
-        Model := Current with
-          Ticks := Current.Ticks + 1;
-        end with
+        Model := Current with (Ticks := Current.Ticks + 1)
       );
     when Message.WantsClose:
       if Current.Memo = '' then
@@ -98,15 +90,11 @@ begin
       end if;
 
       return Transition(
-        Model := Current with
-          ConfirmClose := true;
-        end with
+        Model := Current with (ConfirmClose := true)
       );
     when Message.KeepEditing:
       return Transition(
-        Model := Current with
-          ConfirmClose := false;
-        end with
+        Model := Current with (ConfirmClose := false)
       );
     when Message.DiscardNotes:
       return Close(Current);
@@ -150,7 +138,7 @@ begin
   );
 end function;
 
-procedure Notify(Committed: Model; Request: Mvu.HostRequest of boolean);
+procedure Notify(Committed: Model; Request: Mvu.HostRequest of [boolean]);
 begin
   null;
 end procedure;
@@ -166,7 +154,5 @@ begin
     when Error(_):
       panic('Cannot run the window events example.');
   end case;
-end;
-
 end program;
 

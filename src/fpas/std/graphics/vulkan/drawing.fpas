@@ -20,7 +20,7 @@ uses Std.Graphics.Vulkan.Ui.Pipeline as UiPipeline;
 uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
 uses Std.Interop.C as C;
 
-function Transform(Context: Canvas.Context; Eye: Geometry.Camera): option of Geometry.Viewport;
+function Transform(Context: Canvas.Context; Eye: Geometry.Camera): option of [Geometry.Viewport];
 begin
   const Data: Driver.View := Context.Session.Data;
   if (C.Load(Data.Width) > 32768) or (C.Load(Data.Height) > 32768) then
@@ -41,11 +41,11 @@ function Record(
   Slot: cpointer of Driver.Image;
   Frame: Graphics.Frame;
   NeedsSdf: boolean;
-  Overlay: option of UiModel.DrawList
-): result of (boolean, Model.VulkanError);
+  Overlay: option of [UiModel.DrawList]
+): result of [boolean, Model.VulkanError];
 begin
   const Data: Driver.View := Context.Session.Data;
-  const Fit: option of Geometry.Viewport := Transform(Context, Frame.Camera);
+  const Fit: option of [Geometry.Viewport] := Transform(Context, Frame.Camera);
   if Fit is None then
     return Error(Model.VulkanError.Unsupported('2D drawable extent'));
   end if;
@@ -81,7 +81,8 @@ begin
   C.Store(Context.Data.Recorded, true);
   return Commands.RecordPass(
     Data, Slot, Quads.Background(Frame.Clear),
-    function(Target: Driver.View): result of (boolean, Model.VulkanError) begin
+    function(Target: Driver.View): result of [boolean, Model.VulkanError];
+    begin
       discard try Mesh.Paint(Context, Fit.Unwrap(), Frame.Triangles);
       discard try Quads.Paint(Context, Fit.Unwrap(), Frame.Quads, Frame.WindTime);
       case Overlay of
@@ -108,8 +109,8 @@ end function;
 public function DrawWithOverlay(
   Context: Canvas.Context;
   Frame: Graphics.Frame;
-  Overlay: option of UiModel.DrawList
-): result of (Graphics.Report, Graphics.GraphicsError);
+  Overlay: option of [UiModel.DrawList]
+): result of [Graphics.Report, Graphics.GraphicsError];
 begin
   discard try Mesh.Validate(Context, Frame.Triangles);
   const NeedsSdf: boolean := try Quads.Validate(Context, Frame);
@@ -122,12 +123,13 @@ begin
   C.Store(Context.Data.MeshDraws, cast 0 as int64);
   C.Store(Context.Data.Sprites, cast 0 as int64);
   C.Store(Context.Data.Recorded, false);
-  const Outcome: result of (Model.Frame, Model.VulkanError) := Frames.Render(
+  const Outcome: result of [Model.Frame, Model.VulkanError] := Frames.Render(
     Context.Session, Frame.Revision,
     function(
       Target: Driver.View;
       Image: cpointer of Driver.Image
-    ): result of (boolean, Model.VulkanError) begin
+    ): result of [boolean, Model.VulkanError];
+    begin
       return Record(Context, Image, Frame, NeedsSdf, Overlay);
     end function
   );
@@ -164,7 +166,7 @@ end function;
 public function Draw(
   Context: Canvas.Context;
   Frame: Graphics.Frame
-): result of (Graphics.Report, Graphics.GraphicsError);
+): result of [Graphics.Report, Graphics.GraphicsError];
 begin
   return DrawWithOverlay(Context, Frame, None);
 end function;

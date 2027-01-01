@@ -9,7 +9,7 @@ uses Std.Ui.Gui.Views as Gui;
 
 uses Pages.Navigation.State as Local;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Section(Title: string; Description: string): View;
 begin
@@ -46,12 +46,14 @@ begin
   return View.CardSurface(
     Layout.CardOptions(Gap := 16.0), [
       View.Tabs(
-        'tabs', Titles, State.Tab, function(Value: int64): Local.Message begin
+        'tabs', Titles, State.Tab, function(Value: int64): Local.Message;
+        begin
           return Local.Message.ChooseTab(Value);
         end function, Content
       ),
       View.PillTabs(
-        'tabs2', Pills, State.Pill, function(Value: int64): Local.Message begin
+        'tabs2', Pills, State.Pill, function(Value: int64): Local.Message;
+        begin
           return Local.Message.ChoosePill(Value);
         end function
       )
@@ -64,12 +66,14 @@ begin
   return View.CardSurface(
     Layout.CardOptions(Gap := 18.0), [
       View.Breadcrumb(
-        ['Home', 'Projects', 'CUI', 'Settings'], true, function(Value: int64): Local.Message begin
+        ['Home', 'Projects', 'CUI', 'Settings'], true, function(Value: int64): Local.Message;
+        begin
           return Local.Message.Preview;
         end function
       ),
       View.Pagination(
-        'pages', State.PageIndex, 12, function(Value: int64): Local.Message begin
+        'pages', State.PageIndex, 12, function(Value: int64): Local.Message;
+        begin
           return Local.Message.ChoosePage(Value);
         end function
       )

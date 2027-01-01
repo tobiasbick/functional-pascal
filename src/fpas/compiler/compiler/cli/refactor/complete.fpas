@@ -145,9 +145,9 @@ begin
   var Padding: string := '';
   if Tail = Bytes.Length() then
     Padding := if Member then
-      ';'#10'end; end program;'
+      ';' + #10 + 'end program;'
     else
-      ');'#10'end; end program;'
+      ');' + #10 + 'end program;'
     end if;
   elsif Member and (Tail + 3 <= Bytes.Length()) and (Text.Decode(
     Bytes,
@@ -166,11 +166,11 @@ end function;
 public procedure Execute(
   Context: string;
   Path: string;
-  Line: option of int64;
-  Column: option of int64;
-  Offset: option of int64;
+  Line: option of [int64];
+  Column: option of [int64];
+  Offset: option of [int64];
   Maximum: int64;
-  StdinBytes: option of array of uint8
+  StdinBytes: option of [array of uint8]
 );
 begin
   const ValidContext: boolean := Targets.IsContext(Context, StdinBytes <> None);

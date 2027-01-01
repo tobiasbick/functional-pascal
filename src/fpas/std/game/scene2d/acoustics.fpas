@@ -35,7 +35,7 @@ public type Sound = record
   // Repeated sound name. An empty name disables the nearby limit.
   public Family: string := '';
   // Location in world pixels. None keeps the original gain and pan.
-  public Position: option of G.Point := None;
+  public Position: option of [G.Point] := None;
   // Unmodified playback settings, including the destination bus.
   public Settings: A.Playback := A.Playback();
 end record;
@@ -72,10 +72,11 @@ begin
   return Left.Id < Right.Id;
 end function;
 
-function Rank(Items: array of Sound; Ear: option of Listener): array of Candidate;
+function Rank(Items: array of Sound; Ear: option of [Listener]): array of Candidate;
 begin
   const Values: array of Candidate := array.Generate(
-    Items.Length(), function(I: int64): Candidate begin
+    Items.Length(), function(I: int64): Candidate;
+    begin
       const Item: Sound := Items[I];
       var Distance: float64 := 0.0;
       if Spatial(Item) and (Ear is Some(_)) then
@@ -122,14 +123,10 @@ function Consume(Free: Reserve; Item: Sound): Reserve;
 begin
   if Item.Settings.Group = A.Bus.Music then
     if Free.Music > 0 then
-      return Free with
-        Music := Free.Music - 1;
-      end with;
+      return Free with (Music := Free.Music - 1);
     end if;
   elsif Item.Critical and (Free.Critical > 0) then
-    return Free with
-      Critical := Free.Critical - 1;
-    end with;
+    return Free with (Critical := Free.Critical - 1);
   end if;
 
   return Free;
@@ -161,7 +158,7 @@ public type SoundPolicy = record
 
   // Return the settings of Item for Ear under Self. Preserve music and unpositioned cues.
   // With no displayed frame, use the original settings until the listener becomes available.
-  public function Mix(Self: SoundPolicy; Ear: option of Listener; Item: Sound): A.Playback;
+  public function Mix(Self: SoundPolicy; Ear: option of [Listener]; Item: Sound): A.Playback;
   requires Self.IsValid(256) and ((Ear is None) or Ear.Unwrap().IsValid());
   begin
     if (Ear is None) or not Spatial(Item) then
@@ -177,17 +174,17 @@ public type SoundPolicy = record
     end if;
     const Offset: float64 := (cast Point.X as float64) - Center.X;
 
-    return Item.Settings with
-      Gain := Item.Settings.Gain * Weight;
-      Pan := Math.Clamp(Offset / Center.HalfWidth, -1.0, 1.0);
-    end with;
+    return Item.Settings with (
+      Gain := Item.Settings.Gain * Weight,
+      Pan := Math.Clamp(Offset / Center.HalfWidth, -1.0, 1.0)
+    );
   end function;
 
   // Return the indices of Pending to play in rank order at Ear. Count Active against Capacity.
   // Apply Self to this group without stopping any playing sounds.
   public function Select(
     Self: SoundPolicy;
-    Ear: option of Listener;
+    Ear: option of [Listener];
     Capacity: int64;
     Active: array of Sound;
     Pending: array of Sound

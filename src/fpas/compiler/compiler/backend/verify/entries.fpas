@@ -21,7 +21,7 @@ const UsesAllocate: uint8 := 1;
 const UsesFree: uint8 := 2;
 
 type Walk = record
-  public Queue: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  public Queue: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   public Seen: dict of uint64 to boolean := [:];
   public Access: uint8 := 0;
 end record;

@@ -77,7 +77,8 @@ function ParseFormulaList(Texts: array of string): array of Formula.ParsedFormul
 begin
   return array.Generate(
     Texts.Length(),
-    function(Index: int64): Formula.ParsedFormula begin
+    function(Index: int64): Formula.ParsedFormula;
+    begin
       return Formula.Parse(Texts[Index]).Unwrap();
     end function
   );
@@ -92,7 +93,8 @@ begin
   end if;
   const Symbols: array of string := array.Generate(
     Elements.ElementCount,
-    function(Index: int64): string begin
+    function(Index: int64): string;
+    begin
       return Elements.ByAtomicNumber(Index + 1).Unwrap().Symbol;
     end function
   );
@@ -190,19 +192,22 @@ begin
   const CountAll: int64 := ParsedAll.Length();
   const SoluteAmounts: array of Units.AmountOfSubstance := array.Generate(
     CountAll,
-    function(Index: int64): Units.AmountOfSubstance begin
+    function(Index: int64): Units.AmountOfSubstance;
+    begin
       return Units.AmountOfSubstance.FromMoles(0.25 + (cast Index as float64) * 0.15);
     end function
   );
   const InitialVolumes: array of Units.Volume := array.Generate(
     CountAll,
-    function(Index: int64): Units.Volume begin
+    function(Index: int64): Units.Volume;
+    begin
       return Units.Volume.FromLiters(0.2 + (cast Index as float64) * 0.1).Unwrap();
     end function
   );
   const FinalVolumes: array of Units.Volume := array.Generate(
     CountAll,
-    function(Index: int64): Units.Volume begin
+    function(Index: int64): Units.Volume;
+    begin
       return Units.Volume.FromLiters(1.0 + (cast Index as float64) * 0.25).Unwrap();
     end function
   );
@@ -403,7 +408,5 @@ begin
     ReportPhase('molarmass_solutions_batch', MolarRes);
     ReportPhase('stoichiometry_balance_batch', StoichRes);
   end if;
-end;
-
 end program;
 

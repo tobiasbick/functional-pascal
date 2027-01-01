@@ -50,7 +50,7 @@ public type Direction3 = record
   end function;
 
   // Normalize components `(X, Y, Z)` into a unit `Direction3`, or return `None` if zero.
-  public static function FromComponents(X: float64; Y: float64; Z: float64): option of Direction3;
+  public static function FromComponents(X: float64; Y: float64; Z: float64): option of [Direction3];
   begin
     const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
     if MaxComp = 0.0 then
@@ -65,7 +65,7 @@ public type Direction3 = record
   end function;
 
   // Normalize `Raw` into a unit `Direction3`, or return `None` if `Raw` is zero.
-  public static function FromVector(Raw: Linear.Vector3): option of Direction3;
+  public static function FromVector(Raw: Linear.Vector3): option of [Direction3];
   begin
     return Direction3.FromComponents(Raw.X, Raw.Y, Raw.Z);
   end function;
@@ -172,7 +172,7 @@ public type Rotation3 = record
   end function;
 
   // Normalize `Raw` into a unit `Rotation3`, or return `None` if `Raw` is zero.
-  public static function FromQuaternion(Raw: Linear.Quaternion): option of Rotation3;
+  public static function FromQuaternion(Raw: Linear.Quaternion): option of [Rotation3];
   begin
     const MaxComp: float64 := LinearVec.MaxAbs4(Raw.X, Raw.Y, Raw.Z, Raw.W);
     if MaxComp = 0.0 then
@@ -538,7 +538,7 @@ public type Displacement3 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` if `Self` is zero.
-  public function Direction(Self: Displacement3): option of Direction3;
+  public function Direction(Self: Displacement3): option of [Direction3];
   begin
     return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
   end function;
@@ -655,7 +655,7 @@ public type Velocity3 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` if `Self` is zero.
-  public function Direction(Self: Velocity3): option of Direction3;
+  public function Direction(Self: Velocity3): option of [Direction3];
   begin
     return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
   end function;
@@ -782,7 +782,7 @@ public type Acceleration3 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` if `Self` is zero.
-  public function Direction(Self: Acceleration3): option of Direction3;
+  public function Direction(Self: Acceleration3): option of [Direction3];
   begin
     return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
   end function;
@@ -895,7 +895,7 @@ public type Force3 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` if `Self` is zero.
-  public function Direction(Self: Force3): option of Direction3;
+  public function Direction(Self: Force3): option of [Direction3];
   begin
     return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
   end function;
@@ -1012,7 +1012,7 @@ public type Torque3 = record
   end function;
 
   // Return the unit direction of `Self`, or `None` if `Self` is zero.
-  public function Direction(Self: Torque3): option of Direction3;
+  public function Direction(Self: Torque3): option of [Direction3];
   begin
     return Direction3.FromComponents(Self.XValue, Self.YValue, Self.ZValue);
   end function;
@@ -1306,7 +1306,7 @@ end function;
 public function VelocityFromDisplacement3(
   Delta: Displacement3;
   Elapsed: Units.Duration
-): result of (Velocity3, Units.UnitError);
+): result of [Velocity3, Units.UnitError];
 begin
   const VX: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
   const VY: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
@@ -1319,7 +1319,7 @@ end function;
 public function DisplacementFromVelocity3(
   Rate: Velocity3;
   Elapsed: Units.Duration
-): result of (Displacement3, Units.UnitError);
+): result of [Displacement3, Units.UnitError];
 begin
   const DX: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const DY: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
@@ -1332,7 +1332,7 @@ end function;
 public function AccelerationFromVelocityChange3(
   Delta: Velocity3;
   Elapsed: Units.Duration
-): result of (Acceleration3, Units.UnitError);
+): result of [Acceleration3, Units.UnitError];
 begin
   const AX: float64 := try Scale.DivideByPositiveDuration(Delta.XValue, Elapsed);
   const AY: float64 := try Scale.DivideByPositiveDuration(Delta.YValue, Elapsed);
@@ -1345,7 +1345,7 @@ end function;
 public function VelocityChangeFromAcceleration3(
   Rate: Acceleration3;
   Elapsed: Units.Duration
-): result of (Velocity3, Units.UnitError);
+): result of [Velocity3, Units.UnitError];
 begin
   const VX: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const VY: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
@@ -1357,7 +1357,7 @@ end function;
 public function ForceFromMassAndAcceleration3(
   Matter: Units.Mass;
   Rate: Acceleration3
-): result of (Force3, Units.UnitError);
+): result of [Force3, Units.UnitError];
 begin
   const Kilograms: float64 := Matter.ToKilograms();
   const FX: float64 := try Scale.Product(Kilograms, Rate.XValue);
@@ -1371,7 +1371,7 @@ end function;
 public function Work3(
   Applied: Force3;
   Delta: Displacement3
-): result of (Units.Energy, Units.UnitError);
+): result of [Units.Energy, Units.UnitError];
 begin
   const Total: float128 := (cast Applied.XValue as float128) * (cast Delta.XValue as float128) +
     (cast Applied.YValue as float128) * (cast Delta.YValue as float128) +
@@ -1385,7 +1385,7 @@ end function;
 public function Torque3FromLeverAndForce(
   LeverArm: Displacement3;
   Applied: Force3
-): result of (Torque3, Units.UnitError);
+): result of [Torque3, Units.UnitError];
 begin
   const RX: float128 := cast LeverArm.XValue as float128;
   const RY: float128 := cast LeverArm.YValue as float128;

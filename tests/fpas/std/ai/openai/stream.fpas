@@ -19,12 +19,12 @@ uses Tests.Fpas.Std.Net.Http.Server as Server;
 
 function Event(Value: string): string;
 begin
-  return 'data: {"choices":[{"index":0,"delta":' + Value + ',"finish_reason":null}]}'#10#10;
+  return 'data: {"choices":[{"index":0,"delta":' + Value + ',"finish_reason":null}]}' + #10 + #10;
 end function;
 
 function Finish(Reason: string): string;
 begin
-  return 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"' + Reason + '"}]}'#10#10;
+  return 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"' + Reason + '"}]}' + #10 + #10;
 end function;
 
 function Accept(Change: Api.Delta): boolean;
@@ -38,21 +38,27 @@ begin
   const Step: Server.Step := Server.Step(
     Expected := Peer.Post('chat/completions', Peer.StreamBody, true),
     Parts := [
-      Peer.StreamHead + ': heartbeat'#13#10#13#10 + Event('{"role":"assistant"}') + 'da',
-      'ta: {"choices":['#13#10'data: {"delta":{"reasoning_content":"plan"}}]}'#13#10#13,
-      #10'data: {"choices":[{"index":0,"delta":{"content":"hé',
-      'llo"}}]}'#10#10 + Event('{"content":"!"}') + Finish('stop'),
-      'data: {"choices":[],"usage":{"total_tokens":12}}'#10#10'data: [DO', 'NE]'#10#10
+      Peer.StreamHead + ': heartbeat' + #13 + #10 + #13 + #10 + Event(
+        '{"role":"assistant"}'
+      ) + 'da',
+      'ta: {"choices":[' + #13 + #10 + 'data: {"delta":{"reasoning_content":"plan"}}]}' + #13 +
+      #10 + #13,
+      #10 + 'data: {"choices":[{"index":0,"delta":{"content":"hé',
+      'llo"}}]}' + #10 + #10 + Event('{"content":"!"}') + Finish('stop'),
+      'data: {"choices":[],"usage":{"total_tokens":12}}' + #10 + #10 + 'data: [DO',
+      'NE]' + #10 + #10
     ],
     Fragmented := true, Hold := true
   );
   Server.Execute(
     [Step],
-    procedure(Port: uint16) begin
-      const Updates: Boxes.Mailbox of Api.Delta := Boxes.Open(3);
+    procedure(Port: uint16);
+    begin
+      const Updates: Boxes.Mailbox of [Api.Delta] := Boxes.Open(3);
       const Answer: Api.Completion := Api.StreamChat(
         Peer.Client(Port), Peer.Question(),
-        function(Change: Api.Delta): boolean begin
+        function(Change: Api.Delta): boolean;
+        begin
           return Boxes.Offer(Updates, Change) = Boxes.Admission.Accepted;
         end function
       ).Unwrap();
@@ -77,15 +83,16 @@ begin
   const Text: string := Prompt;
   const Request: string := '{"model":"tiny","messages":[{"role":"user","content":"' + Text +
     '"}],"stream":true}';
-  const Head: string := 'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10'Content-Type: text/event-stream'#13#10#13#10;
+  const Head: string := 'HTTP/1.1 200 OK' + #13 + #10 + 'Transfer-Encoding: chunked' + #13 + #10 +
+    'Content-Type: text/event-stream' + #13 + #10 + #13 + #10;
   const First: string := Event('{"content":"first"}');
   var Fragments: string := '';
   for Index: int64 := 0 to First.Length() - 1 do
-    Fragments := Fragments + '1'#13#10 + Strings.Slice(First, Index, 1) + #13#10;
+    Fragments := Fragments + '1' + #13 + #10 + Strings.Slice(First, Index, 1) + #13 + #10;
   end for;
   const Token: string := Event('{"content":"ä"}');
   const Size: string := Format.Int64(Token.ToUtf8Bytes().Length(), Format.Radix.Hexadecimal);
-  var Body: string := Size + #13#10 + Token + #13#10;
+  var Body: string := Size + #13 + #10 + Token + #13 + #10;
   var Tail: string := 'ä';
   for Index: int64 := 1 to 9 do
     Body := Body + Body;
@@ -96,11 +103,14 @@ begin
   const Expected: string := 'first' + Tail;
   const Step: Server.Step := Server.Step(
     Expected := Peer.Post('chat/completions', Request, true),
-    Parts := [Head + Fragments + Body + EndSize + #13#10 + Last + #13#10'0'#13#10#13#10]
+    Parts := [
+      Head + Fragments + Body + EndSize + #13 + #10 + Last + #13 + #10 + '0' + #13 + #10 + #13 + #10
+    ]
   );
   Server.Execute(
     [Step],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Input: Api.ChatRequest := Api.ChatRequest(
         Model := 'tiny',
         Messages := [Api.Message.User(Text)]
@@ -120,11 +130,13 @@ begin
     '{"index":1,"function":{"arguments":"}"}}]}';
   Server.Execute(
     [Peer.Stream(Event(One) + Event(Two) + Finish('tool_calls') + Peer.Done)],
-    procedure(Port: uint16) begin
-      const Updates: Boxes.Mailbox of Api.Delta := Boxes.Open(4);
+    procedure(Port: uint16);
+    begin
+      const Updates: Boxes.Mailbox of [Api.Delta] := Boxes.Open(4);
       const Answer: Api.Completion := Api.StreamChat(
         Peer.Client(Port), Peer.Question(),
-        function(Change: Api.Delta): boolean begin
+        function(Change: Api.Delta): boolean;
+        begin
           return Boxes.Offer(Updates, Change) = Boxes.Admission.Accepted;
         end function
       ).Unwrap();
@@ -173,13 +185,14 @@ begin
         Parts := [Peer.StreamHead + Event('{"content":"{}"}') + EndEvents]
       )
     ],
-    procedure(Port: uint16) begin
-      const Input: Api.ChatRequest := Peer.Question() with
+    procedure(Port: uint16);
+    begin
+      const Input: Api.ChatRequest := Peer.Question() with (
         Format := Api.ResponseFormat.JsonSchema(
           'answer',
           Schema.ParseDocument(Spec.ToUtf8Bytes()).Unwrap()
-        );
-      end with;
+        )
+      );
       const Answer: Api.Completion := Api.StreamChat(Peer.Client(Port), Input, Accept).Unwrap();
       Assert.Equal('{"ok":true}', Json.Serialize(Answer.Structured.Unwrap()));
       Assert.IsTrue(
@@ -192,14 +205,16 @@ end procedure;
 @Test.Fact
 procedure ConsumerCanStopWithoutAnotherEventOrEof();
 begin
-  const Step: Server.Step := Peer.Stream(Event('{"content":"first"}') + 'data: bad'#10#10) with
-    Hold := true;
-  end with;
+  const Step: Server.Step := Peer.Stream(
+    Event('{"content":"first"}') + 'data: bad' + #10 + #10
+  ) with (Hold := true);
   Server.Execute(
-    [Step], procedure(Port: uint16) begin
-      const Answer: result of (Api.Completion, Api.ApiError) := Api.StreamChat(
+    [Step], procedure(Port: uint16);
+    begin
+      const Answer: result of [Api.Completion, Api.ApiError] := Api.StreamChat(
         Peer.Client(Port), Peer.Question(),
-        function(Change: Api.Delta): boolean begin
+        function(Change: Api.Delta): boolean;
+        begin
           Assert.Equal(Api.Delta.Text('first'), Change);
           return false;
         end function
@@ -221,15 +236,14 @@ begin
       Text,
       0,
       65535
-    ) + #10#10 + Event('{"content":"ok"}') + Finish('stop') + Peer.Done
+    ) + #10 + #10 + Event('{"content":"ok"}') + Finish('stop') + Peer.Done
   );
-  const Oversized: Server.Step := Peer.Stream(':' + Text + #10#10);
-  const Waiting: Server.Step := Peer.Stream(': waiting'#10#10) with
-    Hold := true;
-  end with;
+  const Oversized: Server.Step := Peer.Stream(':' + Text + #10 + #10);
+  const Waiting: Server.Step := Peer.Stream(': waiting' + #10 + #10) with (Hold := true);
   Server.Execute(
     [Exact, Oversized, Waiting],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       Assert.Equal('ok', Api.StreamChat(Endpoint, Peer.Question(), Accept).Unwrap().Content);
       Assert.IsTrue(
@@ -239,9 +253,7 @@ begin
           Accept
         ) is Error(Api.ApiError.Event(Sse.StreamError.LineLimit(65536)))
       );
-      const Short: Api.Client := Endpoint with
-        IdleTimeoutMs := 250;
-      end with;
+      const Short: Api.Client := Endpoint with (IdleTimeoutMs := 250);
       Assert.IsTrue(
         Api.StreamChat(
           Short,
@@ -257,20 +269,22 @@ end procedure;
 @Test.Fact
 procedure CancelsWhileWaitingForTheNextChunk();
 begin
-  const Step: Server.Step := Peer.Stream(Event('{"content":"first"}')) with
-    Hold := true;
-  end with;
+  const Step: Server.Step := Peer.Stream(Event('{"content":"first"}')) with (Hold := true);
   Server.Execute(
     [Step],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
-      const Seen: Boxes.Mailbox of boolean := Boxes.Open(1);
+      const Seen: Boxes.Mailbox of [boolean] := Boxes.Open(1);
       discard Tasks.Run(
-        function(Scope: Tasks.Scope): result of (boolean, Api.ApiError) begin
-          const Worker: Tasks.Handle of (Api.Completion, Api.ApiError) := Tasks.Start(
-            Scope, function(): result of (Api.Completion, Api.ApiError) begin
+        function(Scope: Tasks.Scope): result of [boolean, Api.ApiError];
+        begin
+          const Worker: Tasks.Handle of [Api.Completion, Api.ApiError] := Tasks.Start(
+            Scope, function(): result of [Api.Completion, Api.ApiError];
+            begin
               return Api.StreamChat(
-                Endpoint, Peer.Question(), function(Change: Api.Delta): boolean begin
+                Endpoint, Peer.Question(), function(Change: Api.Delta): boolean;
+                begin
                   return Boxes.Offer(Seen, true) = Boxes.Admission.Accepted;
                 end function
               );
@@ -295,11 +309,14 @@ begin
     [
       Server.Step(
         Expected := Request,
-        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 500'#13#10#13#10 + Token]
+        Parts := [
+          'HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 500' + #13 + #10 + #13 + #10 + Token
+        ]
       ),
       Peer.Stream(Token)
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       const Input: Api.ChatRequest := Peer.Question();
       Assert.IsTrue(
@@ -327,22 +344,23 @@ begin
   Server.Execute(
     [
       Peer.Stream(Token + Finish('stop')), Peer.Stream(Token + Peer.Done),
-      Peer.Stream('data: [DONE]'#10), Peer.Stream('data: invalid'#10#10),
+      Peer.Stream('data: [DONE]' + #10), Peer.Stream('data: invalid' + #10 + #10),
       Peer.Stream(HugeIndex + Finish('tool_calls') + Peer.Done),
       Peer.Stream(Finish('stop') + Token + Peer.Done),
-      Peer.Stream('data: {"error":{"message":"private response"}}'#10#10),
-      Peer.Stream('event: error'#10'data: unavailable'#10#10),
+      Peer.Stream('data: {"error":{"message":"private response"}}' + #10 + #10),
+      Peer.Stream('event: error' + #10 + 'data: unavailable' + #10 + #10),
       Server.Step(
         Expected := Request,
-        Parts := ['HTTP/1.1 429 Limited'#13#10#13#10'data: private'#10#10]
+        Parts := ['HTTP/1.1 429 Limited' + #13 + #10 + #13 + #10 + 'data: private' + #10 + #10]
       ),
       Server.Step(
         Expected := Request,
-        Parts := ['HTTP/1.1 503 Busy'#13#10'Content-Length: 0'#13#10#13#10]
+        Parts := ['HTTP/1.1 503 Busy' + #13 + #10 + 'Content-Length: 0' + #13 + #10 + #13 + #10]
       ),
       Peer.Stream(Token + Peer.Done)
     ],
-    procedure(Port: uint16) begin
+    procedure(Port: uint16);
+    begin
       const Endpoint: Api.Client := Peer.Client(Port);
       const Input: Api.ChatRequest := Peer.Question();
       for Index: int64 := 1 to 3 do
@@ -361,9 +379,7 @@ begin
       Assert.IsTrue(Api.StreamChat(Endpoint, Input, Accept) is Error(Api.ApiError.ServerError));
       Assert.IsTrue(Api.StreamChat(Endpoint, Input, Accept) is Error(Api.ApiError.Status(429)));
       Assert.IsTrue(Api.StreamChat(Endpoint, Input, Accept) is Error(Api.ApiError.Status(503)));
-      const Small: Api.Client := Endpoint with
-        MaxResponseBytes := 8;
-      end with;
+      const Small: Api.Client := Endpoint with (MaxResponseBytes := 8);
       Assert.IsTrue(
         Api.StreamChat(
           Small,

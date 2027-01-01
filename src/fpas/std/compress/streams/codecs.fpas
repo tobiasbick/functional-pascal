@@ -39,7 +39,7 @@ public type Options = record
   // Budget for codec workspace, history and transfer buffers.
   public MaxWorkingBytes: int64 := 25165824;
   // Optional prepared dictionary for Zstandard decoding only.
-  public Dictionary: option of Zstd.Dictionary := None;
+  public Dictionary: option of [Zstd.Dictionary] := None;
 end record;
 
 // A configuration, limit or data error.
@@ -93,7 +93,7 @@ end record;
 
 // Reserve scratch space before allocating the transfer buffer. Zstandard decoding
 // uses the remaining budget for the frame window, capped at the codec default.
-function Window(Kind: Format; Mode: Direction; Config: Options): result of (uint64, Failure);
+function Window(Kind: Format; Mode: Direction; Config: Options): result of [uint64, Failure];
 begin
   if (Config.BlockBytes < 1) or (Config.BlockBytes > 65536) then
     return Error(Failure.InvalidOption);
@@ -133,7 +133,7 @@ begin
 end function;
 
 // Initialize Kind for Mode within Config. Reject invalid budgets before the first read.
-public function Start(Kind: Format; Mode: Direction; Config: Options): result of (State, Failure);
+public function Start(Kind: Format; Mode: Direction; Config: Options): result of [State, Failure];
 begin
   const MaxWindow: uint64 := try Window(Kind, Mode, Config);
   var S: State := State(Kind := Kind, Mode := Mode);
@@ -155,7 +155,7 @@ begin
         );
     end case;
   else
-    const MaxOut: option of uint64 := Some(Config.MaxDecodedBytes);
+    const MaxOut: option of [uint64] := Some(Config.MaxDecodedBytes);
     case Kind of
       when Format.Deflate:
         case Deflate.StartDecoder(Deflate.DecoderOptions(MaxOutputBytes := MaxOut)) of
@@ -187,11 +187,11 @@ begin
   return Ok(S);
 end function;
 
-function Encode(var S: State; Data: array of uint8; Final: boolean): result of (Part, Failure);
+function Encode(var S: State; Data: array of uint8; Final: boolean): result of [Part, Failure];
 begin
   case S.Kind of
     when Format.Deflate:
-      const Chunk: result of (array of uint8, Deflate.DeflateError) := if Final then
+      const Chunk: result of [array of uint8, Deflate.DeflateError] := if Final then
         Deflate.FinishEncoder(var S.OutDeflate)
       else
         Deflate.EncodeChunk(var S.OutDeflate, Data)
@@ -202,7 +202,7 @@ begin
         when Error(const Cause: Deflate.DeflateError): Error(Failure.DeflateFailed(Cause));
       end case;
     when Format.Gzip:
-      const Chunk: result of (array of uint8, Gzip.GzipError) := if Final then
+      const Chunk: result of [array of uint8, Gzip.GzipError] := if Final then
         Gzip.FinishEncoder(var S.OutGzip)
       else
         Gzip.EncodeChunk(var S.OutGzip, Data)
@@ -212,7 +212,7 @@ begin
         when Error(const Cause: Gzip.GzipError): Error(Failure.GzipFailed(Cause));
       end case;
     when Format.Zlib:
-      const Chunk: result of (array of uint8, Zlib.ZlibError) := if Final then
+      const Chunk: result of [array of uint8, Zlib.ZlibError] := if Final then
         Zlib.FinishEncoder(var S.OutZlib)
       else
         Zlib.EncodeChunk(var S.OutZlib, Data)
@@ -223,7 +223,7 @@ begin
         when Error(const Cause: Zlib.ZlibError): Error(Failure.ZlibFailed(Cause));
       end case;
     when Format.Zstd:
-      const Chunk: result of (array of uint8, Zstd.ZstdError) := if Final then
+      const Chunk: result of [array of uint8, Zstd.ZstdError] := if Final then
         Zstd.FinishEncoder(var S.OutZstd)
       else
         Zstd.EncodeChunk(var S.OutZstd, Data)
@@ -236,7 +236,7 @@ begin
   end case;
 end function;
 
-function Finish(var S: State): result of (Part, Failure);
+function Finish(var S: State): result of [Part, Failure];
 begin
   case S.Kind of
     when Format.Deflate:
@@ -267,7 +267,7 @@ public function Advance(
   var S: State;
   Data: array of uint8;
   Final: boolean
-): result of (Part, Failure);
+): result of [Part, Failure];
 requires not Final or (Data.Length() = 0);
 begin
   if S.Mode = Direction.Encode then

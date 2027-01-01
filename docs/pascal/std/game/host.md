@@ -126,11 +126,11 @@ uses Std.Execution.Threads as Threads;
 uses Std.Game as Game;
 uses Std.Game.Host as Host;
 
-type Turn = Host.Command of string;
+type Turn = Host.Command of [string];
 
-type Batch = Host.Pass of string;
+type Batch = Host.Pass of [string];
 
-function Update(Model: int64; Tick: Game.Tick of string): Game.Transition of (int64, string);
+function Update(Model: int64; Tick: Game.Tick of [string]): Game.Transition of [int64, string];
 begin
   return Game.Transition(Model := Model + 1, Effects := ['step']);
 end function;
@@ -140,17 +140,17 @@ begin
   return Current;
 end function;
 
-function Run(Within: Threads.Scope): result of (int64, Host.HostError);
+function Run(Within: Threads.Scope): result of [int64, Host.HostError];
 begin
-  const Initial: Game.Session of (int64, string, string, int64) := Game.Start(
+  const Initial: Game.Session of [int64, string, string, int64] := Game.Start(
     0, Update, View, Game.Options(Mode := Game.Mode.TurnBased)
   ).Unwrap();
-  var State: Host.Session of (int64, string, string, int64) := Host.Open(Within, Initial, 1, None);
+  var State: Host.Session of [int64, string, string, int64] := Host.Open(Within, Initial, 1, None);
   var Cursor: Host.Cursor := Host.Cursor();
   for Request: Turn in [Turn.Replay, Turn.Step, Turn.Redraw] do
     discard Host.Send(var State, Request).Unwrap();
     const Pass: Batch := Host.Pump(var State, 0).Unwrap();
-    for Item: Game.Effect of string in Host.TakeLive(var Cursor, Pass) do
+    for Item: Game.Effect of [string] in Host.TakeLive(var Cursor, Pass) do
       Console.WriteLn($'{Item.Step}/{Item.Sequence} {Item.Value}');
     end for;
   end for;
@@ -161,8 +161,6 @@ end function;
 
 begin
   Console.WriteLn(Threads.Run(Run, 1).Unwrap());
-end;
-
 end program;
 
 ```

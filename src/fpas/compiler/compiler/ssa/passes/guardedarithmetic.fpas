@@ -62,8 +62,8 @@ begin
   const A: int64 := Flow.Origin(Graph, Defs, Test.Inputs[First]);
   const B: int64 := Flow.Origin(Graph, Defs, Test.Inputs[1 - First]);
 
-  const Lower: option of uint64 := Flow.LiteralBits(Graph, Defs, A);
-  const Upper: option of uint64 := Flow.LiteralBits(Graph, Defs, B);
+  const Lower: option of [uint64] := Flow.LiteralBits(Graph, Defs, A);
+  const Upper: option of [uint64] := Flow.LiteralBits(Graph, Defs, B);
   const Unsigned: boolean := T = Op.TypeUInt64;
   var Low: uint64 := if Unsigned then
     0
@@ -116,7 +116,7 @@ begin
       else
         Right
       end if;
-      const K: option of uint64 := Flow.LiteralBits(Graph, Defs, Other);
+      const K: option of [uint64] := Flow.LiteralBits(Graph, Defs, Other);
       if (K is None) or not Fits(Step.Kind, T, K.Unwrap(), Low, High, Reverse) then
         continue;
       end if;

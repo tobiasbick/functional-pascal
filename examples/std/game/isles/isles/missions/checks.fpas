@@ -18,7 +18,7 @@ uses Isles.Missions.Watch as Watch;
 uses Isles.Travel as Travel;
 uses Isles.World as World;
 
-type Effect = G.Effect of O.Bell;
+type Effect = G.Effect of [O.Bell];
 
 function Expected(Turns: boolean; Step: int64): array of O.Bell;
 begin
@@ -58,13 +58,8 @@ begin
       end if;
     end for;
     const State: Rules.Save := First.Capture();
-    const Projected: Rules.Model := State.Model with
-      Style := B.Style;
-    end with;
-    if (State with
-      Model := Projected;
-    end with) <> Second.Capture()
-    then
+    const Projected: Rules.Model := State.Model with (Style := B.Style);
+    if (State with (Model := Projected)) <> Second.Capture() then
       return false;
     end if;
 
@@ -109,7 +104,7 @@ begin
 end function;
 
 // Check both orientations of Land. Optionally write the mid-mission save to Path.
-public function Run(Land: World.Model; Path: option of string): boolean;
+public function Run(Land: World.Model; Path: option of [string]): boolean;
 requires (Path is None) or (Path.Unwrap() <> '');
 begin
   const Other: World.Model := World.Start(Rules.Other(Land.Style), 1);

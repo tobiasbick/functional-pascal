@@ -114,7 +114,7 @@ end procedure;
 // Overlay supplies in-memory file replacements (for --stdin checks).
 public procedure Execute(
   Context: string;
-  Member: option of Store.Snapshot;
+  Member: option of [Store.Snapshot];
   MaxErrors: int64;
   AsJson: boolean;
   Overlay: dict of string to array of uint8

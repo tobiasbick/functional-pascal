@@ -221,7 +221,7 @@ function Handle(
   Local: U.State;
   Current: Rules.Model;
   Display: S.Display
-): U.Reply of O.Order;
+): U.Reply of [O.Order];
 begin
   case Signal of
     when U.Signal.Activate(const Id: string):
@@ -245,8 +245,8 @@ begin
 end function;
 
 // Return the fixed game controls and pause dialog shared by the two missions.
-public function Controls(): U.Binding of (Rules.Model, O.Order);
-ensures (Value: U.Binding of (Rules.Model, O.Order)): Value.PauseDialog = 'pause';
+public function Controls(): U.Binding of [Rules.Model, O.Order];
+ensures (Value: U.Binding of [Rules.Model, O.Order]): Value.PauseDialog = 'pause';
 begin
   return U.Binding(PauseDialog := 'pause', View := Page, Update := Handle);
 end function;

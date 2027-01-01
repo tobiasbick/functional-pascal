@@ -91,7 +91,7 @@ begin
     Assert.Fail(Utf8.Decode(Run.Stderr).Unwrap());
   end if;
 
-  Assert.Equal('TLS verified'#10, Utf8.Decode(Run.Stdout).Unwrap());
+  Assert.Equal('TLS verified' + #10, Utf8.Decode(Run.Stdout).Unwrap());
 end procedure;
 
 @Test.Theory
@@ -206,7 +206,8 @@ begin
     Fixture, [Port, 'localhost', 'early'], TrustOptions(Folder, Peer)
   ).Unwrap();
   discard WaitForLine(Server, 'POST / HTTP/1.1');
-  const Reply: string := 'HTTP/1.1 413 Too Large'#13#10'Content-Length: 1'#13#10#13#10'x';
+  const Reply: string := 'HTTP/1.1 413 Too Large' + #13 + #10 + 'Content-Length: 1' + #13 + #10 +
+    #13 + #10 + 'x';
   discard Child.WriteStdin(Server, Reply.ToUtf8Bytes(), 3000).Unwrap();
   discard WaitForLine(Client, 'TLS verified');
 end procedure;
@@ -252,8 +253,9 @@ begin
   const Accepted: string := Utf8.Decode(
     Base64.Encode(Digest.Stdout, Base64.Alphabet.Standard, Base64.Padding.Required).Unwrap()
   ).Unwrap();
-  const Reply: string := 'HTTP/1.1 101 Switching Protocols'#13#10'Connection: Upgrade'#13#10'Upgrade: websocket'#13#10
-    'Sec-WebSocket-Accept: ' + Accepted + #13#10#13#10;
+  const Reply: string := 'HTTP/1.1 101 Switching Protocols' + #13 + #10 + 'Connection: Upgrade' +
+    #13 + #10 + 'Upgrade: websocket' + #13 + #10 +
+    'Sec-WebSocket-Accept: ' + Accepted + #13 + #10 + #13 + #10;
   const First: array of uint8 := Reply.ToUtf8Bytes() + [cast 129 as uint8, 2, 104, 105];
   Assert.Equal(cast First.Length() as uint64, Child.WriteStdin(Server, First, 3000).Unwrap());
   var Request: array of uint8 := [];
@@ -281,17 +283,17 @@ begin
   Assert.Equal(Child.ExitStatus.Exited(0), Rejected.Status);
 end procedure;
 
-function Welcome(var Message: Receiver.Request): result of (Receiver.Response, Http.HttpError);
+function Welcome(var Message: Receiver.Request): result of [Receiver.Response, Http.HttpError];
 begin
   discard try Receiver.Read(var Message);
   return Ok(Receiver.Response(Status := 204));
 end function;
 
 function ServeTls(
-  Ports: Boxes.Mailbox of uint16;
-  Stop: Boxes.Mailbox of boolean;
+  Ports: Boxes.Mailbox of [uint16];
+  Stop: Boxes.Mailbox of [boolean];
   Bundle: string
-): result of (boolean, Net.SocketError);
+): result of [boolean, Net.SocketError];
 begin
   using const Listener: Net.TcpListener := try Net.ListenTcp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -305,7 +307,7 @@ begin
   );
 end function;
 
-function Probe(Client: Net.TcpStream; Bundle: string): result of (boolean, Secure.TlsError);
+function Probe(Client: Net.TcpStream; Bundle: string): result of [boolean, Secure.TlsError];
 begin
   using const Stream: Secure.TlsStream := try Secure.Accept(Client, Bundle, 100);
   return Ok(true);
@@ -315,7 +317,7 @@ function Incoming(
   Scope: Tasks.Scope;
   Bundle: string;
   Trust: string
-): result of (boolean, Net.SocketError);
+): result of [boolean, Net.SocketError];
 begin
   using const Listener: Net.TcpListener := try Net.ListenTcp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
@@ -331,11 +333,12 @@ begin
   using const Invalid: Net.TcpStream := try Net.Accept(Listener, 1000);
   Assert.IsTrue(Probe(Invalid, Trust) is Error(Secure.TlsError.Certificate));
 
-  const Ports: Boxes.Mailbox of uint16 := Boxes.Open(1);
-  const Stop: Boxes.Mailbox of boolean := Boxes.Open(1);
-  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
+  const Ports: Boxes.Mailbox of [uint16] := Boxes.Open(1);
+  const Stop: Boxes.Mailbox of [boolean] := Boxes.Open(1);
+  const Worker: Tasks.Handle of [boolean, Net.SocketError] := Tasks.Start(
     Scope,
-    function(): result of (boolean, Net.SocketError) begin
+    function(): result of [boolean, Net.SocketError];
+    begin
       return ServeTls(Ports, Stop, Bundle);
     end function
   );
@@ -358,7 +361,7 @@ begin
   ).Unwrap();
   discard Child.WriteStdin(
     Sender,
-    'POST / HTTP/1.1'#13#10'Host: localhost'#13#10#13#10.ToUtf8Bytes(),
+    ('POST / HTTP/1.1' + #13 + #10 + 'Host: localhost' + #13 + #10 + #13 + #10).ToUtf8Bytes(),
     2000
   ).Unwrap();
   Assert.Equal('', WaitForLine(Sender, 'HTTP/1.1 204'));
@@ -388,7 +391,8 @@ begin
   ).Unwrap();
   Assert.IsTrue(
     Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
+      begin
         return Incoming(Scope, Bundle, Trust);
       end function, 1
     ).Unwrap()

@@ -155,7 +155,7 @@ public type Viewport = record
   end function;
 
   // Return the world pixel at drawable coordinates X and Y in Self, or None in a margin.
-  public function Pick(Self: Viewport; X: int32; Y: int32): option of Point;
+  public function Pick(Self: Viewport; X: int32; Y: int32): option of [Point];
   begin
     if not Self.Area.Contains(X, Y) or not Self.IsValid() then
       return None;
@@ -209,8 +209,13 @@ end function;
 
 // Center Size at integer scale in the drawable Width and Height for Eye.
 // Return None for zero or unsupported extents or an invalid camera.
-public pure function Fit(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
-ensures (Result: option of Viewport): (Result is None) or Result.Unwrap().IsValid();
+public pure function Fit(
+  Size: Grid;
+  Width: int32;
+  Height: int32;
+  Eye: Camera
+): option of [Viewport];
+ensures (Result: option of [Viewport]): (Result is None) or Result.Unwrap().IsValid();
 begin
   if not Size.IsValid() or not Eye.IsValid() or (Width <= 0) or (Height <= 0)
     or (Width > 32768) or (Height > 32768)
@@ -254,8 +259,8 @@ end function;
 
 // Fill the entire drawable of Width by Height pixels with Size at a uniform fractional scale
 // while keeping the aspect ratio of Size. Excess edges are cropped symmetrically around the center.
-public function Cover(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
-ensures (Result: option of Viewport): (Result is None) or Result.Unwrap().IsValid();
+public function Cover(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of [Viewport];
+ensures (Result: option of [Viewport]): (Result is None) or Result.Unwrap().IsValid();
 begin
   if not Size.IsValid() or not Eye.IsValid() or (Width <= 0) or (Height <= 0)
     or (Width > 32768) or (Height > 32768)
@@ -352,8 +357,8 @@ public function Resolve(
   Width: int32;
   Height: int32;
   Eye: Camera
-): option of Viewport;
-ensures (Result: option of Viewport): (Result is None) or Result.Unwrap().IsValid();
+): option of [Viewport];
+ensures (Result: option of [Viewport]): (Result is None) or Result.Unwrap().IsValid();
 begin
   return case Mode of
     when ScaleMode.Fit: Fit(Size, Width, Height, Eye);
@@ -363,7 +368,7 @@ end function;
 
 // Intersect World in world pixels with View and an optional grid-space Clip.
 // Compute edges before scaling to preserve shared tile edges, even off screen.
-public function Project(View: Viewport; World: Rect; Clip: option of Rect): option of Rect;
+public function Project(View: Viewport; World: Rect; Clip: option of [Rect]): option of [Rect];
 begin
   if (World.Width <= 0) or (World.Height <= 0) or not View.IsValid() then
     return None;

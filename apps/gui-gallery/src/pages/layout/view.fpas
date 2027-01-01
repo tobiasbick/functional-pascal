@@ -9,7 +9,7 @@ uses Std.Ui.Gui.Views as Gui;
 
 uses Shared.Sections as G;
 
-type Scene = Gui.View of boolean;
+type Scene = Gui.View of [boolean];
 
 function Tile(Label: string): Scene;
 begin

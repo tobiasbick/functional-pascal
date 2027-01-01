@@ -99,11 +99,11 @@ end record;
 @C.Layout
 type Pointers = record
   // Optional pointer to byte data.
-  public Data: option of cpointer of uint8;
+  public Data: option of [cpointer of uint8];
   // Optional pointer to a padded struct.
-  public Item: option of cpointer of Padded;
+  public Item: option of [cpointer of Padded];
   // Optional untyped pointer.
-  public Opaque: option of cpointer of C.Untyped;
+  public Opaque: option of [cpointer of C.Untyped];
   // Element count associated with the pointers.
   public Count: int32;
 end record;
@@ -214,7 +214,7 @@ procedure WriteInt(
 ) external Layout name 'ffi_layout_write_int';
 
 procedure Point(
-  Place: cpointer of option of cpointer of uint8;
+  Place: cpointer of option of [cpointer of uint8];
   Value: cpointer of uint8
 ) external Layout name 'ffi_layout_point';
 
@@ -287,7 +287,7 @@ end procedure;
 // Return the field offsets of Padded, found from one nonzero field at a time.
 function PaddedStarts(Size: int64): array of int64;
 begin
-  using const Probe: C.Block of Padded := C.Allocate(1);
+  using const Probe: C.Block of [Padded] := C.Allocate(1);
   const Address: cpointer of C.Untyped := C.Erase(Probe.Address());
   var Starts: array of int64 := [];
   Probe.Store(0, Padded(Small := 1));
@@ -307,7 +307,7 @@ end function;
 // Return the field offsets of Nested.
 function NestedStarts(Size: int64): array of int64;
 begin
-  using const Probe: C.Block of Nested := C.Allocate(1);
+  using const Probe: C.Block of [Nested] := C.Allocate(1);
   const Address: cpointer of C.Untyped := C.Erase(Probe.Address());
   var Starts: array of int64 := [];
   Probe.Store(0, Nested(Tag := 1));
@@ -323,7 +323,7 @@ end function;
 // Return the field offsets of Arrays.
 function ArrayStarts(Size: int64): array of int64;
 begin
-  using const Probe: C.Block of Arrays := C.Allocate(1);
+  using const Probe: C.Block of [Arrays] := C.Allocate(1);
   const Address: cpointer of C.Untyped := C.Erase(Probe.Address());
   var Starts: array of int64 := [];
   Probe.Store(0, Arrays(Bytes := [1, 0, 0]));
@@ -341,9 +341,9 @@ end function;
 // Return the field offsets of Tight, Aligned, and Wide.
 function SmallStarts(Which: int32; Size: int64): array of int64;
 begin
-  using const Packed: C.Block of Tight := C.Allocate(1);
-  using const Over: C.Block of Aligned := C.Allocate(1);
-  using const Large: C.Block of Wide := C.Allocate(1);
+  using const Packed: C.Block of [Tight] := C.Allocate(1);
+  using const Over: C.Block of [Aligned] := C.Allocate(1);
+  using const Large: C.Block of [Wide] := C.Allocate(1);
   var Starts: array of int64 := [];
   if Which = 3 then
     const Address: cpointer of C.Untyped := C.Erase(Packed.Address());
@@ -375,7 +375,7 @@ end function;
 // Return the field offsets of Target.
 function TargetStarts(Size: int64): array of int64;
 begin
-  using const Probe: C.Block of Kinds := C.Allocate(1);
+  using const Probe: C.Block of [Kinds] := C.Allocate(1);
   const Address: cpointer of C.Untyped := C.Erase(Probe.Address());
   var Starts: array of int64 := [];
   Probe.Store(0, Kinds(Letter := C.ToChar(1)));
@@ -398,8 +398,8 @@ end function;
 // nonzero.
 function PointerStarts(Size: int64): array of int64;
 begin
-  using const Probe: C.Block of Pointers := C.Allocate(1);
-  using const Bytes: C.Block of uint8 := C.Allocate(2);
+  using const Probe: C.Block of [Pointers] := C.Allocate(1);
+  using const Bytes: C.Block of [uint8] := C.Allocate(2);
   const Address: cpointer of C.Untyped := C.Erase(Probe.Address());
   const Odd: cpointer of uint8 := C.Offset(Bytes.Address(), 1);
   var Starts: array of int64 := [];
@@ -418,24 +418,24 @@ end function;
 // Compare every test struct and the enum with the C compiler.
 procedure CompareLayouts();
 begin
-  using const PaddedItem: C.Block of Padded := C.Allocate(1);
-  using const PaddedProbe: C.Block of PaddedSlot := C.Allocate(1);
-  using const NestedItem: C.Block of Nested := C.Allocate(1);
-  using const NestedProbe: C.Block of NestedSlot := C.Allocate(1);
-  using const ArraysItem: C.Block of Arrays := C.Allocate(1);
-  using const ArraysProbe: C.Block of ArraysSlot := C.Allocate(1);
-  using const TightItem: C.Block of Tight := C.Allocate(1);
-  using const TightProbe: C.Block of TightSlot := C.Allocate(1);
-  using const AlignedItem: C.Block of Aligned := C.Allocate(1);
-  using const AlignedProbe: C.Block of AlignedSlot := C.Allocate(1);
-  using const WideItem: C.Block of Wide := C.Allocate(1);
-  using const WideProbe: C.Block of WideSlot := C.Allocate(1);
-  using const KindsItem: C.Block of Kinds := C.Allocate(1);
-  using const KindsProbe: C.Block of KindsSlot := C.Allocate(1);
-  using const PointersItem: C.Block of Pointers := C.Allocate(1);
-  using const PointersProbe: C.Block of PointersSlot := C.Allocate(1);
-  using const ColorItem: C.Block of Color := C.Allocate(1);
-  using const ColorProbe: C.Block of ColorSlot := C.Allocate(1);
+  using const PaddedItem: C.Block of [Padded] := C.Allocate(1);
+  using const PaddedProbe: C.Block of [PaddedSlot] := C.Allocate(1);
+  using const NestedItem: C.Block of [Nested] := C.Allocate(1);
+  using const NestedProbe: C.Block of [NestedSlot] := C.Allocate(1);
+  using const ArraysItem: C.Block of [Arrays] := C.Allocate(1);
+  using const ArraysProbe: C.Block of [ArraysSlot] := C.Allocate(1);
+  using const TightItem: C.Block of [Tight] := C.Allocate(1);
+  using const TightProbe: C.Block of [TightSlot] := C.Allocate(1);
+  using const AlignedItem: C.Block of [Aligned] := C.Allocate(1);
+  using const AlignedProbe: C.Block of [AlignedSlot] := C.Allocate(1);
+  using const WideItem: C.Block of [Wide] := C.Allocate(1);
+  using const WideProbe: C.Block of [WideSlot] := C.Allocate(1);
+  using const KindsItem: C.Block of [Kinds] := C.Allocate(1);
+  using const KindsProbe: C.Block of [KindsSlot] := C.Allocate(1);
+  using const PointersItem: C.Block of [Pointers] := C.Allocate(1);
+  using const PointersProbe: C.Block of [PointersSlot] := C.Allocate(1);
+  using const ColorItem: C.Block of [Color] := C.Allocate(1);
+  using const ColorProbe: C.Block of [ColorSlot] := C.Allocate(1);
 
   Compare(
     0,
@@ -506,7 +506,7 @@ end procedure;
 // Let C write each struct and read the values back, then let C check values that FPAS writes.
 procedure ExchangeValues();
 begin
-  using const Pad: C.Block of Padded := C.Allocate(1);
+  using const Pad: C.Block of [Padded] := C.Allocate(1);
   FillPadded(Pad.Address());
   const Filled: Padded := Pad.Load(0);
   Expect(
@@ -517,12 +517,12 @@ begin
   Pad.Store(0, Padded(Small := 17, Word := 70000, Half := 3, Real := -0.75));
   Expect(CheckPadded(Pad.Address()) = 1, 'padding check');
 
-  using const Inner: C.Block of Nested := C.Allocate(1);
+  using const Inner: C.Block of [Nested] := C.Allocate(1);
   FillNested(Inner.Address());
   const Outer: Nested := Inner.Load(0);
   Expect((Outer.Tag = 9) and (Outer.Inner = Filled) and (Outer.Tail = -2), 'nested values');
 
-  using const Lists: C.Block of Arrays := C.Allocate(1);
+  using const Lists: C.Block of [Arrays] := C.Allocate(1);
   FillArrays(Lists.Address());
   const Read: Arrays := Lists.Load(0);
   Expect(
@@ -544,17 +544,17 @@ begin
   );
   Expect(CheckArrays(Lists.Address()) = 1, 'array check');
 
-  using const Packed: C.Block of Tight := C.Allocate(1);
+  using const Packed: C.Block of [Tight] := C.Allocate(1);
   FillTight(Packed.Address());
   Expect(Packed.Load(0) = Tight(Small := 1, Word := $11223344, Half := $5566), 'packed values');
 
-  using const Over: C.Block of Aligned := C.Allocate(1);
-  using const Large: C.Block of Wide := C.Allocate(1);
+  using const Over: C.Block of [Aligned] := C.Allocate(1);
+  using const Large: C.Block of [Wide] := C.Allocate(1);
   FillAligned(Over.Address(), Large.Address());
   Expect(Over.Load(0) = Aligned(Small := 3, Word := 4, Last := 5), 'aligned values');
   Expect(Large.Load(0) = Wide(Small := 6, Half := 7), 'wide values');
 
-  using const Types: C.Block of Kinds := C.Allocate(1);
+  using const Types: C.Block of [Kinds] := C.Allocate(1);
   FillTarget(Types.Address());
   const Native: Kinds := Types.Load(0);
   Expect(
@@ -570,9 +570,9 @@ end procedure;
 // Pass pointers to C and read the values that C writes through them.
 procedure ExchangePointers();
 begin
-  using const Bytes: C.Block of uint8 := C.Allocate(4);
-  using const Pad: C.Block of Padded := C.Allocate(1);
-  using const Links: C.Block of Pointers := C.Allocate(1);
+  using const Bytes: C.Block of [uint8] := C.Allocate(4);
+  using const Pad: C.Block of [Padded] := C.Allocate(1);
+  using const Links: C.Block of [Pointers] := C.Allocate(1);
   for Index: int64 := 0 to 3 do
     Bytes.Store(Index, cast (Index + 1) as uint8);
   end for;
@@ -595,11 +595,11 @@ begin
 
   Expect(Sum(Bytes.Address(), 4) = 10, 'byte sum');
 
-  using const Word: C.Block of int32 := C.Allocate(1);
+  using const Word: C.Block of [int32] := C.Allocate(1);
   WriteInt(Word.Address(), 77);
   Expect(Word.Load(0) = 77, 'int pointer');
 
-  using const Place: C.Block of option of cpointer of uint8 := C.Allocate(1);
+  using const Place: C.Block of [option of [cpointer of uint8]] := C.Allocate(1);
   Expect(Place.Load(0) = None, 'zeroed pointer slot');
   Point(Place.Address(), C.Offset(Bytes.Address(), 2));
   case Place.Load(0) of
@@ -641,7 +641,5 @@ begin
     ExchangePointers();
     ExchangeScalars();
   end if;
-end;
-
 end program;
 

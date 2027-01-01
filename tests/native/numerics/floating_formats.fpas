@@ -171,7 +171,5 @@ begin
     CheckDecimalOrder(1000.0, 999.9, 0.0);
     CheckDecimalOrder(1.0e100, 1.0e-100, 0.0);
   end if;
-end;
-
 end program;
 

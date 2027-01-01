@@ -44,9 +44,9 @@ function StaticString(Kind: int32): string external Values name 'ffi_values_stat
 
 function StaticOptString(
   Kind: int32
-): option of string external Values name 'ffi_values_static_string';
+): option of [string] external Values name 'ffi_values_static_string';
 
-function OptionalIn(Text: option of string): int32 external Values name 'ffi_values_optional_in';
+function OptionalIn(Text: option of [string]): int32 external Values name 'ffi_values_optional_in';
 
 function Describe(Value: int32): cpointer of C.Char external Values name 'ffi_values_describe';
 
@@ -89,20 +89,20 @@ function WideStatic(Kind: int32): C.WString external Values name 'ffi_values_wid
 
 function WideStaticOpt(
   Kind: int32
-): option of C.WString external Values name 'ffi_values_wide_static';
+): option of [C.WString] external Values name 'ffi_values_wide_static';
 
 function WideEcho(Input: C.WString): C.WString external Values name 'ffi_values_wide_echo';
 
 function WideEchoOpt(
-  Input: option of C.WString
-): option of C.WString external Values name 'ffi_values_wide_echo';
+  Input: option of [C.WString]
+): option of [C.WString] external Values name 'ffi_values_wide_echo';
 
 function WideSum5(
-  A: option of C.WString;
-  B: option of C.WString;
-  CItem: option of C.WString;
-  D: option of C.WString;
-  E: option of C.WString
+  A: option of [C.WString];
+  B: option of [C.WString];
+  CItem: option of [C.WString];
+  D: option of [C.WString];
+  E: option of [C.WString]
 ): int32 external Values name 'ffi_values_wide_sum5';
 #endif
 function CopyBytes(
@@ -135,7 +135,7 @@ procedure OutMore(
   var WCh: C.WChar;
   var Selected: Mode;
   var Ptr: cpointer of uint8;
-  var OptPtr: option of cpointer of uint8;
+  var OptPtr: option of [cpointer of uint8];
   var Fixed: array of uint8 length 4;
   var Item: Pair
 ) external Values name 'ffi_values_out_more';
@@ -202,7 +202,7 @@ begin
   const Raw: cpointer of C.Char := RawBytes(0, var ByteCount);
   Check(C.FromSize(ByteCount) = 5, 'raw byte count');
   const WithNul: string := C.CopyTextBytes(Raw, C.FromSize(ByteCount));
-  Check(WithNul = 'ab'#0'cd', 'copy text bytes with nul');
+  Check(WithNul = 'ab' + #0 + 'cd', 'copy text bytes with nul');
 
   const Item: cpointer of Handle := HandleOpen();
   Check(HandleError(Item) = 'ok', 'initial handle error');
@@ -210,16 +210,16 @@ begin
   Check(HandleError(Item) = 'handle-error-19', 'borrowed handle error');
   HandleClose(Item);
 
-  using const Writable: C.Block of C.Char := C.TextBlock('hello world');
+  using const Writable: C.Block of [C.Char] := C.TextBlock('hello world');
   Check(Writable.Count() = 12, 'text block count');
   Check(Uppercase(Writable.Address(), C.ToSize(Writable.Count())) = 11, 'uppercase count');
   Check(Writable.Text() = 'HELLO WORLD', 'writable block text');
 
-  using const EmptyBlock: C.Block of C.Char := C.TextBlock('');
+  using const EmptyBlock: C.Block of [C.Char] := C.TextBlock('');
   Check(EmptyBlock.Count() = 1, 'empty text block count');
   Check(EmptyBlock.Text() = '', 'empty text block read');
 
-  using const UnicodeBlock: C.Block of C.Char := C.TextBlock('Grüße 🚀');
+  using const UnicodeBlock: C.Block of [C.Char] := C.TextBlock('Grüße 🚀');
   Check(UnicodeBlock.Text() = 'Grüße 🚀', 'unicode text block');
   Console.WriteLn('strings-ok');
 end procedure;
@@ -257,8 +257,8 @@ end procedure;
 
 procedure CheckOutputParams();
 begin
-  using const Input: C.Block of uint8 := C.Allocate(5);
-  using const Output: C.Block of uint8 := C.Allocate(8);
+  using const Input: C.Block of [uint8] := C.Allocate(5);
+  using const Output: C.Block of [uint8] := C.Allocate(8);
   for Index: int64 := 0 to 4 do
     Input.Store(Index, cast (Index + 10) as uint8);
   end for;
@@ -298,7 +298,7 @@ begin
   var WCh: C.WChar := C.ToWChar(90);
   var Selected: Mode := Mode.Off;
   var Ptr: cpointer of uint8 := Input.Address();
-  var OptPtr: option of cpointer of uint8 := None;
+  var OptPtr: option of [cpointer of uint8] := None;
   var Fixed: array of uint8 length 4 := [1, 2, 3, 4];
   var Item: Pair := Pair(Left := 3, Right := 4, Tags := [1, 2, 3, 4]);
   OutMore(
@@ -360,7 +360,7 @@ begin
   Check(Float64Classify(C.Infinity64(true)) = 3, 'f64 classify -inf');
   Check(Float64Classify(C.NaN64()) = 4, 'f64 classify nan');
 
-  using const BoxBlock: C.Block of FloatBox := C.Allocate(1);
+  using const BoxBlock: C.Block of [FloatBox] := C.Allocate(1);
   BoxBlock.Store(0, FloatBox(Small := F32NaN, Large := C.Infinity64(true)));
   const Loaded: FloatBox := BoxBlock.Load(0);
   Check(
@@ -403,11 +403,11 @@ begin
       const Raw: cpointer of C.Char := RawBytes(1, var ByteCount);
       discard C.CopyTextBytes(Raw, C.FromSize(ByteCount));
     when 'no-nul-block':
-      using const BlockValue: C.Block of C.Char := C.Allocate(4);
+      using const BlockValue: C.Block of [C.Char] := C.Allocate(4);
       FillNoNul(BlockValue.Address(), C.ToSize(BlockValue.Count()));
       discard BlockValue.Text();
     when 'nul-opt-in':
-      discard OptionalIn(Some('a'#0'b'));
+      discard OptionalIn(Some('a' + #0 + 'b'));
     when 'bad-wide':
       discard C.CopyWideText(WideStaticPtr(3));
     when 'bad-out-bool':
@@ -427,7 +427,7 @@ begin
     when 'bad-wstring-low':
       discard WideStatic(4);
     when 'nul-wstring-in':
-      discard WideEcho(cast 'a'#0'b' as C.WString);
+      discard WideEcho(cast ('a' + #0 + 'b') as C.WString);
 #endif
     else
       panic('unknown mode ' + ModeName);
@@ -446,7 +446,5 @@ begin
   CheckOutputParams();
   CheckFloats();
   CheckLastError();
-end;
-
 end program;
 

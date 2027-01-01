@@ -62,9 +62,7 @@ begin
   const Moved: State := Actions.Update(Checked, Message.Point(5, false));
   Assert.Equal(Checked.Flags, Moved.Flags);
   Assert.Equal(5, Moved.Cursor);
-  const Shift: Console.Modifiers := Plain with
-    Shift := true;
-  end with;
+  const Shift: Console.Modifiers := Plain with (Shift := true);
   const Range: State := Send(Moved, Console.Event.KeyPressed(Console.Key.Down, Shift));
   Assert.IsTrue(Range.Flags[Filtered.Rows[5]] and Range.Flags[Filtered.Rows[6]]);
   Assert.IsTrue(not Range.Flags[Filtered.Rows[4]]);

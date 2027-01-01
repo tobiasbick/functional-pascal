@@ -12,7 +12,7 @@ public type Prepared = record
   // UTF-8 bytes for the HTTP request.
   public Body: array of uint8;
   // Compiled once before sending a schema request.
-  public Validator: option of Schema.CompiledSchema := None;
+  public Validator: option of [Schema.CompiledSchema] := None;
 end record;
 
 function Field(Name: string; Item: Writer.Value): Writer.Field;
@@ -26,8 +26,8 @@ begin
 end function;
 
 function Checked(
-  Result: result of (Writer.Value, Writer.WriteError)
-): result of (Writer.Value, Model.ApiError);
+  Result: result of [Writer.Value, Writer.WriteError]
+): result of [Writer.Value, Model.ApiError];
 begin
   case Result of
     when Ok(const Item: Writer.Value):
@@ -54,7 +54,7 @@ begin
   return true;
 end function;
 
-function CallValue(Call: Model.ToolCall): result of (Writer.Value, Model.ApiError);
+function CallValue(Call: Model.ToolCall): result of [Writer.Value, Model.ApiError];
 begin
   if (Call.Id = '') or not ValidName(Call.Name) then
     return Error(Model.ApiError.InvalidRequest);
@@ -74,7 +74,7 @@ begin
   );
 end function;
 
-function MessageValue(Turn: Model.Message): result of (Writer.Value, Model.ApiError);
+function MessageValue(Turn: Model.Message): result of [Writer.Value, Model.ApiError];
 begin
   var Fields: array of Writer.Field := [];
   case Turn of
@@ -109,12 +109,12 @@ begin
   return Ok(Writer.Object(Fields).Unwrap());
 end function;
 
-function FunctionValue(Details: Writer.Value): result of (Writer.Value, Model.ApiError);
+function FunctionValue(Details: Writer.Value): result of [Writer.Value, Model.ApiError];
 begin
   return Checked(Writer.Object([Text('type', 'function'), Field('function', Details)]));
 end function;
 
-function Tools(Input: Model.ChatRequest): result of (array of Writer.Field, Model.ApiError);
+function Tools(Input: Model.ChatRequest): result of [array of Writer.Field, Model.ApiError];
 begin
   if Input.Tools.Length() = 0 then
     if Input.Choice <> Model.ToolChoice.Auto then
@@ -169,8 +169,8 @@ end function;
 
 function FormatFields(
   Format: Model.ResponseFormat;
-  var Validator: option of Schema.CompiledSchema
-): result of (array of Writer.Field, Model.ApiError);
+  var Validator: option of [Schema.CompiledSchema]
+): result of [array of Writer.Field, Model.ApiError];
 begin
   case Format of
     when Model.ResponseFormat.Text:
@@ -217,8 +217,8 @@ end function;
 public function Chat(
   Input: Model.ChatRequest;
   Streaming: boolean
-): result of (Prepared, Model.ApiError);
-ensures (Answer: result of (Prepared, Model.ApiError)): not Answer.IsOk()
+): result of [Prepared, Model.ApiError];
+ensures (Answer: result of [Prepared, Model.ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().Body.Length() > 0);
 begin
   if (Input.Model = '') or (Input.Messages.Length() = 0) then
@@ -256,7 +256,7 @@ begin
       null;
   end case;
 
-  var Validator: option of Schema.CompiledSchema := None;
+  var Validator: option of [Schema.CompiledSchema] := None;
   Fields := Fields + try Tools(Input);
   Fields := Fields + try FormatFields(Input.Format, var Validator);
   const Value: Writer.Value := try Checked(Writer.Object(Fields));
@@ -267,8 +267,8 @@ end function;
 public function Embeddings(
   ModelId: string;
   Inputs: array of string
-): result of (array of uint8, Model.ApiError);
-ensures (Answer: result of (array of uint8, Model.ApiError)): not Answer.IsOk()
+): result of [array of uint8, Model.ApiError];
+ensures (Answer: result of [array of uint8, Model.ApiError]): not Answer.IsOk()
   or (Answer.Unwrap().Length() > 0);
 begin
   if (ModelId = '') or (Inputs.Length() = 0) then

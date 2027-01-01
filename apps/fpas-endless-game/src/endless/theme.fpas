@@ -35,7 +35,7 @@ begin
 end function;
 
 // Return the parchment theme with the selected Font or the built-in bitmap.
-public function Cozy(Font: option of Ui.FontAsset): Ui.Theme;
+public function Cozy(Font: option of [Ui.FontAsset]): Ui.Theme;
 requires (Font is None) or (Font.Unwrap().Typeface.IsValid()
   and (Font.Unwrap().Typeface.Asset = Assets.FontName) and (Font.Unwrap().Typeface.LineHeight <=
   34));

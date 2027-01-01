@@ -20,7 +20,5 @@ end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

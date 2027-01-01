@@ -28,7 +28,5 @@ begin
   end if;
 
   Console.WriteLn('4 9223372036854775807');
-end;
-
 end program;
 

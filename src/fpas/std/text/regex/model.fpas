@@ -97,7 +97,7 @@ public type Match = record
   // The range of the whole match.
   public Whole: Span;
   // Group zero is the whole match. Unmatched groups have None.
-  public Groups: array of option of Span;
+  public Groups: array of option of [Span];
 end record;
 
 end unit;

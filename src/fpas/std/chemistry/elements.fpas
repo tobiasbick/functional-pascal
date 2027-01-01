@@ -88,7 +88,7 @@ end function;
 
 // Look up an element by its atomic number AtomicNumber (1..118) in constant time.
 // Returns ChemistryError.InvalidAtomicNumber when AtomicNumber is outside 1..118.
-public function ByAtomicNumber(AtomicNumber: int64): result of (Element, ChemistryError);
+public function ByAtomicNumber(AtomicNumber: int64): result of [Element, ChemistryError];
 begin
   return case AtomicNumber of
     when 1: Ok(MakeInterval(1, 'H', 'Hydrogen', 1.00784, 1.00811));
@@ -215,7 +215,7 @@ end function;
 
 // Look up an element by its exact case-sensitive IUPAC Symbol in constant time.
 // Returns ChemistryError.UnknownElement when Symbol does not match any element.
-public function BySymbol(Symbol: string): result of (Element, ChemistryError);
+public function BySymbol(Symbol: string): result of [Element, ChemistryError];
 begin
   const Bytes: array of uint8 := Symbol.ToUtf8Bytes();
   const Len: int64 := Bytes.Length();

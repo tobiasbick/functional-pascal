@@ -6,10 +6,10 @@ All functions below are pure. A pure caller can inspect their results and handle
 | Function | Result |
 | --- | --- |
 | `BomLength(Bytes)` | 3 if `Bytes` starts with the complete UTF-8 byte order mark (BOM), otherwise 0 |
-| `Decode(Bytes)` | `result of (string, DecodeError)` for a complete byte array |
-| `DecodeSlice(Bytes, Start, Count)` | `result of (string, DecodeError)` for `Count` bytes starting at `Start` |
+| `Decode(Bytes)` | `result of [string, DecodeError]` for a complete byte array |
+| `DecodeSlice(Bytes, Start, Count)` | `result of [string, DecodeError]` for `Count` bytes starting at `Start` |
 | `ValidPrefixLength(Bytes, Start, Count)` | Number of bytes in complete, valid scalars before the first malformed or truncated sequence in the slice |
-| `DecodeAt(Bytes, Offset)` | `result of (Scalar, DecodeError)` for one scalar at a zero-based byte offset |
+| `DecodeAt(Bytes, Offset)` | `result of [Scalar, DecodeError]` for one scalar at a zero-based byte offset |
 
 `Scalar.CodePoint` is the Unicode scalar value. `Scalar.NextOffset` is the
 zero-based byte position after it. `DecodeError.InvalidSequence(Offset)`

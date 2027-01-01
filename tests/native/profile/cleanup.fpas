@@ -26,7 +26,5 @@ end procedure;
 
 begin
   Scoped(Process.Arguments() = ['panic']);
-end;
-
 end program;
 

@@ -29,13 +29,13 @@ public type Span = Model.Span;
 public type Match = Model.Match;
 
 // Compile regular expression Source with default options.
-public function Compile(Source: string): result of (Pattern, RegexError);
+public function Compile(Source: string): result of [Pattern, RegexError];
 begin
   return CompileWith(Source, Options());
 end function;
 
 // Compile Source with explicit Rules. Reuse the returned pattern to search many texts.
-public function CompileWith(Source: string; Rules: Options): result of (Pattern, RegexError);
+public function CompileWith(Source: string; Rules: Options): result of [Pattern, RegexError];
 begin
   const Shape: Model.Program := try Compiler.Compile(Source, Rules);
   return Ok(Pattern(Shape := Shape));
@@ -57,7 +57,7 @@ begin
 end function;
 
 // Return the first match in Input at or after scalar offset From.
-public function FindFrom(Compiled: Pattern; Input: string; From: int64): option of Match;
+public function FindFrom(Compiled: Pattern; Input: string; From: int64): option of [Match];
 requires From >= 0;
 begin
   return Matcher.Search(
@@ -69,7 +69,7 @@ begin
 end function;
 
 // Return the first match in Input, or None.
-public function Find(Compiled: Pattern; Input: string): option of Match;
+public function Find(Compiled: Pattern; Input: string): option of [Match];
 begin
   return FindFrom(Compiled, Input, 0);
 end function;
@@ -84,7 +84,7 @@ begin
 end function;
 
 // Return the capture spans if Compiled matches the entire Input.
-public function FullMatch(Compiled: Pattern; Input: string): option of Match;
+public function FullMatch(Compiled: Pattern; Input: string): option of [Match];
 begin
   return Matcher.Search(
     Compiled.Shape,
@@ -95,7 +95,7 @@ begin
 end function;
 
 // Return the index for a named capture, or None.
-public function GroupIndex(Compiled: Pattern; Name: string): option of int64;
+public function GroupIndex(Compiled: Pattern; Name: string): option of [int64];
 begin
   return Replacement.GroupIndex(Compiled.Shape.Names, Name);
 end function;
@@ -127,7 +127,7 @@ begin
     return [Input];
   end if;
   const Subject: Matcher.Subject := Matcher.Prepare(Input, Compiled.Shape.Rules.IgnoreCase, true);
-  var Output: ArrayList.Buffer of string := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Start: int64 := 0;
   for Found: Match in Matcher.FindMatches(Compiled.Shape, Subject, 0, false, Limit) do
     ArrayList.Append(var Output, Matcher.Slice(Subject, Start, Found.Whole.Start - Start));
@@ -144,7 +144,7 @@ public function Replace(
   Input: string;
   Template: string;
   Limit: int64
-): result of (string, RegexError);
+): result of [string, RegexError];
 requires Limit >= 0;
 begin
   const Parts: array of Replacement.Part := try Replacement.Read(Template, Compiled.Shape.Names);

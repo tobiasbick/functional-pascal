@@ -63,7 +63,7 @@ function Choose(
   Local: U.State;
   Model: Runner.State;
   Display: S.Display
-): U.Reply of Runner.Action;
+): U.Reply of [Runner.Action];
 begin
   if Item is U.Signal.Activate('resume') then
     return U.Reply(Changes := [U.Change.Dismiss]);
@@ -75,8 +75,8 @@ begin
 end function;
 
 // Return the fixed status label and the exclusive dialog for the paused simulation.
-public function Controls(): U.Binding of (Runner.State, Runner.Action);
-ensures (Value: U.Binding of (Runner.State, Runner.Action)): Value.PauseDialog = 'pause';
+public function Controls(): U.Binding of [Runner.State, Runner.Action];
+ensures (Value: U.Binding of [Runner.State, Runner.Action]): Value.PauseDialog = 'pause';
 begin
   return U.Binding(PauseDialog := 'pause', View := View, Update := Choose);
 end function;

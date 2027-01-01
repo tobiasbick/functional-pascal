@@ -330,41 +330,41 @@ begin
   Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(Earlier));
 end procedure;
 
-function FailRandom(Count: int64): result of (array of uint8, Random.RandomError);
+function FailRandom(Count: int64): result of [array of uint8, Random.RandomError];
 begin
   discard Count;
   return Error(Random.RandomError.Unavailable);
 end function;
 
-function ShortRandom(Count: int64): result of (array of uint8, Random.RandomError);
+function ShortRandom(Count: int64): result of [array of uint8, Random.RandomError];
 begin
   discard Count;
   return Ok([1, 2, 3]);
 end function;
 
-function UnexpectedRandom(Count: int64): result of (array of uint8, Random.RandomError);
+function UnexpectedRandom(Count: int64): result of [array of uint8, Random.RandomError];
 begin
   discard Count;
   Assert.Fail('SupplyRandom must not be called');
   return Error(Random.RandomError.Unavailable);
 end function;
 
-function ZeroRandom(Count: int64): result of (array of uint8, Random.RandomError);
+function ZeroRandom(Count: int64): result of [array of uint8, Random.RandomError];
 begin
   return Ok(array.CreateFilled(Count, 0));
 end function;
 
-function FailClock(): result of (Time.Instant, Time.IoError);
+function FailClock(): result of [Time.Instant, Time.IoError];
 begin
   return Error(Time.IoError.Other);
 end function;
 
-function OutOfRangeClock(): result of (Time.Instant, Time.IoError);
+function OutOfRangeClock(): result of [Time.Instant, Time.IoError];
 begin
   return Ok(Time.Instant(Seconds := 281474976710, Fraction := 656000000));
 end function;
 
-function FixedClock(): result of (Time.Instant, Time.IoError);
+function FixedClock(): result of [Time.Instant, Time.IoError];
 begin
   return Ok(Time.Instant(Seconds := 1645557742, Fraction := 0));
 end function;

@@ -2,17 +2,17 @@
 
 program RecursiveTypes;
 
-type View of T = enum
+type View of [T] = enum
   Leaf(Value: T);
-  Column(Children: array of View of T);
-  Frame(Content: View of T);
+  Column(Children: array of View of [T]);
+  Frame(Content: View of [T]);
 end enum;
 
 type Children = dict of string to Node;
 
 type Node = record
   public Value: int64;
-  public Next: option of Node;
+  public Next: option of [Node];
   public Branches: Children;
 end record;
 
@@ -25,26 +25,26 @@ type Block = record
   public Body: Expr;
 end record;
 
-type Chain of T = record
+type Chain of [T] = record
   public Value: T;
-  public Rest: option of Link of T;
+  public Rest: option of [Link of [T]];
 end record;
 
-type Link of T = enum
+type Link of [T] = enum
   Stop;
-  Continue(Value: Chain of T);
+  Continue(Value: Chain of [T]);
 end enum;
 
-type Flip of (A, B) = enum
+type Flip of [A, B] = enum
   Stop(Value: A);
-  Swap(Next: Flip of (B, A));
+  Swap(Next: Flip of [B, A]);
 end enum;
 
 var Released: string := '';
 
 type Guard = record
   public Name: string;
-  public Next: option of Guard;
+  public Next: option of [Guard];
 
   release procedure Close(Self: Guard);
   begin
@@ -60,19 +60,19 @@ begin
   );
 end procedure;
 
-function Count(Item: View of int64): int64;
+function Count(Item: View of [int64]): int64;
 begin
   case Item of
     when View.Leaf(const Value: int64):
       return Value;
-    when View.Column(const Items: array of View of int64):
+    when View.Column(const Items: array of View of [int64]):
       var Sum: int64 := 0;
-      for Entry: View of int64 in Items do
+      for Entry: View of [int64] in Items do
         Sum := Sum + Count(Entry);
       end for;
 
       return Sum;
-    when View.Frame(const Content: View of int64):
+    when View.Frame(const Content: View of [int64]):
       return Count(Content);
   end case;
 end function;
@@ -88,7 +88,7 @@ begin
 end function;
 
 begin
-  const ViewTree: View of int64 := View.Frame(View.Column([View.Leaf(2), View.Leaf(3)]));
+  const ViewTree: View of [int64] := View.Frame(View.Column([View.Leaf(2), View.Leaf(3)]));
   if Count(ViewTree) <> 5 then
     panic('Recursive view');
   end if;
@@ -111,10 +111,10 @@ begin
     panic('Mutually recursive record and enum');
   end if;
 
-  const Tail: Chain of string := Chain(Value := 'tail', Rest := Some(Link.Stop));
-  const Head: Chain of string := Chain(Value := 'head', Rest := Some(Link.Continue(Tail)));
+  const Tail: Chain of [string] := Chain(Value := 'tail', Rest := Some(Link.Stop));
+  const Head: Chain of [string] := Chain(Value := 'head', Rest := Some(Link.Continue(Tail)));
   case Head.Rest of
-    when Some(Link.Continue(const Item: Chain of string)):
+    when Some(Link.Continue(const Item: Chain of [string])):
       if Item.Value <> 'tail' then
         panic('Mutually recursive generic types');
       end if;
@@ -122,14 +122,14 @@ begin
       panic('Missing link');
   end case;
 
-  const ValueA: View of float64 := View.Frame(View.Leaf(0.0));
-  const ValueB: View of float64 := View.Frame(View.Leaf(-0.0));
-  const Keys: dict of View of float64 to int64 := [ValueA: 42];
+  const ValueA: View of [float64] := View.Frame(View.Leaf(0.0));
+  const ValueB: View of [float64] := View.Frame(View.Leaf(-0.0));
+  const Keys: dict of View of [float64] to int64 := [ValueA: 42];
   if (ValueA <> ValueB) or (Keys[ValueB] <> 42) then
     panic('Recursive float layout');
   end if;
 
-  const Swapped: Flip of (int64, string) := Flip.Swap(Flip.Stop('text'));
+  const Swapped: Flip of [int64, string] := Flip.Swap(Flip.Stop('text'));
   case Swapped of
     when Flip.Swap(Flip.Stop(const Value: string)):
       if Value <> 'text' then
@@ -143,7 +143,5 @@ begin
   if Released <> 'rootleaf' then
     panic('Recursive resource cleanup');
   end if;
-end;
-
 end program;
 

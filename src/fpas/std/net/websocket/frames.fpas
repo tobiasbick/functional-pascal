@@ -28,7 +28,7 @@ begin
     or ((Code >= 3000) and (Code <= 4999));
 end function;
 
-function BeginFrame(var R: Reader; Limits: Model.Options): result of (boolean, Model.Failure);
+function BeginFrame(var R: Reader; Limits: Model.Options): result of [boolean, Model.Failure];
 begin
   const H: array of uint8 := R.Header;
   const Op: uint8 := H[0] and 15;
@@ -76,7 +76,7 @@ begin
   return Ok(true);
 end function;
 
-function Complete(var R: Reader): result of (option of Model.Message, Model.Failure);
+function Complete(var R: Reader): result of [option of [Model.Message], Model.Failure];
 begin
   const Op: uint8 := R.Header[0] and 15;
   const Final: boolean := R.Header[0] >= 128;
@@ -133,7 +133,7 @@ public function Read(
   Input: array of uint8;
   var Offset: int64;
   Limits: Model.Options
-): result of (option of Model.Message, Model.Failure);
+): result of [option of [Model.Message], Model.Failure];
 requires (Offset >= 0) and (Offset <= Input.Length());
 begin
   while Offset < Input.Length() do
@@ -162,7 +162,7 @@ begin
     end if;
 
     if R.Left = 0 then
-      const Event: option of Model.Message := try Complete(var R);
+      const Event: option of [Model.Message] := try Complete(var R);
       if Event <> None then
         return Ok(Event);
       end if;
@@ -184,7 +184,7 @@ end record;
 public function Prepare(
   Item: Model.Message;
   Limits: Model.Options
-): result of (Packet, Model.Failure);
+): result of [Packet, Model.Failure];
 begin
   var Op: uint8 := 0;
   var Data: array of uint8 := [];
@@ -195,7 +195,7 @@ begin
     when Model.Message.Binary(const Body: array of uint8):
       Op := 2;
       Data := Body;
-    when Model.Message.Close(const Code: option of int64, const Reason: string):
+    when Model.Message.Close(const Code: option of [int64], const Reason: string):
       Op := 8;
       case Code of
         when None:
@@ -234,9 +234,9 @@ public function Encode(
   Op: uint8;
   Final: boolean;
   Data: array of uint8
-): result of (array of uint8, Model.Failure);
+): result of [array of uint8, Model.Failure];
 begin
-  const Key: result of (array of uint8, Random.RandomError) := Random.RandomBytes(4);
+  const Key: result of [array of uint8, Random.RandomError] := Random.RandomBytes(4);
   if not Key.IsOk() then
     return Error(Model.Failure.Random);
   end if;

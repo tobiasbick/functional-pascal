@@ -31,7 +31,8 @@ procedure Compare(Compilers: array of string; Args: array of string; Expected: s
 begin
   const Output: array of uint8 := Expected.ToUtf8Bytes();
   Timing.Compare(
-    Args[0], function(Index: int64): uint64 begin
+    Args[0], function(Index: int64): uint64;
+    begin
       return Sample(Compilers[Index], Args, Output);
     end function
   );
@@ -53,8 +54,6 @@ begin
 
   discard File.WriteBytes(Path, Data + [90, 10]).Unwrap();
   Compare(Compilers, ['search', '~', '--path', Path], '');
-  Compare(Compilers, ['read', Path, '--lines', '4097:4097'], '4097 | Z'#10);
-end;
-
+  Compare(Compilers, ['read', Path, '--lines', '4097:4097'], '4097 | Z' + #10);
 end program;
 

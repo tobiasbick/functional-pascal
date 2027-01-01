@@ -79,7 +79,7 @@ type Subpass = record
   InputCount: uint32;
   Inputs: uint64;
   ColorCount: uint32;
-  Colors: option of cpointer of Reference;
+  Colors: option of [cpointer of Reference];
   Resolves: uint64;
   Depth: uint64;
   PreserveCount: uint32;
@@ -103,11 +103,11 @@ type RenderPassInfo = record
   Next: uint64;
   Flags: uint32;
   AttachmentCount: uint32;
-  Attachments: option of cpointer of Attachment;
+  Attachments: option of [cpointer of Attachment];
   SubpassCount: uint32;
-  Subpasses: option of cpointer of Subpass;
+  Subpasses: option of [cpointer of Subpass];
   DependencyCount: uint32;
-  Dependencies: option of cpointer of Dependency;
+  Dependencies: option of [cpointer of Dependency];
 end record;
 
 @C.Layout
@@ -117,7 +117,7 @@ type FramebufferInfo = record
   Flags: uint32;
   Pass: uint64;
   AttachmentCount: uint32;
-  Attachments: option of cpointer of uint64;
+  Attachments: option of [cpointer of uint64];
   Width: uint32;
   Height: uint32;
   Layers: uint32;
@@ -216,13 +216,13 @@ function BuildPipeline(
   Tex: Textures.View;
   Pass: uint64;
   Format: uint32
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   if not UiModel.SupportedAttachmentFormat(Format) then
     return Error(Vulkan.VulkanError.Unsupported('UI attachment format'));
   end if;
 
-  using const LayoutCheck: C.Block of UiModel.Vertex := C.Allocate(1);
+  using const LayoutCheck: C.Block of [UiModel.Vertex] := C.Allocate(1);
   if LayoutCheck.ElementSize() <> Geometry.VertexStride then
     return Error(Vulkan.VulkanError.InvalidReply('UI vertex layout size'));
   end if;
@@ -250,7 +250,7 @@ function UploadGeometry(
   Session: Driver.Context;
   Pipe: View;
   List: UiModel.DrawList
-): result of (int64, Vulkan.VulkanError);
+): result of [int64, Vulkan.VulkanError];
 begin
   if (List.IndexCount = 0) or (List.CommandCount = 0) then
     return Ok(0);
@@ -261,7 +261,8 @@ begin
   );
   discard try Mapping.Access(
     Session.Data, Pipe.Geometry, false,
-    procedure(Base: cpointer of uint8) begin
+    procedure(Base: cpointer of uint8);
+    begin
       discard Geometry.Copy(List, Base, false);
     end procedure
   );
@@ -277,7 +278,7 @@ public function Prepare(
   Pass: uint64;
   Format: uint32;
   List: UiModel.DrawList
-): result of (int64, Vulkan.VulkanError);
+): result of [int64, Vulkan.VulkanError];
 begin
   discard try Textures.Open(Session, Tex);
   if (C.Load(Pipe.Pipeline) = 0) or (C.Load(Pipe.Format) <> Format)
@@ -300,7 +301,7 @@ public function Paint(
   TargetWidth: int32;
   TargetHeight: int32;
   Format: uint32
-): result of (boolean, Vulkan.VulkanError);
+): result of [boolean, Vulkan.VulkanError];
 begin
   if (IndexOffsetBytes <= 0) or (TargetWidth <= 0) or (TargetHeight <= 0)
     or (List.CommandCount <= 0) or (List.Commands is None)
@@ -387,7 +388,7 @@ begin
       continue;
     end if;
 
-    const Bounds: option of Geometry.Scissor := Geometry.Clip(
+    const Bounds: option of [Geometry.Scissor] := Geometry.Clip(
       Cmd, ScaleX, ScaleY, TargetWidth, TargetHeight
     );
     if Bounds is None then
@@ -425,7 +426,7 @@ public function RenderOffscreen(
   Tex: Textures.View;
   List: UiModel.DrawList;
   Format: uint32
-): result of (array of uint8, Vulkan.VulkanError);
+): result of [array of uint8, Vulkan.VulkanError];
 begin
   if (Format <> 37) and (Format <> 43) then
     return Error(Vulkan.VulkanError.Unsupported('offscreen UI format must be RGBA8 UNORM or SRGB'));
@@ -452,11 +453,11 @@ begin
   const W: uint32 := cast List.WidthPx as uint32;
   const H: uint32 := cast List.HeightPx as uint32;
 
-  using const ImgBlock: C.Block of Memory.Allocation := C.Allocate(1);
-  using const ViewBlock: C.Block of uint64 := C.Allocate(1);
-  using const PassBlock: C.Block of uint64 := C.Allocate(1);
-  using const FbBlock: C.Block of uint64 := C.Allocate(1);
-  using const ReadBlock: C.Block of Memory.Allocation := C.Allocate(1);
+  using const ImgBlock: C.Block of [Memory.Allocation] := C.Allocate(1);
+  using const ViewBlock: C.Block of [uint64] := C.Allocate(1);
+  using const PassBlock: C.Block of [uint64] := C.Allocate(1);
+  using const FbBlock: C.Block of [uint64] := C.Allocate(1);
+  using const ReadBlock: C.Block of [Memory.Allocation] := C.Allocate(1);
   using const Cleanup: OffscreenGuard := OffscreenGuard(
     Data := Data,
     Image := ImgBlock.Address(),
@@ -471,7 +472,7 @@ begin
   const ImgHandle: uint64 := C.Load(Cleanup.Image.Object);
   discard try Images.View(Data, ImgHandle, Format, Cleanup.View);
 
-  using const Att: C.Block of Attachment := C.Allocate(1);
+  using const Att: C.Block of [Attachment] := C.Allocate(1);
   // Final layout 6 = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL.
   Att.Store(
     0,
@@ -486,11 +487,11 @@ begin
       After := 6
     )
   );
-  using const Ref: C.Block of Reference := C.Allocate(1);
+  using const Ref: C.Block of [Reference] := C.Allocate(1);
   Ref.Store(0, Reference(Attachment := 0, Layout := 2));
-  using const Sub: C.Block of Subpass := C.Allocate(1);
+  using const Sub: C.Block of [Subpass] := C.Allocate(1);
   Sub.Store(0, Subpass(BindPoint := 0, ColorCount := 1, Colors := Some(Ref.Address())));
-  using const Dep: C.Block of Dependency := C.Allocate(1);
+  using const Dep: C.Block of [Dependency] := C.Allocate(1);
   Dep.Store(
     0,
     Dependency(
@@ -546,7 +547,8 @@ begin
     W,
     H,
     ClearCol,
-    function(Target: Driver.View): result of (boolean, Vulkan.VulkanError) begin
+    function(Target: Driver.View): result of [boolean, Vulkan.VulkanError];
+    begin
       discard Target;
       return Paint(Session, Pipe, Tex, List, IdxOffset, List.WidthPx, List.HeightPx, Format);
     end function

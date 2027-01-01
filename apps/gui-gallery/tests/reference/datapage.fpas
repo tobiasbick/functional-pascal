@@ -12,7 +12,9 @@ uses Tests.Reference.Feedback.Native as Feedback;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -23,7 +25,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -33,15 +35,15 @@ type ItemOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Glyph field.
-  public Glyph: option of cpointer of C.Char := None;
+  public Glyph: option of [cpointer of C.Char] := None;
   // Native Subtitle field.
-  public Subtitle: option of cpointer of C.Char := None;
+  public Subtitle: option of [cpointer of C.Char] := None;
   // Native Trailing field.
-  public Trailing: option of cpointer of C.Char := None;
+  public Trailing: option of [cpointer of C.Char] := None;
   // Native Selected field.
   public Selected: boolean := false;
   // Native Avatar field.
-  public Avatar: option of cpointer of C.Char := None;
+  public Avatar: option of [cpointer of C.Char] := None;
 end record;
 
 procedure DrawIcon(
@@ -67,14 +69,14 @@ end function;
 
 procedure Label(Ui: Raw.Context; Caption: string; Style: Native.TextOptions);
 begin
-  using const Options: C.Block of Native.TextOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.TextOptions] := C.Allocate(1);
   Options.Store(0, Style);
   Native.Text(Ui, Text(Ui, Caption), Options.Address());
 end procedure;
 
 procedure Badge(Ui: Raw.Context; Caption: string; Tone: F.Tone; Dot: boolean);
 begin
-  using const Options: C.Block of Native.BadgeOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.BadgeOptions] := C.Allocate(1);
   Options.Store(0, Native.BadgeOptions(Tone := Tone, Dot := Dot));
   Native.Badge(Ui, Text(Ui, Caption), Options.Address());
 end procedure;
@@ -92,7 +94,7 @@ end procedure;
 
 procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
 begin
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
@@ -100,7 +102,7 @@ end procedure;
 procedure People(Ui: Raw.Context);
 begin
   Section(Ui, 'Table', 'Sortable columns, row selection and components in cells.');
-  using const Cols: C.Block of Api.Column := C.Allocate(5);
+  using const Cols: C.Block of [Api.Column] := C.Allocate(5);
   Cols.Store(0, Api.Column(Title := Text(Ui, 'Name'), Width := Fill, Sortable := true));
   Cols.Store(
     1,
@@ -112,9 +114,9 @@ begin
   Cols.Store(2, Api.Column(Title := Text(Ui, 'Role'), Width := Px(110.0), Sortable := true));
   Cols.Store(3, Api.Column(Title := Text(Ui, 'Status'), Width := Px(120.0), Sortable := true));
   Cols.Store(4, Api.Column(Title := Text(Ui, 'Revenue'), Width := Px(110.0), Align := 2));
-  using const Sort: C.Block of Api.Sort := C.Allocate(1);
+  using const Sort: C.Block of [Api.Sort] := C.Allocate(1);
   Sort.Store(0, Api.Sort(Column := 0, Descending := false));
-  using const Options: C.Block of Api.Options := C.Allocate(1);
+  using const Options: C.Block of [Api.Options] := C.Allocate(1);
   Options.Store(0, Api.Options(Sort := Sort.Address(), Selectable := true));
   if Api.Table(Ui, Text(Ui, 'people'), Cols.Address(), 5, Options.Address()) then
     const Names: array of string := [
@@ -141,7 +143,7 @@ begin
       F.Tone.Warning
     ];
     const Amounts: array of string := ['$1,962', '$12,384', '$3,127', '$9,846', '$7,215'];
-    using const Person: C.Block of Feedback.AvatarOptions := C.Allocate(1);
+    using const Person: C.Block of [Feedback.AvatarOptions] := C.Allocate(1);
     Person.Store(0, Feedback.AvatarOptions(Size := 26.0));
     for I: int64 := 0 to 4 do
       discard Api.Row(Ui, I = 3);
@@ -173,11 +175,11 @@ begin
   Box(Ui, Raw.BoxOptions(Gap := 12.0));
   Section(Ui, 'Tree view', '');
   Card(Ui, Raw.CardOptions(Padding := 10.0, Gap := 1.0));
-  using const Expanded: C.Block of boolean := C.Allocate(1);
+  using const Expanded: C.Block of [boolean] := C.Allocate(1);
   Expanded.Store(0, true);
-  using const Branch: C.Block of Api.TreeOptions := C.Allocate(1);
+  using const Branch: C.Block of [Api.TreeOptions] := C.Allocate(1);
   Branch.Store(0, Api.TreeOptions());
-  using const Leaf: C.Block of Api.TreeOptions := C.Allocate(1);
+  using const Leaf: C.Block of [Api.TreeOptions] := C.Allocate(1);
   if Api.Tree(Ui, Text(Ui, 'src'), Some(Expanded.Address()), Branch.Address()) then
     if Api.Tree(Ui, Text(Ui, 'components'), Some(Expanded.Address()), Branch.Address()) then
       for Name: string in ['button.c', 'dialog.c', 'slider.c', 'table.c'] do
@@ -200,7 +202,7 @@ begin
   Box(Ui, Raw.BoxOptions(Gap := 12.0));
   Section(Ui, 'List', '');
   Card(Ui, Raw.CardOptions(Padding := 8.0, Gap := 2.0));
-  using const Item: C.Block of ItemOptions := C.Allocate(1);
+  using const Item: C.Block of [ItemOptions] := C.Allocate(1);
   Item.Store(
     0,
     ItemOptions(
@@ -255,7 +257,7 @@ begin
     F.Tone.Warning,
     F.Tone.Teal
   ];
-  using const Order: C.Block of int32 := C.Allocate(5);
+  using const Order: C.Block of [int32] := C.Allocate(5);
   for I: int64 := 0 to 4 do
     Order.Store(I, cast I as int32);
   end for;
@@ -276,7 +278,7 @@ procedure Questions(Ui: Raw.Context);
 begin
   Section(Ui, 'Accordion', '');
   Card(Ui, Raw.CardOptions(PadY := 4.0));
-  using const Expanded: C.Block of boolean := C.Allocate(1);
+  using const Expanded: C.Block of [boolean] := C.Allocate(1);
   Expanded.Store(0, true);
   if Api.Accordion(Ui, Text(Ui, 'Is it really dependency free?'), Expanded.Address()) then
     Secondary(
@@ -348,8 +350,8 @@ begin
     'Paid',
     'Paid'
   ];
-  using const First: C.Block of int32 := C.Allocate(1);
-  using const Last: C.Block of int32 := C.Allocate(1);
+  using const First: C.Block of [int32] := C.Allocate(1);
+  using const Last: C.Block of [int32] := C.Allocate(1);
   Api.Virtual(Ui, Text(Ui, 'big'), 10000, 36.0, Px(220.0), First.Address(), Last.Address());
   for I: int64 := (cast First.Load(0) as int64) to (cast Last.Load(0) as int64) - 1 do
     Box(

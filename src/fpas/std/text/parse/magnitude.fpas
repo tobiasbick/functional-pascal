@@ -7,7 +7,7 @@ uses Std.Collections.ArrayList as ArrayList;
 // Limbs use base 2^32. Each small multiplication fits in uint64.
 const Mask: uint64 := $FFFFFFFF;
 
-function Normalize(var Output: ArrayList.Buffer of uint64): array of uint64;
+function Normalize(var Output: ArrayList.Buffer of [uint64]): array of uint64;
 begin
   while (ArrayList.Length(Output) > 0) and (ArrayList.Get(
     Output,
@@ -22,7 +22,7 @@ end function;
 // Return Limbs times Factor plus CarryIn, as little-endian 32-bit limbs.
 public function Multiply(Limbs: array of uint64; Factor: uint64; CarryIn: uint64): array of uint64;
 begin
-  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   ArrayList.Reserve(var Output, Limbs.Length() + 1);
   var Carry: uint64 := CarryIn;
   for Limb: uint64 in Limbs do
@@ -120,7 +120,7 @@ begin
   end if;
   const Scale: uint64 := (cast 1 as uint64) shl cast (Bits mod 32) as uint64;
   const Words: int64 := Bits div 32;
-  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   ArrayList.Reserve(var Output, Words + Limbs.Length() + 1);
   for Index: int64 := 1 to Words do
     ArrayList.Append(var Output, cast 0 as uint64);
@@ -142,7 +142,7 @@ end function;
 // Return Left minus Right. Left must be at least Right.
 public function Subtract(Left: array of uint64; Right: array of uint64): array of uint64;
 begin
-  var Output: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   ArrayList.Reserve(var Output, Left.Length());
   var Borrow: uint64 := 0;
   for Index: int64 := 0 to Left.Length() - 1 do

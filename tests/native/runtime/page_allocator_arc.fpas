@@ -100,7 +100,5 @@ begin
       panic('Unexpected first partial survivor length');
     end if;
   end if;
-end;
-
 end program;
 

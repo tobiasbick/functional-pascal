@@ -9,9 +9,9 @@ const Count: int64 := 65;
 
 type Barrier = record
   // Mailbox that records arriving tasks.
-  public Arrivals: Mailboxes.Mailbox of boolean;
+  public Arrivals: Mailboxes.Mailbox of [boolean];
   // Notification that releases an arriving task.
-  public Release: Mailboxes.Mailbox of boolean;
+  public Release: Mailboxes.Mailbox of [boolean];
 end record;
 
 type Failure = error
@@ -19,7 +19,7 @@ type Failure = error
 end error;
 
 // The coordinator releases the group only after every other task has arrived.
-function Arrive(Gate: Barrier; Index: int64): result of (int64, Failure);
+function Arrive(Gate: Barrier; Index: int64): result of [int64, Failure];
 begin
   if Index = Count - 1 then
     for I: int64 := 1 to Count - 1 do
@@ -44,20 +44,20 @@ begin
   // Every task waits for all siblings, so the group needs all 65 admitted at once.
   const Gate: Barrier := Barrier(Arrivals := Mailboxes.Open(Count), Release := Mailboxes.Open(1));
   const Expected: array of int64 := array.Generate(
-    Count, function(Index: int64): int64 begin
+    Count, function(Index: int64): int64;
+    begin
       return Index;
     end function
   );
 
   if Tasks.MapBounded(
-    Expected, Count, function(Index: int64): result of (int64, Failure) begin
+    Expected, Count, function(Index: int64): result of [int64, Failure];
+    begin
       return Arrive(Gate, Index);
     end function
   ) <> Ok(Expected)
   then
     panic('The group did not admit every task up to its limit');
   end if;
-end;
-
 end program;
 

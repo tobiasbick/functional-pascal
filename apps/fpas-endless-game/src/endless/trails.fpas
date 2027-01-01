@@ -26,7 +26,7 @@ end function;
 
 // Sample the same center line as the walking sprites. Round both ends beyond the foot anchors.
 procedure Ribbon(
-  var Faces: List.Buffer of S.Face;
+  var Faces: List.Buffer of [S.Face];
   X: float64;
   Y: float64;
   Lane: Lanes.Lane;
@@ -86,7 +86,7 @@ end procedure;
 // Append worn approaches to Pos on Island to Faces using projected origin (X, Y).
 // Draw each undirected edge once, on the nearer tile, before drawing its trees.
 public procedure Draw(
-  var Faces: List.Buffer of S.Face;
+  var Faces: List.Buffer of [S.Face];
   Island: World.State;
   Pos: Tm.Cell;
   X: float64;

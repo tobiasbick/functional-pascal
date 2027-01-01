@@ -18,7 +18,7 @@ function Produce(
   Data: array of uint8;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Http.HttpError);
+): result of [array of uint8, Http.HttpError];
 begin
   return Ok(Data);
 end function;
@@ -27,7 +27,7 @@ function Consume(
   Keep: boolean;
   Info: Http.ResponseHead;
   Data: array of uint8
-): result of (boolean, Http.HttpError);
+): result of [boolean, Http.HttpError];
 begin
   return Ok(Keep);
 end function;
@@ -36,7 +36,7 @@ function Client(
   Port: uint16;
   During: Http.Stage;
   Cancel: boolean
-): result of (Http.ResponseHead, Http.HttpError);
+): result of [Http.ResponseHead, Http.HttpError];
 begin
   const Ms: uint64 := if Cancel then
     10000
@@ -75,7 +75,7 @@ function Stall(
   Scope: Tasks.Scope;
   During: Http.Stage;
   Cancel: boolean
-): result of (boolean, Net.SocketError);
+): result of [boolean, Net.SocketError];
 begin
   const Address: string := if During = Http.Stage.SecureConnect then
     Dns.Resolve('localhost').Unwrap()[0]
@@ -86,8 +86,9 @@ begin
     Net.Endpoint(Address := Address, Port := 0)
   );
   const Port: uint16 := try Net.LocalPort(Listener);
-  const Worker: Tasks.Handle of (Http.ResponseHead, Http.HttpError) := Tasks.Start(
-    Scope, function(): result of (Http.ResponseHead, Http.HttpError) begin
+  const Worker: Tasks.Handle of [Http.ResponseHead, Http.HttpError] := Tasks.Start(
+    Scope, function(): result of [Http.ResponseHead, Http.HttpError];
+    begin
       return Client(Port, During, Cancel);
     end function
   );
@@ -95,7 +96,8 @@ begin
   const First: array of uint8 := try Net.Read(Peer, 1024, 4000);
   Assert.IsTrue(First.Length() > 0);
   if During = Http.Stage.Body then
-    const Head: array of uint8 := 'HTTP/1.1 200 OK'#13#10'Content-Length: 1'#13#10#13#10.ToUtf8Bytes();
+    const Head: array of uint8 := ('HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 1' + #13 + #10 +
+      #13 + #10).ToUtf8Bytes();
     Assert.Equal(cast Head.Length() as uint64, Net.Write(Peer, Head, 4000).Unwrap());
   end if;
 
@@ -113,7 +115,7 @@ begin
     else
       Http.Budget.Idle
     end if;
-    const Expected: result of (Http.ResponseHead, Http.HttpError) := Error(
+    const Expected: result of [Http.ResponseHead, Http.HttpError] := Error(
       Http.HttpError.Timeout(During, Kind)
     );
     Assert.Equal(Expected, Tasks.Join(Worker).Unwrap());
@@ -126,7 +128,8 @@ procedure Check(During: Http.Stage; Cancel: boolean);
 begin
   Assert.IsTrue(
     Tasks.Run(
-      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+      function(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
+      begin
         return Stall(Scope, During, Cancel);
       end function, 1
     ).Unwrap()
@@ -173,13 +176,14 @@ begin
   end for;
 end procedure;
 
-const RequestHead: string := 'GET / HTTP/1.1'#13#10'Host: 127.0.0.1:{port}'#13#10'Connection: close'#13#10#13#10;
+const RequestHead: string := 'GET / HTTP/1.1' + #13 + #10 + 'Host: 127.0.0.1:{port}' + #13 + #10 +
+  'Connection: close' + #13 + #10 + #13 + #10;
 
 function Slow(
   Fail: boolean;
   Info: Http.ResponseHead;
   Data: array of uint8
-): result of (boolean, Http.HttpError);
+): result of [boolean, Http.HttpError];
 begin
   discard Timers.Sleep(Time.FromMilliseconds(300)).Unwrap();
   if Fail then
@@ -194,12 +198,13 @@ procedure CallbackTimeIsNotProgressAndErrorsSurvive();
 begin
   const Reply: Server.Step := Server.Step(
     Expected := RequestHead,
-    Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 1'#13#10#13#10'x']
+    Parts := ['HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 1' + #13 + #10 + #13 + #10 + 'x']
   );
   Server.Execute(
-    [Reply, Reply], procedure(Port: uint16) begin
+    [Reply, Reply], procedure(Port: uint16);
+    begin
       for Fail: boolean in [true, false] do
-        const Answer: result of (Http.ResponseHead, Http.HttpError) := Http.Exchange(
+        const Answer: result of [Http.ResponseHead, Http.HttpError] := Http.Exchange(
           Http.Request(Url := Server.Url(Port, '/')), Http.BodyMode.NoBody,
           'x'.ToUtf8Bytes(), Produce, Fail, Slow, Http.Options(IdleTimeoutMs := 150)
         );
@@ -220,10 +225,14 @@ begin
     [
       Server.Step(
         Expected := RequestHead,
-        Parts := ['HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10#13#10]
+        Parts := ['HTTP/1.1 200 OK' + #13 + #10 + 'Content-Length: 0' + #13 + #10 + #13 + #10]
       ),
-      Server.Step(Expected := RequestHead, Parts := ['HTTP/1.1 200 OK'#13#10#13#10'x'])
-    ], procedure(Port: uint16) begin
+      Server.Step(
+        Expected := RequestHead,
+        Parts := ['HTTP/1.1 200 OK' + #13 + #10 + #13 + #10 + 'x']
+      )
+    ], procedure(Port: uint16);
+    begin
       const Request: Http.Request := Http.Request(Url := Server.Url(Port, '/'));
       const Policy: Http.Options := Http.Options(MaxBodyBytes := Some(0));
       Assert.IsTrue(Http.Send(Request, [], Policy) is Ok(_));
@@ -237,12 +246,13 @@ procedure RedirectsShareTheOriginalDeadline();
 begin
   const Redirect: Server.Step := Server.Step(
     Expected := RequestHead, DelayMs := 300,
-    Parts := ['HTTP/1.1 302 Found'#13#10'Location: /'#13#10#13#10]
+    Parts := ['HTTP/1.1 302 Found' + #13 + #10 + 'Location: /' + #13 + #10 + #13 + #10]
   );
   Server.Execute(
     [Redirect, Server.Step(Expected := RequestHead, Parts := [], Hold := true)],
-    procedure(Port: uint16) begin
-      const Answer: result of (Http.Response, Http.HttpError) := Http.Send(
+    procedure(Port: uint16);
+    begin
+      const Answer: result of [Http.Response, Http.HttpError] := Http.Send(
         Http.Request(Url := Server.Url(Port, '/')), [],
         Http.Options(TotalTimeoutMs := Some(700), IdleTimeoutMs := 550)
       );

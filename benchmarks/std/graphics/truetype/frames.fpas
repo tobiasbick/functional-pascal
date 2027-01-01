@@ -20,7 +20,7 @@ begin
   const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 10000;
   while Time.MonotonicMilliseconds().Unwrap() < Deadline do
     for I: int64 := 1 to 64 do
-      const Event: option of W.Event := W.Poll(Owner).Unwrap();
+      const Event: option of [W.Event] := W.Poll(Owner).Unwrap();
       if Event is None then
         break;
       end if;
@@ -83,7 +83,7 @@ function Run(
   Pair: U.FontAsset;
   Grid: G.Grid;
   Halves: int32
-): result of (boolean, G.GraphicsError);
+): result of [boolean, G.GraphicsError];
 begin
   const Key: G.Texture := try G.UploadWithFilter(Renderer, Pair.Asset.Image, Pair.Asset.Filter);
   const StartSize: W.Snapshot := Ready(Owner);
@@ -166,7 +166,8 @@ begin
     );
     discard G.WithRenderer(
       Owner, Settings,
-      function(Host: W.Handle; Renderer: G.Renderer): result of (boolean, G.GraphicsError) begin
+      function(Host: W.Handle; Renderer: G.Renderer): result of [boolean, G.GraphicsError];
+      begin
         return Run(Host, Renderer, Pair, Size, Halves);
       end function
     ).Unwrap();

@@ -39,7 +39,7 @@ type Callback = cpointer of function(Id: uint64; Message: uint32; Key: uint64; P
 type WindowClass = record
   Size: uint32;
   Style: uint32;
-  Dispatch: option of Callback;
+  Dispatch: option of [Callback];
   ClassBytes: int32;
   WindowBytes: int32;
   Instance: uint64;
@@ -47,7 +47,7 @@ type WindowClass = record
   Cursor: uint64;
   Background: uint64;
   Menu: uint64;
-  Name: option of cpointer of uint16;
+  Name: option of [cpointer of uint16];
   SmallIcon: uint64;
 end record;
 
@@ -208,7 +208,7 @@ begin
 end procedure;
 
 // Initialize Data for Settings. The owner calls Close even if a native step fails.
-public function Open(Data: Storage.View; Settings: Model.Options): option of Model.WindowError;
+public function Open(Data: Storage.View; Settings: Model.Options): option of [Model.WindowError];
 begin
   if not (Settings.Desktop in [Model.Backend.Automatic, Model.Backend.Win32]) then
     return Some(Model.WindowError.Unavailable);
@@ -234,12 +234,12 @@ begin
   end for;
 
   const Label: string := 'Fpas.NativeWindow.' + Suffix;
-  using const Name: C.Block of uint16 := C.Allocate(Label.Length() + 1);
+  using const Name: C.Block of [uint16] := C.Allocate(Label.Length() + 1);
   for I: int64 := 0 to Label.Length() - 1 do
     Name.Store(I, cast (cast Label[I] as int64) as uint16);
   end for;
 
-  using const Kind: C.Block of WindowClass := C.Allocate(1);
+  using const Kind: C.Block of [WindowClass] := C.Allocate(1);
   const Proc: Callback := C.Callback(Messages.Dispatch);
   Kind.Store(
     0, WindowClass(

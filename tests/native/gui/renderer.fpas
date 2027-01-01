@@ -19,7 +19,9 @@ uses Gui.Parity as Parity;
 uses Gui.Rendering.Frame as Render;
 uses Gui.Workflows as Workflows;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 @C.Layout
 type Bounds = record
@@ -30,8 +32,8 @@ type Bounds = record
 end record;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -69,7 +71,7 @@ procedure Mouse(
   Down: boolean
 ) external Cui name 'cui_input_mouse_button';
 
-type View = Gui.View of string;
+type View = Gui.View of [string];
 
 const NoMessages: array of string := [];
 
@@ -140,7 +142,7 @@ function Draw(
   var Buffers: Editors.Table;
   Tree: View;
   Number: int64;
-  Focus: option of string;
+  Focus: option of [string];
   Live: boolean
 ): array of string;
 begin
@@ -176,7 +178,7 @@ begin
   Size(Ui, 800.0, 620.0, 1.0);
   Assert.Equal(NoMessages, Draw(Ui, var Buffers, Initial, 1, Some('right###panel/edit'), false));
 
-  using const ScopeName: C.Block of C.Char := C.TextBlock('###right###panel');
+  using const ScopeName: C.Block of [C.Char] := C.TextBlock('###right###panel');
   Raw.PushId(Ui, ScopeName.Address());
   const RightId: uint32 := WidgetId(Ui, '###edit');
   Raw.PopId(Ui);
@@ -493,7 +495,5 @@ begin
   DriverChecks.Run();
   Workflows.Run();
   Console.WriteLn('GUI renderer passed');
-end;
-
 end program;
 

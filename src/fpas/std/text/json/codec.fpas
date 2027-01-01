@@ -118,7 +118,7 @@ begin
 end function;
 
 // Parse UTF-8 JSON `Bytes` into a `JsonDocument`, mapping syntax errors to `ErrorKind.ParseFailure`.
-public function ParseDocument(Bytes: array of uint8): result of (Json.JsonDocument, CodecError);
+public function ParseDocument(Bytes: array of uint8): result of [Json.JsonDocument, CodecError];
 begin
   case Json.Parse(Bytes) of
     when Ok(const Doc: Json.JsonDocument):
@@ -140,7 +140,7 @@ public function RequireObject(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (ObjectView, CodecError);
+): result of [ObjectView, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Node: Json.JsonNode := Doc.GetNode(Index);
@@ -173,7 +173,7 @@ begin
           end for;
         end for;
       else
-        var Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+        var Seen: Maps.Table of [string, boolean] := Maps.Empty(Maps.HashText);
         for At: int64 := 0 to Keys.Length() - 1 do
           if Maps.Contains(Seen, Keys[At]) then
             return Error(
@@ -202,7 +202,7 @@ public function RejectUnknownFields(
   Obj: ObjectView;
   Known: array of string;
   Path: string
-): result of (boolean, CodecError);
+): result of [boolean, CodecError];
 requires Obj.Keys.Length() = Obj.Values.Length();
 begin
   for At: int64 := 0 to Obj.Keys.Length() - 1 do
@@ -228,7 +228,7 @@ public function RequireField(
   Obj: ObjectView;
   Name: string;
   Path: string
-): result of (int64, CodecError);
+): result of [int64, CodecError];
 requires Obj.Keys.Length() = Obj.Values.Length();
 begin
   for At: int64 := 0 to Obj.Keys.Length() - 1 do
@@ -252,7 +252,7 @@ public function OptionalField(
   Doc: Json.JsonDocument;
   Obj: ObjectView;
   Name: string
-): option of int64;
+): option of [int64];
 requires Obj.Keys.Length() = Obj.Values.Length();
 begin
   for At: int64 := 0 to Obj.Keys.Length() - 1 do
@@ -274,7 +274,7 @@ public function RequireArray(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (array of int64, CodecError);
+): result of [array of int64, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Node: Json.JsonNode := Doc.GetNode(Index);
@@ -330,7 +330,7 @@ function RequireNumberText(
   Index: int64;
   Path: string;
   TypeName: string
-): result of (string, CodecError);
+): result of [string, CodecError];
 begin
   const Node: Json.JsonNode := Doc.GetNode(Index);
   case Node.Value of
@@ -364,7 +364,7 @@ function RequireIntegerText(
   Index: int64;
   Path: string;
   TypeName: string
-): result of (string, CodecError);
+): result of [string, CodecError];
 begin
   const Node: Json.JsonNode := Doc.GetNode(Index);
   case Node.Value of
@@ -453,7 +453,7 @@ public function DecodeBool(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (boolean, CodecError);
+): result of [boolean, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Node: Json.JsonNode := Doc.GetNode(Index);
@@ -470,7 +470,7 @@ public function DecodeString(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (string, CodecError);
+): result of [string, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Node: Json.JsonNode := Doc.GetNode(Index);
@@ -487,7 +487,7 @@ public function DecodeInt8(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (int8, CodecError);
+): result of [int8, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'int8');
@@ -504,7 +504,7 @@ public function DecodeInt16(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (int16, CodecError);
+): result of [int16, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'int16');
@@ -521,7 +521,7 @@ public function DecodeInt32(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (int32, CodecError);
+): result of [int32, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'int32');
@@ -538,7 +538,7 @@ public function DecodeInt64(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (int64, CodecError);
+): result of [int64, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'int64');
@@ -555,7 +555,7 @@ public function DecodeInt128(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (int128, CodecError);
+): result of [int128, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'int128');
@@ -572,7 +572,7 @@ public function DecodeUInt8(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (uint8, CodecError);
+): result of [uint8, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint8');
@@ -589,7 +589,7 @@ public function DecodeUInt16(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (uint16, CodecError);
+): result of [uint16, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint16');
@@ -606,7 +606,7 @@ public function DecodeUInt32(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (uint32, CodecError);
+): result of [uint32, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint32');
@@ -623,7 +623,7 @@ public function DecodeUInt64(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (uint64, CodecError);
+): result of [uint64, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint64');
@@ -640,7 +640,7 @@ public function DecodeUInt128(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (uint128, CodecError);
+): result of [uint128, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint128');
@@ -657,7 +657,7 @@ public function DecodeFloat32(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (float32, CodecError);
+): result of [float32, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireNumberText(Doc, Index, Path, 'float32');
@@ -674,7 +674,7 @@ public function DecodeFloat64(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (float64, CodecError);
+): result of [float64, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireNumberText(Doc, Index, Path, 'float64');
@@ -691,7 +691,7 @@ public function DecodeFloat128(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (float128, CodecError);
+): result of [float128, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireNumberText(Doc, Index, Path, 'float128');
@@ -708,7 +708,7 @@ public function DecodeDecimal(
   Doc: Json.JsonDocument;
   Index: int64;
   Path: string
-): result of (decimal, CodecError);
+): result of [decimal, CodecError];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Text: string := try RequireNumberText(Doc, Index, Path, 'decimal');
@@ -795,7 +795,7 @@ end function;
 public function EncodeArray(
   Items: array of Writer.Value;
   Path: string
-): result of (Writer.Value, CodecError);
+): result of [Writer.Value, CodecError];
 begin
   case Writer.Array(Items) of
     when Ok(const Value: Writer.Value):
@@ -809,7 +809,7 @@ end function;
 public function EncodeObject(
   Fields: array of Writer.Field;
   Path: string
-): result of (Writer.Value, CodecError);
+): result of [Writer.Value, CodecError];
 begin
   case Writer.Object(Fields) of
     when Ok(const Value: Writer.Value):

@@ -32,7 +32,7 @@ end function;
 public function RemoveDots(Path: string): string;
 begin
   const Parts: array of string := Strings.Split(Path, '/');
-  var Output: ArrayList.Buffer of string := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Rooted: boolean := Strings.StartsWith(Path, '/');
   const First: int64 := if Rooted then
     1

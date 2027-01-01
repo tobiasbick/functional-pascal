@@ -12,8 +12,9 @@ procedure ConflictLinksToTheLaterTopLevelDeclaration();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10'procedure Caller(Start: int64);'#10
-    'begin null; end procedure;'#10'procedure Start();'#10'begin null; end procedure;'#10'begin null; end; end program;'
+    Work.Directory, 'main.fpas', 'program Sample;' + #10 + 'procedure Caller(Start: int64);' + #10 +
+      'begin null; end procedure;' + #10 + 'procedure Start();' + #10 +
+      'begin null; end procedure;' + #10 + 'begin null; end program;'
   );
   const Plain: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
   Harness.ExpectText(
@@ -48,7 +49,7 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Sample;'#10'uses Std.Consol as Console;'#10'begin null; end; end program;'
+    'program Sample;' + #10 + 'uses Std.Consol as Console;' + #10 + 'begin null; end program;'
   );
   const Report: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -72,8 +73,8 @@ procedure MissingLoopTypePreservesTheForInHeader();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'loop.fpas', 'program Demo;'#10'begin'#10
-    '  for Item in [1, 2] do discard Item; end for;'#10'end; end program;'
+    Work.Directory, 'loop.fpas', 'program Demo;' + #10 + 'begin' + #10 +
+      '  for Item in [1, 2] do discard Item; end for;' + #10 + 'end program;'
   );
 
   const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'loop.fpas'], 1);
@@ -89,15 +90,14 @@ end procedure;
 procedure LocatesEnumCaseMustCoverEveryVariant();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'type State = enum Ready; Loading; Done; end enum;'#10
-    'begin'#10
-    '  case State.Ready of'#10
-    '    when State.Ready, State.Loading: null;'#10
-    '    when State.Done if true: null;'#10
-    '  end case;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'type State = enum Ready; Loading; Done; end enum;' + #10 +
+    'begin' + #10 +
+    '  case State.Ready of' + #10 +
+    '    when State.Ready, State.Loading: null;' + #10 +
+    '    when State.Done if true: null;' + #10 +
+    '  end case;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:7:3:', 'Enum case must cover every variant']
   );
 end procedure;
@@ -106,11 +106,10 @@ end procedure;
 procedure LocatesUnknownNameB();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'begin'#10
-    '  B := 1;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'begin' + #10 +
+    '  B := 1;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:3:3:', 'Unknown name B']
   );
 end procedure;
@@ -119,13 +118,12 @@ end procedure;
 procedure LocatesDuplicateNameA();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'begin'#10
-    '  var A: int64 := 1;'#10
-    '  var Abc: int64 := 2;'#10
-    '  var A: int64 := 3;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'begin' + #10 +
+    '  var A: int64 := 1;' + #10 +
+    '  var Abc: int64 := 2;' + #10 +
+    '  var A: int64 := 3;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:5:7:', 'Duplicate name A']
   );
 end procedure;
@@ -134,15 +132,14 @@ end procedure;
 procedure LocatesDuplicateNameX();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'procedure Q(X: int64; X: int64);'#10
-    'begin'#10
-    '  null;'#10
-    'end procedure;'#10
-    'begin'#10
-    '  null;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'procedure Q(X: int64; X: int64);' + #10 +
+    'begin' + #10 +
+    '  null;' + #10 +
+    'end procedure;' + #10 +
+    'begin' + #10 +
+    '  null;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:2:23:', 'Duplicate name X']
   );
 end procedure;
@@ -151,12 +148,11 @@ end procedure;
 procedure LocatesUnknownTypeInteger();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'var X: integer := 1;'#10
-    'begin'#10
-    '  null;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'var X: integer := 1;' + #10 +
+    'begin' + #10 +
+    '  null;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:2:8:', 'Unknown type integer']
   );
 end procedure;
@@ -165,12 +161,11 @@ end procedure;
 procedure LocatesExpected();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'uses Std.Console as Console;'#10
-    'begin'#10
-    '  Console.WriteLn(''x'')'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'begin' + #10 +
+    '  Console.WriteLn(''x'')' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:4:23:', 'Expected ;']
   );
 end procedure;
@@ -179,11 +174,10 @@ end procedure;
 procedure LocatesUnterminatedStringLiteral();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'begin'#10
-    '  var A: string := ''open;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'begin' + #10 +
+    '  var A: string := ''open;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:3:20:', 'Unterminated string literal']
   );
 end procedure;
@@ -192,11 +186,10 @@ end procedure;
 procedure LocatesExpectedDecimalDigitsAfter();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'begin'#10
-    '  discard ''text'' #_1;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'begin' + #10 +
+    '  discard ''text'' #_1;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:3:18:', 'Expected decimal digits after #']
   );
 end procedure;
@@ -205,12 +198,11 @@ end procedure;
 procedure LocatesUnknownUnitStdText();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'uses Std.Text as Text;'#10
-    'begin'#10
-    '  null;'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'uses Std.Text as Text;' + #10 +
+    'begin' + #10 +
+    '  null;' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:2:6:', 'Unknown unit Std.Text']
   );
 end procedure;
@@ -219,11 +211,10 @@ end procedure;
 procedure LocatesUnknownMemberSize();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'begin'#10
-    '  discard ''x''.Size();'#10
-    'end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'begin' + #10 +
+    '  discard ''x''.Size();' + #10 +
+    'end program;' + #10 +
     '', ['fixture.fpas:3:15:', 'Unknown member Size']
   );
 end procedure;
@@ -232,15 +223,14 @@ end procedure;
 procedure LocatesHostIOIsNotAllowedInAContract();
 begin
   Harness.RejectSource(
-    'program P;'#10
-    'uses Std.Io.Fs as Fs;'#10
-    'function F(): int64;'#10
-    'ensures Check();'#10
-    'begin return 1; end function;'#10
-    'function Check(): boolean;'#10
-    'begin return Fs.ReadBytes(''x'').IsOk(); end function;'#10
-    'begin discard F(); end;'#10
-    'end program;'#10
+    'program P;' + #10 +
+    'uses Std.Io.Fs as Fs;' + #10 +
+    'function F(): int64;' + #10 +
+    'ensures Check();' + #10 +
+    'begin return 1; end function;' + #10 +
+    'function Check(): boolean;' + #10 +
+    'begin return Fs.ReadBytes(''x'').IsOk(); end function;' + #10 +
+    'begin discard F(); end program;' + #10 +
     '', ['fixture.fpas:4:9:', 'Host I/O is not allowed in a contract clause']
   );
 end procedure;
@@ -252,7 +242,8 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Demo;'#10'begin'#10'  const Count: int64 := 3;'#10'  discard Coutn;'#10'end; end program;'
+    'program Demo;' + #10 + 'begin' + #10 + '  const Count: int64 := 3;' + #10 +
+    '  discard Coutn;' + #10 + 'end program;'
   );
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -313,7 +304,7 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Demo;'#10 + Declarations + #10'begin'#10 + Statements + #10'end; end program;'
+    'program Demo;' + #10 + Declarations + #10 + 'begin' + #10 + Statements + #10 + 'end program;'
   );
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -330,7 +321,8 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Demo;'#10'begin'#10'  const Count: int64 := ''123'';'#10'end; end program;'
+    'program Demo;' + #10 + 'begin' + #10 + '  const Count: int64 := ''123'';' + #10 +
+    'end program;'
   );
   const Typed: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
   Harness.ExpectText(
@@ -347,7 +339,8 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Demo;'#10'begin'#10'  const Count: int64 := 3'#10'  discard Count;'#10'end; end program;'
+    'program Demo;' + #10 + 'begin' + #10 + '  const Count: int64 := 3' + #10 + '  discard Count;' +
+    #10 + 'end program;'
   );
   const Missing: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
   Harness.ExpectText(
@@ -357,7 +350,8 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Demo;'#10'begin'#10'  const Items: array<int64> := [1];'#10'end; end program;'
+    'program Demo;' + #10 + 'begin' + #10 + '  const Items: array<int64> := [1];' + #10 +
+    'end program;'
   );
   const Generic: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
   Assert.ContainsText('Use array of int64', Generic.Diagnostic);
@@ -369,7 +363,9 @@ end procedure;
 @Test.InlineData('1, Left := 2', 'FP3104', 'Left', 'Right')
 @Test.InlineData('1, Rgiht := 2', 'FP3108', 'Left', 'Right')
 @Test.InlineData('1, 2, 3, 4', 'FP3103', 'Left","Right', '')
-@Test.InlineData('Right := true, Left := 2', 'FP3101', 'Left","Right', '')
+@Test.InlineData('Left := 2, Right := true', 'FP3101', 'Left","Right', '')
+@Test.InlineData('Right := 1, Left := 2', 'FP3105', 'Left","Right', '')
+@Test.InlineData('Left := 2, 1', 'FP3105', 'Left","Right', '')
 procedure CallReportsBoundSlotsAndDeclaration(
   Args: string;
   Code: string;
@@ -380,9 +376,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'main.fpas',
-    'program Demo;'#10'function Combine(Left: int64; Right: int64): int64;'#10
-    'begin return Left + Right; end function;'#10
-    'begin discard Combine(' + Args + '); end; end program;'
+    'program Demo;' + #10 + 'function Combine(Left: int64; Right: int64): int64;' + #10 +
+    'begin return Left + Right; end function;' + #10 +
+    'begin discard Combine(' + Args + '); end program;'
   );
   const Absent: string := if Missing = '' then
     '[]'
@@ -423,8 +419,10 @@ procedure RepairsOperators(Expression: string; Original: string; Replacement: st
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Demo;'#13#10'begin const Prefix: string := ''ä''; if ' +
-      Expression + ' then null; end if; end; end program;'
+    Work.Directory,
+    'main.fpas',
+    'program Demo;' + #13 + #10 + 'begin const Prefix: string := ''ä''; if ' +
+    Expression + ' then null; end if; end program;'
   );
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -457,10 +455,11 @@ end procedure;
 procedure ReportsSpecificSemanticCode(Body: string; Code: string);
 begin
   Harness.RejectSource(
-    'program Demo;'#10'type Point = record public X: int64; public Y: int64; end record;'#10
-    'function ReadCount(): int64; begin return 1; end function;'#10
-    'procedure Update(var Value: int64; Old: int64); begin Value := Old; end procedure;'#10
-    'begin ' + Body + ' end; end program;',
+    'program Demo;' + #10 + 'type Point = record public X: int64; public Y: int64; end record;' +
+    #10 +
+    'function ReadCount(): int64; begin return 1; end function;' + #10 +
+    'procedure Update(var Value: int64; Old: int64); begin Value := Old; end procedure;' + #10 +
+    'begin ' + Body + ' end program;',
     [Code]
   );
 end procedure;

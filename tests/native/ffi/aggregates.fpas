@@ -5,7 +5,9 @@ program AggregateClient;
 uses Std.Interop.C as C;
 uses Std.Process as Process;
 
-library Aggregates 'fpas-ffi-aggregates';
+library Aggregates
+  base 'fpas-ffi-aggregates';
+end library;
 
 @C.Layout
 @C.Packed(4)
@@ -159,8 +161,8 @@ function FlagsMatch(
 
 procedure VerifyPackedWide();
 begin
-  using const Storage: C.Block of PackedWide := C.Allocate(1);
-  using const Slot: C.Block of PackedWideSlot := C.Allocate(1);
+  using const Storage: C.Block of [PackedWide] := C.Allocate(1);
+  using const Slot: C.Block of [PackedWideSlot] := C.Allocate(1);
   const Address: cpointer of PackedWide := Storage.Address();
   const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
 
@@ -174,8 +176,8 @@ end procedure;
 
 procedure VerifyPackedNarrow();
 begin
-  using const Storage: C.Block of PackedNarrow := C.Allocate(1);
-  using const Slot: C.Block of PackedNarrowSlot := C.Allocate(1);
+  using const Storage: C.Block of [PackedNarrow] := C.Allocate(1);
+  using const Slot: C.Block of [PackedNarrowSlot] := C.Allocate(1);
   const Address: cpointer of PackedNarrow := Storage.Address();
   const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
 
@@ -189,8 +191,8 @@ end procedure;
 
 procedure VerifyPackedAlignment();
 begin
-  using const Storage: C.Block of PackedAligned := C.Allocate(1);
-  using const Slot: C.Block of PackedAlignedSlot := C.Allocate(1);
+  using const Storage: C.Block of [PackedAligned] := C.Allocate(1);
+  using const Slot: C.Block of [PackedAlignedSlot] := C.Allocate(1);
   const Address: cpointer of PackedAligned := Storage.Address();
   const Base: cpointer of uint8 := C.Assume(C.Erase(Address));
   if (Storage.ElementSize() <> C.FromSize(PackedSize()))
@@ -203,9 +205,9 @@ end procedure;
 
 procedure VerifyUnion();
 begin
-  using const Storage: C.Block of Number := C.Allocate(1);
-  using const Packed: C.Block of PackedNumber := C.Allocate(1);
-  using const Slot: C.Block of PackedNumberSlot := C.Allocate(1);
+  using const Storage: C.Block of [Number] := C.Allocate(1);
+  using const Packed: C.Block of [PackedNumber] := C.Allocate(1);
+  using const Slot: C.Block of [PackedNumberSlot] := C.Allocate(1);
   const Address: cpointer of Number := Storage.Address();
   if (Storage.ElementSize() <> C.FromSize(NumberSize()))
     or (Packed.ElementSize() <> C.FromSize(PackedNumberSize()))
@@ -221,9 +223,7 @@ begin
     panic('Reading a union member did not use the shared bytes');
   end if;
 
-  const Updated: Number := Original with
-    Flag := true;
-  end with;
+  const Updated: Number := Original with (Flag := true);
   if (Updated.Word <> $0a09080706050401) or (Original.Word <> $0a09080706050403)
     or (Number(Flag := true).Word <> 1)
   then
@@ -233,12 +233,12 @@ end procedure;
 
 procedure VerifyPacket();
 begin
-  using const Storage: C.Block of Packet := C.AllocateTrailing(3);
+  using const Storage: C.Block of [Packet] := C.AllocateTrailing(3);
   const Address: cpointer of Packet := Storage.Address();
   Fill(Address, 3);
 
   const First: cpointer of uint16 := C.Element(Address.Payload, 0);
-  const Third: cpointer of uint16 := C.Element(Index := 2, Pointer := Address.Payload);
+  const Third: cpointer of uint16 := C.Element(Pointer := Address.Payload, Index := 2);
   if (C.Load(Address.Tag) <> 11) or (C.Load(Address.Length) <> 3)
     or (C.Load(First) <> 22) or (C.Load(Third) <> 24)
   then
@@ -263,8 +263,8 @@ end procedure;
 
 procedure VerifyFlags();
 begin
-  using const Storage: C.Block of Flags := C.Allocate(1);
-  using const Slot: C.Block of FlagsSlot := C.Allocate(1);
+  using const Storage: C.Block of [Flags] := C.Allocate(1);
+  using const Slot: C.Block of [FlagsSlot] := C.Allocate(1);
   const Address: cpointer of Flags := Storage.Address();
   if (Storage.ElementSize() <> C.FromSize(FlagsSize()))
     or (Slot.ElementSize() - Storage.ElementSize() <> C.FromSize(FlagsAlignment()))
@@ -298,7 +298,7 @@ end procedure;
 
 begin
   if 'overflow' in Process.Arguments() then
-    using const Storage: C.Block of Flags := C.Allocate(1);
+    using const Storage: C.Block of [Flags] := C.Allocate(1);
     Storage.Store(0, Flags(Kind := -65));
   elsif 'bad-union' in Process.Arguments() then
     const Invalid: Number := Number(Word := 2);
@@ -311,7 +311,5 @@ begin
     VerifyPacket();
     VerifyFlags();
   end if;
-end;
-
 end program;
 

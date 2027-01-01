@@ -12,7 +12,8 @@ Toggle reactions and counts.
   const Sample: View := View.Reactions(
     'votes',
     [A.Reaction(Icon := Icons.Heart, Count := 4)],
-    function(Value: array of A.Reaction): string begin
+    function(Value: array of A.Reaction): string;
+    begin
       return 'changed';
     end function
   );

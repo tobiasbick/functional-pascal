@@ -35,10 +35,11 @@ procedure ReportsBindingTypeAndSmallestExpressionByUtf8Column();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#13#10'begin'#13#10 +
-      '  const TextValue: string := ''é''; const Data: array of string := [TextValue];'#13#10 +
-      '  const Bytes: array of uint8 := Data[0].ToUtf8Bytes(); // trailing'#13#10 +
-      'end;'#13#10'end program;'#13#10
+    Work.Directory, 'main.fpas', 'program Sample;' + #13 + #10 + 'begin' + #13 + #10 +
+      '  const TextValue: string := ''é''; const Data: array of string := [TextValue];' + #13 +
+      #10 +
+      '  const Bytes: array of uint8 := Data[0].ToUtf8Bytes(); // trailing' + #13 + #10 +
+      'end program;' + #13 + #10
   );
 
   const Binding: string := Query(Work.Directory, 'main.fpas', './main.fpas', '3', '42', 0);
@@ -74,9 +75,12 @@ procedure ReportsResolvedNumericLiteralAndGenericDeclarationTypes();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10'function Echo of T(Item: T): T;'#10
-    'begin return Item; end function;'#10'begin'#10 +
-      '  const Count: int8 := (1) + cast 2 as int8;'#10'  discard Echo(Count);'#10'  discard Echo(''text'');'#10'end; end program;'#10
+    Work.Directory,
+    'main.fpas',
+    'program Sample;' + #10 + 'function Echo of [T](Item: T): T;' + #10 +
+    'begin return Item; end function;' + #10 + 'begin' + #10 +
+    '  const Count: int8 := (1) + cast 2 as int8;' + #10 + '  discard Echo(Count);' + #10 +
+    '  discard Echo(''text'');' + #10 + 'end program;' + #10
   );
 
   const Literal: string := Query(Work.Directory, 'main.fpas', 'main.fpas', '5', '24', 0);
@@ -91,8 +95,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'example')).Unwrap();
   Harness.Write(
-    Work.Directory, 'example/math.fpas', 'unit Example.Math;'#10
-    'public function Count(): array of int64;'#10'begin return [1, 2]; end function;'#10'end unit;'#10
+    Work.Directory, 'example/math.fpas', 'unit Example.Math;' + #10 +
+      'public function Count(): array of int64;' + #10 + 'begin return [1, 2]; end function;' +
+      #10 + 'end unit;' + #10
   );
   Harness.Write(
     Work.Directory,
@@ -100,8 +105,10 @@ begin
     '{"version":1,"kind":"units","name":"lib","namespaces":["Example"],"exports":["Example.Math"]}'
   );
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10'uses Example.Math as Math;'#10'begin'#10
-    '  const Value: array of int64 := Math.Count();'#10'end; end program;'#10
+    Work.Directory,
+    'main.fpas',
+    'program Sample;' + #10 + 'uses Example.Math as Math;' + #10 + 'begin' + #10 +
+    '  const Value: array of int64 := Math.Count();' + #10 + 'end program;' + #10
   );
   Harness.Write(
     Work.Directory, 'app.fpasproj',
@@ -132,8 +139,8 @@ end procedure;
 procedure DistinguishesCoveragePositionAndCompilationFailures();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'main.fpas', 'program Sample; begin null; end; end program;');
-  Harness.Write(Work.Directory, 'other.fpas', 'program Other; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'main.fpas', 'program Sample; begin null; end program;');
+  Harness.Write(Work.Directory, 'other.fpas', 'program Other; begin null; end program;');
   Assert.ContainsText(
     '"status":"file_not_analyzed"',
     Query(Work.Directory, 'main.fpas', 'other.fpas', '1', '1', 1)
@@ -154,7 +161,7 @@ begin
   Harness.Write(
     Work.Directory,
     'broken.fpas',
-    'program Broken; begin const Value: int64 = 1; end; end program;'
+    'program Broken; begin const Value: int64 = 1; end program;'
   );
   const Failure: string := Query(Work.Directory, 'broken.fpas', 'broken.fpas', '1', '33', 1);
   Harness.ExpectText(Failure, ['"status":"failed"', '"diagnostics":[', '"code":"FP2101"']);
@@ -174,8 +181,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   discard Dir.Create(Harness.Join(Work.Directory, 'example')).Unwrap();
   Harness.Write(
-    Work.Directory, 'example/math.fpas', 'unit Example.Math;'#10
-    'public function Count(): array of int64;'#10'begin return [1, 2]; end function;'#10'end unit;'#10
+    Work.Directory, 'example/math.fpas', 'unit Example.Math;' + #10 +
+      'public function Count(): array of int64;' + #10 + 'begin return [1, 2]; end function;' +
+      #10 + 'end unit;' + #10
   );
   Harness.Write(
     Work.Directory,
@@ -183,8 +191,10 @@ begin
     '{"version":1,"kind":"units","name":"lib","namespaces":["Example"],"exports":["Example.Math"]}'
   );
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10'uses Example.Math as Math;'#10'begin'#10
-    '  const Value: array of int64 := Math.Count();'#10'end; end program;'#10
+    Work.Directory,
+    'main.fpas',
+    'program Sample;' + #10 + 'uses Example.Math as Math;' + #10 + 'begin' + #10 +
+    '  const Value: array of int64 := Math.Count();' + #10 + 'end program;' + #10
   );
   Harness.Write(
     Work.Directory, 'app.fpasproj',
@@ -205,12 +215,15 @@ procedure ReportsBothSidesOfABindingMismatchWithTheLocalAlias();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
-    Work.Directory, 'main.fpas', 'program Sample;'#10'uses Std.Io.Fs as Disk;'#10'begin'#10
-    '  const Found: boolean := Disk.Exists(''x'');'#10'  var Count: int64 := 1;'#10'end; end program;'
+    Work.Directory,
+    'main.fpas',
+    'program Sample;' + #10 + 'uses Std.Io.Fs as Disk;' + #10 + 'begin' + #10 +
+    '  const Found: boolean := Disk.Exists(''x'');' + #10 + '  var Count: int64 := 1;' + #10 +
+    'end program;'
   );
   const Plain: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
   Assert.ContainsText(
-    'expected: boolean'#10'found:    result of (boolean, Disk.IoError)',
+    'expected: boolean' + #10 + 'found:    result of [boolean, Disk.IoError]',
     Plain.Diagnostic
   );
   const JsonRow: Harness.Execution := Harness.Compiler(
@@ -219,7 +232,7 @@ begin
     1
   );
   Assert.ContainsText(
-    '"expectation":{"kind":"type","expected":["boolean"],"found":"result of (boolean, Disk.IoError)"}',
+    '"expectation":{"kind":"type","expected":["boolean"],"found":"result of [boolean, Disk.IoError]"}',
     JsonRow.Output
   );
   Assert.ContainsText('"line":4,"column":27', JsonRow.Output);
@@ -228,7 +241,7 @@ begin
     Call,
     [
       '"status":"partial"',
-      '"type":"result of (boolean, Disk.IoError)"',
+      '"type":"result of [boolean, Disk.IoError]"',
       '"range":',
       '"diagnostics":[',
       '"code":"FP3100"'
@@ -248,17 +261,18 @@ end procedure;
 procedure InsertsOnlyMissingTypesAndRechecksTheSource();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Prefix: string := 'program Sample;'#13#10'uses Std.Io.Fs as Fs;'#13#10'begin'#13#10;
-  const Tail: string := ' := Fs.Exists(''é'');'#13#10'  var Data:';
-  const Ending: string := ' := [1, 2];'#13#10'end; end program;';
+  const Prefix: string := 'program Sample;' + #13 + #10 + 'uses Std.Io.Fs as Fs;' + #13 + #10 +
+    'begin' + #13 + #10;
+  const Tail: string := ' := Fs.Exists(''é'');' + #13 + #10 + '  var Data:';
+  const Ending: string := ' := [1, 2];' + #13 + #10 + 'end program;';
   const Original: string := Prefix + '  const Found' + Tail + Ending;
-  const Fixed: string := Prefix + '  const Found: result of (boolean, Fs.IoError)' + Tail +
+  const Fixed: string := Prefix + '  const Found: result of [boolean, Fs.IoError]' + Tail +
     ' array of int64' + Ending;
   Harness.WriteBytes(Work.Directory, 'main.fpas', Original.ToUtf8Bytes());
 
   const Plain: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 1);
   Assert.ContainsText(
-    'help: const Found: result of (boolean, Fs.IoError) := Fs.Exists(''é'');',
+    'help: const Found: result of [boolean, Fs.IoError] := Fs.Exists(''é'');',
     Plain.Diagnostic
   );
   const Info: string := Query(Work.Directory, 'main.fpas', 'main.fpas', '4', '9', 1);
@@ -266,9 +280,9 @@ begin
     Info,
     [
       '"status":"partial"',
-      '"type":"result of (boolean, Fs.IoError)"',
+      '"type":"result of [boolean, Fs.IoError]"',
       '"code":"FP1300"',
-      '"expectedText":"","newText":": result of (boolean, Fs.IoError)"'
+      '"expectedText":"","newText":": result of [boolean, Fs.IoError]"'
     ]
   );
   Assert.ContainsText(
@@ -292,7 +306,8 @@ begin
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    'program Sample;'#10'begin'#10'  const Value := Missing();'#10'  const Other := None;'#10'end; end program;'
+    'program Sample;' + #10 + 'begin' + #10 + '  const Value := Missing();' + #10 +
+    '  const Other := None;' + #10 + 'end program;'
   );
   const Info: string := Query(Work.Directory, 'main.fpas', 'main.fpas', '3', '9', 1);
   Harness.ExpectText(Info, ['"status":"failed"', '"diagnostics":[', '"code":"FP1300"']);
@@ -304,7 +319,7 @@ end procedure;
 procedure QueriesTypeFromStdinWithByteOffset();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Source: string := 'program PipeType; begin const Count: int64 := 42; discard Count; end; end program;';
+  const Source: string := 'program PipeType; begin const Count: int64 := 42; discard Count; end program;';
   const Run: Harness.Execution := Harness.CompilerStdin(
     Work.Directory,
     ['query', 'type', '--stdin', '--offset', '30'],

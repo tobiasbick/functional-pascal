@@ -9,7 +9,7 @@ uses Std.Process as Process;
 
 type Entry = record
   public Label: string;
-  public Child: option of array of string;
+  public Child: option of [array of string];
   public Weight: float64;
   public Key: uint128;
 end record;
@@ -67,7 +67,8 @@ end function;
 
 function Capture(Seed: string): function(): string;
 begin
-  return function(): string begin
+  return function(): string;
+  begin
     return Seed;
   end function;
 end function;
@@ -86,7 +87,8 @@ end procedure;
 procedure CheckByteWrites();
   function Snapshot(Value: array of uint8): function(): uint8;
   begin
-    return function(): uint8 begin
+    return function(): uint8;
+    begin
       return Value[0];
     end function;
   end function;
@@ -138,7 +140,7 @@ end procedure;
 
 procedure CheckPointerCopy();
 begin
-  using const Block: C.Block of uint8 := C.Allocate(5);
+  using const Block: C.Block of [uint8] := C.Allocate(5);
   Block.Store(0, 7);
   Block.Store(1, 0);
   Block.Store(2, 255);
@@ -206,7 +208,5 @@ begin
   end parallel;
   const Values: array of int64 := array.GenerateParallel(6, Item);
   Process.SetExitCode(cast (Total + Values[5]) as uint8);
-end;
-
 end program;
 

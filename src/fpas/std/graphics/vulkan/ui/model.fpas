@@ -75,15 +75,15 @@ end record;
 @C.Layout
 public type DrawList = record
   // Vertex buffer pointer, or None when empty.
-  public Vertices: option of cpointer of Vertex := None;
+  public Vertices: option of [cpointer of Vertex] := None;
   // Number of vertices in Vertices.
   public VertexCount: int32 := 0;
   // 32-bit index buffer pointer, or None when empty.
-  public Indices: option of cpointer of uint32 := None;
+  public Indices: option of [cpointer of uint32] := None;
   // Number of indices in Indices.
   public IndexCount: int32 := 0;
   // Draw command array pointer, or None when empty.
-  public Commands: option of cpointer of Command := None;
+  public Commands: option of [cpointer of Command] := None;
   // Number of draw commands in Commands.
   public CommandCount: int32 := 0;
   // Viewport width in framebuffer pixels.

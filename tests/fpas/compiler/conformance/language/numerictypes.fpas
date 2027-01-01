@@ -19,7 +19,7 @@ begin
     'const Left: Temperature := Convert(cast Input as float64); ' +
     'const Same: Temperature := Convert(cast Input as float64); ' +
     'const Greater: Temperature := Convert(cast (Input + 1) as float64); ' +
-    'if (Left <> Same) or (Left >= Greater) then panic(''wrong comparison''); end if; end; end program;'
+    'if (Left <> Same) or (Left >= Greater) then panic(''wrong comparison''); end if; end program;'
   );
   Harness.Compile(Work.Directory, 'fixture.fpas', 'program.exe');
   Harness.Run(Work.Directory, 'program.exe', ['argument'], 0, '', []);
@@ -29,12 +29,12 @@ end procedure;
 procedure CastsWithUnaryPrecedenceAndNamedTypes();
 begin
   Harness.RunSource(
-    'program Casts;'#10'type Count = int64;'#10'begin'#10
-    'const Number: int64 := cast 100 as int64;'#10
-    'const Added: Count := cast (Number + 27) as Count;'#10
-    'if cast cast -128 as int8 as Count + Added <> -1 then panic(''Bad cast''); end if;'#10
-    'case cast Number as Count of when 100: null; else panic(''Bad selector''); end case;'#10
-    'end; end program;', 0, '', []
+    'program Casts;' + #10 + 'type Count = int64;' + #10 + 'begin' + #10 +
+    'const Number: int64 := cast 100 as int64;' + #10 +
+    'const Added: Count := cast (Number + 27) as Count;' + #10 +
+    'if cast cast -128 as int8 as Count + Added <> -1 then panic(''Bad cast''); end if;' + #10 +
+    'case cast Number as Count of when 100: null; else panic(''Bad selector''); end case;' + #10 +
+    'end program;', 0, '', []
   );
 end procedure;
 
@@ -80,8 +80,8 @@ procedure IgnoresLeadingZerosInHexadecimalDecimalLiteral();
 begin
   const Digits: string := Strings.Join(array.CreateFilled(5105, '0'), '') + '1';
   Harness.RunSource(
-    'program PaddedHex;'#10'begin'#10'const Value: decimal := $' + Digits + ';'#10
-    'if Value <> 1 then panic(''Wrong decimal literal''); end if;'#10'end; end program;',
+    'program PaddedHex;' + #10 + 'begin' + #10 + 'const Value: decimal := $' + Digits + ';' + #10 +
+    'if Value <> 1 then panic(''Wrong decimal literal''); end if;' + #10 + 'end program;',
     0, '', []
   );
 end procedure;
@@ -135,12 +135,12 @@ end procedure;
 procedure MatchesSignedShiftsInPatternsAndAtRuntime();
 begin
   Harness.RunSource(
-    'program Shifts; begin '#10
-    'const Small: int8 := -1; const Wide: int128 := -1;'#10
-    'case Small shr 1 of when (-1 shr 1): null; else panic(''int8''); end case;'#10
-    'case Wide shr 120 of when (-1 shr 120): null; else panic(''int128''); end case;'#10
-    'case Small of when (-1 shr 0): null; else panic(''zero''); end case;'#10
-    'end; end program;', 0, '', []
+    'program Shifts; begin ' + #10 +
+    'const Small: int8 := -1; const Wide: int128 := -1;' + #10 +
+    'case Small shr 1 of when (-1 shr 1): null; else panic(''int8''); end case;' + #10 +
+    'case Wide shr 120 of when (-1 shr 120): null; else panic(''int128''); end case;' + #10 +
+    'case Small of when (-1 shr 0): null; else panic(''zero''); end case;' + #10 +
+    'end program;', 0, '', []
   );
 end procedure;
 
@@ -157,12 +157,12 @@ end procedure;
 procedure ShiftsSignedConstantsInTypeDeclarations();
 begin
   Harness.RunSource(
-    'program Bounds;'#10
-    'const Min: int64 := -9223372036854775808;'#10
-    'type Range = int64 range Min..(Min shr 63);'#10
-    'type Bytes = array of uint8 length (-1 shr 63);'#10
-    'begin const Value: Range := 1; const Data: Bytes := [42];'#10
-    'if Data.Length() <> Value then panic(''length''); end if; end; end program;', 0, '', []
+    'program Bounds;' + #10 +
+    'const Min: int64 := -9223372036854775808;' + #10 +
+    'type Range = int64 range Min..(Min shr 63);' + #10 +
+    'type Bytes = array of uint8 length (-1 shr 63);' + #10 +
+    'begin const Value: Range := 1; const Data: Bytes := [42];' + #10 +
+    'if Data.Length() <> Value then panic(''length''); end if; end program;', 0, '', []
   );
 end procedure;
 
@@ -170,14 +170,14 @@ end procedure;
 procedure AcceptsInt64AliasesAndSubrangesInBounds();
 begin
   Harness.RunSource(
-    'program Bounds;'#10
-    'type Count = int64; type Size = Count range 1..Limit;'#10
-    'const Width: Count := 2; const Height: Size := 3; const Limit: Alias := 3;'#10
-    'type Alias = Count;'#10
-    'type Bytes = array of uint8 length Width + Height;'#10
-    'type Span = int64 range Width..Height;'#10
-    'begin const Value: Span := 2; const Data: Bytes := [1, 2, 3, 4, 5];'#10
-    'if Data.Length() <> Value + Height then panic(''length''); end if; end; end program;',
+    'program Bounds;' + #10 +
+    'type Count = int64; type Size = Count range 1..Limit;' + #10 +
+    'const Width: Count := 2; const Height: Size := 3; const Limit: Alias := 3;' + #10 +
+    'type Alias = Count;' + #10 +
+    'type Bytes = array of uint8 length Width + Height;' + #10 +
+    'type Span = int64 range Width..Height;' + #10 +
+    'begin const Value: Span := 2; const Data: Bytes := [1, 2, 3, 4, 5];' + #10 +
+    'if Data.Length() <> Value + Height then panic(''length''); end if; end program;',
     0, '', []
   );
 end procedure;
@@ -224,7 +224,7 @@ begin
   Harness.Write(
     Work.Directory,
     'fixture.fpas',
-    'program Sample; type Small = int32 range 0..2; begin null; end; end program;'
+    'program Sample; type Small = int32 range 0..2; begin null; end program;'
   );
 
   const Checked: Harness.Execution := Harness.Compiler(
@@ -246,7 +246,7 @@ end procedure;
 procedure RejectsIntegerLiteralOutsideSubrangeBounds();
 begin
   Harness.RejectDeclarations(
-    'type Percent = int64 range 0..100;'#10
+    'type Percent = int64 range 0..100;' + #10 +
     'const P: Percent := 101;', ['Integer literal outside subrange bounds']
   );
 end procedure;
@@ -291,10 +291,10 @@ end procedure;
 procedure RejectsSubrangeCaseMustCoverEveryValueInTheRange();
 begin
   Harness.RejectDeclarations(
-    'type Percent = int64 range 0..100;'#10
-    'function Bad(P: Percent): int64;'#10
-    'begin'#10
-    '  return case P of when 0..50: 1; end case;'#10
+    'type Percent = int64 range 0..100;' + #10 +
+    'function Bad(P: Percent): int64;' + #10 +
+    'begin' + #10 +
+    '  return case P of when 0..50: 1; end case;' + #10 +
     'end function;', ['Subrange case must cover every value in the range']
   );
 end procedure;
@@ -303,10 +303,10 @@ end procedure;
 procedure RejectsSubrangeCaseCannotHaveElse();
 begin
   Harness.RejectDeclarations(
-    'type Percent = int64 range 0..100;'#10
-    'function Bad(P: Percent): int64;'#10
-    'begin'#10
-    '  return case P of when 0..50: 1; else 2; end case;'#10
+    'type Percent = int64 range 0..100;' + #10 +
+    'function Bad(P: Percent): int64;' + #10 +
+    'begin' + #10 +
+    '  return case P of when 0..50: 1; else 2; end case;' + #10 +
     'end function;', ['Subrange case cannot have else']
   );
 end procedure;
@@ -315,7 +315,7 @@ end procedure;
 procedure RejectsInitializerHasADifferentType();
 begin
   Harness.RejectDeclarations(
-    'type Meters = distinct int64;'#10
+    'type Meters = distinct int64;' + #10 +
     'const M: Meters := 5;', ['Initializer has a different type']
   );
 end procedure;
@@ -324,7 +324,7 @@ end procedure;
 procedure RejectsArithmeticRequiresOperandsOfOneType();
 begin
   Harness.RejectDeclarations(
-    'type Meters = distinct int64;'#10
+    'type Meters = distinct int64;' + #10 +
     'function Bad(M: Meters): int64; begin return cast (M + 1) as int64; end function;',
     ['Arithmetic requires operands of one type']
   );
@@ -334,7 +334,7 @@ end procedure;
 procedure RejectsDistinctConversionRequiresTheDeclaredUnderlyingType();
 begin
   Harness.RejectDeclarations(
-    'type Meters = distinct int64;'#10
+    'type Meters = distinct int64;' + #10 +
     'function Bad(M: Meters): float64; begin return cast M as float64; end function;',
     ['Distinct conversion requires the declared underlying type']
   );
@@ -344,7 +344,7 @@ end procedure;
 procedure RejectsDistinctBaseMustBeANumericTypeStringOr();
 begin
   Harness.RejectDeclarations(
-    'type Meters = distinct int64;'#10
+    'type Meters = distinct int64;' + #10 +
     'type DoubleDistinct = distinct Meters;',
     ['Distinct base must be a numeric type, string or boolean']
   );
@@ -363,10 +363,10 @@ end procedure;
 procedure RejectsBooleanCaseCannotHaveElse();
 begin
   Harness.RejectDeclarations(
-    'type Flag = distinct boolean;'#10
-    'function Bad(F: Flag): int64;'#10
-    'begin'#10
-    '  return case F of when Flag(true): 1; else 0; end case;'#10
+    'type Flag = distinct boolean;' + #10 +
+    'function Bad(F: Flag): int64;' + #10 +
+    'begin' + #10 +
+    '  return case F of when Flag(true): 1; else 0; end case;' + #10 +
     'end function;', ['Boolean case cannot have else']
   );
 end procedure;
@@ -384,10 +384,10 @@ end procedure;
 procedure RejectsEnumCaseMustCoverEveryVariant();
 begin
   Harness.RejectDeclarations(
-    'type BadErr = error A; B; end error;'#10
-    'function Bad(E: BadErr): int64;'#10
-    'begin'#10
-    '  return case E of when BadErr.A: 1; end case;'#10
+    'type BadErr = error A; B; end error;' + #10 +
+    'function Bad(E: BadErr): int64;' + #10 +
+    'begin' + #10 +
+    '  return case E of when BadErr.A: 1; end case;' + #10 +
     'end function;', ['FP3053: Enum case must cover every variant']
   );
 end procedure;

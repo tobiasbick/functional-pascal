@@ -159,10 +159,10 @@ begin
 
   Scratch.Free(ValTarget);
 
-  var NewTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  var NewRoles: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  var NewSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var NewParams: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var NewTypes: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+  var NewRoles: ArrayList.Buffer of [uint64] := ArrayList.Empty();
+  var NewSlots: ArrayList.Buffer of [int64] := ArrayList.Empty();
+  var NewParams: ArrayList.Buffer of [int64] := ArrayList.Empty();
   var EntryCursor: int64 := 0;
   for P: int64 := 0 to Source.ParameterCount - 1 do
     const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
@@ -221,7 +221,7 @@ public function Optimize(
 ): Module;
 begin
   const FnCount: int64 := Graphs.Length();
-  var InfoVec: ArrayList.Buffer of CalleeInfo := ArrayList.Empty();
+  var InfoVec: ArrayList.Buffer of [CalleeInfo] := ArrayList.Empty();
   var AnyCandidate: boolean := false;
   for I: int64 := 0 to FnCount - 1 do
     if HasGraph[I] and (cast I as uint64 <> EntryId) then
@@ -239,7 +239,7 @@ begin
     end if;
   end for;
 
-  var OrigVec: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var OrigVec: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   for I: int64 := 0 to FnCount - 1 do
     ArrayList.Append(var OrigVec, cast I as uint64);
   end for;
@@ -255,9 +255,9 @@ begin
   end if;
 
   const Infos: array of CalleeInfo := ArrayList.Finish(InfoVec);
-  var OutGraphs: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
-  var OutHas: ArrayList.Buffer of boolean := ArrayList.Empty();
-  var OutCounts: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var OutGraphs: ArrayList.Buffer of [Ssa.Graph] := ArrayList.Empty();
+  var OutHas: ArrayList.Buffer of [boolean] := ArrayList.Empty();
+  var OutCounts: ArrayList.Buffer of [int64] := ArrayList.Empty();
   for I: int64 := 0 to FnCount - 1 do
     ArrayList.Append(var OutGraphs, Graphs[I]);
     ArrayList.Append(var OutHas, HasGraph[I]);
@@ -341,7 +341,7 @@ begin
         end if;
 
         if SpecId >= 0 then
-          var NewInputs: ArrayList.Buffer of int64 := ArrayList.Empty();
+          var NewInputs: ArrayList.Buffer of [int64] := ArrayList.Empty();
           for P: int64 := 0 to Step.Inputs.Length() - 1 do
             const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
             const Dropped: boolean := (Targets[P] >= 0)

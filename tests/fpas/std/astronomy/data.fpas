@@ -156,7 +156,8 @@ end procedure;
 @Test.Fact
 procedure ExternalTableValidityAndPrediction();
 begin
-  const Leap: string := '#@ 3692304000'#10'3644697600 36'#10'3692217600'#9'37 # 2017'#10;
+  const Leap: string := '#@ 3692304000' + #10 + '3644697600 36' + #10 + '3692217600' + #9 +
+    '37 # 2017' + #10;
   const Start: Astro.Epoch := Astro.FromGregorian(
     2017,
     1,

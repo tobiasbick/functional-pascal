@@ -76,7 +76,7 @@ begin
   Released := Released + [Handle];
 end procedure;
 
-function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+function Resolve(Object: uint64; Name: string): option of [cpointer of C.Untyped];
 begin
   case Name of
     when 'vkCreateShaderModule':
@@ -95,12 +95,12 @@ begin
   Calls := 0;
   FailAt := Failure;
   Released := [];
-  using const Handles: C.Block of uint64 := C.Allocate(2);
+  using const Handles: C.Block of [uint64] := C.Allocate(2);
   begin
     using const Pair: Modules.Pair := Modules.Pair(
       Data := Data, Handles := Handles.Address()
     );
-    const Created: result of (boolean, V.VulkanError) := Modules.Open(Pair, Fragment);
+    const Created: result of [boolean, V.VulkanError] := Modules.Open(Pair, Fragment);
     if Failure = 0 then
       if not (Created is Ok(true)) or (Handles.Load(0) <> 1) or (Handles.Load(1) <> 2) then
         panic('Missing live module pair');
@@ -126,7 +126,7 @@ begin
     Calls := 0;
     FailAt := Failure;
     Released := [];
-    using const Handles: C.Block of uint64 := C.Allocate(2);
+    using const Handles: C.Block of [uint64] := C.Allocate(2);
     begin
       using const Pair: Modules.Pair := Modules.Pair(Data := Data, Handles := Handles.Address());
       var Bad: S.Words := Vertex;
@@ -139,7 +139,7 @@ begin
         panic('Sent a malformed shader or the wrong stage to Vulkan');
       end if;
 
-      const Built: result of (boolean, V.VulkanError) := Modules.OpenTriangles(Pair, Vertex, Pixel);
+      const Built: result of [boolean, V.VulkanError] := Modules.OpenTriangles(Pair, Vertex, Pixel);
       if (Failure = 0) <> Built.IsOk() then
         panic('Incorrect triangle shader result');
       end if;
@@ -154,7 +154,7 @@ begin
 end procedure;
 
 begin
-  using const Block: C.Block of Driver.State := C.Allocate(1);
+  using const Block: C.Block of [Driver.State] := C.Allocate(1);
   const Lookup: Driver.Resolver := C.Callback(Resolve);
   C.Store(Block.Address().Resolve, Some(Lookup));
   for Stage: S.Stage in [S.Stage.Fragment, S.Stage.FragmentCover, S.Stage.FragmentSdf] do
@@ -169,7 +169,5 @@ begin
   TriangleShaders(Block.Address(), Mesh.Vertex(), Mesh.Fragment());
   TriangleShaders(Block.Address(), Ui.Vertex(), Ui.Fragment());
   Console.WriteLn('shader module checks passed');
-end;
-
 end program;
 

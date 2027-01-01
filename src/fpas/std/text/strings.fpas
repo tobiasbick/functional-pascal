@@ -40,8 +40,8 @@ end function;
 
 // Return the zero-based scalar index of the first Needle in Text, or None.
 // An empty Needle matches at index zero.
-public function IndexOf(Text: string; Needle: string): option of int64;
-ensures (Index: option of int64): (Needle <> '') or (Index = Some(0));
+public function IndexOf(Text: string; Needle: string): option of [int64];
+ensures (Index: option of [int64]): (Needle <> '') or (Index = Some(0));
 begin
   if Needle = '' then
     return Some(0);
@@ -74,7 +74,7 @@ begin
   for Index: int64 := 1 to Count do
     repeat
       Offset := Offset - 1;
-    until Scan.ScalarStart(Bytes[Offset]);
+    end repeat until Scan.ScalarStart(Bytes[Offset]);
   end for;
 
   return Offset;
@@ -120,8 +120,8 @@ end function;
 
 // Return the fields on both sides of the first Separator in Text, or None.
 // An empty Separator matches at the start of Text.
-public function SplitOnce(Text: string; Separator: string): option of SplitResult;
-ensures (Fields: option of SplitResult): (Separator <> '') or (Fields <> None);
+public function SplitOnce(Text: string; Separator: string): option of [SplitResult];
+ensures (Fields: option of [SplitResult]): (Separator <> '') or (Fields <> None);
 begin
   if Separator = '' then
     return Some(SplitResult(Before := '', After := Text));
@@ -145,7 +145,8 @@ end function;
 function Scalars(Text: string): array of string;
 begin
   return array.Generate(
-    Text.Length(), function(I: int64): string begin
+    Text.Length(), function(I: int64): string;
+    begin
       return cast Text[I] as string;
     end function
   );
@@ -166,13 +167,13 @@ begin
     return [Text];
   end if;
 
-  var Fields: ArrayList.Buffer of string := ArrayList.Empty();
+  var Fields: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Position: int64 := 0;
   repeat
     ArrayList.Append(var Fields, Scan.DecodeRange(Bytes, Position, Hit - Position));
     Position := Hit + Pattern.Bytes.Length();
     Hit := Scan.Find(Bytes, Pattern, Position);
-  until Hit < 0;
+  end repeat until Hit < 0;
 
   ArrayList.Append(var Fields, Scan.DecodeRange(Bytes, Position, Bytes.Length() - Position));
   return ArrayList.Finish(Fields);
@@ -246,7 +247,7 @@ begin
 
     Position := Hit + Pattern.Bytes.Length();
     Hit := Scan.Find(SourceBytes, Pattern, Position);
-  until Hit < 0;
+  end repeat until Hit < 0;
 
   for Index: int64 := Position to SourceBytes.Length() - 1 do
     ByteBuf.Append(var Output, SourceBytes[Index]);
@@ -358,7 +359,8 @@ begin
   for Byte: uint8 in Bytes do
     if (Byte >= First) and (Byte <= Last) then
       const Converted: array of uint8 := array.Generate(
-        Bytes.Length(), function(Index: int64): uint8 begin
+        Bytes.Length(), function(Index: int64): uint8;
+        begin
           const Item: uint8 := Bytes[Index];
           if (Item < First) or (Item > Last) then
             return Item;
@@ -421,7 +423,7 @@ end function;
 
 // Combine each scalar in Text with the accumulated A, from left to right.
 // Initial supplies the starting state and the result for empty Text.
-public function Fold of A(
+public function Fold of [A](
   Text: string;
   Initial: A;
   Combine: function(State: A; Scalar: string): A

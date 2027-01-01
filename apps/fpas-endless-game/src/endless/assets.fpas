@@ -186,7 +186,7 @@ begin
   return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
 end function;
 
-function Decode(Path: string): option of G.Image;
+function Decode(Path: string): option of [G.Image];
 begin
   case Fs.ReadBytes(Path) of
     when Error(_):
@@ -348,15 +348,15 @@ begin
       when Some(const Image: G.Image):
         if (Image.Width = Width) and (Image.Height = Height) then
           return S.Asset(
-            Name := Name, Image := Image with
+            Name := Name, Image := Image with (
               Levels := if Width >= 1100 then
                 4
               elsif Width >= 256 then
                 3
               else
                 1
-              end if;
-            end with, Filter := Sampling
+              end if
+            ), Filter := Sampling
           );
         end if;
       when None:
@@ -423,7 +423,7 @@ end error;
 
 type Sheets = array of S.Asset;
 
-type Loader = Threads.Handle of (Sheets, LoadingError);
+type Loader = Threads.Handle of [Sheets, LoadingError];
 
 // Keep the expensive terrain sheets in separate groups. Loading order never affects drawing.
 function DecodeGroup(Roots: array of string; Index: int32): Sheets;
@@ -470,14 +470,15 @@ end function;
 function Start(Within: Threads.Scope; Roots: array of string; Index: int32): Loader;
 begin
   return Threads.Start(
-    Within, function(): result of (Sheets, LoadingError) begin
+    Within, function(): result of [Sheets, LoadingError];
+    begin
       return Ok(DecodeGroup(Roots, Index));
     end function, Threads.Options(Name := 'island textures')
   );
 end function;
 
 function ReadSheets(Roots: array of string): Sheets;
-  function Load(Within: Threads.Scope): result of (Sheets, LoadingError);
+  function Load(Within: Threads.Scope): result of [Sheets, LoadingError];
   begin
     var Jobs: array of Loader := [];
     for Index: int32 := 0 to 4 do
@@ -534,7 +535,7 @@ begin
 end function;
 
 // Load art from the application or repository root. Append the generated atlas only when Font is present.
-public function LoadAll(Font: option of Ui.FontAsset): array of S.Asset;
+public function LoadAll(Font: option of [Ui.FontAsset]): array of S.Asset;
 requires (Font is None) or (Font.Unwrap().Asset.Name = FontName);
 ensures (Items: array of S.Asset): Items.Length() = ArtCount + (if Font is Some(_) then
   1

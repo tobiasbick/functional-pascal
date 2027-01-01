@@ -4,7 +4,8 @@ unit Std.Compress.Crc32;
 
 // Reflected IEEE CRC-32 polynomial. Share the byte table across all chunks.
 const Lookup: array of uint32 := array.Generate(
-  256, function(Index: int64): uint32 begin
+  256, function(Index: int64): uint32;
+  begin
     var Value: uint32 := cast Index as uint32;
     for Bit: int64 := 1 to 8 do
       if (Value and 1) <> 0 then

@@ -37,29 +37,29 @@ public type Job = record
   // Framing for the upload.
   public Frame: Model.BodyMode;
   // Optional channel for response events during an upload.
-  public UploadEvents: option of Mailboxes.Mailbox of Duplex.Event;
+  public UploadEvents: option of [Mailboxes.Mailbox of [Duplex.Event]];
   // Exchange options and limits.
   public Limits: Model.Options;
   // Monotonic start time of the exchange in milliseconds.
   public StartedMs: uint64;
   // Upload blocks from the caller.
-  public UpBox: Mailboxes.Mailbox of array of uint8;
+  public UpBox: Mailboxes.Mailbox of [array of uint8];
   // Worker requests and response events for the caller.
-  public DownBox: Mailboxes.Mailbox of DownloadEvent;
+  public DownBox: Mailboxes.Mailbox of [DownloadEvent];
   // Confirmation that the caller accepted the response.
-  public AckBox: Mailboxes.Mailbox of boolean;
+  public AckBox: Mailboxes.Mailbox of [boolean];
   // The worker closes this mailbox when it releases the job.
-  public ReleasedBox: Mailboxes.Mailbox of boolean;
+  public ReleasedBox: Mailboxes.Mailbox of [boolean];
   // The first job lets the worker register after installing its cleanup guards.
-  public Worker: option of Tasks.Handle of (boolean, Model.HttpError);
+  public Worker: option of [Tasks.Handle of [boolean, Model.HttpError]];
 end record;
 
 // Pool slot grant returned to an acquiring caller.
 public type Grant = enum
   // Submit the job to the existing worker for ConnId through CmdBox.
-  Reuse(ConnId: uint64; CmdBox: Mailboxes.Mailbox of Job);
+  Reuse(ConnId: uint64; CmdBox: Mailboxes.Mailbox of [Job]);
   // Start a worker for the new slot ConnId and submit its first job through CmdBox.
-  DialNew(ConnId: uint64; CmdBox: Mailboxes.Mailbox of Job);
+  DialNew(ConnId: uint64; CmdBox: Mailboxes.Mailbox of [Job]);
   // No slot or queue entry is available.
   QueueFull;
   // Shutdown has started.
@@ -69,32 +69,32 @@ end enum;
 // Requests processed by the session pool coordinator actor.
 public type PoolRequest = enum
   // Check idle deadlines at NowMs and send a grant for Key to ReplyBox.
-  Acquire(Key: string; NowMs: uint64; ReplyBox: Mailboxes.Mailbox of Grant);
+  Acquire(Key: string; NowMs: uint64; ReplyBox: Mailboxes.Mailbox of [Grant]);
   // Associate Worker with ConnId so shutdown can cancel it.
-  RegisterWorker(ConnId: uint64; Worker: Tasks.Handle of (boolean, Model.HttpError));
+  RegisterWorker(ConnId: uint64; Worker: Tasks.Handle of [boolean, Model.HttpError]);
   // Make ConnId available for another job on Key through CmdBox as of NowMs.
-  ReleaseIdle(ConnId: uint64; Key: string; CmdBox: Mailboxes.Mailbox of Job; NowMs: uint64);
+  ReleaseIdle(ConnId: uint64; Key: string; CmdBox: Mailboxes.Mailbox of [Job]; NowMs: uint64);
   // Return the slot for ConnId to the pool and decrement the count for Key.
   ReleaseClosed(ConnId: uint64; Key: string);
   // Cancel active workers if requested and signal DoneBox after all slots close.
-  Shutdown(Cancel: boolean; DoneBox: Mailboxes.Mailbox of boolean);
+  Shutdown(Cancel: boolean; DoneBox: Mailboxes.Mailbox of [boolean]);
 end enum;
 
 type IdleEntry = record
   ConnId: uint64;
   Key: string;
-  CmdBox: Mailboxes.Mailbox of Job;
+  CmdBox: Mailboxes.Mailbox of [Job];
   IdleSinceMs: uint64;
 end record;
 
 type ActiveEntry = record
   ConnId: uint64;
-  Worker: Tasks.Handle of (boolean, Model.HttpError);
+  Worker: Tasks.Handle of [boolean, Model.HttpError];
 end record;
 
 type WaiterEntry = record
   Key: string;
-  ReplyBox: Mailboxes.Mailbox of Grant;
+  ReplyBox: Mailboxes.Mailbox of [Grant];
 end record;
 
 // Internal state owned exclusively by the pool coordinator actor.
@@ -110,7 +110,7 @@ public type State = record
   // Reserved slots, including pending dials and idle workers.
   public TotalOpen: uint64 := 0;
   // Reserved slots for each connection key.
-  public OriginCounts: TreeMap.Table of (string, uint64) := TreeMap.Empty();
+  public OriginCounts: TreeMap.Table of [string, uint64] := TreeMap.Empty();
   // Workers available for reuse. Search from the end for a matching key.
   public Idle: array of IdleEntry := [];
   // Registered workers, including idle workers.
@@ -118,14 +118,14 @@ public type State = record
   // Callers waiting for a connection slot.
   public Waiters: array of WaiterEntry := [];
   // Callers waiting for all slots to close.
-  public DrainWaiters: array of Mailboxes.Mailbox of boolean := [];
+  public DrainWaiters: array of Mailboxes.Mailbox of [boolean] := [];
 end record;
 
 // Return the slot for ConnId and Key to Coordinator. A guard must not wait for a cancelled
 // coordinator during scope cleanup. Let Within own the retry if the inbox is full.
 public procedure ReleaseSlot(
   Within: Tasks.Scope;
-  Coordinator: Actors.Ref of (PoolRequest, boolean, Model.HttpError);
+  Coordinator: Actors.Ref of [PoolRequest, boolean, Model.HttpError];
   ConnId: uint64;
   Key: string
 );
@@ -133,14 +133,15 @@ begin
   const Message: PoolRequest := PoolRequest.ReleaseClosed(ConnId, Key);
   if Actors.Tell(Coordinator, Message) = Mailboxes.Admission.Full then
     discard Tasks.Start(
-      Within, function(): result of (boolean, Model.HttpError) begin
+      Within, function(): result of [boolean, Model.HttpError];
+      begin
         return Ok(Actors.TellWhenReady(Coordinator, Message));
       end function
     );
   end if;
 end procedure;
 
-function OriginCount(Counts: TreeMap.Table of (string, uint64); Key: string): uint64;
+function OriginCount(Counts: TreeMap.Table of [string, uint64]; Key: string): uint64;
 begin
   return case TreeMap.TryGet(Counts, Key) of
     when Some(const Count: uint64): Count;
@@ -148,7 +149,7 @@ begin
   end case;
 end function;
 
-procedure AdjustOrigin(var Counts: TreeMap.Table of (string, uint64); Key: string; Delta: int64);
+procedure AdjustOrigin(var Counts: TreeMap.Table of [string, uint64]; Key: string; Delta: int64);
 begin
   const Current: uint64 := OriginCount(Counts, Key);
   if Delta > 0 then
@@ -166,7 +167,7 @@ begin
     return;
   end if;
 
-  for Box: Mailboxes.Mailbox of boolean in S.DrainWaiters do
+  for Box: Mailboxes.Mailbox of [boolean] in S.DrainWaiters do
     discard Mailboxes.Offer(Box, true);
     Mailboxes.Close(Box);
   end for;
@@ -195,7 +196,7 @@ begin
   return Chosen;
 end function;
 
-function PopIdle(var S: State; Key: string): option of IdleEntry;
+function PopIdle(var S: State; Key: string): option of [IdleEntry];
 begin
   var Index: int64 := S.Idle.Length() - 1;
   while Index >= 0 do
@@ -236,7 +237,7 @@ end function;
 // Pending reply boxes are empty. Only the waiting caller can close one before a grant.
 function TryGrant(var S: State; Waiter: WaiterEntry): boolean;
 begin
-  const Reply: Mailboxes.Mailbox of Grant := Waiter.ReplyBox;
+  const Reply: Mailboxes.Mailbox of [Grant] := Waiter.ReplyBox;
   if Mailboxes.Receive(Reply, 0) is Mailboxes.Delivery.Closed then
     return true;
   end if;
@@ -256,7 +257,7 @@ begin
       end if;
 
       const ConnId: uint64 := S.NextConnId;
-      const Commands: Mailboxes.Mailbox of Job := Mailboxes.Open(1);
+      const Commands: Mailboxes.Mailbox of [Job] := Mailboxes.Open(1);
       if Mailboxes.Offer(Reply, Grant.DialNew(ConnId, Commands)) = Mailboxes.Admission.Accepted then
         S.NextConnId := ConnId + 1;
         S.TotalOpen := S.TotalOpen + 1;
@@ -321,10 +322,10 @@ begin
 end procedure;
 
 // Apply Msg to the coordinator state S. Return true after handling the request.
-public function Handle(var S: State; Msg: PoolRequest): result of (boolean, Model.HttpError);
+public function Handle(var S: State; Msg: PoolRequest): result of [boolean, Model.HttpError];
 begin
   case Msg of
-    when PoolRequest.Acquire(const Key: string, const NowMs: uint64, const ReplyBox: Mailboxes.Mailbox of Grant):
+    when PoolRequest.Acquire(const Key: string, const NowMs: uint64, const ReplyBox: Mailboxes.Mailbox of [Grant]):
       EvictExpired(var S, NowMs);
       if S.Closing then
         discard Mailboxes.Offer(ReplyBox, Grant.Closed);
@@ -351,7 +352,7 @@ begin
       S.Waiters := S.Waiters + [Pending];
       MakeRoom(var S);
       return Ok(true);
-    when PoolRequest.RegisterWorker(const ConnId: uint64, const Worker: Tasks.Handle of (boolean, Model.HttpError)):
+    when PoolRequest.RegisterWorker(const ConnId: uint64, const Worker: Tasks.Handle of [boolean, Model.HttpError]):
       if S.Cancelling then
         Tasks.Cancel(Worker);
       else
@@ -359,7 +360,7 @@ begin
       end if;
 
       return Ok(true);
-    when PoolRequest.ReleaseIdle(const ConnId: uint64, const Key: string, const CmdBox: Mailboxes.Mailbox of Job, const NowMs: uint64):
+    when PoolRequest.ReleaseIdle(const ConnId: uint64, const Key: string, const CmdBox: Mailboxes.Mailbox of [Job], const NowMs: uint64):
       if S.Closing then
         Mailboxes.Close(CmdBox);
         return Ok(true);
@@ -381,7 +382,7 @@ begin
       WakeWaiters(var S);
       NotifyDrainedIfEmpty(var S);
       return Ok(true);
-    when PoolRequest.Shutdown(const Cancel: boolean, const DoneBox: Mailboxes.Mailbox of boolean):
+    when PoolRequest.Shutdown(const Cancel: boolean, const DoneBox: Mailboxes.Mailbox of [boolean]):
       S.Closing := true;
       CloseAllIdleAndWaiters(var S);
       if Cancel and not S.Cancelling then

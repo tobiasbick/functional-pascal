@@ -72,7 +72,5 @@ begin
   end for;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

@@ -11,39 +11,39 @@ public function ExpectedInput(
   Found: string
 ): Diagnostics.Diagnostic;
 begin
-  return Issue with
+  return Issue with (
     Expected := Some(
       Diagnostics.Expectation(Kind := 'token', Expected := [Wanted], Found := Found)
-    );
-  end with;
+    )
+  );
 end function;
 
 // Return Issue with a replacement for an equality sign used as an initializer.
 public function Initializer(Issue: Diagnostics.Diagnostic): Diagnostics.Diagnostic;
 begin
   const Checked: Diagnostics.Diagnostic := ExpectedInput(Issue, ':=', '=');
-  return Checked with
-    Help := 'Use '':='' to initialize a binding. ''='' compares values.';
+  return Checked with (
+    Help := 'Use '':='' to initialize a binding. ''='' compares values.',
     Fix := Some(
       Diagnostics.LocalFix(
         Title := 'Use '':='' for initialization',
         ExpectedText := '=',
         NewText := ':='
       )
-    );
-  end with;
+    )
+  );
 end function;
 
 // Return Issue with a semicolon insertion just before Found.
 public function StatementEnd(Issue: Diagnostics.Diagnostic; Found: string): Diagnostics.Diagnostic;
 begin
   const Checked: Diagnostics.Diagnostic := ExpectedInput(Issue, ';', Found);
-  return Checked with
-    Help := 'Terminate the preceding statement with '';''.';
+  return Checked with (
+    Help := 'Terminate the preceding statement with '';''.',
     Fix := Some(
       Diagnostics.LocalFix(Title := 'Insert a semicolon', ExpectedText := '', NewText := ';')
-    );
-  end with;
+    )
+  );
 end function;
 
 // Return whether Word starts the next statement or closes a statement list.
@@ -80,14 +80,14 @@ public function ProgramCloser(
   AtEnd: boolean
 ): Diagnostics.Diagnostic;
 begin
-  var Checked: Diagnostics.Diagnostic := ExpectedInput(Issue, ';', '.');
-  Checked.Help := 'Close the program body with ''end;'' followed by ''end program;''.';
+  var Checked: Diagnostics.Diagnostic := ExpectedInput(Issue, 'program', '.');
+  Checked.Help := 'Close the program body with ''end program;''.';
   if AtEnd then
     Checked.Fix := Some(
       Diagnostics.LocalFix(
         Title := 'Use the FPAS program closer',
         ExpectedText := '.',
-        NewText := '; end program;'
+        NewText := ' program;'
       )
     );
   end if;
@@ -101,9 +101,10 @@ public function ImportAlias(
   UnitName: string
 ): Diagnostics.Diagnostic;
 begin
-  return Issue with
-    Help := 'Imports declare an alias. Write ''uses ' + UnitName + ' as Alias;''.';
-  end with;
+  return Issue with (
+    Help := 'Imports declare an alias. Write ''uses ' + UnitName +
+      ' as Alias;''.'
+  );
 end function;
 
 // Return Issue with a fix that replaces Found with Word between the strings Left and Right.
@@ -116,17 +117,17 @@ public function BooleanOperator(
 ): Diagnostics.Diagnostic;
 begin
   const Checked: Diagnostics.Diagnostic := ExpectedInput(Issue, Word, Found);
-  return Checked with
-    Help := 'Use ''' + Word + ''' to combine boolean expressions. FPAS writes ''A ' + Word +
-      ' B''.';
-    Fix := Some(
+  return Checked with (
+    Help := 'Use ''' + Word +
+      ''' to combine boolean expressions. FPAS writes ''A ' + Word +
+      ' B''.', Fix := Some(
       Diagnostics.LocalFix(
         Title := 'Write ''' + Word + '''',
         ExpectedText := Found,
         NewText := Left + Word + Right
       )
-    );
-  end with;
+    )
+  );
 end function;
 
 end unit;

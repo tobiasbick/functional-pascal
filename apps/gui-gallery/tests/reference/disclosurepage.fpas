@@ -17,7 +17,9 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Layout.Native as L;
 uses Tests.Reference.Navigation.Native as Nav;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Secondary(Ui: Raw.Context; Label: cpointer of C.Char) external Cui name 'cui_secondary';
 
@@ -28,7 +30,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Options: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Options);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -93,21 +95,21 @@ end function;
 
 procedure Label(Ui: Raw.Context; Value: string; Options: Nav.TextOptions);
 begin
-  using const O: C.Block of Nav.TextOptions := C.Allocate(1);
+  using const O: C.Block of [Nav.TextOptions] := C.Allocate(1);
   O.Store(0, Options);
   Nav.Text(Ui, Text(Ui, Value), O.Address());
 end procedure;
 
 function Button(Ui: Raw.Context; Value: string; Options: Nav.ButtonOptions): boolean;
 begin
-  using const O: C.Block of Nav.ButtonOptions := C.Allocate(1);
+  using const O: C.Block of [Nav.ButtonOptions] := C.Allocate(1);
   O.Store(0, Options);
   return Raw.Button(Ui, Text(Ui, Value), Some(C.Erase(O.Address())));
 end function;
 
 procedure Toast(Ui: Raw.Context; Value: string; Options: Nav.ToastOptions);
 begin
-  using const O: C.Block of Nav.ToastOptions := C.Allocate(1);
+  using const O: C.Block of [Nav.ToastOptions] := C.Allocate(1);
   O.Store(0, Options);
   discard Nav.Toast(Ui, Text(Ui, Value), O.Address());
 end procedure;
@@ -118,11 +120,11 @@ begin
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 6.0, Wrap := true));
   Label(Ui, 'Assigned to', Nav.TextOptions());
   discard N.Link(Ui, Text(Ui, '@jonas'));
-  using const O: C.Block of N.Hover := C.Allocate(1);
+  using const O: C.Block of [N.Hover] := C.Allocate(1);
   O.Store(0, N.Hover(Width := 300.0));
   if N.HoverBegin(Ui, Text(Ui, 'grace-card'), O.Address()) then
     Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0, Align := Layout.Alignment.Start));
-    using const P: C.Block of Api.AvatarOptions := C.Allocate(1);
+    using const P: C.Block of [Api.AvatarOptions] := C.Allocate(1);
     P.Store(0, Api.AvatarOptions(Size := 44.0, Status := Some(Text(Ui, 'online'))));
     Api.Avatar(Ui, Text(Ui, 'Jonas Berg'), P.Address());
     Box(Ui, Raw.BoxOptions(Gap := 4.0, Width := Stretch));
@@ -165,7 +167,7 @@ procedure Cards(Ui: Raw.Context; var S: State);
 begin
   Section(Ui, 'Expandable cards', 'A header that opens a body with a spring.');
   Box(Ui, Raw.BoxOptions(Gap := 10.0));
-  using const O: C.Block of N.Card := C.Allocate(1);
+  using const O: C.Block of [N.Card] := C.Allocate(1);
   O.Store(
     0,
     N.Card(
@@ -230,7 +232,7 @@ begin
       MaxWidth := 420.0
     )
   );
-  using const O: C.Block of N.Veil := C.Allocate(1);
+  using const O: C.Block of [N.Veil] := C.Allocate(1);
   O.Store(
     0,
     N.Veil(
@@ -243,7 +245,7 @@ begin
   discard N.VeilBegin(Ui, Text(Ui, 'photo'), var S.Photo, O.Address());
   if S.Texture = 0 then
     const P: X.Pixels := Landscape.Picture();
-    using const B: C.Block of uint8 := C.Allocate(P.Data.Length());
+    using const B: C.Block of [uint8] := C.Allocate(P.Data.Length());
     var At: int64 := 0;
     for V: uint8 in P.Data do
       B.Store(At, V);
@@ -253,7 +255,7 @@ begin
     S.Texture := N.CreateImage(Ui, P.Width, P.Height, B.Address());
   end if;
 
-  using const Picture: C.Block of N.Picture := C.Allocate(1);
+  using const Picture: C.Block of [N.Picture] := C.Allocate(1);
   Picture.Store(0, N.Picture(Width := Px(234.0), Height := Px(150.0), Radius := 10.0));
   N.Image(Ui, S.Texture, Picture.Address());
   N.VeilEnd(Ui);
@@ -319,7 +321,7 @@ procedure Steps(Ui: Raw.Context; var S: State);
 begin
   Section(Ui, 'Onboarding checklist', 'Progress, with the next step open.');
   Box(Ui, Raw.BoxOptions(Width := Px(460.0)));
-  using const Items: C.Block of N.Step := C.Allocate(4);
+  using const Items: C.Block of [N.Step] := C.Allocate(4);
   const Data: D.State := D.State();
   const Bits: array of int32 := [1, 2, 4, 8];
   for I: int64 := 0 to 3 do
@@ -335,7 +337,7 @@ begin
     );
   end for;
 
-  using const StyleData: C.Block of N.ListStyle := C.Allocate(1);
+  using const StyleData: C.Block of [N.ListStyle] := C.Allocate(1);
   StyleData.Store(0, N.ListStyle(Title := Some(Text(Ui, 'Set up your workspace'))));
   const A: int64 := cast N.Checklist(
     Ui,
@@ -364,7 +366,7 @@ begin
   Box(Ui, Raw.BoxOptions(Gap := 6.0, PadBottom := 8.0));
   Nav.Heading(Ui, Text(Ui, 'Disclosure'), 2);
   Raw.EndBox(Ui);
-  using const Banner: C.Block of N.Banner := C.Allocate(1);
+  using const Banner: C.Block of [N.Banner] := C.Allocate(1);
   Banner.Store(0, N.Banner(Action := Some(Text(Ui, 'Read the notes')), Dismissible := true));
   if N.ShowBanner(
     Ui,
@@ -392,7 +394,7 @@ begin
     Open(Ui, Text(Ui, 'confirm-delete'));
   end if;
 
-  using const Question: C.Block of N.Question := C.Allocate(1);
+  using const Question: C.Block of [N.Question] := C.Allocate(1);
   Question.Store(
     0,
     N.Question(
@@ -412,7 +414,7 @@ begin
 
   Raw.EndBox(Ui);
   Section(Ui, 'Expandable text', 'Long text clamps to a few lines with a fade.');
-  using const About: C.Block of N.Excerpt := C.Allocate(1);
+  using const About: C.Block of [N.Excerpt] := C.Allocate(1);
   About.Store(0, N.Excerpt(Lines := 2));
   discard N.Expand(Ui, Text(Ui, 'about'), Text(Ui, D.About), About.Address());
   Cards(Ui, var S);
@@ -422,7 +424,7 @@ begin
   end if;
 
   Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Gap := 24.0, Align := Layout.Alignment.Center));
-  using const Clock: C.Block of N.Clock := C.Allocate(1);
+  using const Clock: C.Block of [N.Clock] := C.Allocate(1);
   Clock.Store(0, N.Clock());
   N.Countdown(Ui, Text(Ui, 'launch'), S.Target - N.Time(Ui), Clock.Address());
   Clock.Store(0, N.Clock(Compact := true, HideDays := true));

@@ -15,7 +15,7 @@ end procedure;
 procedure CheckDocument();
 begin
   const Input: string := '{"ok":true,"flag":false,"empty":null,' +
-    '"text":"Hallo Gr'#252#223'e \n\t\"\\\/\u0041\uD83D\uDE00",' +
+    '"text":"Hallo Gr' + #252 + #223 + 'e \n\t\"\\\/\u0041\uD83D\uDE00",' +
     '"items":[-9223372036854775808,9223372036854775807,9223372036854775808,-0,0.001E+401,2e-1000],' +
     '"nested":{"x":[]}}';
   const Bom: array of uint8 := [239, 187, 191];
@@ -32,7 +32,7 @@ begin
       Check(Doc.GetNode(Values[0]).Value = Json.JsonValue.BoolValue(true), 'true value');
       Check(Doc.GetNode(Values[1]).Value = Json.JsonValue.BoolValue(false), 'false value');
       Check(Doc.GetNode(Values[2]).Value = Json.JsonValue.NullValue, 'null value');
-      const Expected: string := 'Hallo Gr'#252#223'e '#10#9'"\/A'#128512;
+      const Expected: string := 'Hallo Gr' + #252 + #223 + 'e ' + #10 + #9 + '"\/A' + #128512;
       Check(
         Doc.GetNode(Values[3]).Value = Json.JsonValue.StringValue(Expected),
         'UTF-8 and escaped text'
@@ -109,8 +109,9 @@ begin
 
   // Inline aggregate headers also occupy space in each recursive task frame.
   const Nested: array of uint8 := (Openings + 'null' + Closings).ToUtf8Bytes();
-  const Jobs: array of function(): result of (boolean, Json.ParseError) := [
-    function(): result of (boolean, Json.ParseError) begin
+  const Jobs: array of function(): result of [boolean, Json.ParseError] := [
+    function(): result of [boolean, Json.ParseError];
+    begin
       return Ok(Json.Parse(Nested).IsOk());
     end function
   ];
@@ -171,7 +172,7 @@ begin
   Check(Json.Quote('') = '""', 'quote an empty string');
   Check(Json.Quote('Grüße/東京') = '"Grüße/東京"', 'retain unescaped Unicode');
   Check(
-    Json.Quote('Grüße'#0#9#34#92'東京') = '"Grüße\u0000\u0009\"\\東京"',
+    Json.Quote('Grüße' + #0 + #9 + #34 + #92 + '東京') = '"Grüße\u0000\u0009\"\\東京"',
     'escape controls, quotes, and backslashes in Unicode text'
   );
   ExpectInvalid('01'.ToUtf8Bytes(), 1, 'Leading zeros');
@@ -182,12 +183,10 @@ begin
   ExpectInvalid('"\uD800"'.ToUtf8Bytes(), 1, 'Unpaired high surrogate');
   ExpectInvalid([34, 192, 128, 34], 1, 'Invalid UTF-8');
   ExpectInvalid([34, 244, 144, 128, 128, 34], 1, 'Invalid UTF-8 scalar');
-  ExpectInvalid(('true'#10'false').ToUtf8Bytes(), 5, 'trailing characters');
+  ExpectInvalid(('true' + #10 + 'false').ToUtf8Bytes(), 5, 'trailing characters');
   CheckDepth();
   CheckDocument();
   CheckWideArray();
   CheckWideObject();
-end;
-
 end program;
 

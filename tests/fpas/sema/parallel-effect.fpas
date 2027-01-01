@@ -14,7 +14,5 @@ begin
   parallel
     const Value: int64 := Touch();
   end parallel;
-end;
-
 end program;
 

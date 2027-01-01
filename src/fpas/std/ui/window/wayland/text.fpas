@@ -30,7 +30,7 @@ function Mmap(
 
 function Munmap(Addr: uint64; Length: uint64): int32 external System name 'munmap';
 
-function GetEnv(Name: string): option of cpointer of C.Char external System name 'getenv';
+function GetEnv(Name: string): option of [cpointer of C.Char] external System name 'getenv';
 
 function ContextNew(Flags: int32): uint64 external Xkb name 'xkb_context_new';
 
@@ -135,7 +135,7 @@ begin
 
   const Names: array of string := ['LC_ALL', 'LC_CTYPE', 'LANG'];
   for Name: string in Names do
-    const Found: option of cpointer of C.Char := GetEnv(Name);
+    const Found: option of [cpointer of C.Char] := GetEnv(Name);
     if Found is Some(_) then
       const Value: string := C.CopyText(Found.Unwrap());
       if Value <> '' then
@@ -259,7 +259,7 @@ end procedure;
 
 function ReadComposeUtf8(ComposeState: uint64): string;
 begin
-  using const Small: C.Block of C.Char := C.Allocate(64);
+  using const Small: C.Block of [C.Char] := C.Allocate(64);
   const Written: int32 := ComposeStateGetUtf8(ComposeState, Small.Address(), 64);
   if Written <= 0 then
     return '';
@@ -269,7 +269,7 @@ begin
     return C.CopyTextBytes(Small.Address(), cast Written as int64);
   end if;
 
-  using const Large: C.Block of C.Char := C.Allocate((cast Written as int64) + 1);
+  using const Large: C.Block of [C.Char] := C.Allocate((cast Written as int64) + 1);
   const Exact: int32 := ComposeStateGetUtf8(
     ComposeState,
     Large.Address(),
@@ -289,7 +289,7 @@ end function;
 
 function ReadKeyUtf8(State: uint64; XkbKey: uint32): string;
 begin
-  using const Small: C.Block of C.Char := C.Allocate(64);
+  using const Small: C.Block of [C.Char] := C.Allocate(64);
   const Written: int32 := StateKeyGetUtf8(State, XkbKey, Small.Address(), 64);
   if Written <= 0 then
     return '';
@@ -299,7 +299,7 @@ begin
     return C.CopyTextBytes(Small.Address(), cast Written as int64);
   end if;
 
-  using const Large: C.Block of C.Char := C.Allocate((cast Written as int64) + 1);
+  using const Large: C.Block of [C.Char] := C.Allocate((cast Written as int64) + 1);
   const Exact: int32 := StateKeyGetUtf8(
     State,
     XkbKey,

@@ -12,7 +12,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Actions.State as Local;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Saved(Index: int64): Local.Message;
 begin

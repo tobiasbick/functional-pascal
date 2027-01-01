@@ -18,7 +18,7 @@ function ObjectAt(
   Doc: Json.JsonDocument;
   Parent: int64;
   Key: string
-): result of (int64, Model.ApiError);
+): result of [int64, Model.ApiError];
 begin
   case Json.Field(Doc, Parent, Key) of
     when Some(const At: int64):
@@ -37,7 +37,7 @@ function ToolDelta(
   At: int64;
   Position: int64;
   Streaming: boolean
-): result of (Model.Delta, Model.ApiError);
+): result of [Model.Delta, Model.ApiError];
 begin
   const Index: int64 := if Streaming then
     try Read.Index(Doc, At)
@@ -69,7 +69,7 @@ function Changes(
   Doc: Json.JsonDocument;
   At: int64;
   Streaming: boolean
-): result of (array of Model.Delta, Model.ApiError);
+): result of [array of Model.Delta, Model.ApiError];
 begin
   const Role: string := try Read.Text(Doc, At, 'role', false);
   if (Role <> '') and (Role <> 'assistant') then
@@ -104,7 +104,7 @@ begin
   end case;
 
   if not Streaming and (Updates.Length() = 0) then
-    const Field: option of int64 := Json.Field(Doc, At, 'content');
+    const Field: option of [int64] := Json.Field(Doc, At, 'content');
     if (Field = None) or not (Doc.GetNode(
       Field.Unwrap()
     ).Value is Json.JsonValue.StringValue(_))
@@ -120,11 +120,11 @@ end function;
 public function Decode(
   Doc: Json.JsonDocument;
   Streaming: boolean
-): result of (Choice, Model.ApiError);
-ensures (Answer: result of (Choice, Model.ApiError)): Streaming or not Answer.IsOk()
+): result of [Choice, Model.ApiError];
+ensures (Answer: result of [Choice, Model.ApiError]): Streaming or not Answer.IsOk()
   or (Answer.Unwrap().FinishReason <> '');
 begin
-  const Field: option of int64 := Json.Field(Doc, Doc.Root, 'choices');
+  const Field: option of [int64] := Json.Field(Doc, Doc.Root, 'choices');
   if Field = None then
     return Error(Model.ApiError.InvalidResponse);
   end if;

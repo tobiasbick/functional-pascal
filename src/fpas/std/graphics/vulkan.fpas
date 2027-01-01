@@ -72,7 +72,7 @@ type UiGuard = record
   end procedure;
 end record;
 
-type Outcome = result of (boolean, VulkanError);
+type Outcome = result of [boolean, VulkanError];
 
 // Construct a UiLayer from internal presentation state (used by Std.Graphics.OverlayLayer).
 public function MakeUiLayer(
@@ -86,19 +86,20 @@ end function;
 
 // Borrow Owner on its thread, open a Vulkan presentation scope with UI textures and pipeline,
 // and run Body. Releases all UI resources before destroying the Vulkan device and surface.
-public function WithUiPresentation of T(
+public function WithUiPresentation of [T](
   Owner: Window.Handle;
   Settings: Options;
   Body: function(HostWindow: Window.Handle; View: Presenter; Layer: UiLayer): T
-): result of (T, VulkanError);
+): result of [T, VulkanError];
 begin
   return Scope.Run(
     Owner,
     Settings,
-    function(HostWindow: Window.Handle; View: Presenter): T begin
+    function(HostWindow: Window.Handle; View: Presenter): T;
+    begin
       const Session: Driver.Context := Scope.Borrow(View);
-      using const TexBlock: C.Block of UiTextures.State := C.Allocate(1);
-      using const PipeBlock: C.Block of UiPipeline.State := C.Allocate(1);
+      using const TexBlock: C.Block of [UiTextures.State] := C.Allocate(1);
+      using const PipeBlock: C.Block of [UiPipeline.State] := C.Allocate(1);
       using const Cleanup: UiGuard := UiGuard(
         Data := Session.Data,
         Pipe := PipeBlock.Address(),
@@ -119,8 +120,8 @@ end function;
 public function WithPresentation(
   Owner: Window.Handle;
   Settings: Options;
-  Body: function(HostWindow: Window.Handle; View: Presenter): result of (boolean, VulkanError)
-): result of (boolean, VulkanError);
+  Body: function(HostWindow: Window.Handle; View: Presenter): result of [boolean, VulkanError]
+): result of [boolean, VulkanError];
 begin
   return try Scope.Run(Owner, Settings, Body);
 end function;
@@ -134,7 +135,7 @@ begin
 end function;
 
 // Return the active adapter, queue indices, swapchain and counters of View.
-public function Inspect(View: Presenter): result of (Info, VulkanError);
+public function Inspect(View: Presenter): result of [Info, VulkanError];
 begin
   discard try CheckOwner(View);
   if C.Load(Scope.Borrow(View).Data.Physical) = 0 then
@@ -146,7 +147,7 @@ end function;
 
 // Request FIFO when Enabled or immediate presentation otherwise. Return false if the
 // change must wait for a drawable window or the acquired image in View.
-public function RequestVSync(View: Presenter; Enabled: boolean): result of (boolean, VulkanError);
+public function RequestVSync(View: Presenter; Enabled: boolean): result of [boolean, VulkanError];
 begin
   discard try CheckOwner(View);
   const Data: Driver.View := Scope.Borrow(View).Data;
@@ -161,7 +162,7 @@ begin
   return Swapchain.Update(Scope.Borrow(View), Enabled);
 end function;
 
-function Recover(Session: Driver.Context): result of (Frame, VulkanError);
+function Recover(Session: Driver.Context): result of [Frame, VulkanError];
 begin
   const Data: Driver.View := Session.Data;
   if C.Load(Data.Recovering) or (C.Load(Session.Window.Id) = 0) then
@@ -184,7 +185,7 @@ public function PresentClear(
   View: Presenter;
   Revision: uint64;
   Value: Color
-): result of (Frame, VulkanError);
+): result of [Frame, VulkanError];
 begin
   discard try CheckOwner(View);
   const Data: Driver.View := Scope.Borrow(View).Data;
@@ -200,7 +201,7 @@ begin
     when Ok(const Status: Frame):
       return Ok(Status);
     when Error(VulkanError.SurfaceLost(_)):
-      const Recovery: result of (Frame, VulkanError) := Recover(Scope.Borrow(View));
+      const Recovery: result of [Frame, VulkanError] := Recover(Scope.Borrow(View));
       C.Store(Data.Stopped, not Recovery.IsOk());
       return Recovery;
     when Error(const Problem: VulkanError):
@@ -240,8 +241,8 @@ public function UiCreateTexture(
   Width: int32;
   Height: int32;
   Format: UiPixelFormat;
-  Pixels: option of cpointer of uint8
-): result of (uint64, VulkanError);
+  Pixels: option of [cpointer of uint8]
+): result of [uint64, VulkanError];
 begin
   discard try CheckLayerOwner(Layer);
   return UiTextures.Create(Layer.Session, Layer.Tex, Width, Height, Format, Pixels);
@@ -257,7 +258,7 @@ public function UiUpdateTexture(
   Height: int32;
   Pixels: cpointer of uint8;
   Stride: int32
-): result of (boolean, VulkanError);
+): result of [boolean, VulkanError];
 begin
   discard try CheckLayerOwner(Layer);
   return UiTextures.Update(Layer.Session, Layer.Tex, Handle, X, Y, Width, Height, Pixels, Stride);
@@ -284,7 +285,7 @@ public function PresentUi(
   Layer: UiLayer;
   Revision: uint64;
   List: UiDrawList
-): result of (Frame, VulkanError);
+): result of [Frame, VulkanError];
 begin
   discard try CheckLayerOwner(Layer);
   if not UiGeometry.Valid(List) then
@@ -292,13 +293,11 @@ begin
   end if;
 
   const Data: Driver.View := Layer.Session.Data;
-  const Rendered: result of (Frame, VulkanError) := Frames.Render(
+  const Rendered: result of [Frame, VulkanError] := Frames.Render(
     Layer.Session,
     Revision,
-    function(
-      Target: Driver.View;
-      Slot: cpointer of Driver.Image
-    ): result of (boolean, VulkanError) begin
+    function(Target: Driver.View; Slot: cpointer of Driver.Image): result of [boolean, VulkanError];
+    begin
       const Format: uint32 := C.Load(Target.Format);
       const Pass: uint64 := C.Load(Target.Pass);
       UiTextures.Collect(Target, Layer.Tex, false);
@@ -315,7 +314,8 @@ begin
         Target,
         Slot,
         ClearCol,
-        function(Inner: Driver.View): result of (boolean, VulkanError) begin
+        function(Inner: Driver.View): result of [boolean, VulkanError];
+        begin
           return UiPipeline.Paint(
             Layer.Session,
             Layer.Pipe,
@@ -344,7 +344,7 @@ public function RenderUiOffscreen(
   Layer: UiLayer;
   List: UiDrawList;
   Format: uint32
-): result of (array of uint8, VulkanError);
+): result of [array of uint8, VulkanError];
 begin
   discard try CheckLayerOwner(Layer);
   return UiPipeline.RenderOffscreen(Layer.Session, Layer.Pipe, Layer.Tex, List, Format);

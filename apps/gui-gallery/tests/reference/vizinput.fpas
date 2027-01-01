@@ -7,7 +7,9 @@ uses Std.Interop.C as C;
 uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Mouse(
   Ui: Raw.Context;

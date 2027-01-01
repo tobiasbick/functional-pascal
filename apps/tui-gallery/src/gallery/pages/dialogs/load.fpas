@@ -11,9 +11,9 @@ uses Std.Text.Strings as Strings;
 
 uses Gallery.Pages.Dialogs.State as Local;
 
-function Entries(Folder: string): option of array of string;
+function Entries(Folder: string): option of [array of string];
 begin
-  var Items: List.Buffer of string := List.Empty();
+  var Items: List.Buffer of [string] := List.Empty();
   case Dir.List(Folder) of
     when Error(_):
       return None;

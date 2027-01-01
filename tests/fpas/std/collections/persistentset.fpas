@@ -6,7 +6,7 @@ uses Std.Collections.PersistentSet as Sets;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function Values(Items: Sets.Set of int64): array of int64;
+function Values(Items: Sets.Set of [int64]): array of int64;
 begin
   var Output: array of int64 := [];
   for Item: int64 in Items do
@@ -19,14 +19,14 @@ end function;
 @Test.Fact
 procedure EditsPreserveOrderAndIndependentVersions();
 begin
-  var Items: Sets.Set of int64 := Sets.Empty();
+  var Items: Sets.Set of [int64] := Sets.Empty();
   Assert.Equal(0, Sets.Length(Items));
   for Item: int64 in [5, 1, 3, 5, 7, 6, 3] do
     Items := Sets.Add(Items, Item);
   end for;
-  const Saved: Sets.Set of int64 := Items;
+  const Saved: Sets.Set of [int64] := Items;
   Items := Sets.Remove(Sets.Remove(Items, 5), 99);
-  const Other: Sets.Set of int64 := Sets.Add(Saved, 2);
+  const Other: Sets.Set of [int64] := Sets.Add(Saved, 2);
 
   Assert.Equal(5, Sets.Length(Saved));
   Assert.IsFalse(Sets.Contains(Items, 5));

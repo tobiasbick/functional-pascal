@@ -56,9 +56,9 @@ public type Snapshot = record
   // Path of the SDK archive, standalone index or workspace manifest in use.
   public StandardManifest: string := '';
   // Validated archive backing the selected SDK index, shared across project targets.
-  public StandardArchive: option of FpLib.ArchiveIndex := None;
+  public StandardArchive: option of [FpLib.ArchiveIndex] := None;
   // Prebuilt canonical index loaded from the SDK, when available.
-  public StandardIndexCache: option of Units.Index := None;
+  public StandardIndexCache: option of [Units.Index] := None;
   // Source and manifest digest recorded in the SDK index, when available.
   public StandardDigest: array of uint8 := [];
   // Configured cache directory of the invoked manifest, or empty for a standalone source.
@@ -69,7 +69,7 @@ end record;
 
 function CanonicalPaths(Declared: array of string; Seen: dict of string to string): array of string;
 begin
-  var Selected: ArrayList.Buffer of string := ArrayList.Empty();
+  var Selected: ArrayList.Buffer of [string] := ArrayList.Empty();
   var Added: dict of string to boolean := [:];
   for Path: string in Declared do
     const Canonical: string := Seen[Identity.Key(Path)];
@@ -107,7 +107,7 @@ function Expand(
   Capture: boolean
 ): Projects.ProjectSpec;
 begin
-  var Contents: ArrayList.Buffer of option of array of uint8 := ArrayList.Empty();
+  var Contents: ArrayList.Buffer of [option of [array of uint8]] := ArrayList.Empty();
   for Path: string in Membership.ListingPaths(Project) do
     ArrayList.Append(var Contents, Files.Bytes(var Sources, Path, Capture));
   end for;
@@ -199,7 +199,7 @@ function TryLoadSdkIndex(
   var StandardManifest: string;
   var StandardRoots: array of string;
   var StandardProjects: array of Projects.ProjectSpec;
-  var StandardIndexCache: option of Units.Index;
+  var StandardIndexCache: option of [Units.Index];
   var StandardDigest: array of uint8
 ): boolean;
 begin
@@ -242,8 +242,8 @@ begin
   var StandardRoots: array of string := [];
   var StandardProjects: array of Projects.ProjectSpec := [];
   var StandardManifest: string := '';
-  var StandardArchive: option of FpLib.ArchiveIndex := None;
-  var StandardIndexCache: option of Units.Index := None;
+  var StandardArchive: option of [FpLib.ArchiveIndex] := None;
+  var StandardIndexCache: option of [Units.Index] := None;
   var StandardDigest: array of uint8 := [];
   if (StandardRoot <> '') and FollowReferences and ((Mode = Selection.AllProjects)
     or (LocalRoots.Length() > 0))
@@ -317,9 +317,9 @@ function FindMember(
   Readers: ManifestReaders;
   Mode: Selection;
   var Sources: Files.Cache
-): result of (string, string);
+): result of [string, string];
 begin
-  var Match: option of Projects.ProjectSpec := None;
+  var Match: option of [Projects.ProjectSpec] := None;
   for Path: string in Members do
     const Spec: Projects.ProjectSpec := ReadProject(Path, Readers, var Sources, true);
     if Spec.Name <> Name then
@@ -356,7 +356,7 @@ function OpenContext(
   Captured: dict of string to array of uint8;
   Mode: Selection;
   Name: string
-): result of (Snapshot, string);
+): result of [Snapshot, string];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Extension: string := Strings.LowerAscii(Paths.Extension(Context, Style));
@@ -440,7 +440,7 @@ public function OpenSelected(
   Readers: ManifestReaders;
   Mode: Selection;
   Name: string
-): result of (Snapshot, string);
+): result of [Snapshot, string];
 requires Name <> '';
 begin
   return OpenContext(Context, StandardRoot, Readers, [:], Mode, Name);
@@ -510,10 +510,7 @@ begin
     end for;
   end while;
 
-  return State with
-    Roots := [Root];
-    Projects := Selected;
-  end with;
+  return State with (Roots := [Root], Projects := Selected);
 end function;
 
 // Report whether the source at Path declares a program.
@@ -523,7 +520,7 @@ begin
 end function;
 
 // Return the syntax at Path. The result is shared among all project owners in State.
-public function Parse(var State: Snapshot; Path: string): option of Syntax.SyntaxFile;
+public function Parse(var State: Snapshot; Path: string): option of [Syntax.SyntaxFile];
 begin
   return Files.Syntax(var State.Sources, Path, true);
 end function;

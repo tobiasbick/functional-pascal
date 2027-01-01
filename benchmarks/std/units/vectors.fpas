@@ -1367,7 +1367,5 @@ begin
   const Check3D: int64 := RunWorkload3D(Count, Detail);
   const Check: int64 := (Check2D + Check3D) mod 1000000007;
   Console.WriteLn($'checksum={Check}');
-end;
-
 end program;
 

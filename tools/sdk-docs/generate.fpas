@@ -125,12 +125,12 @@ type SourcePage = record
   public Topic: string;
 end record;
 
-function RenderPage(Page: SourcePage): result of (string, Fs.IoError);
+function RenderPage(Page: SourcePage): result of [string, Fs.IoError];
 begin
   const Language: boolean := Page.Topic = '';
   const Topic: boolean := Language and not Strings.EndsWith(Page.Path, 'README.md');
   const Source: string := try File.ReadText(Page.Path);
-  const Content: string := Strings.Replace(Source, #13#10, #10);
+  const Content: string := Strings.Replace(Source, #13 + #10, #10);
   var Output: Text.Buffer := Text.Empty();
   var Skipping: boolean := false;
   var InFence: boolean := false;
@@ -201,7 +201,5 @@ begin
   end if;
 
   Generate(Args[0], Args[1], Args);
-end;
-
 end program;
 

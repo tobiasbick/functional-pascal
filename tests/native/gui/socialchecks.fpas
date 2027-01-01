@@ -14,11 +14,13 @@ uses Gui.Cui.Bindings as Raw;
 uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function Create(
-  Options: option of cpointer of C.Untyped
-): option of Raw.Context external Cui name 'cui_create';
+  Options: option of [cpointer of C.Untyped]
+): option of [Raw.Context] external Cui name 'cui_create';
 
 procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
 
@@ -33,9 +35,9 @@ procedure Size(
   Scale: float32
 ) external Cui name 'cui_set_viewport';
 
-type View = Gui.View of int64;
+type View = Gui.View of [int64];
 
-type Part = S.Item of (int64, View);
+type Part = S.Item of [int64, View];
 
 function Lift(Value: int64): int64;
 begin
@@ -169,7 +171,7 @@ type Renderer = record
   public Release: cpointer of C.Untyped;
 end record;
 
-function Software(): option of cpointer of C.Untyped external Cui name 'cui_sw_create';
+function Software(): option of [cpointer of C.Untyped] external Cui name 'cui_sw_create';
 
 function Hooks(Handle: cpointer of C.Untyped): Renderer external Cui name 'cui_sw_iface';
 
@@ -184,7 +186,7 @@ begin
   var Buffers: Editors.Table := Editors.Open();
   var Events: array of int64 := [];
   const Handle: cpointer of C.Untyped := Software().Unwrap();
-  using const Data: C.Block of Renderer := C.Allocate(1);
+  using const Data: C.Block of [Renderer] := C.Allocate(1);
   Data.Store(0, Hooks(Handle));
   Attach(Ui, Data.Address());
   const Root: View := Mapping.MapView(Item, Left, 'media');
@@ -231,7 +233,7 @@ begin
   var Buffers: Editors.Table := Editors.Open();
   var Events: array of int64 := [];
   const Handle: cpointer of C.Untyped := Software().Unwrap();
-  using const Data: C.Block of Renderer := C.Allocate(1);
+  using const Data: C.Block of [Renderer] := C.Allocate(1);
   Data.Store(0, Hooks(Handle));
   Attach(Ui, Data.Address());
   BeginFrame(Ui, 0.05);
@@ -243,7 +245,7 @@ begin
   Assert.IsTrue(Invalid);
 
   var Pic: S.Image := S.Image(Id := 'sample', Width := 1, Height := 1, Load := Pixels);
-  var Start: option of S.Point := None;
+  var Start: option of [S.Point] := None;
   for Tick: int64 := 1 to 8 do
     Move(Ui, 400.0, 360.0);
     case Tick of
@@ -270,7 +272,8 @@ begin
     end case;
     const Item: View := View.Social(
       Part.ImageCanvas(
-        'surface', Pic, Start, true, function(Input: S.Gesture): int64 begin
+        'surface', Pic, Start, true, function(Input: S.Gesture): int64;
+        begin
           return case Input of
             when S.Gesture.Wheel(_, _): 1;
             when S.Gesture.Press(_): 2;
@@ -317,7 +320,8 @@ begin
     View.Social(
       Part.Cropper(
         S.Crop(Id := 'test', Picture := P, Value := S.Region(Width := 20.0, Height := 20.0)),
-        function(V: S.Region): int64 begin
+        function(V: S.Region): int64;
+        begin
           Assert.Equal(cast 1.0 as float32, V.X);
           return 1;
         end function
@@ -327,7 +331,8 @@ begin
   Drive(
     View.Social(
       Part.ImageCompare(
-        S.Comparison(Id := 'test', Before := P, After := P), function(V: float32): int64 begin
+        S.Comparison(Id := 'test', Before := P, After := P), function(V: float32): int64;
+        begin
           return if V > 0.5 then
             1
           else
@@ -341,7 +346,8 @@ begin
     View.Social(
       Part.ImageViewer(
         S.Viewer(Id := 'test', Picture := P, Value := S.Camera(X := 32.0, Y := 32.0)),
-        function(V: S.Camera): int64 begin
+        function(V: S.Camera): int64;
+        begin
           return if V.Zoom > 0.0 then
             1
           else
@@ -357,9 +363,9 @@ end procedure;
 public procedure Run();
 begin
   ImageGestures();
-  Reject(View.Social(Part.ChatDivider('bad'#0)));
-  Reject(View.Social(Part.TypingIndicator('bad'#0)));
-  Reject(View.Social(Part.ChatMessage(S.Bubble(Body := 'Hi', Author := 'bad'#0))));
+  Reject(View.Social(Part.ChatDivider('bad' + #0)));
+  Reject(View.Social(Part.TypingIndicator('bad' + #0)));
+  Reject(View.Social(Part.ChatMessage(S.Bubble(Body := 'Hi', Author := 'bad' + #0))));
   Reject(View.Social(Part.Comment(S.Post(Id := '', Author := 'A', Body := 'Hi'), Change)));
   Reject(
     View.Social(Part.Comment(S.Post(Id := 'c', Author := 'A', Body := 'Hi', Depth := -1), Change))
@@ -374,7 +380,8 @@ begin
   Reject(
     View.Social(
       Part.Cropper(
-        S.Crop(Id := 'crop', Picture := P, Aspect := -1.0), function(V: S.Region): int64 begin
+        S.Crop(Id := 'crop', Picture := P, Aspect := -1.0), function(V: S.Region): int64;
+        begin
           return 0;
         end function
       )
@@ -384,7 +391,8 @@ begin
     View.Social(
       Part.ImageCompare(
         S.Comparison(Id := 'before', Before := P, After := P, Position := 1.1),
-        function(V: float32): int64 begin
+        function(V: float32): int64;
+        begin
           return 0;
         end function
       )

@@ -34,7 +34,7 @@ public type BuildPlan = record
   // Selected projects in invocation order.
   public Projects: array of ProjectPlan := [];
   // First destination collision, if any.
-  public Problem: option of Diagnostics.Diagnostic := None;
+  public Problem: option of [Diagnostics.Diagnostic] := None;
 end record;
 
 // Return the executable entries for Root. An empty path selects its annotated test suite.
@@ -56,7 +56,7 @@ end function;
 
 function Targets(
   Root: Model.ProjectSpec;
-  Override: option of string;
+  Override: option of [string];
   SharedDirectory: boolean
 ): array of Executable;
 begin
@@ -110,7 +110,7 @@ end function;
 
 // Plan the executable targets in State and check that output paths are distinct.
 // Override specifies a project output or a shared workspace output directory.
-public function Plan(State: Workspace.Snapshot; Override: option of string): BuildPlan;
+public function Plan(State: Workspace.Snapshot; Override: option of [string]): BuildPlan;
 begin
   const FromWorkspace: boolean := Paths.Extension(
     State.Context,

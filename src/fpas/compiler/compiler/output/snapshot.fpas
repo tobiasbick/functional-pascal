@@ -13,7 +13,7 @@ uses Compiler.Workspace.Store as Workspace;
 
 // Build Project with its own standard library and runtime source. Write a new C source tree
 // at Destination. Return true on success or the failed output operation.
-public function Generate(Project: string; Destination: string): result of (boolean, string);
+public function Generate(Project: string; Destination: string): result of [boolean, string];
 requires (Project <> '') and (Destination <> '');
 begin
   Analysis.UseSources('src/fpas/std', 'src/fpas/runtime/runtime.fpas');

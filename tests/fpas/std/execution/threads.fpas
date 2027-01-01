@@ -22,10 +22,11 @@ end enum;
 // Keep a packet in the ring while the sender waits to publish its next snapshot.
 procedure CheckWaiting(Within: Threads.Scope; Finish: Action);
 begin
-  const Box: Mailboxes.Mailbox of array of int64 := Mailboxes.Open(1);
-  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const Sender: Threads.Handle of (Mailboxes.Admission, Fault) := Threads.Start(
-    Within, function(): result of (Mailboxes.Admission, Fault) begin
+  const Box: Mailboxes.Mailbox of [array of int64] := Mailboxes.Open(1);
+  const Started: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const Sender: Threads.Handle of [Mailboxes.Admission, Fault] := Threads.Start(
+    Within, function(): result of [Mailboxes.Admission, Fault];
+    begin
       var Packet: array of int64 := [1];
       discard Mailboxes.Send(Box, Packet);
       Packet[0] := 2;
@@ -66,7 +67,7 @@ end procedure;
 // Exercise immediate delivery on a worker, including ring wraparound and closed replies.
 procedure CheckRing();
 begin
-  const Box: Mailboxes.Mailbox of array of int64 := Mailboxes.Open(2);
+  const Box: Mailboxes.Mailbox of [array of int64] := Mailboxes.Open(2);
   var Data: array of int64 := [1, 2];
   if not (Mailboxes.Receive(Box, 0) is Mailboxes.Delivery.TimedOut)
     or (Mailboxes.Offer(Box, Data) <> Mailboxes.Admission.Accepted)
@@ -98,15 +99,16 @@ begin
   end if;
 end procedure;
 
-function Exercise(Within: Threads.Scope): result of (int64, Fault);
+function Exercise(Within: Threads.Scope): result of [int64, Fault];
 begin
   CheckWaiting(Within, Action.Receive);
   CheckWaiting(Within, Action.Close);
   CheckWaiting(Within, Action.Cancel);
 
-  const Worker: Threads.Handle of (int64, Fault) := Threads.Start(
+  const Worker: Threads.Handle of [int64, Fault] := Threads.Start(
     Within,
-    function(): result of (int64, Fault) begin
+    function(): result of [int64, Fault];
+    begin
       CheckRing();
       return Ok(42);
     end function,
@@ -120,10 +122,11 @@ begin
   end case;
   Console.Write('join=' + Format.Int64(Value, Format.Radix.Decimal) + ';');
 
-  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
-  const Sleeper: Threads.Handle of (boolean, Fault) := Threads.Start(
+  const Started: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
+  const Sleeper: Threads.Handle of [boolean, Fault] := Threads.Start(
     Within,
-    function(): result of (boolean, Fault) begin
+    function(): result of [boolean, Fault];
+    begin
       discard Mailboxes.Send(Started, true);
       discard Timers.Sleep(Time.FromMilliseconds(5000));
       return Ok(true);
@@ -152,7 +155,5 @@ end function;
 begin
   discard Threads.Run(Exercise, 2);
   Console.Write('done');
-end;
-
 end program;
 

@@ -22,11 +22,11 @@ end procedure;
 procedure ChecksAndSpecializesComplexOperators();
 begin
   Bootstrap.RunBoth(
-    'program Demo; uses Std.Math.Complex as C;'#10
-    'function Twice of T(X: T; Z: C.Value): C.Value;'#10
-    'begin return -Z - Z; end function;'#10
-    'begin if Twice(0, C.Create(2.0, 3.0)) <> C.Create(-4.0, -6.0) then'#10
-    '  panic(''Wrong result''); end if; end; end program;'
+    'program Demo; uses Std.Math.Complex as C;' + #10 +
+    'function Twice of [T](X: T; Z: C.Value): C.Value;' + #10 +
+    'begin return -Z - Z; end function;' + #10 +
+    'begin if Twice(0, C.Create(2.0, 3.0)) <> C.Create(-4.0, -6.0) then' + #10 +
+    '  panic(''Wrong result''); end if; end program;'
   );
 end procedure;
 
@@ -37,7 +37,7 @@ begin
   Harness.Write(
     Work.Directory,
     'bad.fpas',
-    'program Bad; type Value = record public Real: float64; public Imaginary: float64; end record; begin const Z: Value := Value(Real := 0.0, Imaginary := 1.0); discard Z + Z; end; end program;'
+    'program Bad; type Value = record public Real: float64; public Imaginary: float64; end record; begin const Z: Value := Value(Real := 0.0, Imaginary := 1.0); discard Z + Z; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Arithmetic');
   Harness.Reject(Work.Directory, 'bad.fpas', ['Arithmetic requires numeric operands']);
@@ -50,7 +50,7 @@ begin
   Harness.Write(
     Work.Directory,
     'zero.fpas',
-    'program Demo; uses Std.Math.Complex as C; begin discard C.Create(1.0, 0.0) / C.Create(0.0, 0.0); end; end program;'
+    'program Demo; uses Std.Math.Complex as C; begin discard C.Create(1.0, 0.0) / C.Create(0.0, 0.0); end program;'
   );
   Harness.Compile(Work.Directory, 'zero.fpas', 'zero.exe');
   Harness.Run(
@@ -70,7 +70,7 @@ begin
   Harness.Write(
     Work.Directory,
     'mixed.fpas',
-    'program Demo; uses Std.Math.Complex as C; begin discard C.Create(1.0, 0.0) + 2.0; end; end program;'
+    'program Demo; uses Std.Math.Complex as C; begin discard C.Create(1.0, 0.0) + 2.0; end program;'
   );
   Bootstrap.Compile(
     Work.Directory,

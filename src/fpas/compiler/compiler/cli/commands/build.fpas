@@ -99,7 +99,7 @@ end procedure;
 // Run Call in Member when selected, using compiler Exe and diagnostic mode JsonMode.
 public procedure RunTests(
   Call: Cli.Invocation;
-  Member: option of Workspace.Snapshot;
+  Member: option of [Workspace.Snapshot];
   Exe: string;
   JsonMode: boolean
 );
@@ -142,12 +142,12 @@ begin
   const Paged: boolean := ListOnly and JsonMode;
   const Debug: boolean := Call.GetValues('--debug') = [Cli.Value.Flag(true)];
   const NoBuild: boolean := Call.GetValues('--no-build') = [Cli.Value.Flag(true)];
-  const Optimize: option of boolean := if Call.IsSupplied('--release') then
+  const Optimize: option of [boolean] := if Call.IsSupplied('--release') then
     Some(Call.GetValues('--release') = [Cli.Value.Flag(true)])
   else
     None
   end if;
-  var Session: option of DebugOptions.Session := None;
+  var Session: option of [DebugOptions.Session] := None;
   if Debug then
     if Optimize = Some(true) then
       Options.UsageError(Call.CommandPath, '--debug cannot be combined with --release.', JsonMode);
@@ -253,7 +253,7 @@ end procedure;
 // Build the program or project in Call with compiler Exe and diagnostic mode JsonMode.
 public procedure CompileInput(
   Call: Cli.Invocation;
-  Member: option of Workspace.Snapshot;
+  Member: option of [Workspace.Snapshot];
   Exe: string;
   JsonMode: boolean
 );
@@ -263,7 +263,7 @@ begin
   const Style: PathOps.Style := PathOps.NativeStyle();
   const Extension: string := PathOps.Extension(SourcePath, Style);
   const Executable: boolean := Call.IsSupplied('--exe');
-  const Override: option of string := if Call.Arguments.Length() = 2 then
+  const Override: option of [string] := if Call.Arguments.Length() = 2 then
     Some(Call.Arguments[1])
   elsif TargetInfo.Wasm() and (Extension = '.fpas') then
     Some(PathOps.Stem(SourcePath, Style) + TargetInfo.Current().Suffix)

@@ -47,7 +47,8 @@ requires Page.Length() = Count;
 ensures (Art: S.Asset): Art.Image.IsValid();
 begin
   const Pixels: array of uint8 := array.Generate(
-    Page.Length() * 4, function(I: int64): uint8 begin
+    Page.Length() * 4, function(I: int64): uint8;
+    begin
       return cast ((Page[I div 4] shr ((3 - I mod 4) * 8)) and 255) as uint8;
     end function
   );

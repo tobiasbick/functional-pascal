@@ -21,7 +21,7 @@ begin
 end function;
 
 // Return the command for Input on Focus in S. The host activates links and changes focus.
-public function InputFor(S: State; Focus: string; Input: Console.Event): option of Message;
+public function InputFor(S: State; Focus: string; Input: Console.Event): option of [Message];
 begin
   if IsEditing(S) then
     return Some(Message.Input(Input));

@@ -29,7 +29,7 @@ public type ModuleInfo = record
   public Next: uint64;
   public Flags: uint32;
   public Bytes: uint64;
-  public Code: option of cpointer of uint32;
+  public Code: option of [cpointer of uint32];
 end record;
 
 // VkPipelineShaderStageCreateInfo.
@@ -40,7 +40,7 @@ public type StageInfo = record
   public Flags: uint32;
   public Kind: uint32;
   public Module: uint64;
-  public Name: option of cpointer of C.Char;
+  public Name: option of [cpointer of C.Char];
   public Specialization: uint64;
 end record;
 
@@ -68,9 +68,9 @@ public type VertexInput = record
   public Next: uint64;
   public Flags: uint32;
   public BindingCount: uint32;
-  public Bindings: option of cpointer of VertexBinding;
+  public Bindings: option of [cpointer of VertexBinding];
   public AttributeCount: uint32;
-  public Attributes: option of cpointer of VertexAttribute;
+  public Attributes: option of [cpointer of VertexAttribute];
 end record;
 
 // VkPipelineInputAssemblyStateCreateInfo.
@@ -149,7 +149,7 @@ public type BlendState = record
   public LogicEnable: uint32;
   public Logic: uint32;
   public Count: uint32;
-  public Attachments: option of cpointer of Blend;
+  public Attachments: option of [cpointer of Blend];
   public Constants: array of float32 length 4;
 end record;
 
@@ -160,7 +160,7 @@ public type DynamicState = record
   public Next: uint64;
   public Flags: uint32;
   public Count: uint32;
-  public States: option of cpointer of uint32;
+  public States: option of [cpointer of uint32];
 end record;
 
 // VkGraphicsPipelineCreateInfo.
@@ -170,16 +170,16 @@ public type PipelineInfo = record
   public Next: uint64;
   public Flags: uint32;
   public Count: uint32;
-  public Stages: option of cpointer of StageInfo;
-  public Vertices: option of cpointer of VertexInput;
-  public Input: option of cpointer of Assembly;
+  public Stages: option of [cpointer of StageInfo];
+  public Vertices: option of [cpointer of VertexInput];
+  public Input: option of [cpointer of Assembly];
   public Tessellation: uint64;
-  public Viewport: option of cpointer of ViewportState;
-  public Raster: option of cpointer of Rasterization;
-  public Multisample: option of cpointer of Samples;
+  public Viewport: option of [cpointer of ViewportState];
+  public Raster: option of [cpointer of Rasterization];
+  public Multisample: option of [cpointer of Samples];
   public DepthStencil: uint64;
-  public Blending: option of cpointer of BlendState;
-  public Dynamic: option of cpointer of DynamicState;
+  public Blending: option of [cpointer of BlendState];
+  public Dynamic: option of [cpointer of DynamicState];
   public Layout: uint64;
   public Pass: uint64;
   public Subpass: uint32;
@@ -202,9 +202,9 @@ public type LayoutInfo = record
   public Next: uint64;
   public Flags: uint32;
   public Count: uint32;
-  public Sets: option of cpointer of uint64;
+  public Sets: option of [cpointer of uint64];
   public RangeCount: uint32;
-  public Ranges: option of cpointer of PushRange;
+  public Ranges: option of [cpointer of PushRange];
 end record;
 
 // VkImageMemoryBarrier.

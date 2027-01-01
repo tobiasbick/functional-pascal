@@ -9,7 +9,7 @@ uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 
 // Return native PipeWire sinks, or PulseAudio sinks if PipeWire has none.
-public function Outputs(): result of (array of Model.Output, Pcm.AudioError);
+public function Outputs(): result of [array of Model.Output, Pcm.AudioError];
 begin
   const Nodes: array of Model.Output := try Native.Outputs();
   if Nodes.Length() > 0 then

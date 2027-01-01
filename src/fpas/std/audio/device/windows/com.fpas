@@ -34,8 +34,8 @@ procedure UninitializeCom() external Ole name 'CoUninitialize';
 public procedure Free(Value: Address) external Ole name 'CoTaskMemFree';
 
 // Convert an HRESULT Code to a portable audio error or return true on success.
-public function Check(Code: int32): result of (boolean, Pcm.AudioError);
-ensures (Value: result of (boolean, Pcm.AudioError)): Value.IsOk() = (Code >= 0);
+public function Check(Code: int32): result of [boolean, Pcm.AudioError];
+ensures (Value: result of [boolean, Pcm.AudioError]): Value.IsOk() = (Code >= 0);
 begin
   if Code >= 0 then
     return Ok(true);
@@ -59,7 +59,7 @@ end function;
 
 // Initialize COM on this thread. Return whether the caller owes a matching release.
 // A caller that already uses an STA can enumerate endpoints in that apartment.
-public function Initialize(): result of (boolean, Pcm.AudioError);
+public function Initialize(): result of [boolean, Pcm.AudioError];
 begin
   const Status: int32 := InitializeCom(0, 0);
   if ((cast Status as int64) and $ffffffff) = $80010106 then

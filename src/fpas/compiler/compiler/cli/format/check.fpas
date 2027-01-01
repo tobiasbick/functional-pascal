@@ -93,7 +93,7 @@ begin
   ];
 end function;
 
-type FileResult = result of (boolean, array of Diagnostics.Diagnostic);
+type FileResult = result of [boolean, array of Diagnostics.Diagnostic];
 
 procedure ReportChange(Document: Directives.Document; Offset: int64; Message: string);
 begin
@@ -338,8 +338,8 @@ begin
     Prefix := ['fmt', '--progress=off', '--check', '--json'];
   end if;
 
-  var Batches: ArrayList.Buffer of BatchPlan := ArrayList.Empty();
-  var Current: ArrayList.Buffer of string := ArrayList.Empty();
+  var Batches: ArrayList.Buffer of [BatchPlan] := ArrayList.Empty();
+  var Current: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Arg: string in Prefix do
     ArrayList.Append(var Current, Arg);
   end for;
@@ -386,7 +386,7 @@ begin
   return ArrayList.Finish(Batches);
 end function;
 
-function JsonItems(StdoutText: string): option of string;
+function JsonItems(StdoutText: string): option of [string];
 begin
   case Strings.SplitOnce(StdoutText, ',"files":[') of
     when Some(const Tail: Strings.SplitResult):
@@ -552,7 +552,8 @@ begin
   case Tasks.MapBounded(
     Batches,
     WorkerLimit(Batches.Length()),
-    function(Plan: BatchPlan): result of (Child.RunOutput, Fs.IoError) begin
+    function(Plan: BatchPlan): result of [Child.RunOutput, Fs.IoError];
+    begin
       return Child.RunWithOptions(Executable, Plan.Arguments, Options, Limits);
     end function
   ) of
@@ -568,10 +569,10 @@ begin
   var Changed: boolean := false;
   var Changes: dict of string to Edits.FilePlan := [:];
   var Failed: boolean := false;
-  var Listed: ArrayList.Buffer of string := ArrayList.Empty();
+  var Listed: ArrayList.Buffer of [string] := ArrayList.Empty();
   var ReportFiles: Builder.Buffer := Builder.Empty();
   var ReportCount: int64 := 0;
-  var ReportProblems: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
+  var ReportProblems: ArrayList.Buffer of [Diagnostics.Diagnostic] := ArrayList.Empty();
   for Index: int64 := 0 to Paths.Length() - 1 do
     const Path: string := Paths[Index];
     Progress.Activity('file.started', 'Format', Path, Index + 1, Paths.Length());

@@ -7,70 +7,76 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Header: string := 'program Implicit;'#10
-  'uses Std.Collections.Iterators as Iterators;'#10
-  'uses Std.Io.Fs as Fs;'#10
-  'uses Std.Math as Math;'#10
-  'uses Std.Time as Time;'#10
-  'uses Std.Execution.Tasks as Tasks;'#10
-  'var Changing: int64 := 7;'#10
-  'function Read(): int64; begin return Changing; end function;'#10;
+const Header: string := 'program Implicit;' + #10 +
+  'uses Std.Collections.Iterators as Iterators;' + #10 +
+  'uses Std.Io.Fs as Fs;' + #10 +
+  'uses Std.Math as Math;' + #10 +
+  'uses Std.Time as Time;' + #10 +
+  'uses Std.Execution.Tasks as Tasks;' + #10 +
+  'var Changing: int64 := 7;' + #10 +
+  'function Read(): int64; begin return Changing; end function;' + #10;
 
 @Test.Theory
 @Test.InlineData(
-  'type Cell = record public Value: int64 := Read(); end record;'#10
-  'pure function Compute(): int64; begin return Cell().Value; end function;'#10,
+  'type Cell = record public Value: int64 := Read(); end record;' + #10 +
+  'pure function Compute(): int64; begin return Cell().Value; end function;' + #10,
   'Value -> Read'
 )
 @Test.InlineData(
-  'type Ticket = record public Id: int64; release procedure Drop(Self: Ticket); begin discard Read(); end procedure; end record;'#10
-  'pure function Compute(): int64; begin using const L: Ticket := Ticket(Id := 1); return L.Id; end function;'#10,
+  'type Ticket = record public Id: int64; release procedure Drop(Self: Ticket); begin discard Read(); end procedure; end record;' +
+  #10 +
+  'pure function Compute(): int64; begin using const L: Ticket := Ticket(Id := 1); return L.Id; end function;' +
+  #10,
   'Drop -> Read'
 )
 @Test.InlineData(
-  'type Bag = record is Iterators.Iterable of int64'#10
-  '  public Value: int64;'#10
-  '  public function Iterate(Self: Bag): Iterators.Cursor of int64;'#10
-  '  begin discard Read(); return Iterators.FromArray([Self.Value]); end function;'#10
-  'end record;'#10
-  'pure function Compute(): int64; begin'#10
-  '  var Sum: int64 := 0;'#10
-  '  for I: int64 in Bag(Value := 4) do Sum := Sum + I; end for;'#10
-  '  return Sum;'#10
-  'end function;'#10,
+  'type Bag = record is Iterators.Iterable of [int64]' + #10 +
+  '  public Value: int64;' + #10 +
+  '  public function Iterate(Self: Bag): Iterators.Cursor of [int64];' + #10 +
+  '  begin discard Read(); return Iterators.FromArray([Self.Value]); end function;' + #10 +
+  'end record;' + #10 +
+  'pure function Compute(): int64; begin' + #10 +
+  '  var Sum: int64 := 0;' + #10 +
+  '  for I: int64 in Bag(Value := 4) do Sum := Sum + I; end for;' + #10 +
+  '  return Sum;' + #10 +
+  'end function;' + #10,
   'Cursor.Next'
 )
 @Test.InlineData(
-  'type Fake = record public Value: int64; public function Length(Self: Fake): int64; begin return Read(); end function; end record;'#10
-  'pure function Compute(): int64; begin return Fake(Value := 1).Length(); end function;'#10,
+  'type Fake = record public Value: int64; public function Length(Self: Fake): int64; begin return Read(); end function; end record;' +
+  #10 +
+  'pure function Compute(): int64; begin return Fake(Value := 1).Length(); end function;' + #10,
   'Length -> Read'
 )
 @Test.InlineData(
-  'pure function Pass(N:int64):int64; begin return N; end function;'#10
-  'pure function Compute(): int64; begin return array.GenerateParallel(1,Pass)[0]; end function;'#10,
+  'pure function Pass(N:int64):int64; begin return N; end function;' + #10 +
+  'pure function Compute(): int64; begin return array.GenerateParallel(1,Pass)[0]; end function;' +
+  #10,
   'parallel generator'
 )
 @Test.InlineData(
-  'pure function Compute(): float64; begin return Math.Sqrt(4.0); end function;'#10,
+  'pure function Compute(): float64; begin return Math.Sqrt(4.0); end function;' + #10,
   'worker math'
 )
 @Test.InlineData(
-  'pure function Compute(): boolean; begin return Fs.Exists(''x'').Unwrap(); end function;'#10,
+  'pure function Compute(): boolean; begin return Fs.Exists(''x'').Unwrap(); end function;' + #10,
   'Std.Io.Fs.Exists'
 )
 @Test.InlineData(
-  'pure function Compute(): uint64; begin return Time.MonotonicNanoseconds().Unwrap(); end function;'#10,
+  'pure function Compute(): uint64; begin return Time.MonotonicNanoseconds().Unwrap(); end function;' +
+  #10,
   'Std.Time.MonotonicNanoseconds'
 )
 @Test.InlineData(
-  'type Failure = error Stopped; end error;'#10
-  'pure function Compute(Job: Tasks.Handle of (int64, Failure)): boolean; begin discard Tasks.Poll(Job); return true; end function;'#10,
+  'type Failure = error Stopped; end error;' + #10 +
+  'pure function Compute(Job: Tasks.Handle of [int64, Failure]): boolean; begin discard Tasks.Poll(Job); return true; end function;' +
+  #10,
   'Std.Execution.Tasks.Handle'
 )
 procedure RejectsImplicitAndHostEffects(Body: string; Cause: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'case.fpas', Header + Body + 'begin null; end; end program;');
+  Harness.Write(Work.Directory, 'case.fpas', Header + Body + 'begin null; end program;');
   const Check: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'case.fpas'], 1);
   const Build: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -86,14 +92,14 @@ procedure AcceptsValueDefaultsArrayIterationAndCheckedIntrinsics();
 begin
   Harness.RunSource(
     Header +
-    'type Cell = record public Value: int64 := 21; end record;'#10
-    'pure function Compute(): int64; begin'#10
-    '  const Values: array of Cell := array.CreateFilled(2, Cell());'#10
-    '  var Sum: int64 := 0;'#10
-    '  for Value: Cell in Values do Sum := Sum + Value.Value; end for;'#10
-    '  return if Values.Length() = 2 then Sum else 0 end if;'#10
-    'end function;'#10
-    'begin if Compute() <> 42 then panic(''sum''); end if; end; end program;', 0, '', []
+    'type Cell = record public Value: int64 := 21; end record;' + #10 +
+    'pure function Compute(): int64; begin' + #10 +
+    '  const Values: array of Cell := array.CreateFilled(2, Cell());' + #10 +
+    '  var Sum: int64 := 0;' + #10 +
+    '  for Value: Cell in Values do Sum := Sum + Value.Value; end for;' + #10 +
+    '  return if Values.Length() = 2 then Sum else 0 end if;' + #10 +
+    'end function;' + #10 +
+    'begin if Compute() <> 42 then panic(''sum''); end if; end program;', 0, '', []
   );
 end procedure;
 

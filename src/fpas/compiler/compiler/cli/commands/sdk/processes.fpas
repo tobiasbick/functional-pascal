@@ -12,13 +12,13 @@ uses Compiler.Cli.Commands.Sdk.Layout as Layout;
 uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 uses Compiler.Source.Files.PathIdentity as Paths;
 
-function Execute of T(
+function Execute of [T](
   Step: string;
   ProgramPath: string;
   Arguments: array of string;
   Directory: string;
-  Prepare: function(): result of (T, string)
-): result of (result of (T, string), Fs.IoError);
+  Prepare: function(): result of [T, string]
+): result of [result of [T, string], Fs.IoError];
 begin
   Console.WriteErrorLn('-- ' + Step);
   const Native: string := Paths.Absolute(Layout.Native);
@@ -37,7 +37,7 @@ begin
   );
 
   // Keep the child scoped here. Join even when Prepare returns an error.
-  const Prepared: result of (T, string) := Prepare();
+  const Prepared: result of [T, string] := Prepare();
   while true do
     case try Child.WaitNext(Running, 60000) of
       when Some(Child.Event.Exited(Child.ExitStatus.Exited(0))):
@@ -54,12 +54,12 @@ end function;
 
 // Start Step with ProgramPath and Arguments. Run Prepare during the child process.
 // Return its value of type T when both steps succeed. Return a diagnostic otherwise.
-public function RunWith of T(
+public function RunWith of [T](
   Step: string;
   ProgramPath: string;
   Arguments: array of string;
-  Prepare: function(): result of (T, string)
-): result of (T, string);
+  Prepare: function(): result of [T, string]
+): result of [T, string];
 requires (Step <> '') and (ProgramPath <> '');
 begin
   return try Storage.AtPath(
@@ -68,7 +68,7 @@ begin
   );
 end function;
 
-function Ready(): result of (boolean, string);
+function Ready(): result of [boolean, string];
 begin
   return Ok(true);
 end function;
@@ -80,7 +80,7 @@ public function RunIn(
   ProgramPath: string;
   Arguments: array of string;
   Directory: string
-): result of (boolean, string);
+): result of [boolean, string];
 requires (Step <> '') and (ProgramPath <> '') and (Directory <> '');
 begin
   return try Storage.AtPath(
@@ -94,7 +94,7 @@ public function Run(
   Step: string;
   ProgramPath: string;
   Arguments: array of string
-): result of (boolean, string);
+): result of [boolean, string];
 requires (Step <> '') and (ProgramPath <> '');
 begin
   return RunIn(Step, ProgramPath, Arguments, '.');

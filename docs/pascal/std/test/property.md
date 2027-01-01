@@ -192,10 +192,7 @@ begin
 end function;
 
 begin
-  const Settings: Property.Config := Property.DefaultConfig() with
-    RootSeed := 42;
-    Cases := 25;
-  end with;
+  const Settings: Property.Config := Property.DefaultConfig() with (RootSeed := 42, Cases := 25);
   const Report: Property.RunReport := Property.Run(
     'NonNegativeSquare',
     Settings,
@@ -206,8 +203,6 @@ begin
   else
     Console.WriteLn('failed');
   end if;
-end;
-
 end program;
 
 ```

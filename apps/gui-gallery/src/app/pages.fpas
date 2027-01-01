@@ -76,16 +76,17 @@ uses Pages.Voice.State as VoiceState;
 uses Pages.Voice.View as VoiceView;
 uses Shared.Catalog as Pages;
 
-type View = Gui.View of Model.Message;
+type View = Gui.View of [Model.Message];
 
 // Translate page events at the boundary without changing widget IDs.
-function Parts of M(
-  Items: array of Gui.View of M;
+function Parts of [M](
+  Items: array of Gui.View of [M];
   Lift: escaping function(Value: M): Model.Message
 ): array of View;
 begin
   return array.Generate(
-    Items.Length(), function(Index: int64): View begin
+    Items.Length(), function(Index: int64): View;
+    begin
       return Mapping.MapView(Items[Index], Lift, '');
     end function
   );
@@ -147,27 +148,31 @@ begin
   if Selected = 1 then
     Items := Items + Parts(
       ButtonsView.Sections(State.Buttons),
-      function(Value: ButtonsState.Message): Model.Message begin
+      function(Value: ButtonsState.Message): Model.Message;
+      begin
         return Model.Message.Buttons(Value);
       end function
     );
   elsif Selected = 2 then
     Items := Items + Parts(
-      [InputsView.Describe(State.Fields)], function(Value: InputsState.Message): Model.Message begin
+      [InputsView.Describe(State.Fields)], function(Value: InputsState.Message): Model.Message;
+      begin
         return Model.Message.Edit(Value);
       end function
     );
   elsif Selected = 3 then
     Items := Items + Parts(
       [SelectionView.Describe(State.Choices)],
-      function(Value: SelectionState.Message): Model.Message begin
+      function(Value: SelectionState.Message): Model.Message;
+      begin
         return Model.Message.Choose(Value);
       end function
     );
   elsif Selected = 4 then
     Items := Items + Parts(
       NavigationView.Sections(State.Navigation),
-      function(Value: NavigationState.Message): Model.Message begin
+      function(Value: NavigationState.Message): Model.Message;
+      begin
         return Model.Message.Navigation(Value);
       end function
     );
@@ -176,181 +181,209 @@ begin
   elsif Selected = 6 then
     Items := Items + Parts(
       FeedbackView.Sections(State.Feedback),
-      function(Value: FeedbackState.Message): Model.Message begin
+      function(Value: FeedbackState.Message): Model.Message;
+      begin
         return Model.Message.Feedback(Value);
       end function
     );
   elsif Selected = 7 then
     Items := Items + Parts(
-      [DisplayView.Describe(State.Data)], function(Value: DisplayState.Message): Model.Message begin
+      [DisplayView.Describe(State.Data)], function(Value: DisplayState.Message): Model.Message;
+      begin
         return Model.Message.DataChanged(Value);
       end function
     );
   elsif Selected = 8 then
     Items := Items + Parts(
       ChartsView.Sections(State.Charts.Grayscale),
-      function(Value: ChartsState.Message): Model.Message begin
+      function(Value: ChartsState.Message): Model.Message;
+      begin
         return Model.Message.Charts(Value);
       end function
     );
   elsif Selected = 9 then
     Items := Items + Parts(
       ActionsView.Sections(State.Actions),
-      function(Value: ActionsState.Message): Model.Message begin
+      function(Value: ActionsState.Message): Model.Message;
+      begin
         return Model.Message.Actions(Value);
       end function
     );
   elsif Selected = 10 then
     Items := Items + Parts(
       SmartInputsView.Sections(State.Smart),
-      function(Value: SmartInputsState.Message): Model.Message begin
+      function(Value: SmartInputsState.Message): Model.Message;
+      begin
         return Model.Message.Smart(Value);
       end function
     );
   elsif Selected = 11 then
     Items := Items + Parts(
       PickersView.Sections(State.Pickers),
-      function(Value: PickersState.Message): Model.Message begin
+      function(Value: PickersState.Message): Model.Message;
+      begin
         return Model.Message.Picker(Value);
       end function
     );
   elsif Selected = 12 then
     Items := Items + Parts(
       CaptureView.Sections(State.Capture.LastFile),
-      function(Value: CaptureState.Message): Model.Message begin
+      function(Value: CaptureState.Message): Model.Message;
+      begin
         return Model.Message.Capture(Value);
       end function
     );
   elsif Selected = 13 then
     Items := Items + Parts(
       DisclosureView.Sections(State.Disclosure),
-      function(Value: DisclosureState.Message): Model.Message begin
+      function(Value: DisclosureState.Message): Model.Message;
+      begin
         return Model.Message.Disclosure(Value);
       end function
     );
   elsif Selected = 14 then
     Items := Items + Parts(
       ReaderView.Sections(State.Reader.ReaderIndex),
-      function(Value: ReaderState.Message): Model.Message begin
+      function(Value: ReaderState.Message): Model.Message;
+      begin
         return Model.Message.Reader(Value);
       end function
     );
   elsif Selected = 15 then
     Items := Items + Parts(
       [DataGridView.Describe(State.Grid)],
-      function(Value: DataGridState.Message): Model.Message begin
+      function(Value: DataGridState.Message): Model.Message;
+      begin
         return Model.Message.GridChanged(Value);
       end function
     );
   elsif Selected = 16 then
     Items := Items + Parts(
-      CodeView.Sections(State.Code), function(Value: CodeState.Message): Model.Message begin
+      CodeView.Sections(State.Code), function(Value: CodeState.Message): Model.Message;
+      begin
         return Model.Message.Code(Value);
       end function
     );
   elsif Selected = 17 then
     Items := Items + Parts(
-      [SocialView.Describe(State.Social)], function(Value: SocialState.Message): Model.Message begin
+      [SocialView.Describe(State.Social)], function(Value: SocialState.Message): Model.Message;
+      begin
         return Model.Message.Social(Value);
       end function
     );
   elsif Selected = 18 then
     Items := Items + Parts(
       [PlanningView.Describe(State.Planning)],
-      function(Value: PlanningState.Message): Model.Message begin
+      function(Value: PlanningState.Message): Model.Message;
+      begin
         return Model.Message.Planning(Value);
       end function
     );
   elsif Selected = 19 then
     Items := Items + Parts(
       MoreChartsView.Sections(State.Figures),
-      function(Value: MoreChartsState.Message): Model.Message begin
+      function(Value: MoreChartsState.Message): Model.Message;
+      begin
         return Model.Message.ChartsChanged(Value);
       end function
     );
   elsif Selected = 20 then
     Items := Items + Parts(
-      MotionView.Sections(State.Motion), function(Value: MotionState.Action): Model.Message begin
+      MotionView.Sections(State.Motion), function(Value: MotionState.Action): Model.Message;
+      begin
         return Model.Message.Motion(Value);
       end function
     );
   elsif Selected = 21 then
     Items := Items + Parts(
-      AiView.Sections(State.Conversation), function(Value: AI.Event): Model.Message begin
+      AiView.Sections(State.Conversation), function(Value: AI.Event): Model.Message;
+      begin
         return Model.Message.Conversation(Value);
       end function
     );
   elsif Selected = 22 then
     Items := Items + Parts(
-      AudioView.Sections(State.Mixer), function(Value: AudioState.Action): Model.Message begin
+      AudioView.Sections(State.Mixer), function(Value: AudioState.Action): Model.Message;
+      begin
         return Model.Message.Mixer(Value);
       end function
     );
   elsif Selected = 23 then
     Items := Items + Parts(
-      FilesView.Sections(State.Files), function(Value: FilesState.Action): Model.Message begin
+      FilesView.Sections(State.Files), function(Value: FilesState.Action): Model.Message;
+      begin
         return Model.Message.Files(Value);
       end function
     );
   elsif Selected = 24 then
     Items := Items + Parts(
       DeveloperView.Sections(State.Tools),
-      function(Value: DeveloperState.Message): Model.Message begin
+      function(Value: DeveloperState.Message): Model.Message;
+      begin
         return Model.Message.Developer(Value);
       end function
     );
   elsif Selected = 25 then
     Items := Items + Parts(
-      MoreDeveloperView.Sections(State.More), function(Value: Dv.Event): Model.Message begin
+      MoreDeveloperView.Sections(State.More), function(Value: Dv.Event): Model.Message;
+      begin
         return Model.Message.InspectTools(Value);
       end function
     );
   elsif Selected = 26 then
     Items := Items + Parts(
-      InstrumentsView.Sections(State.Cups), function(Value: Ins.Event): Model.Message begin
+      InstrumentsView.Sections(State.Cups), function(Value: Ins.Event): Model.Message;
+      begin
         return Model.Message.Coffee(Value);
       end function
     );
   elsif Selected = 27 then
     Items := Items + Parts(
       CreativeView.Sections(State.StudioState),
-      function(Value: CreativeState.Message): Model.Message begin
+      function(Value: CreativeState.Message): Model.Message;
+      begin
         return Model.Message.Creative(Value);
       end function
     );
   elsif Selected = 28 then
     Items := Items + Parts(
-      CanvasView.Sections(State.Drawing), function(Value: CanvasState.Message): Model.Message begin
+      CanvasView.Sections(State.Drawing), function(Value: CanvasState.Message): Model.Message;
+      begin
         return Model.Message.Canvas(Value);
       end function
     );
   elsif Selected = 29 then
     Items := Items + Parts(
-      VoiceView.Sections(State.Voice), function(Value: VoiceState.Action): Model.Message begin
+      VoiceView.Sections(State.Voice), function(Value: VoiceState.Action): Model.Message;
+      begin
         return Model.Message.Voice(Value);
       end function
     );
   elsif Selected = 30 then
     Items := Items + Parts(
-      DesktopView.Sections(State.Desktop), function(Value: Desk.Message): Model.Message begin
+      DesktopView.Sections(State.Desktop), function(Value: Desk.Message): Model.Message;
+      begin
         return Model.Message.Desktop(Value);
       end function
     );
   elsif Selected = 31 then
     Items := Items + Parts(
-      LayoutView.Sections(), function(Value: boolean): Model.Message begin
+      LayoutView.Sections(), function(Value: boolean): Model.Message;
+      begin
         return Model.Message.Preview;
       end function
     );
   elsif Selected = 32 then
     Items := Items + Parts(
-      Typography.Sections(State.Typography), function(Value: Nav.Accent): Model.Message begin
+      Typography.Sections(State.Typography), function(Value: Nav.Accent): Model.Message;
+      begin
         return Model.Message.SelectSwatch(Value);
       end function
     );
   elsif Selected = 33 then
     Items := Items + Parts(
-      EditView.Sections(State.Editing), function(Value: EditState.Message): Model.Message begin
+      EditView.Sections(State.Editing), function(Value: EditState.Message): Model.Message;
+      begin
         return Model.Message.Editing(Value);
       end function
     );

@@ -28,7 +28,7 @@ type Users = record
   end function;
 end record;
 
-function RouteFor(MethodName: string): option of Route;
+function RouteFor(MethodName: string): option of [Route];
 begin
   const Handler: Reflect.MethodInfo := try Users.typeinfo.GetMethod(MethodName);
   return Handler.GetAnnotation(Route.typeinfo);
@@ -41,8 +41,6 @@ begin
     when None:
       null;
   end case;
-end;
-
 end program;
 
 ```
@@ -52,7 +50,8 @@ GET /users
 ```
 
 `@Route('/users')` passes the first declared element, `Value`, and uses the
-default for `Verb`. Use `:=` for named arguments, as in `@Route(Value := '/users')`.
+default for `Verb`. Supply elements in declaration order. You can omit elements that have defaults.
+Put positional arguments before named arguments, as in `@Route('/users', Verb := 'POST')`.
 Omit parentheses when an annotation has no arguments, as in `@Reflect.Repeatable`.
 
 Element types are `string`, `boolean`, and `int64`. Values and defaults are
@@ -96,7 +95,7 @@ the compiled program and its linked units. `RoutineInfo.GetName()`, `GetSource()
 and `GetSignatureId()` identify a routine. Use the annotation lookup methods to
 read its metadata.
 
-`RoutineInfo.AsCallable(Action.typeinfo)` returns `option of Action` when `Action`
+`RoutineInfo.AsCallable(Action.typeinfo)` returns `option of [Action]` when `Action`
 is a callable type. A routine with an incompatible signature gives `None`.
 The lookup checks [purity](../language/functions/pure.md) even when the machine representations match.
 An ordinary type accepts a pure routine. A pure type requires a verified pure routine.

@@ -35,8 +35,6 @@ begin
   for Level: Brightness := 1 to 3 do
     Console.WriteLn(Level);
   end for;
-end;
-
 end program;
 
 ```

@@ -14,7 +14,8 @@ Choose several items with chips and checkboxes.
     ['C', 'Go'],
     [true, false],
     P.MultiStyle(Label := 'Languages', Searchable := true),
-    function(Value: array of boolean): string begin
+    function(Value: array of boolean): string;
+    begin
       return 'changed';
     end function
   );

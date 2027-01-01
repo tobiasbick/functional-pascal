@@ -104,7 +104,7 @@ public var EagerAll: boolean := false;
 
 var Pending: dict of int64 to PendingEntry := [:];
 var Requested: dict of int64 to boolean := [:];
-var Queue: ArrayList.Buffer of int64 := ArrayList.Empty();
+var Queue: ArrayList.Buffer of [int64] := ArrayList.Empty();
 var NextQueued: int64 := 0;
 
 procedure Register(Slot: int64; Entry: PendingEntry);
@@ -255,7 +255,7 @@ begin
           CompileRoutine(Tree, Item, Entry.Qualifier, Entry.Slot, Entry.SaveError);
         else
           const ScopedName: string := UnitSymbols.ScopedName(Entry.Qualifier + Item.Name);
-          const Skipped: option of array of int64 := if Entry.Slot in
+          const Skipped: option of [array of int64] := if Entry.Slot in
             Generics.RoutineGenericOrigins
           then
             Prebuilt.TrySkipGeneric(Entry.Slot, Entry.OwnerUnit, ScopedName, 0, EagerAll)
@@ -272,7 +272,7 @@ begin
         end if;
       when PendingKind.FieldDefault:
         const FieldName: string := UnitSymbols.ScopedName(Entry.Qualifier + '.' + Item.Name);
-        const SkippedField: option of array of int64 := if Entry.Slot in
+        const SkippedField: option of [array of int64] := if Entry.Slot in
           Generics.RoutineGenericOrigins
         then
           Prebuilt.TrySkipGeneric(Entry.Slot, Entry.OwnerUnit, FieldName, 0, EagerAll)

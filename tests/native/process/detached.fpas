@@ -51,7 +51,5 @@ begin
       discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();
     end for;
   end if;
-end;
-
 end program;
 

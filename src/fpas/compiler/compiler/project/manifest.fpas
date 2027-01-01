@@ -20,7 +20,7 @@ uses Compiler.Source.Units.Names as Names;
 uses Compiler.Workspace.CacheDirectory as CachePaths;
 uses Compiler.Workspace.ProjectModel as Model;
 
-function ReadSourceBytes(Path: string; ObserveInputs: boolean): option of array of uint8;
+function ReadSourceBytes(Path: string; ObserveInputs: boolean): option of [array of uint8];
 begin
   if ObserveInputs or Inputs.CapturesBuild() then
     return Inputs.Read(Path);
@@ -34,7 +34,7 @@ begin
   end case;
 end function;
 
-function TryReadJsonFile(Path: string; ObserveInputs: boolean): option of Document.Manifest;
+function TryReadJsonFile(Path: string; ObserveInputs: boolean): option of [Document.Manifest];
 begin
   const Contents: array of uint8 := try ReadSourceBytes(Path, ObserveInputs);
   return Some(Document.DecodeJson(Path, Contents));
@@ -74,8 +74,8 @@ function ResolveUniquePaths(
   FieldName: string
 ): array of string;
 begin
-  var Resolved: LinkedHashSet.Set of string := LinkedHashSet.Empty(Maps.HashText);
-  var Paths: List.Buffer of string := List.Empty();
+  var Resolved: LinkedHashSet.Set of [string] := LinkedHashSet.Empty(Maps.HashText);
+  var Paths: List.Buffer of [string] := List.Empty();
   for Node: int64 in Doc.ExpectArray(Index, FieldName) do
     const Item: string := Doc.ExpectString(Node, FieldName + ' entry');
     if Item = '' then

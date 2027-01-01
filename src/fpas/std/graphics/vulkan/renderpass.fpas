@@ -34,7 +34,7 @@ type Subpass = record
   InputCount: uint32;
   Inputs: uint64;
   ColorCount: uint32;
-  Colors: option of cpointer of Reference;
+  Colors: option of [cpointer of Reference];
   Resolve: uint64;
   Depth: uint64;
   PreserveCount: uint32;
@@ -58,11 +58,11 @@ type PassInfo = record
   Next: uint64;
   Flags: uint32;
   Count: uint32;
-  Attachments: option of cpointer of Attachment;
+  Attachments: option of [cpointer of Attachment];
   SubpassCount: uint32;
-  Subpasses: option of cpointer of Subpass;
+  Subpasses: option of [cpointer of Subpass];
   DependencyCount: uint32;
-  Dependencies: option of cpointer of Dependency;
+  Dependencies: option of [cpointer of Dependency];
 end record;
 
 @C.Layout
@@ -72,7 +72,7 @@ type FramebufferInfo = record
   Flags: uint32;
   Pass: uint64;
   Count: uint32;
-  Attachments: option of cpointer of uint64;
+  Attachments: option of [cpointer of uint64];
   Width: uint32;
   Height: uint32;
   Layers: uint32;
@@ -86,20 +86,20 @@ public function ColorPass(
   Format: uint32;
   FinalLayout: uint32;
   Output: cpointer of uint64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
-  using const Target: C.Block of Attachment := C.Allocate(1);
+  using const Target: C.Block of [Attachment] := C.Allocate(1);
   Target.Store(
     0, Attachment(
       Format := Format, Samples := 1, Load := 1,
       StencilLoad := 2, StencilStore := 1, Final := FinalLayout
     )
   );
-  using const Color: C.Block of Reference := C.Allocate(1);
+  using const Color: C.Block of [Reference] := C.Allocate(1);
   Color.Store(0, Reference(Layout := 2));
-  using const Draw: C.Block of Subpass := C.Allocate(1);
+  using const Draw: C.Block of [Subpass] := C.Allocate(1);
   Draw.Store(0, Subpass(ColorCount := 1, Colors := Some(Color.Address())));
-  using const Wait: C.Block of Dependency := C.Allocate(1);
+  using const Wait: C.Block of [Dependency] := C.Allocate(1);
   Wait.Store(
     0,
     Dependency(
@@ -119,7 +119,7 @@ begin
 end function;
 
 // Build the presentation pass of Data for the selected swapchain format.
-public function Open(Data: Driver.View): result of (boolean, Model.VulkanError);
+public function Open(Data: Driver.View): result of [boolean, Model.VulkanError];
 begin
   return ColorPass(Data, C.Load(Data.Format), 1000001002, Data.Pass);
 end function;
@@ -132,7 +132,7 @@ public function Framebuffer(
   Width: uint32;
   Height: uint32;
   Output: cpointer of uint64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires (Pass <> 0) and (Width > 0) and (Height > 0);
 begin
   return Resources.Create(
@@ -148,7 +148,7 @@ public function Attach(
   Data: Driver.View;
   Image: uint64;
   Slot: cpointer of Driver.Image
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   discard try Images.View(Data, Image, C.Load(Data.Format), Slot.View);
   discard try Framebuffer(

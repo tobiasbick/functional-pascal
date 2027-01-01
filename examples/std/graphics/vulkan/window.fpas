@@ -28,15 +28,15 @@ type Action = enum
   Completed(Outcome: Window.Completion; Code: int64; Restore: int64);
 end enum;
 
-type Session = Mvu.Session of (Model, Window.Event, Window.Event, Action);
+type Session = Mvu.Session of [Model, Window.Event, Window.Event, Action];
 
-type Transition = Mvu.Transition of (Model, Window.Event, Action);
+type Transition = Mvu.Transition of [Model, Window.Event, Action];
 
-type Command = Mvu.Command of (Window.Event, Action);
+type Command = Mvu.Command of [Window.Event, Action];
 
-type Inbox = Mailboxes.Mailbox of Action;
+type Inbox = Mailboxes.Mailbox of [Action];
 
-type Outcome = result of (boolean, Vulkan.VulkanError);
+type Outcome = result of [boolean, Vulkan.VulkanError];
 
 type Host = record
   Running: boolean := true;
@@ -46,8 +46,8 @@ type Host = record
   Monitor: int64 := 0;
   Choice: int64 := 0;
   Selected: boolean := false;
-  Confirm: option of uint64 := None;
-  Retry: option of uint64 := None;
+  Confirm: option of [uint64] := None;
+  Retry: option of [uint64] := None;
   Notice: string := '';
 end record;
 
@@ -134,7 +134,9 @@ begin
   end case;
 end function;
 
-function Checked of T(Value: result of (T, Window.WindowError)): result of (T, Vulkan.VulkanError);
+function Checked of [T](
+  Value: result of [T, Window.WindowError]
+): result of [T, Vulkan.VulkanError];
 begin
   case Value of
     when Ok(const Item: T):
@@ -292,7 +294,7 @@ begin
   return Ok(true);
 end function;
 
-function Earlier(Left: option of uint64; Right: uint64): option of uint64;
+function Earlier(Left: option of [uint64]; Right: uint64): option of [uint64];
 begin
   return if (Left is None) or (Right < Left.Unwrap()) then
     Some(Right)
@@ -350,7 +352,7 @@ begin
 
   while Data.Running do
     for I: int64 := 1 to 64 do
-      const Item: option of Window.Event := try Checked(Window.Poll(Owner));
+      const Item: option of [Window.Event] := try Checked(Window.Poll(Owner));
       if Item is None then
         break;
       end if;
@@ -373,7 +375,7 @@ begin
     end if;
 
     const Stamp: uint64 := Now();
-    var Deadline: option of uint64 := None;
+    var Deadline: option of [uint64] := None;
     if Once then
       if Stamp >= Until then
         Console.WriteErrorLn('No frame within five seconds.');
@@ -438,7 +440,8 @@ begin
   const Actions: Inbox := Mailboxes.Open(8);
   var State: Session := Mvu.Start(
     Model(), Update,
-    procedure(Current: Model; Notification: Mvu.HostRequest of Action) begin
+    procedure(Current: Model; Notification: Mvu.HostRequest of [Action]);
+    begin
       case Notification of
         when Mvu.HostRequest.Custom(const Value: Action):
           if Mailboxes.Offer(Actions, Value) <> Mailboxes.Admission.Accepted then
@@ -455,7 +458,7 @@ begin
   return Answer;
 end function;
 
-function Start(): result of (boolean, Window.WindowError);
+function Start(): result of [boolean, Window.WindowError];
 begin
   const Args: array of string := Process.Arguments();
   const Desktop: Window.Backend := if '--x11' in Args then
@@ -495,7 +498,5 @@ begin
         Process.SetExitCode(1);
       end if;
   end case;
-end;
-
 end program;
 

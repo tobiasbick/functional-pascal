@@ -31,7 +31,7 @@ begin
   Assert.ContainsText('end procedure;', Language);
   Harness.Write(Project, 'main.fpas', Fixture.Example(Language, 'pascal run'));
   discard Fixture.Run(Compiler, Project, ['build', 'main.fpas', 'app.exe'], 0);
-  Harness.Run(Project, 'app.exe', [], 0, 'ok'#10, []);
+  Harness.Run(Project, 'app.exe', [], 0, 'ok' + #10, []);
 
   const Terminal: string := Fixture.Run(Compiler, Project, ['doc', 'terminal-testing'], 0);
   Harness.Write(Project, 'ready.fpas', Fixture.Example(Terminal, 'pascal'));
@@ -62,7 +62,7 @@ begin
   );
 
   const Alternate: string := Harness.Join(Project, 'alternate-docs');
-  const Custom: string := '# Alternate language reference'#10;
+  const Custom: string := '# Alternate language reference' + #10;
   discard Dir.Create(Alternate).Unwrap();
   Harness.Write(Alternate, 'language.md', Custom);
   const JsonOutput: string := Fixture.Run(
@@ -167,7 +167,7 @@ begin
   const Compiler: string := Fixture.InstallCompiler(Sdk);
   const Options: Child.StartOptions := Child.StartOptions(WorkingDirectory := Work.Directory);
   const Standard: string := '--std-root=' + Harness.Join(Root, 'bin/std');
-  Harness.Write(Work.Directory, 'app.fpas', 'program App; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'app.fpas', 'program App; begin null; end program;');
   const Build: Child.RunOutput := Child.RunWithOptions(
     Compiler, ['build', Standard, 'app.fpas', 'app.exe'],
     Options, Child.RunLimits()
@@ -195,7 +195,7 @@ begin
   discard Dir.CreateAll(Harness.Join(Sdk, 'runtime')).Unwrap();
   const Compiler: string := Fixture.InstallCompiler(Sdk);
   Harness.Write(Sdk, 'runtime/' + Process.Platform() + '-x86_64.fpar', 'bad');
-  Harness.Write(Work.Directory, 'app.fpas', 'program App; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'app.fpas', 'program App; begin null; end program;');
   const Options: array of string := [
     '--json',
     '--std-root',
@@ -216,7 +216,7 @@ end procedure;
 procedure SdkGenerationPreservesSourceAndManifestInputs();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Source: string := 'program App; begin null; end; end program;';
+  const Source: string := 'program App; begin null; end program;';
   Harness.Write(Work.Directory, 'app.fpas', Source);
   Harness.Write(Work.Directory, 'std.workspace', '{}');
   for Path: string in ['./std.workspace', './app.fpas', './app.fpasm', './runtime.fpar'] do
@@ -252,7 +252,7 @@ begin
   );
   Harness.Write(
     RuntimeDir, 'app.fpas', 'program App; uses Native.Runtime.Addressing as Shared; ' +
-      'begin discard Shared.At(); end; end program;'
+      'begin discard Shared.At(); end program;'
   );
   const Run: Child.RunOutput := Child.RunWithOptions(
     Compiler, [

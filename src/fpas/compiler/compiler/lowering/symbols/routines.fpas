@@ -52,7 +52,7 @@ public type RoutineHeading = record
   public ResultType: int64;
 end record;
 
-var Routines: Maps.Table of (int64, RoutineInfo) := Maps.Empty(Maps.HashInt64);
+var Routines: Maps.Table of [int64, RoutineInfo] := Maps.Empty(Maps.HashInt64);
 
 // Register slot Index with result type Returned, ParameterNames, parameter type layouts
 // Parameters, and ParameterModes.
@@ -88,10 +88,7 @@ public procedure SetNestedRoutine(Slot: int64; Captures: array of CaptureInfo);
 begin
   const Current: RoutineInfo := RoutineOf(Slot);
   Maps.Set(
-    var Routines, Slot, Current with
-      IsNested := true;
-      Captures := Captures;
-    end with
+    var Routines, Slot, Current with (IsNested := true, Captures := Captures)
   );
 end procedure;
 

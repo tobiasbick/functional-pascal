@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Pickers as P;
 
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Native Multi options for one frame.
 @C.Layout
@@ -15,11 +17,11 @@ public type MultiOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Native Placeholder field.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Native Icons field.
-  public Icons: option of cpointer of cpointer of C.Char := None;
+  public Icons: option of [cpointer of cpointer of C.Char] := None;
   // Native Searchable field.
   public Searchable: boolean := false;
   // Native MaxChips field.
@@ -34,9 +36,9 @@ public type RangeOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Native Placeholder field.
-  public Placeholder: option of cpointer of C.Char := None;
+  public Placeholder: option of [cpointer of C.Char] := None;
   // Native Width field.
   public Width: Raw.Extent := Raw.Extent();
   // Native NoPresets field.
@@ -49,7 +51,7 @@ public type TimeOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Label field.
-  public Label: option of cpointer of C.Char := None;
+  public Label: option of [cpointer of C.Char] := None;
   // Native TwelveHour field.
   public TwelveHour: boolean := false;
   // Native MinuteStep field.
@@ -87,9 +89,9 @@ public type RulerOptions = record
   // Native Spacing field.
   public Spacing: float32 := 0.0;
   // Native Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Native Suffix field.
-  public Suffix: option of cpointer of C.Char := None;
+  public Suffix: option of [cpointer of C.Char] := None;
   // Native Width field.
   public Width: Raw.Extent := Raw.Extent();
 end record;
@@ -102,7 +104,7 @@ public type HistogramOptions = record
   // Native Height field.
   public Height: float32 := 0.0;
   // Native Format field.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
 end record;
 
 // Draw MultiSelect at Id in Ui with Items, Count, Flags, Options. Return true on change.

@@ -279,7 +279,7 @@ public const OpCLibraryHandle: int64 := 124;
 public const OpCSymbol: int64 := 125;
 // Opcode that computes the FNV-1a UTF-8 hash of string B into uint64 register A.
 public const OpStringHash: int64 := 126;
-// Opcode that decodes a UTF-8 slice (B, C, D) into a string or option of string in register A.
+// Opcode that decodes a UTF-8 slice (B, C, D) into a string or option of [string] in register A.
 public const OpStringFromUtf8: int64 := 127;
 // Render a printable value using its concrete layout.
 public const OpValueText: int64 := 129;

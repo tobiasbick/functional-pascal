@@ -18,7 +18,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'Parallel initializer A has a forbidden effect: console.write'
 )
 @Test.InlineData(
-  'function Apply of T(F: function(X: T): T; X: T): T; begin return F(X); end function; function Noise(X: int64): int64; begin Console.WriteLn(''x''); return X; end function; function UseLoud(): int64; begin return Apply(Noise, 1); end function;',
+  'function Apply of [T](F: function(X: T): T; X: T): T; begin return F(X); end function; function Noise(X: int64): int64; begin Console.WriteLn(''x''); return X; end function; function UseLoud(): int64; begin return Apply(Noise, 1); end function;',
   'parallel const A: int64 := UseLoud(); const B: int64 := 2; end parallel;',
   'Parallel initializer A has a forbidden effect: unresolved indirect call'
 )
@@ -43,7 +43,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'array.GenerateParallel Item has a forbidden effect: console.write'
 )
 @Test.InlineData(
-  'function Noise(): int64; begin Console.WriteLn(''x''); return 1; end function; type Shown = constraint function Show(Self: Shown): int64; end constraint; type Noisy = record is Shown public A: int64 := 1; public function Show(Self: Noisy): int64; begin return Noise(); end function; end record; function Call of T(X: T): int64; where T: Shown; begin return X.Show(); end function; function Loud(): int64; begin return Call(Noisy()); end function; function Checked(X: int64): int64; requires Loud() = 1; begin return X; end function;',
+  'function Noise(): int64; begin Console.WriteLn(''x''); return 1; end function; type Shown = constraint function Show(Self: Shown): int64; end constraint; type Noisy = record is Shown public A: int64 := 1; public function Show(Self: Noisy): int64; begin return Noise(); end function; end record; function Call of [T](X: T): int64; where T: Shown; begin return X.Show(); end function; function Loud(): int64; begin return Call(Noisy()); end function; function Checked(X: int64): int64; requires Loud() = 1; begin return X; end function;',
   'null;',
   'Host I/O is not allowed in a contract clause'
 )
@@ -67,7 +67,7 @@ end procedure;
   'parallel const A: int64 := Use(); const B: int64 := 1; end parallel;'
 )
 @Test.InlineData(
-  'function Apply of T(F: function(X: T): T; X: T): T; begin return F(X); end function;',
+  'function Apply of [T](F: function(X: T): T; X: T): T; begin return F(X); end function;',
   'discard Apply(Fn, 1);'
 )
 @Test.InlineData(

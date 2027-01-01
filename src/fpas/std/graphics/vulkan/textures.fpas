@@ -20,7 +20,7 @@ type ErrorKind = Graphics.GraphicsError;
 public function Lookup(
   Context: Canvas.Context;
   Key: Graphics.Texture
-): result of (Canvas.Slot, ErrorKind);
+): result of [Canvas.Slot, ErrorKind];
 begin
   const Index: int64 := try Graphics.Locate(
     Key,
@@ -68,8 +68,8 @@ end procedure;
 public function Release(
   Context: Canvas.Context;
   Key: Graphics.Texture
-): result of (boolean, ErrorKind);
-ensures (Answer: result of (boolean, ErrorKind)): not (Answer is Ok(false));
+): result of [boolean, ErrorKind];
+ensures (Answer: result of [boolean, ErrorKind]): not (Answer is Ok(false));
 begin
   const Slot: Canvas.Slot := try Lookup(Context, Key);
   C.Store(Slot.Version, cast 0 as uint64);
@@ -85,7 +85,7 @@ function Fill(
   Slot: Canvas.Slot;
   Image: Graphics.Image;
   Sampling: Graphics.Filter
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   const Session: Driver.Context := Context.Session;
   const Format: uint32 := case Image.Space of
@@ -134,8 +134,8 @@ public function Upload(
   Context: Canvas.Context;
   Image: Graphics.Image;
   Sampling: Graphics.Filter
-): result of (Graphics.Texture, ErrorKind);
-ensures (Value: result of (Graphics.Texture, ErrorKind)): not Value.IsOk() or Image.Supports(
+): result of [Graphics.Texture, ErrorKind];
+ensures (Value: result of [Graphics.Texture, ErrorKind]): not Value.IsOk() or Image.Supports(
   Sampling
 );
 begin

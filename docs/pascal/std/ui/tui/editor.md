@@ -28,8 +28,6 @@ begin
   Draft := Editor.Apply(Draft, Console.Event.KeyPressed(Console.Key.Left, Shift));
   Draft := Editor.Apply(Draft, Console.Event.TextEntered('B', Plain));
   Console.WriteLn(Draft.Text);
-end;
-
 end program;
 
 ```

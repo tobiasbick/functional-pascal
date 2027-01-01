@@ -109,7 +109,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertOutOfRange of T(Outcome: result of (T, BigInt.BigIntError));
+procedure AssertOutOfRange of [T](Outcome: result of [T, BigInt.BigIntError]);
 begin
   case Outcome of
     when Ok(_):
@@ -119,7 +119,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertLimitExceeded of T(Outcome: result of (T, BigInt.BigIntError));
+procedure AssertLimitExceeded of [T](Outcome: result of [T, BigInt.BigIntError]);
 begin
   case Outcome of
     when Ok(_):
@@ -129,7 +129,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertInvalidLimit of T(Outcome: result of (T, BigInt.BigIntError));
+procedure AssertInvalidLimit of [T](Outcome: result of [T, BigInt.BigIntError]);
 begin
   case Outcome of
     when Ok(_):
@@ -139,7 +139,7 @@ begin
   end case;
 end procedure;
 
-procedure AssertDivisionByZero of T(Outcome: result of (T, BigInt.BigIntError));
+procedure AssertDivisionByZero of [T](Outcome: result of [T, BigInt.BigIntError]);
 begin
   case Outcome of
     when Ok(_):

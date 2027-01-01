@@ -12,7 +12,5 @@ end function;
 
 begin
   discard Step(cast 18446744073709551615 as uint64);
-end;
-
 end program;
 

@@ -78,7 +78,7 @@ type WorkerGuard = record
   end procedure;
 end record;
 
-procedure IgnoreHost(Model: LifeModel; Request: Mvu.HostRequest of NoHost);
+procedure IgnoreHost(Model: LifeModel; Request: Mvu.HostRequest of [NoHost]);
 begin
   discard Model;
   discard Request;
@@ -89,7 +89,7 @@ begin
   discard Frame;
 end procedure;
 
-function FindLaidOut(Completed: Events.Completed; Name: string): option of Events.LaidOut;
+function FindLaidOut(Completed: Events.Completed; Name: string): option of [Events.LaidOut];
 begin
   for Item: Events.LaidOut in Completed.Controls do
     if Item.Name = Name then
@@ -105,20 +105,15 @@ begin
   return LifeMsg.EditChanged(Value);
 end function;
 
-function LifeUpdate(Model: LifeModel; Msg: LifeMsg): Mvu.Transition of (LifeModel, LifeMsg, NoHost);
+function LifeUpdate(Model: LifeModel; Msg: LifeMsg): Mvu.Transition of [LifeModel, LifeMsg, NoHost];
 begin
   return case Msg of
     when LifeMsg.Increment: Mvu.Transition(
-      Model := Model with
-        Count := Model.Count + 1;
-      end with
+      Model := Model with (Count := Model.Count + 1)
     );
     when LifeMsg.CloseAttempt: if not Model.ConfirmOpen then
         Mvu.Transition(
-          Model := Model with
-            ConfirmOpen := true;
-            Rejections := Model.Rejections + 1;
-          end with
+          Model := Model with (ConfirmOpen := true, Rejections := Model.Rejections + 1)
         )
       else
         Mvu.Transition(
@@ -131,40 +126,30 @@ begin
       Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
     );
     when LifeMsg.FastTick: Mvu.Transition(
-      Model := Model with
-        FastTicks := Model.FastTicks + 1;
-      end with
+      Model := Model with (FastTicks := Model.FastTicks + 1)
     );
     when LifeMsg.SlowTick: Mvu.Transition(
-      Model := Model with
-        SlowTicks := Model.SlowTicks + 1;
-      end with
+      Model := Model with (SlowTicks := Model.SlowTicks + 1)
     );
     when LifeMsg.EnableTimers(const Active: boolean): Mvu.Transition(
-      Model := Model with
-        TimersEnabled := Active;
-      end with
+      Model := Model with (TimersEnabled := Active)
     );
     when LifeMsg.EditChanged(const Value: string): Mvu.Transition(
-      Model := Model with
-        TextValue := Value;
-      end with
+      Model := Model with (TextValue := Value)
     );
     when LifeMsg.StartWorker(const Work: function(): LifeMsg): Mvu.Transition(
       Model := Model,
       Commands := [Mvu.Command.Start('worker', Work)]
     );
     when LifeMsg.WorkerDone(const Payload: string): Mvu.Transition(
-      Model := Model with
-        WorkerResult := Payload;
-      end with
+      Model := Model with (WorkerResult := Payload)
     );
   end case;
 end function;
 
-function BasicSubscribe(Model: LifeModel): Events.Subscriptions of LifeMsg;
+function BasicSubscribe(Model: LifeModel): Events.Subscriptions of [LifeMsg];
 begin
-  var Timers: array of Events.Timer of LifeMsg := [];
+  var Timers: array of Events.Timer of [LifeMsg] := [];
   if Model.TimersEnabled then
     Timers := [
       Events.Timer(Id := 'slow', IntervalMs := cast 200 as uint64, Tick := LifeMsg.SlowTick),
@@ -175,7 +160,7 @@ begin
   return Events.Subscriptions(OnLayout := Some(IgnoreLayout), Timers := Timers);
 end function;
 
-function CloseSubscribe(Model: LifeModel): Events.Subscriptions of LifeMsg;
+function CloseSubscribe(Model: LifeModel): Events.Subscriptions of [LifeMsg];
 begin
   discard Model;
   return Events.Subscriptions(
@@ -184,17 +169,17 @@ begin
   );
 end function;
 
-function IdleView(Model: LifeModel): Views.View of LifeMsg;
+function IdleView(Model: LifeModel): Views.View of [LifeMsg];
 begin
   return Views.View.Column([Views.View.Text('Worker: ' + Model.WorkerResult)]);
 end function;
 
-function EditorView(Model: LifeModel): Views.View of LifeMsg;
+function EditorView(Model: LifeModel): Views.View of [LifeMsg];
 begin
   return Views.View.Column([Views.View.TextInput('edit', Model.TextValue, EditChange)]);
 end function;
 
-function TooltipView(Model: LifeModel): Views.View of LifeMsg;
+function TooltipView(Model: LifeModel): Views.View of [LifeMsg];
 begin
   discard Model;
   return Views.View.Column(
@@ -209,7 +194,7 @@ begin
   );
 end function;
 
-function CounterView(Model: LifeModel): Views.View of LifeMsg;
+function CounterView(Model: LifeModel): Views.View of [LifeMsg];
 begin
   const Label: string := 'Count: ' + Format.Int64(Model.Count, Format.Radix.Decimal);
   return Views.View.Column(
@@ -221,7 +206,7 @@ begin
   );
 end function;
 
-function CloseConfirmView(Model: LifeModel): Views.View of LifeMsg;
+function CloseConfirmView(Model: LifeModel): Views.View of [LifeMsg];
 begin
   const Header: string := if Model.ConfirmOpen then
     'Confirm close?'
@@ -241,7 +226,7 @@ begin
   );
 end function;
 
-function LiveResizeView(Model: LifeModel): Views.View of LifeMsg;
+function LiveResizeView(Model: LifeModel): Views.View of [LifeMsg];
 begin
   discard Model;
   return Views.View.Column(
@@ -257,7 +242,7 @@ begin
   );
 end function;
 
-function SpinnerView(Model: LifeModel): Views.View of LifeMsg;
+function SpinnerView(Model: LifeModel): Views.View of [LifeMsg];
 begin
   return Views.View.Column(
     [
@@ -273,7 +258,7 @@ function OnTexCreate(
   Width: int32;
   Height: int32;
   TexFormat: Core.TextureFormat;
-  Pixels: option of cpointer of C.Untyped
+  Pixels: option of [cpointer of C.Untyped]
 ): uint64;
 begin
   discard Width;
@@ -294,7 +279,7 @@ procedure OnTexUpdate(
   Y: int32;
   Width: int32;
   Height: int32;
-  Pixels: option of cpointer of C.Untyped;
+  Pixels: option of [cpointer of C.Untyped];
   Stride: int32
 );
 begin
@@ -318,10 +303,10 @@ end procedure;
 
 function MakeCountingPresenter(
   PBox: cpointer of PresentCountBox;
-  TBox: option of cpointer of TexStatsBox
+  TBox: option of [cpointer of TexStatsBox]
 ): GuiSession.Presenter;
   function PresentFn(
-    DrawData: option of cpointer of Core.DrawData;
+    DrawData: option of [cpointer of Core.DrawData];
     FrameNumber: int64;
     Revision: uint64;
     Scale: float32;
@@ -348,7 +333,7 @@ function MakeCountingPresenter(
   end function;
 
 begin
-  const Iface: option of Core.RendererIface := case TBox of
+  const Iface: option of [Core.RendererIface] := case TBox of
     when Some(const Ptr: cpointer of TexStatsBox): Some(
       Core.RendererIface(
         User := Some(C.Erase(Ptr)),
@@ -375,14 +360,16 @@ end function;
 // before wait delivered promptly through Mvu.Runner + StepWithRunner.
 public function RunIdleTimersTooltipAndWorkerReply(): boolean;
 ensures (Passed: boolean): Passed;
-  function RunWorkerReply(Within: Threads.Scope): result of (boolean, ScopeError);
+  function RunWorkerReply(Within: Threads.Scope): result of [boolean, ScopeError];
   begin
-    const WakeBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(8);
-    const GateBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(4);
-    const WakeFn: procedure() := procedure() begin
+    const WakeBox: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(8);
+    const GateBox: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(4);
+    const WakeFn: procedure() := procedure();
+    begin
       discard Mailboxes.Offer(WakeBox, true);
     end procedure;
-    const WorkerBody: function(): LifeMsg := function(): LifeMsg begin
+    const WorkerBody: function(): LifeMsg := function(): LifeMsg;
+    begin
       discard Mailboxes.Receive(GateBox, 5000);
       return LifeMsg.WorkerDone('payload-42');
     end function;
@@ -394,7 +381,7 @@ ensures (Passed: boolean): Passed;
       ReducedMotion := true,
       ContentPadding := None
     );
-    var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    var Eng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
       LifeModel(),
       LifeUpdate,
       IdleView,
@@ -403,7 +390,7 @@ ensures (Passed: boolean): Passed;
       Settings,
       GuiSession.RecordingPresenter()
     ).Unwrap();
-    var Work: Runner.Runner of LifeMsg := Runner.Open(
+    var Work: Runner.Runner of [LifeMsg] := Runner.Open(
       Threads.TaskScope(Within), 16, Some(WakeFn)
     );
 
@@ -496,7 +483,7 @@ begin
     ReducedMotion := false,
     ContentPadding := None
   );
-  var CaretEng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+  var CaretEng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
     LifeModel(),
     LifeUpdate,
     EditorView,
@@ -567,7 +554,7 @@ begin
     ReducedMotion := true,
     ContentPadding := None
   );
-  var TipEng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+  var TipEng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
     LifeModel(),
     LifeUpdate,
     TooltipView,
@@ -634,7 +621,7 @@ begin
     ReducedMotion := true,
     ContentPadding := None
   );
-  var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+  var Eng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
     LifeModel(Count := 0),
     LifeUpdate,
     CounterView,
@@ -707,7 +694,7 @@ begin
     ReducedMotion := true,
     ContentPadding := None
   );
-  var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+  var Eng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
     LifeModel(),
     LifeUpdate,
     CloseConfirmView,
@@ -790,7 +777,7 @@ begin
   GuiSession.Close(var Eng);
 
   // Also verify Step 7 discards recorded post-frame platform commands when an action closes MVU.
-  var Eng2: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+  var Eng2: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
     LifeModel(),
     LifeUpdate,
     CloseConfirmView,
@@ -829,21 +816,22 @@ end function;
 // texture destruction while callbacks remain valid, and zero callbacks after teardown.
 public function RunCloseDuringPendingJobAndLiveResize(): boolean;
 ensures (Passed: boolean): Passed;
-  function RunInScope(Within: Threads.Scope): result of (boolean, ScopeError);
+  function RunInScope(Within: Threads.Scope): result of [boolean, ScopeError];
   begin
-    const StartedBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(4);
-    const GateBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(4);
-    using const WorkerDoneSlot: C.Block of int64 := C.Allocate(1);
+    const StartedBox: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(4);
+    const GateBox: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(4);
+    using const WorkerDoneSlot: C.Block of [int64] := C.Allocate(1);
     WorkerDoneSlot.Store(0, 0);
     const WorkerDonePtr: cpointer of int64 := WorkerDoneSlot.Address();
-    const BlockingWorker: function(): LifeMsg := function(): LifeMsg begin
+    const BlockingWorker: function(): LifeMsg := function(): LifeMsg;
+    begin
       using const Guard: WorkerGuard := WorkerGuard(Counter := WorkerDonePtr);
       discard Mailboxes.Send(StartedBox, true);
       discard Mailboxes.Receive(GateBox, 5000);
       return LifeMsg.WorkerDone('stale-after-close');
     end function;
-    using const TexSlot: C.Block of TexStatsBox := C.Allocate(1);
-    using const PresentSlot: C.Block of PresentCountBox := C.Allocate(1);
+    using const TexSlot: C.Block of [TexStatsBox] := C.Allocate(1);
+    using const PresentSlot: C.Block of [PresentCountBox] := C.Allocate(1);
     TexSlot.Store(
       0,
       TexStatsBox(NextId := cast 1 as uint64, Creates := 0, Updates := 0, Destroys := 0)
@@ -858,7 +846,7 @@ ensures (Passed: boolean): Passed;
       ReducedMotion := true,
       ContentPadding := None
     );
-    var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    var Eng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
       LifeModel(),
       LifeUpdate,
       LiveResizeView,
@@ -867,7 +855,7 @@ ensures (Passed: boolean): Passed;
       Settings,
       MakeCountingPresenter(PresentSlot.Address(), Some(TexSlot.Address()))
     ).Unwrap();
-    var Work: Runner.Runner of LifeMsg := Runner.Open(Threads.TaskScope(Within), 16, None);
+    var Work: Runner.Runner of [LifeMsg] := Runner.Open(Threads.TaskScope(Within), 16, None);
 
     // Frame 1: initial layout creates font atlas textures via RendererIface.
     var NowMs: uint64 := 1000;
@@ -960,16 +948,18 @@ end function;
 // frames, suppresses drawing deadlines while minimized, and requests a fresh frame on restore.
 public function RunNonBlockingAnimationAndMinimizedSuppression(): boolean;
 ensures (Passed: boolean): Passed;
-  function RunInScope(Within: Threads.Scope): result of (boolean, ScopeError);
+  function RunInScope(Within: Threads.Scope): result of [boolean, ScopeError];
   begin
-    const WakeBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(8);
-    const WakeFn: procedure() := procedure() begin
+    const WakeBox: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(8);
+    const WakeFn: procedure() := procedure();
+    begin
       discard Mailboxes.Offer(WakeBox, true);
     end procedure;
-    const FastWorker: function(): LifeMsg := function(): LifeMsg begin
+    const FastWorker: function(): LifeMsg := function(): LifeMsg;
+    begin
       return LifeMsg.WorkerDone('between-anim-frames');
     end function;
-    using const PresentSlot: C.Block of PresentCountBox := C.Allocate(1);
+    using const PresentSlot: C.Block of [PresentCountBox] := C.Allocate(1);
     PresentSlot.Store(0, PresentCountBox(Presents := 0, Retries := 0));
 
     const Settings: GuiSession.Config := GuiSession.Config(
@@ -980,7 +970,7 @@ ensures (Passed: boolean): Passed;
       ReducedMotion := false,
       ContentPadding := None
     );
-    var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    var Eng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
       LifeModel(Animating := true),
       LifeUpdate,
       SpinnerView,
@@ -989,7 +979,7 @@ ensures (Passed: boolean): Passed;
       Settings,
       MakeCountingPresenter(PresentSlot.Address(), None)
     ).Unwrap();
-    var Work: Runner.Runner of LifeMsg := Runner.Open(
+    var Work: Runner.Runner of [LifeMsg] := Runner.Open(
       Threads.TaskScope(Within), 16, Some(WakeFn)
     );
 
@@ -1025,10 +1015,10 @@ ensures (Passed: boolean): Passed;
 
     // Part B: Minimize / hide surface suppresses animation drawing deadlines and skips drawing.
     const PresentsBeforeMin: int64 := C.Load(PresentSlot.Address().Presents);
-    const MinimizedSurface: GuiSession.SurfaceState := Eng.Surface with
-      Visible := false;
-      WindowState := Window.WindowState.Minimized;
-    end with;
+    const MinimizedSurface: GuiSession.SurfaceState := Eng.Surface with (
+      Visible := false,
+      WindowState := Window.WindowState.Minimized
+    );
     GuiSession.UpdateSurface(var Eng, MinimizedSurface);
     Assert.IsTrue(Core.NeedsRedraw(Eng.Ui));
     Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
@@ -1044,10 +1034,10 @@ ensures (Passed: boolean): Passed;
 
     // Part C: Restoring surface requests a fresh frame immediately and resumes 16 ms pacing.
     NowMs := NowMs + 16;
-    const RestoredSurface: GuiSession.SurfaceState := Eng.Surface with
-      Visible := true;
-      WindowState := Window.WindowState.Normal;
-    end with;
+    const RestoredSurface: GuiSession.SurfaceState := Eng.Surface with (
+      Visible := true,
+      WindowState := Window.WindowState.Normal
+    );
     GuiSession.UpdateSurface(var Eng, RestoredSurface);
     Assert.IsTrue(Eng.NeedsRedraw);
     Assert.Equal(Some(NowMs), GuiSession.ComputeDeadline(Eng, NowMs));
@@ -1554,7 +1544,7 @@ begin
     ReducedMotion := true,
     ContentPadding := None
   );
-  var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+  var Eng: GuiSession.Engine of [LifeModel, LifeMsg, NoHost] := GuiSession.Open(
     LifeModel(),
     LifeUpdate,
     IdleView,

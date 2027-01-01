@@ -8,10 +8,10 @@ uses Std.Text.Regex.Parser as Parser;
 
 type State = record
   public Tree: Parser.Tree;
-  public Code: ArrayList.Buffer of Model.Instruction := ArrayList.Empty();
+  public Code: ArrayList.Buffer of [Model.Instruction] := ArrayList.Empty();
 end record;
 
-function Emit(var Output: State; Operation: Model.Instruction): result of (int64, Model.RegexError);
+function Emit(var Output: State; Operation: Model.Instruction): result of [int64, Model.RegexError];
 begin
   const Address: int64 := ArrayList.Length(Output.Code);
   if Address >= 16384 then
@@ -38,7 +38,7 @@ function RepeatNode(
   Minimum: int64;
   Maximum: int64;
   Greedy: boolean
-): result of (int64, Model.RegexError);
+): result of [int64, Model.RegexError];
 begin
   var Entry: int64 := Next;
   if Maximum < 0 then
@@ -73,7 +73,7 @@ function CompileNode(
   var Output: State;
   Index: int64;
   Next: int64
-): result of (int64, Model.RegexError);
+): result of [int64, Model.RegexError];
 begin
   case Output.Tree.Nodes[Index] of
     when Model.Node.Empty:
@@ -102,7 +102,7 @@ end function;
 public function Compile(
   Pattern: string;
   Rules: Model.Options
-): result of (Model.Program, Model.RegexError);
+): result of [Model.Program, Model.RegexError];
 begin
   const Tree: Parser.Tree := try Parser.Read(Pattern, Rules);
   var Output: State := State(Tree := Tree);

@@ -50,7 +50,7 @@ begin
   return Counter;
 end function;
 
-function BorrowWithTry(var Counter: int64; Value: option of int64): option of int64;
+function BorrowWithTry(var Counter: int64; Value: option of [int64]): option of [int64];
 begin
   Bump(var Counter, try Value);
   return Some(Counter);
@@ -65,7 +65,7 @@ begin
   end if;
 
   // Named var arguments.
-  Swap(B := var Y, A := var X);
+  Swap(A := var X, B := var Y);
   if (X <> 1) or (Y <> 2) then
     panic('named swap failed');
   end if;
@@ -117,7 +117,5 @@ begin
   if not (BorrowWithTry(var TryTarget, Some(4)) is Some(9)) or (TryTarget <> 9) then
     panic('borrow with try Some failed');
   end if;
-end;
-
 end program;
 

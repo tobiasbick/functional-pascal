@@ -14,7 +14,7 @@ uses Std.Time as Time;
 
 uses Tests.Fpas.Std.Game.Counter as Counter;
 
-type Host = H.Session of (int64, string, string, Counter.Frame);
+type Host = H.Session of [int64, string, string, Counter.Frame];
 
 function Quiet(Within: Threads.Scope; Turns: boolean): boolean;
 begin
@@ -32,11 +32,11 @@ begin
     var State,
     H.Command.Input(G.Action(Target := 1, Sequence := 7, Value := 'pending'))
   ).Unwrap();
-  const Initial: H.Pass of string := H.Pump(var State, 0).Unwrap();
+  const Initial: H.Pass of [string] := H.Pump(var State, 0).Unwrap();
   Assert.IsTrue(Initial.Draw and (Initial.DeadlineNs is None));
 
   for Frame: int64 := 1 to 144 do
-    const Batch: H.Pass of string := H.Pump(
+    const Batch: H.Pass of [string] := H.Pump(
       var State,
       cast (Frame * 1000000000) as uint64
     ).Unwrap();
@@ -55,7 +55,7 @@ begin
   return true;
 end function;
 
-function Both(Within: Threads.Scope): result of (boolean, H.HostError);
+function Both(Within: Threads.Scope): result of [boolean, H.HostError];
 begin
   return Ok(Quiet(Within, true) and Quiet(Within, false));
 end function;
@@ -66,7 +66,7 @@ begin
   Assert.IsTrue(Threads.Run(Both, 1).Unwrap());
 end procedure;
 
-function OnDevice(Within: Threads.Scope): result of (boolean, A.AudioError);
+function OnDevice(Within: Threads.Scope): result of [boolean, A.AudioError];
 begin
   using const Device: A.Session := try A.Session.Open(Within, A.Options(MaxStreams := 0));
   Assert.IsTrue(try Device.WaitIdle(2000));

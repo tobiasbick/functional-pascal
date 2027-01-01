@@ -70,7 +70,7 @@ begin
 end function;
 
 // Read the UTF-8 replacement from --with or the stdin stream of Call.
-public function Replacement(Call: Cli.Invocation): result of (string, string);
+public function Replacement(Call: Cli.Invocation): result of [string, string];
 begin
   if Call.IsSupplied('--with') then
     return Ok(Options.TextOption(Call, '--with'));
@@ -89,7 +89,7 @@ begin
   end case;
 end function;
 
-function Prepare(Call: Cli.Invocation): result of (array of Edits.FilePlan, string);
+function Prepare(Call: Cli.Invocation): result of [array of Edits.FilePlan, string];
 begin
   if Call.IsSupplied('--plan') then
     return Plans.LoadEdits(Options.TextOption(Call, '--plan'));

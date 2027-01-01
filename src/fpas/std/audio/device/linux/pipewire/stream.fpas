@@ -130,15 +130,15 @@ public function Open(
   Node: string;
   Deadline: uint64;
   Control: uint64
-): result of (Link, Pcm.AudioError);
+): result of [Link, Pcm.AudioError];
 requires (Node <> '') and (Control <> 0);
-ensures (Value: result of (Link, Pcm.AudioError)): not Value.IsOk() or (Value.Unwrap().Id <> 0);
+ensures (Value: result of [Link, Pcm.AudioError]): not Value.IsOk() or (Value.Unwrap().Id <> 0);
 begin
   if not C.Available(AddIo) or not C.Available(RemoveIo) then
     return Error(Pcm.AudioError.NoOutput);
   end if;
 
-  using const Layout: C.Block of Storage := C.Allocate(1);
+  using const Layout: C.Block of [Storage] := C.Allocate(1);
   const Server: Connection.Client := try Connection.Open(
     Deadline,
     cast Layout.ElementSize() as uint64

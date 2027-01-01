@@ -26,55 +26,55 @@ public type Entry = record
   // Size of a regular file in bytes reported during enumeration. Zero for other entries.
   public Size: uint64 := 0;
   // Last file data modification time reported during enumeration, when available.
-  public ModifiedAt: option of Fs.FileTime := None;
+  public ModifiedAt: option of [Fs.FileTime] := None;
 end record;
 
 // Create the directory at `Path` under an existing parent. Return `Ok(true)` on success or an I/O
 // error.
-public function Create(Path: string): result of (boolean, Fs.IoError);
+public function Create(Path: string): result of [boolean, Fs.IoError];
 begin
   return Native.CreateDirectory(Path, false);
 end function;
 
 // Create the directory at `Path` and any missing parents. An existing directory is a success.
 // Return `Ok(true)` or an I/O error.
-public function CreateAll(Path: string): result of (boolean, Fs.IoError);
+public function CreateAll(Path: string): result of [boolean, Fs.IoError];
 begin
   return Native.CreateDirectory(Path, true);
 end function;
 
 // Return the immediate entry names of the directory at `Path` in filesystem order, or an I/O error.
-public function List(Path: string): result of (array of string, Fs.IoError);
+public function List(Path: string): result of [array of string, Fs.IoError];
 begin
   return Native.ListDirectory(Path);
 end function;
 
 // List immediate names below Base. Pass an empty Relative to list Base itself.
-public function ListAt(Base: File.Root; Relative: string): result of (array of string, Fs.IoError);
+public function ListAt(Base: File.Root; Relative: string): result of [array of string, Fs.IoError];
 begin
   return Native.RootList(Base, Relative);
 end function;
 
 // Create one directory below Base. Its parent must exist.
-public function CreateAt(Base: File.Root; Relative: string): result of (boolean, Fs.IoError);
+public function CreateAt(Base: File.Root; Relative: string): result of [boolean, Fs.IoError];
 begin
   return Native.RootChange(Base, 0, Relative, '');
 end function;
 
 // Remove one empty directory below Base.
-public function DeleteAt(Base: File.Root; Relative: string): result of (boolean, Fs.IoError);
+public function DeleteAt(Base: File.Root; Relative: string): result of [boolean, Fs.IoError];
 begin
   return Native.RootChange(Base, 2, Relative, '');
 end function;
 
 // Open Path for stepwise enumeration of its immediate entries.
-public function Open(Path: string): result of (Cursor, Fs.IoError);
+public function Open(Path: string): result of [Cursor, Fs.IoError];
 begin
   return Native.OpenDirectory(Path, false);
 end function;
 
 // Open a depth-first cursor rooted at Path. Descend into directories in filesystem order.
-public function OpenTree(Path: string): result of (Cursor, Fs.IoError);
+public function OpenTree(Path: string): result of [Cursor, Fs.IoError];
 begin
   return Native.OpenDirectory(Path, true);
 end function;
@@ -105,7 +105,7 @@ begin
 end function;
 
 // Advance Input and return the next entry, None at EOF, or an I/O error.
-public function Next(Input: Cursor): result of (option of Entry, Fs.IoError);
+public function Next(Input: Cursor): result of [option of [Entry], Fs.IoError];
 begin
   const Fields: array of string := try Native.NextDirectory(Input, false);
   if Fields.Length() = 0 then
@@ -118,7 +118,7 @@ begin
     else Fs.EntryKind.Other;
   end case;
   const Size: uint64 := ParseUInt64(Fields[4]);
-  const ModifiedAt: option of Fs.FileTime := if Fields[5] = '1' then
+  const ModifiedAt: option of [Fs.FileTime] := if Fields[5] = '1' then
     Some(
       Fs.FileTime(
         Seconds := DecodeSignedSeconds(Fields[6]),
@@ -180,7 +180,7 @@ end function;
 public function NextMatching(
   Input: Cursor;
   Pattern: string
-): result of (option of Entry, Fs.IoError);
+): result of [option of [Entry], Fs.IoError];
 begin
   while true do
     case try Next(Input) of
@@ -195,7 +195,7 @@ begin
 end function;
 
 // Skip the descendants of the last returned directory. Succeed as a no-op for other entries.
-public function SkipDescendants(Input: Cursor): result of (boolean, Fs.IoError);
+public function SkipDescendants(Input: Cursor): result of [boolean, Fs.IoError];
 begin
   discard try Native.NextDirectory(Input, true);
   return Ok(true);
@@ -261,7 +261,7 @@ end function;
 public function NextMatchingPath(
   Input: Cursor;
   Pattern: string
-): result of (option of Entry, Fs.IoError);
+): result of [option of [Entry], Fs.IoError];
 begin
   const Windows: boolean := Paths.NativeStyle() = Paths.Style.Windows;
   const Items: array of string := PatternParts(Pattern, false);
@@ -278,7 +278,7 @@ begin
 end function;
 
 // Rename Source to an unused Destination on the same filesystem.
-public function Move(Source: string; Destination: string): result of (boolean, Fs.IoError);
+public function Move(Source: string; Destination: string): result of [boolean, Fs.IoError];
 begin
   return Native.MoveEntry(Source, Destination, 2);
 end function;
@@ -304,7 +304,7 @@ function SetCopiedMetadata(
   Target: string;
   Info: Fs.EntryInfo;
   Options: CopyOptions
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   if Options.PreserveTimes then
     case Info.AccessedAt of
@@ -356,7 +356,7 @@ function CopyRegular(
   Info: Fs.EntryInfo;
   Options: CopyOptions;
   var KnownLinks: HardLinkPaths
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   if Options.PreserveHardLinks and (Info.LinkCount > 1) then
     case Info.Identity of
@@ -378,11 +378,11 @@ end function;
 function CopyChildren(
   Source: string;
   Target: string;
-  StageId: option of Fs.FileIdentity;
+  StageId: option of [Fs.FileIdentity];
   Options: CopyOptions;
   Depth: int64;
   var KnownLinks: HardLinkPaths
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   if Depth >= 250 then
     return Error(Fs.IoError.Limit);
@@ -459,7 +459,7 @@ public function CopyTreeWith(
   Source: string;
   Destination: string;
   Options: CopyOptions
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   if try Fs.Exists(Destination) then
     return Error(Fs.IoError.AlreadyExists);
@@ -478,7 +478,7 @@ begin
   end if;
   using const Staging: Native.Temporary := try Temp.CreateDirectory(StageParent, '.fpas-copy-');
   const Stage: string := try Temp.Path(Staging);
-  const Identity: option of Fs.FileIdentity := (try Fs.Stat(Stage)).Identity;
+  const Identity: option of [Fs.FileIdentity] := (try Fs.Stat(Stage)).Identity;
 
   var KnownLinks: HardLinkPaths := [:];
   discard try CopyChildren(Source, Stage, Identity, Options, 0, var KnownLinks);
@@ -488,20 +488,20 @@ begin
 end function;
 
 // Copy a directory tree of regular files to an unused destination.
-public function CopyTree(Source: string; Destination: string): result of (boolean, Fs.IoError);
+public function CopyTree(Source: string; Destination: string): result of [boolean, Fs.IoError];
 begin
   return CopyTreeWith(Source, Destination, CopyOptions());
 end function;
 
 // Remove the empty directory at `Path`. Return `Ok(true)` on success or an I/O error.
-public function Delete(Path: string): result of (boolean, Fs.IoError);
+public function Delete(Path: string): result of [boolean, Fs.IoError];
 begin
   return Native.DeleteDirectory(Path, false);
 end function;
 
 // Remove the directory tree at `Path`, unlinking symbolic links in the tree. Return `Ok(true)` or
 // an I/O error. A failure can leave partial changes.
-public function DeleteTree(Path: string): result of (boolean, Fs.IoError);
+public function DeleteTree(Path: string): result of [boolean, Fs.IoError];
 begin
   return Native.DeleteDirectory(Path, true);
 end function;

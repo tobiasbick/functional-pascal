@@ -24,7 +24,8 @@ end function;
 function Row(Index: int64): array of string;
 begin
   return array.GenerateParallel(
-    3, function(Column: int64): string begin
+    3, function(Column: int64): string;
+    begin
       return 'cell' + string.FromCodePoint(65 + (Index + Column) mod 26);
     end function
   );
@@ -45,17 +46,15 @@ begin
       panic('Single row');
     end if;
     const Letters: array of string := array.GenerateParallel(66, string.FromCodePoint);
-    const Wrapped: array of option of int64 := array.GenerateParallel(5, Some);
+    const Wrapped: array of option of [int64] := array.GenerateParallel(5, Some);
     if (Letters[65] <> 'A') or (Wrapped[4] <> Some(4)) then
       panic('Intrinsic item');
     end if;
 
-    const Rows: array of array of string := array.GenerateParallel(Item := Row, Count := 37);
+    const Rows: array of array of string := array.GenerateParallel(Count := 37, Item := Row);
     if Rows <> array.Generate(37, Row) then
       panic('Row order or lifetime');
     end if;
   end if;
-end;
-
 end program;
 

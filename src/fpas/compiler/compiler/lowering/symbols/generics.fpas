@@ -117,7 +117,7 @@ public var GenericOrigins: dict of int64 to GenericOrigin := [:];
 // Generic template and type arguments for each instantiated routine slot.
 public var RoutineGenericOrigins: dict of int64 to GenericOrigin := [:];
 // Instantiated generic routine slots in registration order for incremental indexing.
-public var RoutineGenericOrder: ArrayList.Buffer of int64 := ArrayList.Empty();
+public var RoutineGenericOrder: ArrayList.Buffer of [int64] := ArrayList.Empty();
 // Concrete unit responsible for caching specializations triggered from the active scope.
 public var ActiveOwnerUnit: string := '';
 // Enclosing generic origin while compiling a specialization, or empty Key when concrete.

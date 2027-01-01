@@ -194,10 +194,7 @@ begin
     when 'settles': Arrays.SortBy(RawLines, LineBeforeSettles);
     else RawLines;
   end case;
-  return Data with
-    Routines := SortedRoutines;
-    Lines := SortedLines;
-  end with;
+  return Data with (Routines := SortedRoutines, Lines := SortedLines);
 end function;
 
 end unit;

@@ -414,9 +414,7 @@ begin
     Assert.IsTrue(not (Step.Kind in [Op.MakeAggregate, Op.ReplaceField, Op.GetField]));
   end for;
 
-  const Debug: Ssa.Graph := Graph with
-    Debugging := true;
-  end with;
+  const Debug: Ssa.Graph := Graph with (Debugging := true);
   discard Sroa.Optimize(Debug, var Changed);
   Assert.IsTrue(not Changed);
 end procedure;

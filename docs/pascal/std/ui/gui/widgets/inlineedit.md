@@ -13,7 +13,8 @@ Edit text in place.
     'title',
     'Q3 roadmap',
     Inputs.InlineStyle(Capacity := 128),
-    function(Value: string): string begin
+    function(Value: string): string;
+    begin
       return 'changed';
     end function
   );

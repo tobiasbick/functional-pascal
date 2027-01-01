@@ -21,7 +21,7 @@ public type StreamPipe = record
 end record;
 
 // Open a blocking pipe for redirecting child streams.
-public function OpenStream(): result of (StreamPipe, Fs.IoError);
+public function OpenStream(): result of [StreamPipe, Fs.IoError];
 begin
   using const Pair: Bytes.Reader := try Bytes.StreamPair();
   return Ok(
@@ -30,7 +30,7 @@ begin
 end function;
 
 // Close the caller's copy after launch. Repeated closes succeed.
-public function CloseStream(Endpoint: File.Reader): result of (boolean, Fs.IoError);
+public function CloseStream(Endpoint: File.Reader): result of [boolean, Fs.IoError];
 begin
   return Bytes.StreamClose(Endpoint);
 end function;
@@ -39,7 +39,7 @@ end function;
 public type Handle = Native.Handle;
 
 // Publish Address for one local connection. The first read or write awaits the connection.
-public function Listen(Address: string): result of (Handle, Fs.IoError);
+public function Listen(Address: string): result of [Handle, Fs.IoError];
 begin
   return Native.Listen(Address, false);
 end function;
@@ -48,19 +48,19 @@ end function;
 public type Listener = Native.Handle;
 
 // Publish Address for repeated Accept calls.
-public function ListenMany(Address: string): result of (Listener, Fs.IoError);
+public function ListenMany(Address: string): result of [Listener, Fs.IoError];
 begin
   return Native.Listen(Address, true);
 end function;
 
 // Accept a new connection within TimeoutMs and keep the listener open.
-public function Accept(Server: Listener; TimeoutMs: uint64): result of (Handle, Fs.IoError);
+public function Accept(Server: Listener; TimeoutMs: uint64): result of [Handle, Fs.IoError];
 begin
   return Native.Accept(Server, TimeoutMs);
 end function;
 
 // Open the peer endpoint at Address. TimeoutMs bounds the wait for a busy endpoint.
-public function Connect(Address: string; TimeoutMs: uint64): result of (Handle, Fs.IoError);
+public function Connect(Address: string; TimeoutMs: uint64): result of [Handle, Fs.IoError];
 begin
   return Native.Connect(Address, TimeoutMs);
 end function;
@@ -71,7 +71,7 @@ public function Read(
   Pipe: Handle;
   MaxBytes: uint64;
   TimeoutMs: uint64
-): result of (array of uint8, Fs.IoError);
+): result of [array of uint8, Fs.IoError];
 begin
   return Native.ReadBytes(Pipe, MaxBytes, TimeoutMs);
 end function;
@@ -82,13 +82,13 @@ public function Write(
   Pipe: Handle;
   Data: array of uint8;
   TimeoutMs: uint64
-): result of (uint64, Fs.IoError);
+): result of [uint64, Fs.IoError];
 begin
   return Native.WriteBytes(Pipe, Data, TimeoutMs);
 end function;
 
 // Deliver EOF to the peer without closing the read direction. Repeat safely after success.
-public function CloseWrite(Pipe: Handle; TimeoutMs: uint64): result of (boolean, Fs.IoError);
+public function CloseWrite(Pipe: Handle; TimeoutMs: uint64): result of [boolean, Fs.IoError];
 begin
   return Native.CloseWrite(Pipe, TimeoutMs);
 end function;
@@ -117,7 +117,7 @@ public type WriteFailure = record
   public Cause: Fs.IoError;
 end record;
 
-function Remaining(Started: uint64; TimeoutMs: uint64): result of (uint64, Fs.IoError);
+function Remaining(Started: uint64; TimeoutMs: uint64): result of [uint64, Fs.IoError];
 begin
   if TimeoutMs = 0 then
     return Ok(0);
@@ -135,7 +135,7 @@ function ReadWithin(
   Count: uint64;
   Started: uint64;
   TimeoutMs: uint64
-): result of (array of uint8, Fs.IoError);
+): result of [array of uint8, Fs.IoError];
 begin
   const Budget: uint64 := try Remaining(Started, TimeoutMs);
   return Read(Pipe, Count, Budget);
@@ -147,7 +147,7 @@ public function ReadExactly(
   Pipe: Handle;
   Count: uint64;
   TimeoutMs: uint64
-): result of (Exact, ReadFailure);
+): result of [Exact, ReadFailure];
 begin
   if Count > cast ByteBuffer.MaxLength as uint64 then
     return Error(ReadFailure(Partial := [], Cause := Fs.IoError.Limit));
@@ -190,7 +190,7 @@ function WriteWithin(
   Capacity: int64;
   Started: uint64;
   TimeoutMs: uint64
-): result of (uint64, Fs.IoError);
+): result of [uint64, Fs.IoError];
 begin
   const Budget: uint64 := try Remaining(Started, TimeoutMs);
   const Missing: int64 := Data.Length() - Offset;
@@ -212,8 +212,8 @@ public function WriteAll(
   Pipe: Handle;
   Data: array of uint8;
   TimeoutMs: uint64
-): result of (uint64, WriteFailure);
-ensures (Sent: result of (uint64, WriteFailure)): not Sent.IsOk()
+): result of [uint64, WriteFailure];
+ensures (Sent: result of [uint64, WriteFailure]): not Sent.IsOk()
   or (Sent.Unwrap() = cast Data.Length() as uint64);
 begin
   if Data.Length() = 0 then
@@ -260,9 +260,9 @@ public type PipeChannel = record
     Self: PipeChannel;
     MaxBytes: uint64;
     TimeoutMs: uint64
-  ): result of (array of uint8, Fs.IoError);
+  ): result of [array of uint8, Fs.IoError];
   requires Self.Token <> 0;
-  ensures (Received: result of (array of uint8, Fs.IoError)): not Received.IsOk()
+  ensures (Received: result of [array of uint8, Fs.IoError]): not Received.IsOk()
     or cast Received.Unwrap().Length() as uint64 <= MaxBytes;
   begin
     return Native.SharedRead(Self.Token, MaxBytes, TimeoutMs);
@@ -273,16 +273,16 @@ public type PipeChannel = record
     Self: PipeChannel;
     Data: array of uint8;
     TimeoutMs: uint64
-  ): result of (uint64, Fs.IoError);
+  ): result of [uint64, Fs.IoError];
   requires Self.Token <> 0;
-  ensures (Sent: result of (uint64, Fs.IoError)): not Sent.IsOk() or Sent.Unwrap() <=
+  ensures (Sent: result of [uint64, Fs.IoError]): not Sent.IsOk() or Sent.Unwrap() <=
     cast Data.Length() as uint64;
   begin
     return Native.SharedWrite(Self.Token, Data, TimeoutMs);
   end function;
 
   // Close the write direction after the final byte.
-  public function CloseWrite(Self: PipeChannel; TimeoutMs: uint64): result of (boolean, Fs.IoError);
+  public function CloseWrite(Self: PipeChannel; TimeoutMs: uint64): result of [boolean, Fs.IoError];
   requires Self.Token <> 0;
   begin
     return Native.SharedClose(Self.Token, TimeoutMs);
@@ -290,8 +290,8 @@ public type PipeChannel = record
 end record;
 
 // Borrow the open handle for concurrent input and output.
-public function Share(Pipe: Handle): result of (PipeChannel, Fs.IoError);
-ensures (View: result of (PipeChannel, Fs.IoError)): not View.IsOk() or View.Unwrap().Token <> 0;
+public function Share(Pipe: Handle): result of [PipeChannel, Fs.IoError];
+ensures (View: result of [PipeChannel, Fs.IoError]): not View.IsOk() or View.Unwrap().Token <> 0;
 begin
   return Ok(PipeChannel(Token := try Native.SharePipe(Pipe)));
 end function;
@@ -305,9 +305,9 @@ public type StreamChannel = record
     Self: StreamChannel;
     MaxBytes: uint64;
     TimeoutMs: uint64
-  ): result of (array of uint8, Fs.IoError);
+  ): result of [array of uint8, Fs.IoError];
   requires Self.Token <> 0;
-  ensures (Received: result of (array of uint8, Fs.IoError)): not Received.IsOk()
+  ensures (Received: result of [array of uint8, Fs.IoError]): not Received.IsOk()
     or cast Received.Unwrap().Length() as uint64 <= MaxBytes;
   begin
     return Bytes.StreamRead(Self.Token, MaxBytes, TimeoutMs);
@@ -318,16 +318,16 @@ public type StreamChannel = record
     Self: StreamChannel;
     Data: array of uint8;
     TimeoutMs: uint64
-  ): result of (uint64, Fs.IoError);
+  ): result of [uint64, Fs.IoError];
   requires Self.Token <> 0;
-  ensures (Sent: result of (uint64, Fs.IoError)): not Sent.IsOk() or Sent.Unwrap() <=
+  ensures (Sent: result of [uint64, Fs.IoError]): not Sent.IsOk() or Sent.Unwrap() <=
     cast Data.Length() as uint64;
   begin
     return Bytes.StreamWrite(Self.Token, Data, TimeoutMs);
   end function;
 
   // Close this endpoint.
-  public function Close(Self: StreamChannel): result of (boolean, Fs.IoError);
+  public function Close(Self: StreamChannel): result of [boolean, Fs.IoError];
   requires Self.Token <> 0;
   begin
     return Bytes.StreamSharedClose(Self.Token);
@@ -335,8 +335,8 @@ public type StreamChannel = record
 end record;
 
 // Borrow one anonymous endpoint in its original direction.
-public function ShareStream(Endpoint: File.Reader): result of (StreamChannel, Fs.IoError);
-ensures (View: result of (StreamChannel, Fs.IoError)): not View.IsOk() or View.Unwrap().Token <> 0;
+public function ShareStream(Endpoint: File.Reader): result of [StreamChannel, Fs.IoError];
+ensures (View: result of [StreamChannel, Fs.IoError]): not View.IsOk() or View.Unwrap().Token <> 0;
 begin
   return Ok(StreamChannel(Token := try Bytes.ShareStream(Endpoint)));
 end function;
@@ -349,7 +349,7 @@ public function Pull(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (Transfer.ReadStep, Fs.IoError);
+): result of [Transfer.ReadStep, Fs.IoError];
 requires (Count > 0) and Ranges.Fits(Target.Length(), Offset, Count);
 begin
   const Data: array of uint8 := try Read(Input, cast Ranges.Min(Count, 65536) as uint64, WaitMs);
@@ -364,9 +364,9 @@ public function Push(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, Fs.IoError);
+): result of [int64, Fs.IoError];
 requires Ranges.Fits(Data.Length(), Offset, Count);
-ensures (Sent: result of (int64, Fs.IoError)): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
+ensures (Sent: result of [int64, Fs.IoError]): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
   and (Sent.Unwrap() <= Count));
 begin
   const N: int64 := Ranges.Min(Count, 65536);

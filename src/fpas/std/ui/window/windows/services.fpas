@@ -64,7 +64,7 @@ function SendMessageW(
   Param: int64
 ): int64 external User name 'SendMessageW';
 
-function PointerFromUint64(Raw: uint64): option of cpointer of C.Untyped;
+function PointerFromUint64(Raw: uint64): option of [cpointer of C.Untyped];
 begin
   if Raw = 0 then
     return None;
@@ -74,16 +74,16 @@ begin
 end function;
 
 // Minimize the Win32 window in Data.
-public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+public function Minimize(Data: Storage.View): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   discard ShowWindow(C.Load(Data.Id), 6);
   return Ok(true);
 end function;
 
 // Maximize the Win32 window in Data.
-public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+public function Maximize(Data: Storage.View): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   if C.Load(Data.Saved.Captured) or (C.Load(Data.Screens.Mode) <> Display.Mode.Windowed) then
     const Status: int64 := Modes.Restore(Data);
@@ -97,8 +97,8 @@ begin
 end function;
 
 // Restore the Win32 window in Data from minimized, maximized, or fullscreen state.
-public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+public function Restore(Data: Storage.View): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   if C.Load(Data.Saved.Captured) or (C.Load(Data.Screens.Mode) <> Display.Mode.Windowed) then
     const Status: int64 := Modes.Restore(Data);
@@ -130,8 +130,8 @@ public function SetPosition(
   Data: Storage.View;
   X: int32;
   Y: int32
-): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   if SetWindowPos(C.Load(Data.Id), 0, X, Y, 0, 0, $15) = 0 then
     return Error(Model.WindowError.Native('SetWindowPos', cast C.LastError() as int64));
@@ -145,8 +145,8 @@ public function SetSize(
   Data: Storage.View;
   Width: int32;
   Height: int32
-): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
     return Error(Model.WindowError.InvalidOptions);
@@ -180,11 +180,11 @@ begin
 end function;
 
 // Read the saved Win32 placement and current desktop state for Data.
-public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
-ensures (Outcome: result of (Model.Placement, Model.WindowError)): not Outcome.IsOk()
+public function PlacementOf(Data: Storage.View): result of [Model.Placement, Model.WindowError];
+ensures (Outcome: result of [Model.Placement, Model.WindowError]): not Outcome.IsOk()
   or ((Outcome.Unwrap().Width >= 0) and (Outcome.Unwrap().Height >= 0));
 begin
-  using const Block: C.Block of Layout.Placement := C.Allocate(1);
+  using const Block: C.Block of [Layout.Placement] := C.Allocate(1);
   const Target: cpointer of Layout.Placement := Block.Address();
   C.Store(Target.Size, cast 44 as uint32);
   if GetWindowPlacement(C.Load(Data.Id), Target) = 0 then
@@ -222,8 +222,8 @@ end function;
 public function SetCursor(
   Data: Storage.View;
   Shape: Model.Cursor
-): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   C.Store(Data.Cursor, Shape);
   Input.ApplyCursor(Shape);
@@ -234,9 +234,9 @@ end function;
 public function SetTextInputRect(
   Data: Storage.View;
   Area: Model.CaretRect
-): result of (boolean, Model.WindowError);
+): result of [boolean, Model.WindowError];
 requires (Area.Width >= 0.0) and (Area.Height >= 0.0);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   return Text.SetInputRect(Data, Area);
 end function;
@@ -245,8 +245,8 @@ end function;
 public function BeginMove(
   Data: Storage.View;
   Serial: uint32
-): result of (boolean, Model.WindowError);
-ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+): result of [boolean, Model.WindowError];
+ensures (Outcome: result of [boolean, Model.WindowError]): not (Outcome is Ok(false));
 begin
   discard Serial;
   discard ReleaseCapture();
@@ -257,7 +257,7 @@ end function;
 // Return the borrowed native Win32 handle for Data.
 public function NativeHandle(
   Data: Storage.View
-): result of (Model.NativeDisplay, Model.WindowError);
+): result of [Model.NativeDisplay, Model.WindowError];
 begin
   return Ok(
     Model.NativeDisplay(

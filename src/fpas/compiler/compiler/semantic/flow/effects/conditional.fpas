@@ -13,7 +13,7 @@ uses Compiler.Semantic.Types as Types;
 uses Compiler.Syntax.Nodes as Nodes;
 
 // Required callback positions, indexed by generic declaration ID.
-public type Requirements = Maps.Table of (int64, array of int64);
+public type Requirements = Maps.Table of [int64, array of int64];
 
 function Unwrap(Item: Model.UnitSemantics; NodeId: int64): int64;
 begin
@@ -142,7 +142,7 @@ end procedure;
 public function Collect(
   State: Model.WorkspaceSemantics;
   Expanded: dict of int64 to boolean;
-  Applications: ArrayList.Buffer of Sites.Application
+  Applications: ArrayList.Buffer of [Sites.Application]
 ): Requirements;
 begin
   var Found: Requirements := Maps.Empty(Maps.HashInt64);
@@ -367,7 +367,7 @@ end function;
 public procedure Check(
   State: Model.WorkspaceSemantics;
   Required: Requirements;
-  Applications: ArrayList.Buffer of Sites.Application;
+  Applications: ArrayList.Buffer of [Sites.Application];
   var Callers: Graphs.EdgeMap;
   var Dependencies: Graphs.EdgeMap;
   var Reasons: Graphs.LabelMap

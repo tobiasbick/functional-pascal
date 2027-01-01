@@ -51,7 +51,7 @@ begin
   return Left.Id < Right.Id;
 end function;
 
-function Query(Config: Settings; Actor: Body; Move: boolean): result of (Motion, PhysicsError);
+function Query(Config: Settings; Actor: Body; Move: boolean): result of [Motion, PhysicsError];
 begin
   if not Actor.Bounds.IsValid() then
     return Error(PhysicsError.InvalidBody);
@@ -79,7 +79,7 @@ public type World = record
   Config: Settings;
 
   // Return the world for Options or an error for invalid layers, rectangles or duplicate IDs.
-  public static function Create(Options: Settings): result of (World, PhysicsError);
+  public static function Create(Options: Settings): result of [World, PhysicsError];
   begin
     if (Options.Tiles is Some(_)) and not Options.Tiles.Unwrap().IsValid() then
       return Error(PhysicsError.InvalidLayer);
@@ -103,16 +103,16 @@ public type World = record
   end function;
 
   // Return the faces that touch Actor in Self without changing its state or applying gravity.
-  public function Inspect(Self: World; Actor: Body): result of (Motion, PhysicsError);
-  ensures (Value: result of (Motion, PhysicsError)): not Value.IsOk()
+  public function Inspect(Self: World; Actor: Body): result of [Motion, PhysicsError];
+  ensures (Value: result of [Motion, PhysicsError]): not Value.IsOk()
     or ((Value.Unwrap().Body = Actor) and (Value.Unwrap().Impacts.Length() = 0));
   begin
     return Query(Self.Config, Actor, false);
   end function;
 
   // Advance Actor by one fixed tick in Self. Return the new state, impacts and final contacts.
-  public function Step(Self: World; Actor: Body): result of (Motion, PhysicsError);
-  ensures (Value: result of (Motion, PhysicsError)): not Value.IsOk()
+  public function Step(Self: World; Actor: Body): result of [Motion, PhysicsError];
+  ensures (Value: result of [Motion, PhysicsError]): not Value.IsOk()
     or (Value.Unwrap().Body.Bounds.IsValid()
     and (Value.Unwrap().Body.Bounds.Width = Actor.Bounds.Width)
     and (Value.Unwrap().Body.Bounds.Height = Actor.Bounds.Height));

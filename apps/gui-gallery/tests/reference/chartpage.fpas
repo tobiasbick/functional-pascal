@@ -10,7 +10,9 @@ uses Tests.Reference.Host.Cui as Raw;
 uses Tests.Reference.Navigation.Native as Native;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 procedure Mouse(
   Ui: Raw.Context;
@@ -75,7 +77,7 @@ end function;
 
 procedure Box(Ui: Raw.Context; Value: Raw.BoxOptions);
 begin
-  using const Data: C.Block of Raw.BoxOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.BoxOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Box(Ui, Data.Address());
 end procedure;
@@ -93,7 +95,7 @@ end procedure;
 
 procedure Card(Ui: Raw.Context; Value: Raw.CardOptions);
 begin
-  using const Data: C.Block of Raw.CardOptions := C.Allocate(1);
+  using const Data: C.Block of [Raw.CardOptions] := C.Allocate(1);
   Data.Store(0, Value);
   discard Raw.Card(Ui, Some(Data.Address()));
 end procedure;
@@ -118,26 +120,26 @@ end procedure;
 
 procedure Revenue(Ui: Raw.Context);
 begin
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(12);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(12);
   SetLabels(
     Ui,
     Labels.Address(),
     ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   );
-  using const Items: C.Block of Api.Series := C.Allocate(2);
-  using const Values0: C.Block of float32 := C.Allocate(12);
+  using const Items: C.Block of [Api.Series] := C.Allocate(2);
+  using const Values0: C.Block of [float32] := C.Allocate(12);
   SetPoints(
     Values0.Address(),
     [18.0, 22.0, 21.0, 27.0, 31.0, 29.0, 36.0, 41.0, 39.0, 46.0, 52.0, 58.0]
   );
   Items.Store(0, Api.Series(Name := Text(Ui, 'Revenue'), Values := Values0.Address(), Count := 12));
-  using const Values1: C.Block of float32 := C.Allocate(12);
+  using const Values1: C.Block of [float32] := C.Allocate(12);
   SetPoints(
     Values1.Address(),
     [12.0, 13.0, 15.0, 14.0, 18.0, 19.0, 21.0, 22.0, 24.0, 25.0, 27.0, 29.0]
   );
   Items.Store(1, Api.Series(Name := Text(Ui, 'Costs'), Values := Values1.Address(), Count := 12));
-  using const Style: C.Block of Api.Options := C.Allocate(1);
+  using const Style: C.Block of [Api.Options] := C.Allocate(1);
   Style.Store(
     0,
     Api.Options(
@@ -154,34 +156,34 @@ end procedure;
 
 procedure Visits(Ui: Raw.Context);
 begin
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(6);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(6);
   SetLabels(Ui, Labels.Address(), ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun']);
-  using const Items: C.Block of Api.Series := C.Allocate(2);
-  using const Values0: C.Block of float32 := C.Allocate(6);
+  using const Items: C.Block of [Api.Series] := C.Allocate(2);
+  using const Values0: C.Block of [float32] := C.Allocate(6);
   SetPoints(Values0.Address(), [42.0, 51.0, 38.0, 64.0, 58.0, 71.0]);
   Items.Store(0, Api.Series(Name := Text(Ui, 'Desktop'), Values := Values0.Address(), Count := 6));
-  using const Values1: C.Block of float32 := C.Allocate(6);
+  using const Values1: C.Block of [float32] := C.Allocate(6);
   SetPoints(Values1.Address(), [28.0, 33.0, 30.0, 41.0, 46.0, 49.0]);
   Items.Store(1, Api.Series(Name := Text(Ui, 'Mobile'), Values := Values1.Address(), Count := 6));
-  using const Style: C.Block of Api.Options := C.Allocate(1);
+  using const Style: C.Block of [Api.Options] := C.Allocate(1);
   Style.Store(0, Api.Options(Height := 200.0, Labels := Some(Labels.Address()), LabelCount := 6));
   Api.Bars(Ui, Text(Ui, 'visits'), Items.Address(), 2, Style.Address());
 end procedure;
 
 procedure Platforms(Ui: Raw.Context);
 begin
-  using const Names: C.Block of cpointer of C.Char := C.Allocate(4);
+  using const Names: C.Block of [cpointer of C.Char] := C.Allocate(4);
   SetLabels(Ui, Names.Address(), ['Windows', 'macOS', 'Linux', 'Other']);
-  using const Values: C.Block of float32 := C.Allocate(4);
+  using const Values: C.Block of [float32] := C.Allocate(4);
   SetPoints(Values.Address(), [46.0, 27.0, 17.0, 10.0]);
-  using const Options: C.Block of Api.Options := C.Allocate(1);
+  using const Options: C.Block of [Api.Options] := C.Allocate(1);
   Options.Store(0, Api.Options(Height := 180.0, Format := Some(Text(Ui, '%.0f%%'))));
   Api.Donut(Ui, Text(Ui, 'platforms'), Values.Address(), Names.Address(), 4, Options.Address());
 end procedure;
 
 procedure Requests(Ui: Raw.Context);
 begin
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(12);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(12);
   SetLabels(
     Ui,
     Labels.Address(),
@@ -200,8 +202,8 @@ begin
       '22:00'
     ]
   );
-  using const Items: C.Block of Api.Series := C.Allocate(2);
-  using const Values0: C.Block of float32 := C.Allocate(12);
+  using const Items: C.Block of [Api.Series] := C.Allocate(2);
+  using const Values0: C.Block of [float32] := C.Allocate(12);
   SetPoints(
     Values0.Address(),
     [22.0, 19.0, 17.0, 21.0, 30.0, 38.0, 41.0, 37.0, 34.0, 39.0, 33.0, 26.0]
@@ -215,7 +217,7 @@ begin
       Color := Raw.Color(Red := 32, Green := 197, Blue := 29)
     )
   );
-  using const Values1: C.Block of float32 := C.Allocate(12);
+  using const Values1: C.Block of [float32] := C.Allocate(12);
   SetPoints(
     Values1.Address(),
     [18.0, 15.0, 13.0, 16.0, 24.0, 33.0, 36.0, 40.0, 38.0, 42.0, 35.0, 28.0]
@@ -229,7 +231,7 @@ begin
       Color := Raw.Color(Red := 29, Green := 197, Blue := 29)
     )
   );
-  using const Style: C.Block of Api.Options := C.Allocate(1);
+  using const Style: C.Block of [Api.Options] := C.Allocate(1);
   Style.Store(
     0,
     Api.Options(
@@ -247,19 +249,19 @@ end procedure;
 
 procedure Runs(Ui: Raw.Context);
 begin
-  using const Labels: C.Block of cpointer of C.Char := C.Allocate(8);
+  using const Labels: C.Block of [cpointer of C.Char] := C.Allocate(8);
   SetLabels(Ui, Labels.Address(), ['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8']);
-  using const Items: C.Block of Api.Series := C.Allocate(3);
-  using const Values0: C.Block of float32 := C.Allocate(8);
+  using const Items: C.Block of [Api.Series] := C.Allocate(3);
+  using const Values0: C.Block of [float32] := C.Allocate(8);
   SetPoints(Values0.Address(), [112.0, 124.0, 131.0, 128.0, 140.0, 152.0, 149.0, 161.0]);
   Items.Store(0, Api.Series(Name := Text(Ui, 'Passed'), Values := Values0.Address(), Count := 8));
-  using const Values1: C.Block of float32 := C.Allocate(8);
+  using const Values1: C.Block of [float32] := C.Allocate(8);
   SetPoints(Values1.Address(), [9.0, 11.0, 8.0, 12.0, 10.0, 9.0, 13.0, 8.0]);
   Items.Store(1, Api.Series(Name := Text(Ui, 'Retried'), Values := Values1.Address(), Count := 8));
-  using const Values2: C.Block of float32 := C.Allocate(8);
+  using const Values2: C.Block of [float32] := C.Allocate(8);
   SetPoints(Values2.Address(), [4.0, 6.0, 3.0, 5.0, 7.0, 4.0, 6.0, 3.0]);
   Items.Store(2, Api.Series(Name := Text(Ui, 'Failed'), Values := Values2.Address(), Count := 8));
-  using const Style: C.Block of Api.Options := C.Allocate(1);
+  using const Style: C.Block of [Api.Options] := C.Allocate(1);
   Style.Store(
     0,
     Api.Options(Height := 200.0, Labels := Some(Labels.Address()), LabelCount := 8, Stacked := true)
@@ -269,12 +271,12 @@ end procedure;
 
 procedure Storage(Ui: Raw.Context; var Gray: boolean);
 begin
-  using const Parts: C.Block of Api.Part := C.Allocate(4);
+  using const Parts: C.Block of [Api.Part] := C.Allocate(4);
   Parts.Store(0, Api.Part(Name := Text(Ui, 'Photos'), Value := 81.0));
   Parts.Store(1, Api.Part(Name := Text(Ui, 'Video'), Value := 58.0));
   Parts.Store(2, Api.Part(Name := Text(Ui, 'Apps'), Value := 41.0));
   Parts.Store(3, Api.Part(Name := Text(Ui, 'Docs'), Value := 32.0));
-  using const Options: C.Block of Api.MeterOptions := C.Allocate(1);
+  using const Options: C.Block of [Api.MeterOptions] := C.Allocate(1);
   Options.Store(
     0,
     Api.MeterOptions(

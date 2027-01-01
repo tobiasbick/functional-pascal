@@ -51,7 +51,7 @@ end function;
 
 function Index(): Output.Outcome;
 begin
-  var Lines: string := '# Offline SDK guides'#10#10;
+  var Lines: string := '# Offline SDK guides' + #10 + #10;
   var Entries: array of string := [];
   for Item: Topic in Topics() do
     Lines := Lines + 'fpas doc ' + Item.Name + '  ' + Item.Summary + #10;
@@ -60,14 +60,20 @@ begin
     ];
   end for;
 
-  Lines := Lines + #10'Search headings and examples with fpas doc --search TEXT --scope guides.'#10;
+  Lines := Lines + #10 +
+    'Search headings and examples with fpas doc --search TEXT --scope guides.' + #10;
   return Output.Outcome(
     Document := Some(Lines),
     ExtraFields := ',"topics":[' + Strings.Join(Entries, ',') + ']'
   );
 end function;
 
-function Load(Root: string; Name: string; Title: option of string; AsJson: boolean): Output.Outcome;
+function Load(
+  Root: string;
+  Name: string;
+  Title: option of [string];
+  AsJson: boolean
+): Output.Outcome;
 begin
   const Path: string := Paths.Join(Root, Name + '.md', Paths.NativeStyle());
   case File.ReadText(Path) of
@@ -145,7 +151,7 @@ end function;
 
 // Find Query in the guides installed under Root. An alternate root can supply a subset.
 // Return None when no guide is readable.
-public function Find(Root: string; Query: string): option of array of Sections.Match;
+public function Find(Root: string; Query: string): option of [array of Sections.Match];
 requires (Root <> '') and (Query <> '');
 begin
   var Matches: array of Sections.Match := [];

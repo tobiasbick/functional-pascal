@@ -14,7 +14,5 @@ end function;
 
 begin
   discard Middle();
-end;
-
 end program;
 

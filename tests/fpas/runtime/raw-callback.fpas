@@ -113,7 +113,5 @@ begin
   if not CheckStack(cast 2 as uint64) then
     panic('Runtime stack storage overlapped');
   end if;
-end;
-
 end program;
 

@@ -179,7 +179,7 @@ public type Epoch = record
     Jd1: float64;
     Jd2: float64;
     Scale: TimeScale
-  ): result of (Epoch, AstronomyError);
+  ): result of [Epoch, AstronomyError];
   begin
     if (not IsFiniteFloat64(Jd1)) or (not IsFiniteFloat64(Jd2))
       or (not IsFiniteFloat64(Jd1 + Jd2))

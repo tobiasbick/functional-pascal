@@ -153,7 +153,7 @@ begin
     return;
   end if;
 
-  var Excludes: ArrayList.Buffer of string := ArrayList.Empty();
+  var Excludes: ArrayList.Buffer of [string] := ArrayList.Empty();
   for Value: Cli.Value in Call.GetValues('--exclude') do
     case Value of
       when Cli.Value.Text(const Pattern: string):

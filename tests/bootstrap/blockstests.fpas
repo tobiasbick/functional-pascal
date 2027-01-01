@@ -29,7 +29,7 @@ begin
   Harness.Write(
     Work.Directory,
     'fixture.fpas',
-    'program Fixture;'#10'begin'#10 + Body + #10'end;'#10'end program;'
+    'program Fixture;' + #10 + 'begin' + #10 + Body + #10 + 'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Diagnostic);
 end procedure;
@@ -40,9 +40,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture; type Point = record public X: int64; end record;'#10
-    'begin const P: Point := Point(X := 1); discard P with // no fields'#10
-    'end with; end; end program;'
+    'program Fixture; type Point = record public X: int64; end record;' + #10 +
+    'begin const P: Point := Point(X := 1); discard P with ( // no fields' + #10 +
+    '); end program;'
   );
 
   const Message: string := 'A record update needs a field assignment. Use the original value directly.';
@@ -65,7 +65,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declaration + #10'begin null; end; end program;'
+    'program Fixture;' + #10 + Declaration + #10 + 'begin null; end program;'
   );
   const Message: string := 'Remove public. Programs cannot export declarations.';
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, Message);
@@ -82,13 +82,13 @@ begin
   );
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Fixture; uses Limits as Values;'#10
-    'type Point = record public X: int64;'#10
-    '  public function Read(Self: Point): int64; begin return Self.X; end function;'#10
-    'end record;'#10
-    'begin const P: Point := Point(X := Values.Max);'#10
-    '  if P.Read() <> 42 then panic(''Unexpected value''); end if;'#10
-    'end; end program;'
+    'program Fixture; uses Limits as Values;' + #10 +
+    'type Point = record public X: int64;' + #10 +
+    '  public function Read(Self: Point): int64; begin return Self.X; end function;' + #10 +
+    'end record;' + #10 +
+    'begin const P: Point := Point(X := Values.Max);' + #10 +
+    '  if P.Read() <> 42 then panic(''Unexpected value''); end if;' + #10 +
+    'end program;'
   );
   Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
   Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');

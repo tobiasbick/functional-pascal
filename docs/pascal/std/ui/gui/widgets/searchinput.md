@@ -10,7 +10,8 @@ Use the search editor for a one-line filter. Its parameters are the ID, current 
 
 ```pascal fragment=gui-view
   const Sample: View := View.SearchInput(
-    'query', 'Release notes', function(Query: string): string begin
+    'query', 'Release notes', function(Query: string): string;
+    begin
       return Query;
     end function
   );

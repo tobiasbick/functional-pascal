@@ -22,13 +22,13 @@ uses Courier.Jump.Trace as Trace;
 uses Courier.Jump.View as View;
 
 // Interactive or scripted delivery in the desktop host.
-public type App = Desktop.Application of (Runner.State, Runner.Action, Feet.Contact, Runner.Picture);
+public type App = Desktop.Application of [Runner.State, Runner.Action, Feet.Contact, Runner.Picture];
 
-type Command = Host.Command of Runner.Action;
+type Command = Host.Command of [Runner.Action];
 
 function Input(
   Event: W.Event;
-  Context: Desktop.Context of Runner.State;
+  Context: Desktop.Context of [Runner.State];
   Scripted: boolean
 ): array of Command;
 begin
@@ -72,7 +72,7 @@ begin
     return [];
   end if;
 
-  const Mapped: option of Game.Action of Runner.Action := Runner.Key(
+  const Mapped: option of [Game.Action of [Runner.Action]] := Runner.Key(
     Context.Step + 1, Context.Sequence, Event.Code, Event.Pressed
   );
   return if Mapped is Some(_) then
@@ -95,13 +95,14 @@ begin
   end if;
   const Platforms: array of P.Platform := Course.Platforms();
   const Walk: Animation.Sequence := Atlas.Walk();
-  var Finished: option of function(
+  var Finished: option of [function(
     Model: Runner.State;
     Counters: Desktop.Statistics
-  ): boolean := None;
+  ): boolean] := None;
   if Once then
     Finished := Some(
-      function(Model: Runner.State; Counters: Desktop.Statistics): boolean begin
+      function(Model: Runner.State; Counters: Desktop.Statistics): boolean;
+      begin
         // Allow the last voice to report completion without holding a failed output open.
         const Quiet: boolean := (Counters.Audio.Submitted = Counters.Audio.Ended)
           or (Counters.Audio.Failures > 0) or (Counters.Steps >= Trace.Duration + 60);
@@ -118,13 +119,12 @@ begin
   return Desktop.Application(
     Initial := Initial, Assets := [Art.Load(), Atlas.Load(), Cargo.Load()],
     Controls := Some(Menu.Controls()),
-    Route := function(
-      Event: W.Event;
-      State: Desktop.Context of Runner.State
-    ): array of Command begin
+    Route := function(Event: W.Event; State: Desktop.Context of [Runner.State]): array of Command;
+    begin
       return Input(Event, State, Once);
     end function,
-    Draw := function(Picture: Runner.Picture; Port: G.Viewport): S.Scene begin
+    Draw := function(Picture: Runner.Picture; Port: G.Viewport): S.Scene;
+    begin
       return View.Draw(Picture, Platforms, Walk, Zoom, Port);
     end function,
     Effect := Feet.Sounds(), Finished := Finished

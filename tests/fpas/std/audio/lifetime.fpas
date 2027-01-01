@@ -9,7 +9,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Time as Time;
 
-function ShortSession(Within: Threads.Scope; Settings: A.Options): result of (int64, A.AudioError);
+function ShortSession(Within: Threads.Scope; Settings: A.Options): result of [int64, A.AudioError];
 begin
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, Settings);
   const Sound: A.Clip := try A.Clip.Tone(100.0, 1000);
@@ -18,7 +18,7 @@ begin
   return Ok(0);
 end function;
 
-function Reopen(Within: Threads.Scope): result of (int64, A.AudioError);
+function Reopen(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   Assert.IsTrue(
     ShortSession(Within, A.Options(MaxCommands := 0)) is Error(A.AudioError.InvalidOptions)
@@ -58,7 +58,7 @@ begin
   panic('The output thread did not respond');
 end function;
 
-function Wake(Within: Threads.Scope): result of (int64, A.AudioError);
+function Wake(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   using const Audio: A.Session := try A.Session.OpenSimulated(Within, A.Options());
   const Sound: A.Clip := try A.Clip.FromPcm(A.Format(), [1.0]);
@@ -85,7 +85,7 @@ begin
   Assert.Equal(1, Threads.Run(Wake, 1).Unwrap());
 end procedure;
 
-function CloseBoth(Within: Threads.Scope): result of (int64, A.AudioError);
+function CloseBoth(Within: Threads.Scope): result of [int64, A.AudioError];
 begin
   const Limits: A.Options := A.Options(BlockFrames := 2);
   using const First: A.Session := try A.Session.OpenSimulated(Within, Limits);

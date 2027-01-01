@@ -15,7 +15,7 @@ public type Active = record
   // Deadline in monotonic milliseconds for the opening reply.
   public Deadline: uint64;
   // Loop in file frames. The feed itself advances continuously across wraps.
-  public Repeat: option of Model.Loop;
+  public Repeat: option of [Model.Loop];
   // Number of file frames. Zero until the decoder reports the header.
   public Length: int64 := 0;
   // Generation that identifies the current file position.
@@ -65,7 +65,7 @@ public function Accept(
   var Stream: Active;
   var Live: Voices.Track;
   Reply: Protocol.Packet
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 requires Live.Feeding;
 begin
   case Reply of
@@ -83,7 +83,7 @@ begin
       Stream.Length := Frames;
       Live.Step := (Live.Step div Live.Layout.SampleRate) * Layout.SampleRate;
       Live.Layout := Layout;
-    when Protocol.Packet.Read(const Version: int64, const Data: result of (array of float32, Pcm.AudioError)):
+    when Protocol.Packet.Read(const Version: int64, const Data: result of [array of float32, Pcm.AudioError]):
       Stream.Busy := false;
       if Version = Stream.Version then
         const Samples: array of float32 := try Data;
@@ -105,7 +105,7 @@ public function Control(
   var Stream: Active;
   var Live: Voices.Track;
   Action: Model.Change
-): result of (boolean, Pcm.AudioError);
+): result of [boolean, Pcm.AudioError];
 requires Live.Feeding;
 begin
   if not ((Action is Model.Change.Seek(_)) or (Action is Model.Change.Repeat(_))) then
@@ -114,16 +114,16 @@ begin
 
   // Check positions against the file, using the same rules as a clip.
   // The opening reply checks a provisional position against the actual length.
-  var Cursor: Voices.Track := Live with
-    Feeding := false;
-    Frame := Stream.SourceFrame(Live.Frame);
+  var Cursor: Voices.Track := Live with (
+    Feeding := false,
+    Frame := Stream.SourceFrame(Live.Frame),
     Past := if Stream.Length = 0 then
       9223372036854775807
     else
       Stream.Length
-    end if;
-    Repeat := Stream.Repeat;
-  end with;
+    end if,
+    Repeat := Stream.Repeat
+  );
   const Done: boolean := try Voices.Control(var Cursor, Action);
   if Stream.Version = 9223372036854775807 then
     return Error(Pcm.AudioError.LimitExceeded);

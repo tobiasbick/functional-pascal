@@ -13,14 +13,14 @@ type UnitState = record
   Points: int64 := 5;
 end record;
 
-type Owner = Host.Session of (UnitState, int64, string, float64);
+type Owner = Host.Session of [UnitState, int64, string, float64];
 
-type Outcome = result of (boolean, Host.HostError);
+type Outcome = result of [boolean, Host.HostError];
 
 function Move(
   Previous: UnitState;
-  Tick: Game.Tick of int64
-): Game.Transition of (UnitState, string);
+  Tick: Game.Tick of [int64]
+): Game.Transition of [UnitState, string];
 begin
   Assert.Equal(1, Tick.Actions.Length());
   const Distance: int64 := Tick.Actions[0].Value;
@@ -38,7 +38,7 @@ end function;
 
 function Open(Within: Threads.Scope; Mode: Game.Mode): Owner;
 begin
-  const Initial: Game.Session of (UnitState, int64, string, float64) := Game.Start(
+  const Initial: Game.Session of [UnitState, int64, string, float64] := Game.Start(
     UnitState(), Move, View, Game.Options(Mode := Mode)
   ).Unwrap();
   return Host.Open(Within, Initial, 1, None);
@@ -53,7 +53,7 @@ begin
     Host.Command.Input(Game.Action(Target := 1, Sequence := 0, Value := 4))
   );
   discard try Host.Send(var State, Host.Command.Animate(100, 25));
-  const Start: Host.Pass of string := try Host.Pump(var State, 1000);
+  const Start: Host.Pass of [string] := try Host.Pump(var State, 1000);
   Assert.Equal(1, Start.Steps);
   Assert.Equal('move', Host.TakeLive(var Cursor, Start)[0].Value);
   Assert.Equal(3.0, State.Describe());
@@ -63,12 +63,12 @@ begin
   Assert.Equal(UnitState(Cell := 7, Points := 1), State.Snapshot().Model());
 
   discard try Host.Send(var State, Host.Command.Redraw);
-  const Resize: Host.Pass of string := try Host.Pump(var State, 1019);
+  const Resize: Host.Pass of [string] := try Host.Pump(var State, 1019);
   Assert.IsTrue(Resize.Draw);
   Assert.Equal(1025, Resize.DeadlineNs.Unwrap());
   Assert.Equal(3.0, State.Describe());
   discard try Host.Send(var State, Host.Command.FrameAt(1070));
-  const Half: Host.Pass of string := try Host.Pump(var State, 1052);
+  const Half: Host.Pass of [string] := try Host.Pump(var State, 1052);
   Assert.IsTrue(Half.Draw);
   Assert.Equal(0, Half.Steps);
   Assert.Equal(1070, Half.DeadlineNs.Unwrap());
@@ -78,22 +78,22 @@ begin
   );
 
   discard try Host.Send(var State, Host.Command.Suspend(true));
-  const Hidden: Host.Pass of string := try Host.Pump(var State, 5000);
+  const Hidden: Host.Pass of [string] := try Host.Pump(var State, 5000);
   Assert.IsFalse(Hidden.Draw);
   Assert.IsTrue(Hidden.DeadlineNs is None);
   discard try Host.Send(var State, Host.Command.Pause(true));
   discard try Host.Send(var State, Host.Command.Suspend(false));
-  const Paused: Host.Pass of string := try Host.Pump(var State, 6000);
+  const Paused: Host.Pass of [string] := try Host.Pump(var State, 6000);
   Assert.IsTrue(Paused.Draw);
   Assert.IsTrue(Paused.DeadlineNs is None);
   Assert.Equal(5.0, State.Describe());
   discard try Host.Send(var State, Host.Command.Pause(false));
-  const Resume: Host.Pass of string := try Host.Pump(var State, 7000);
+  const Resume: Host.Pass of [string] := try Host.Pump(var State, 7000);
   Assert.Equal(7023, Resume.DeadlineNs.Unwrap());
   if Skip then
     discard try Host.Send(var State, Host.Command.Skip);
   end if;
-  const Final: Host.Pass of string := try Host.Pump(
+  const Final: Host.Pass of [string] := try Host.Pump(
     var State, if Skip then
       7001
     else
@@ -108,7 +108,7 @@ begin
   Assert.Equal(7.0, State.Describe());
   Assert.Equal(1, State.Snapshot().StepNumber());
   Assert.Equal(UnitState(Cell := 7, Points := 1), State.Snapshot().Model());
-  const Idle: Host.Pass of string := try Host.Pump(var State, 8000);
+  const Idle: Host.Pass of [string] := try Host.Pump(var State, 8000);
   Assert.IsFalse(Idle.Draw);
   Assert.IsTrue(Idle.DeadlineNs is None);
   Host.Close(var State);
@@ -145,19 +145,19 @@ begin
   end for;
 
   discard try Host.Send(var State, Host.Command.Skip);
-  const First: Host.Pass of string := try Host.Pump(var State, 0);
+  const First: Host.Pass of [string] := try Host.Pump(var State, 0);
   Assert.Equal(4.0, State.Describe());
   Assert.Equal(0, First.DeadlineNs.Unwrap());
-  const Second: Host.Pass of string := try Host.Pump(var State, 1);
+  const Second: Host.Pass of [string] := try Host.Pump(var State, 1);
   Assert.Equal(5, Second.DeadlineNs.Unwrap());
   Assert.Equal(4.0, State.Describe());
-  const Almost: Host.Pass of string := try Host.Pump(var State, 10);
+  const Almost: Host.Pass of [string] := try Host.Pump(var State, 10);
   Assert.Equal(0, Almost.Steps);
   Assert.Equal(11, Almost.DeadlineNs.Unwrap());
-  const Arrived: Host.Pass of string := try Host.Pump(var State, 11);
+  const Arrived: Host.Pass of [string] := try Host.Pump(var State, 11);
   Assert.Equal(11, Arrived.DeadlineNs.Unwrap());
   Assert.Equal(5.0, State.Describe());
-  const Third: Host.Pass of string := try Host.Pump(var State, 11);
+  const Third: Host.Pass of [string] := try Host.Pump(var State, 11);
   Assert.Equal(1, Third.Steps);
   Assert.Equal(3, State.Snapshot().StepNumber());
   Host.Close(var State);

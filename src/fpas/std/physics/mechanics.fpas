@@ -158,7 +158,7 @@ public type StaticFrictionResult = record
   public Slips: boolean;
 end record;
 
-function DurationSeconds(Elapsed: Units.Duration): result of (float64, PhysicsError);
+function DurationSeconds(Elapsed: Units.Duration): result of [float64, PhysicsError];
 begin
   const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
   if Nanos < 0 then
@@ -176,7 +176,7 @@ function ConstantVelocityPosScalar(
   X0: float64;
   V: float64;
   Seconds: float64
-): result of (float64, PhysicsError);
+): result of [float64, PhysicsError];
 begin
   return Model.CheckedFloat64(X0 + V * Seconds);
 end function;
@@ -185,7 +185,7 @@ function ConstantAccelerationVelScalar(
   V0: float64;
   A: float64;
   Seconds: float64
-): result of (float64, PhysicsError);
+): result of [float64, PhysicsError];
 begin
   return Model.CheckedFloat64(V0 + A * Seconds);
 end function;
@@ -195,7 +195,7 @@ function ConstantAccelerationPosScalar(
   V0: float64;
   A: float64;
   Seconds: float64
-): result of (float64, PhysicsError);
+): result of [float64, PhysicsError];
 begin
   const Displacement: float64 := V0 * Seconds + 0.5 * A * Seconds * Seconds;
   return Model.CheckedFloat64(X0 + Displacement);
@@ -207,7 +207,7 @@ public function ConstantVelocityPosition1D(
   InitialPosition: Units.Length;
   Velocity: Units.Speed;
   Elapsed: Units.Duration
-): result of (Units.Length, PhysicsError);
+): result of [Units.Length, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -228,7 +228,7 @@ public function ConstantAccelerationVelocity1D(
   InitialVelocity: Units.Speed;
   Rate: Units.Acceleration;
   Elapsed: Units.Duration
-): result of (Units.Speed, PhysicsError);
+): result of [Units.Speed, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -249,7 +249,7 @@ public function ConstantAccelerationDisplacement1D(
   InitialVelocity: Units.Speed;
   Rate: Units.Acceleration;
   Elapsed: Units.Duration
-): result of (Units.Length, PhysicsError);
+): result of [Units.Length, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -269,7 +269,7 @@ public function ConstantAccelerationPosition1D(
   InitialVelocity: Units.Speed;
   Rate: Units.Acceleration;
   Elapsed: Units.Duration
-): result of (Units.Length, PhysicsError);
+): result of [Units.Length, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -291,7 +291,7 @@ public function ConstantVelocityPosition3D(
   InitialPosition: Vec.Position3;
   Velocity: Vec.Velocity3;
   Elapsed: Units.Duration
-): result of (Vec.Position3, PhysicsError);
+): result of [Vec.Position3, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -322,7 +322,7 @@ public function ConstantAccelerationVelocity3D(
   InitialVelocity: Vec.Velocity3;
   Rate: Vec.Acceleration3;
   Elapsed: Units.Duration
-): result of (Vec.Velocity3, PhysicsError);
+): result of [Vec.Velocity3, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -354,7 +354,7 @@ public function ConstantAccelerationPosition3D(
   InitialVelocity: Vec.Velocity3;
   Rate: Vec.Acceleration3;
   Elapsed: Units.Duration
-): result of (Vec.Position3, PhysicsError);
+): result of [Vec.Position3, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -387,7 +387,7 @@ end function;
 public function Force1D(
   Matter: Units.Mass;
   Rate: Units.Acceleration
-): result of (Units.Force, PhysicsError);
+): result of [Units.Force, PhysicsError];
 begin
   return case Units.ForceFromMassAndAcceleration(Matter, Rate) of
     when Ok(const ForceValue: Units.Force): Ok(ForceValue);
@@ -400,7 +400,7 @@ end function;
 public function Force3D(
   Matter: Units.Mass;
   Rate: Vec.Acceleration3
-): result of (Vec.Force3, PhysicsError);
+): result of [Vec.Force3, PhysicsError];
 begin
   return case Vec.ForceFromMassAndAcceleration3(Matter, Rate) of
     when Ok(const ForceValue: Vec.Force3): Ok(ForceValue);
@@ -413,7 +413,7 @@ end function;
 public function Momentum1D(
   Matter: Units.Mass;
   Velocity: Units.Speed
-): result of (Momentum, PhysicsError);
+): result of [Momentum, PhysicsError];
 begin
   const Value: float64 := try Model.CheckedFloat64(
     Matter.ToKilograms() * Velocity.ToMetersPerSecond()
@@ -426,7 +426,7 @@ end function;
 public function MomentumFromVelocity3D(
   Matter: Units.Mass;
   Velocity: Vec.Velocity3
-): result of (Momentum3, PhysicsError);
+): result of [Momentum3, PhysicsError];
 begin
   const MassKg: float64 := Matter.ToKilograms();
   const PX: float64 := try Model.CheckedFloat64(MassKg * Velocity.X().ToMetersPerSecond());
@@ -440,7 +440,7 @@ end function;
 public function Impulse1D(
   Applied: Units.Force;
   Elapsed: Units.Duration
-): result of (Momentum, PhysicsError);
+): result of [Momentum, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -456,7 +456,7 @@ end function;
 public function Impulse3D(
   Applied: Vec.Force3;
   Elapsed: Units.Duration
-): result of (Momentum3, PhysicsError);
+): result of [Momentum3, PhysicsError];
 begin
   const Seconds: float64 := try DurationSeconds(Elapsed);
   if Seconds = 0.0 then
@@ -474,7 +474,7 @@ end function;
 public function Work1D(
   Applied: Units.Force;
   Displacement: Units.Length
-): result of (Units.Energy, PhysicsError);
+): result of [Units.Energy, PhysicsError];
 begin
   return case Units.WorkFromForceAndDistance(Applied, Displacement) of
     when Ok(const EnergyValue: Units.Energy): Ok(EnergyValue);
@@ -487,7 +487,7 @@ end function;
 public function Work3D(
   Applied: Vec.Force3;
   Displacement: Vec.Displacement3
-): result of (Units.Energy, PhysicsError);
+): result of [Units.Energy, PhysicsError];
 begin
   return case Vec.Work3(Applied, Displacement) of
     when Ok(const EnergyValue: Units.Energy): Ok(EnergyValue);
@@ -500,8 +500,8 @@ end function;
 public function KineticEnergy1D(
   Matter: Units.Mass;
   Velocity: Units.Speed
-): result of (Units.Energy, PhysicsError);
-ensures (Result: result of (Units.Energy, PhysicsError)): not Result.IsOk()
+): result of [Units.Energy, PhysicsError];
+ensures (Result: result of [Units.Energy, PhysicsError]): not Result.IsOk()
   or (Result.Unwrap().ToJoules() >= 0.0);
 begin
   const Speed: float64 := Velocity.ToMetersPerSecond();
@@ -514,8 +514,8 @@ end function;
 public function KineticEnergy3D(
   Matter: Units.Mass;
   Velocity: Vec.Velocity3
-): result of (Units.Energy, PhysicsError);
-ensures (Result: result of (Units.Energy, PhysicsError)): not Result.IsOk()
+): result of [Units.Energy, PhysicsError];
+ensures (Result: result of [Units.Energy, PhysicsError]): not Result.IsOk()
   or (Result.Unwrap().ToJoules() >= 0.0);
 begin
   const Speed: float64 := Model.Norm3(
@@ -532,7 +532,7 @@ end function;
 public function PowerFromWorkAndDuration(
   WorkDone: Units.Energy;
   Elapsed: Units.Duration
-): result of (Units.Power, PhysicsError);
+): result of [Units.Power, PhysicsError];
 begin
   return case Units.PowerFromEnergyAndDuration(WorkDone, Elapsed) of
     when Ok(const PowerValue: Units.Power): Ok(PowerValue);
@@ -545,7 +545,7 @@ end function;
 public function InstantaneousPower3D(
   Applied: Vec.Force3;
   Velocity: Vec.Velocity3
-): result of (Units.Power, PhysicsError);
+): result of [Units.Power, PhysicsError];
 begin
   const Total: float64 := Applied.X().ToNewtons() * Velocity.X().ToMetersPerSecond() +
     Applied.Y().ToNewtons() * Velocity.Y().ToMetersPerSecond() +
@@ -559,7 +559,7 @@ end function;
 public function Torque1D(
   LeverArm: Units.Length;
   PerpendicularForce: Units.Force
-): result of (Units.Torque, PhysicsError);
+): result of [Units.Torque, PhysicsError];
 begin
   return case Units.TorqueFromLeverAndForce(LeverArm, PerpendicularForce) of
     when Ok(const TorqueValue: Units.Torque): Ok(TorqueValue);
@@ -572,7 +572,7 @@ end function;
 public function Torque3D(
   LeverArm: Vec.Displacement3;
   Applied: Vec.Force3
-): result of (Vec.Torque3, PhysicsError);
+): result of [Vec.Torque3, PhysicsError];
 begin
   return case Vec.Torque3FromLeverAndForce(LeverArm, Applied) of
     when Ok(const TorqueValue: Vec.Torque3): Ok(TorqueValue);
@@ -585,8 +585,8 @@ end function;
 public function MaxStaticFriction(
   NormalForce: Units.Force;
   StaticCoefficient: float64
-): result of (Units.Force, PhysicsError);
-ensures (Result: result of (Units.Force, PhysicsError)): not Result.IsOk()
+): result of [Units.Force, PhysicsError];
+ensures (Result: result of [Units.Force, PhysicsError]): not Result.IsOk()
   or (Result.Unwrap().ToNewtons() >= 0.0);
 begin
   const NormalNewtons: float64 := NormalForce.ToNewtons();
@@ -607,7 +607,7 @@ public function StaticFriction3D(
   NormalForce: Units.Force;
   AppliedForce: Vec.Force3;
   StaticCoefficient: float64
-): result of (StaticFrictionResult, PhysicsError);
+): result of [StaticFrictionResult, PhysicsError];
 begin
   const NormalNewtons: float64 := NormalForce.ToNewtons();
   if (NormalNewtons < 0.0) or (StaticCoefficient < 0.0) then
@@ -665,7 +665,7 @@ public function SlidingFriction3D(
   NormalForce: Units.Force;
   RelativeVelocity: Vec.Velocity3;
   KineticCoefficient: float64
-): result of (Vec.Force3, PhysicsError);
+): result of [Vec.Force3, PhysicsError];
 begin
   const NormalNewtons: float64 := NormalForce.ToNewtons();
   if (NormalNewtons < 0.0) or (KineticCoefficient < 0.0) then

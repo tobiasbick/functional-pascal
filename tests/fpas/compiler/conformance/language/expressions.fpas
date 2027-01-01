@@ -34,7 +34,7 @@ end procedure;
 procedure RejectsOnlyVarBindingsCanBeAssigned();
 begin
   Harness.RejectStatements(
-    '  const A: int64 := 1;'#10
+    '  const A: int64 := 1;' + #10 +
     '  A := 2;', ['Only var bindings can be assigned']
   );
 end procedure;
@@ -43,7 +43,7 @@ end procedure;
 procedure RejectsDuplicateNameA();
 begin
   Harness.RejectStatements(
-    '  var A: int64 := 1;'#10
+    '  var A: int64 := 1;' + #10 +
     '  var A: int64 := 2;', ['Duplicate name A']
   );
 end procedure;
@@ -64,7 +64,7 @@ end procedure;
 procedure RejectsABodyNeedsAStatement();
 begin
   Harness.RejectStatements(
-    '  while true do'#10
+    '  while true do' + #10 +
     '  end while;', ['A body needs a statement']
   );
 end procedure;
@@ -290,12 +290,12 @@ begin
   end for;
 
   Harness.RejectDeclarations(
-    'function Fill(Width: int32; Fraction: float64): uint32;'#10 +
+    'function Fill(Width: int32; Fraction: float64): uint32;' + #10 +
     'begin return cast (cast (Width - 2) as float64 * Fraction) as uint32; end function;',
     ['error FP3100', 'Std.Math.Round']
   );
   Harness.RejectDeclarations(
-    'function Floor(X: float64): float64; begin return X; end function;'#10 +
+    'function Floor(X: float64): float64; begin return X; end function;' + #10 +
     'function F(X: float64): int64; begin return cast Floor(X) as int64; end function;',
     ['error FP3100']
   );
@@ -313,19 +313,20 @@ end procedure;
 procedure BuildsProvenFloatCastsAndExplicitExactConversions();
 begin
   Harness.RunSource(
-    'program Pixels; uses Std.Math as M;'#10 +
-    'function Draw(X: float64): int32; begin'#10 +
-    '  const Low: float64 := M.Floor(X);'#10 +
-    '  const High: float64 := if X > 0.0 then M.Ceiling(X) else 0.0 end if;'#10 +
-    '  return cast ((High - Low) * 2.0) as int32;'#10 +
-    'end function;'#10 +
-    'begin'#10 +
-    '  if (Draw(3.2) <> 2) or (cast M.Truncate(-1.75) as int64 <> -1)'#10 +
-    '    or (cast M.Round(2.5) as int8 <> 2) or (cast M.RoundAwayFromZero(2.5) as uint8 <> 3)'#10 +
-    '    or (cast 42.0 as int32 <> 42) or (M.ExactInt64(-3.0) <> -3)'#10 +
-    '    or (M.ExactUInt128(18446744073709551617.0) <> 18446744073709551617)'#10 +
-    '  then panic(''incorrect conversion''); end if;'#10 +
-    'end; end program;', 0, '', []
+    'program Pixels; uses Std.Math as M;' + #10 +
+    'function Draw(X: float64): int32; begin' + #10 +
+    '  const Low: float64 := M.Floor(X);' + #10 +
+    '  const High: float64 := if X > 0.0 then M.Ceiling(X) else 0.0 end if;' + #10 +
+    '  return cast ((High - Low) * 2.0) as int32;' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  if (Draw(3.2) <> 2) or (cast M.Truncate(-1.75) as int64 <> -1)' + #10 +
+    '    or (cast M.Round(2.5) as int8 <> 2) or (cast M.RoundAwayFromZero(2.5) as uint8 <> 3)' +
+    #10 +
+    '    or (cast 42.0 as int32 <> 42) or (M.ExactInt64(-3.0) <> -3)' + #10 +
+    '    or (M.ExactUInt128(18446744073709551617.0) <> 18446744073709551617)' + #10 +
+    '  then panic(''incorrect conversion''); end if;' + #10 +
+    'end program;', 0, '', []
   );
 end procedure;
 
@@ -339,7 +340,7 @@ end procedure;
 procedure RejectsUnaryMinusRequiresASignedNumericType();
 begin
   Harness.RejectStatements(
-    '  const A: uint8 := 1;'#10
+    '  const A: uint8 := 1;' + #10 +
     '  discard -A;', ['Unary minus requires a signed numeric type']
   );
 end procedure;
@@ -377,7 +378,10 @@ end procedure;
 @Test.Fact
 procedure RejectsUntilNeedsABooleanCondition();
 begin
-  Harness.RejectStatements('  repeat null; until 1;', ['until needs a boolean condition']);
+  Harness.RejectStatements(
+    '  repeat null; end repeat until 1;',
+    ['until needs a boolean condition']
+  );
 end procedure;
 
 @Test.Fact
@@ -399,7 +403,7 @@ end procedure;
 procedure RejectsPatternBindingsAreNotAllowedInIsExpressions();
 begin
   Harness.RejectStatements(
-    '  const Opt: option of int64 := Some(1);'#10
+    '  const Opt: option of [int64] := Some(1);' + #10 +
     '  discard Opt is Some(const X: int64);', ['Pattern bindings are not allowed in is expressions']
   );
 end procedure;
@@ -420,7 +424,7 @@ begin
     'program Fixture; uses Std.Process as Process; uses Std.Io.Fs.Native as Files; ' +
     'begin discard Process.Environment(Name := ''FPAS_NAMED_ARGUMENT_PROBE''); ' +
     'discard Files.ReadBytes(Path := ''missing.txt''); Process.SetExitCode(Code := 0); ' +
-    'end; end program;',
+    'end program;',
     0, '', []
   );
 end procedure;
@@ -447,7 +451,7 @@ end procedure;
 procedure RejectsTryOnAnOptionRequiresARoutineReturningAn();
 begin
   Harness.RejectStatements(
-    '  const Opt: option of int64 := Some(1);'#10
+    '  const Opt: option of [int64] := Some(1);' + #10 +
     '  discard try Opt;', ['try on an option requires a routine returning an option']
   );
 end procedure;
@@ -497,7 +501,7 @@ end procedure;
 procedure RejectsBitIndexPastTheWidth();
 begin
   Harness.RejectStatements(
-    '  var Test: uint8 := 1;'#10
+    '  var Test: uint8 := 1;' + #10 +
     '  discard Test[8];', ['Bit index is outside the integer width']
   );
 end procedure;
@@ -512,7 +516,7 @@ end procedure;
 procedure RejectsSliceValueThatDoesNotFit();
 begin
   Harness.RejectStatements(
-    '  var Test: uint8 := 0;'#10
+    '  var Test: uint8 := 0;' + #10 +
     '  Test[0..1] := 4;', ['Value does not fit the selected bits']
   );
 end procedure;
@@ -521,7 +525,7 @@ end procedure;
 procedure RejectsNegativePartialSlice();
 begin
   Harness.RejectStatements(
-    '  var Test: int8 := 0;'#10
+    '  var Test: int8 := 0;' + #10 +
     '  Test[0..6] := -1;', ['Value does not fit the selected bits']
   );
 end procedure;
@@ -539,7 +543,7 @@ end procedure;
 procedure RejectsOversizedComparisonOperand();
 begin
   Harness.RejectStatements(
-    '  const Small: uint8 := 2;'#10
+    '  const Small: uint8 := 2;' + #10 +
     '  discard 256 = Small;', ['Integer literal out of range']
   );
 end procedure;
@@ -566,13 +570,13 @@ end procedure;
 procedure BitChecksDistinguishConstantsAndMutableLocals();
 begin
   Harness.RunSource(
-    'program Test;'#10'begin'#10
-    '  const Index: uint8 := 7; const One: uint8 := 1; const High: uint8 := One shl 7;'#10
-    '  if not High[Index] then panic(''bad bit''); end if;'#10
-    '  var Mutable: uint8 := 8; Mutable := 2;'#10
-    '  var Word: uint8 := 0; Word[0..1] := Mutable;'#10
-    '  if Word <> 2 then panic(''bad write''); end if;'#10
-    'end; end program;'#10,
+    'program Test;' + #10 + 'begin' + #10 +
+    '  const Index: uint8 := 7; const One: uint8 := 1; const High: uint8 := One shl 7;' + #10 +
+    '  if not High[Index] then panic(''bad bit''); end if;' + #10 +
+    '  var Mutable: uint8 := 8; Mutable := 2;' + #10 +
+    '  var Word: uint8 := 0; Word[0..1] := Mutable;' + #10 +
+    '  if Word <> 2 then panic(''bad write''); end if;' + #10 +
+    'end program;' + #10,
     0, '', []
   );
 end procedure;

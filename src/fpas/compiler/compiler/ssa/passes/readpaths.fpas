@@ -35,7 +35,7 @@ end function;
 
 // Report whether Step reads input Index without escaping it, including known read-only callees.
 public function ReadsCall(
-  ReadOnly: ArrayList.Buffer of array of boolean;
+  ReadOnly: ArrayList.Buffer of [array of boolean];
   Step: Ssa.Instruction;
   Index: int64
 ): boolean;

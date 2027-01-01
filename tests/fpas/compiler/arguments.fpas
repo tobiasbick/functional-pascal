@@ -16,7 +16,5 @@ begin
 
     Console.WriteLn('arguments ok');
   end if;
-end;
-
 end program;
 

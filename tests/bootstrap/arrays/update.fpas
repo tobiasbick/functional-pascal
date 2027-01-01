@@ -37,7 +37,8 @@ end procedure;
 
 function Watch(Data: array of uint8): function(): uint8;
 begin
-  return function(): uint8 begin
+  return function(): uint8;
+  begin
     return Data[0];
   end function;
 end function;
@@ -127,7 +128,5 @@ begin
 
   CheckAliases();
   CheckEscapes();
-end;
-
 end program;
 

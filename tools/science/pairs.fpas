@@ -84,7 +84,5 @@ begin
       Measure(Input[0], Args, I mod 2 = 0, I, var Expected);
     end for;
   end if;
-end;
-
 end program;
 

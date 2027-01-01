@@ -49,170 +49,195 @@ end procedure;
 
 function ParityModelSource(): string;
 begin
-  return 'unit App.Model;'#10#10 +
-    'public type Status = enum'#10 +
-    '  Pending;'#10 +
-    '  Active;'#10 +
-    '  Closed;'#10 +
-    'end enum;'#10#10 +
-    'public type Address = record'#10 +
-    '  public City: string;'#10 +
-    '  public Zip: int32;'#10 +
-    'end record;'#10#10 +
-    'public type Profile = record'#10 +
-    '  public Id: int64;'#10 +
-    '  public Nickname: option of string;'#10 +
-    '  public Tags: array of string;'#10 +
-    '  public Home: Address;'#10 +
-    '  public State: Status;'#10 +
-    'end record;'#10#10 +
-    'end unit;'#10;
+  return 'unit App.Model;' + #10 + #10 +
+    'public type Status = enum' + #10 +
+    '  Pending;' + #10 +
+    '  Active;' + #10 +
+    '  Closed;' + #10 +
+    'end enum;' + #10 + #10 +
+    'public type Address = record' + #10 +
+    '  public City: string;' + #10 +
+    '  public Zip: int32;' + #10 +
+    'end record;' + #10 + #10 +
+    'public type Profile = record' + #10 +
+    '  public Id: int64;' + #10 +
+    '  public Nickname: option of [string];' + #10 +
+    '  public Tags: array of string;' + #10 +
+    '  public Home: Address;' + #10 +
+    '  public State: Status;' + #10 +
+    'end record;' + #10 + #10 +
+    'end unit;' + #10;
 end function;
 
 function ParityMainSource(): string;
 begin
-  return 'program Main;'#10#10 +
-    'uses Std.Collections.ArrayList as List;'#10 +
-    'uses Std.Console as Console;'#10 +
-    'uses Std.Text.Json as Json;'#10 +
-    'uses Std.Text.Json.Codec as Codec;'#10 +
-    'uses Std.Text.Json.Writer as Writer;'#10#10 +
-    'uses App.JsonCodecs as Gen;'#10 +
-    'uses App.Model as M;'#10#10 +
-    'function StringOfBytes(Data: array of uint8): string;'#10 +
-    'begin'#10 +
-    '  var Text: string := '''';'#10 +
-    '  for B: uint8 in Data do'#10 +
-    '    Text := Text + string.FromCodePoint(cast B as int64);'#10 +
-    '  end for;'#10 +
-    '  return Text;'#10 +
-    'end function;'#10#10 +
-    'function HandDecodeStatus(Doc: Json.JsonDocument; Index: int64; Path: string): result of (M.Status, Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  const Raw: string := try Codec.DecodeString(Doc, Index, Path);'#10 +
-    '  return case Raw of'#10 +
-    '    when ''Pending'': Ok(M.Status.Pending);'#10 +
-    '    when ''Active'': Ok(M.Status.Active);'#10 +
-    '    when ''Closed'': Ok(M.Status.Closed);'#10 +
-    '    else Error(Codec.InvalidVariantError(''App.Model.Status'', Raw, Path, Doc.GetNode(Index).Position));'#10 +
-    '  end case;'#10 +
-    'end function;'#10#10 +
-    'function HandDecodeAddress(Doc: Json.JsonDocument; Index: int64; Path: string): result of (M.Address, Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);'#10 +
-    '  discard try Codec.RejectUnknownFields(Doc, Obj, [''City'', ''Zip''], Path);'#10 +
-    '  const At0: int64 := try Codec.RequireField(Doc, Obj, ''City'', Path);'#10 +
-    '  const City: string := try Codec.DecodeString(Doc, At0, Codec.FieldPath(Path, ''City''));'#10 +
-    '  const At1: int64 := try Codec.RequireField(Doc, Obj, ''Zip'', Path);'#10 +
-    '  const Zip: int32 := try Codec.DecodeInt32(Doc, At1, Codec.FieldPath(Path, ''Zip''));'#10 +
-    '  return Ok(M.Address(City := City, Zip := Zip));'#10 +
-    'end function;'#10#10 +
-    'function HandDecodeProfile(Bytes: array of uint8): result of (M.Profile, Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  const Doc: Json.JsonDocument := try Codec.ParseDocument(Bytes);'#10 +
-    '  const Path: string := Codec.RootPath();'#10 +
-    '  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Doc.Root, Path);'#10 +
-    '  discard try Codec.RejectUnknownFields(Doc, Obj, [''Id'', ''Nickname'', ''Tags'', ''Home'', ''State''], Path);'#10 +
-    '  const At0: int64 := try Codec.RequireField(Doc, Obj, ''Id'', Path);'#10 +
-    '  const Id: int64 := try Codec.DecodeInt64(Doc, At0, Codec.FieldPath(Path, ''Id''));'#10 +
-    '  var Nickname: option of string := None;'#10 +
-    '  case Codec.OptionalField(Doc, Obj, ''Nickname'') of'#10 +
-    '    when Some(const At1: int64):'#10 +
-    '      const Val1: string := try Codec.DecodeString(Doc, At1, Codec.FieldPath(Path, ''Nickname''));'#10 +
-    '      Nickname := Some(Val1);'#10 +
-    '    when None:'#10 +
-    '      null;'#10 +
-    '  end case;'#10 +
-    '  const At2: int64 := try Codec.RequireField(Doc, Obj, ''Tags'', Path);'#10 +
-    '  const RawTags: array of int64 := try Codec.RequireArray(Doc, At2, Codec.FieldPath(Path, ''Tags''));'#10 +
-    '  var Tags: List.Buffer of string := List.Empty();'#10 +
-    '  for I: int64 := 0 to RawTags.Length() - 1 do'#10 +
-    '    const Tag: string := try Codec.DecodeString(Doc, RawTags[I], Codec.IndexPath(Codec.FieldPath(Path, ''Tags''), I));'#10 +
-    '    List.Append(var Tags, Tag);'#10 +
-    '  end for;'#10 +
-    '  const At3: int64 := try Codec.RequireField(Doc, Obj, ''Home'', Path);'#10 +
-    '  const Home: M.Address := try HandDecodeAddress(Doc, At3, Codec.FieldPath(Path, ''Home''));'#10 +
-    '  const At4: int64 := try Codec.RequireField(Doc, Obj, ''State'', Path);'#10 +
-    '  const State: M.Status := try HandDecodeStatus(Doc, At4, Codec.FieldPath(Path, ''State''));'#10 +
-    '  return Ok(M.Profile(Id := Id, Nickname := Nickname, Tags := List.Finish(Tags), Home := Home, State := State));'#10 +
-    'end function;'#10#10 +
-    'function HandEncodeProfile(Item: M.Profile): result of (array of uint8, Codec.CodecError);'#10 +
-    'begin'#10 +
-    '  const Path: string := Codec.RootPath();'#10 +
-    '  var Nick: Writer.Value := Codec.EncodeNull();'#10 +
-    '  case Item.Nickname of'#10 +
-    '    when Some(const Text: string):'#10 +
-    '      Nick := Codec.EncodeString(Text);'#10 +
-    '    when None:'#10 +
-    '      null;'#10 +
-    '  end case;'#10 +
-    '  var EncTags: List.Buffer of Writer.Value := List.Empty();'#10 +
-    '  for Tag: string in Item.Tags do'#10 +
-    '    List.Append(var EncTags, Codec.EncodeString(Tag));'#10 +
-    '  end for;'#10 +
-    '  const TagsVal: Writer.Value := try Codec.EncodeArray(List.Finish(EncTags), Codec.FieldPath(Path, ''Tags''));'#10 +
-    '  const HomeVal: Writer.Value := try Codec.EncodeObject(['#10 +
-    '    Writer.Field(Name := ''City'', Item := Codec.EncodeString(Item.Home.City)),'#10 +
-    '    Writer.Field(Name := ''Zip'', Item := Codec.EncodeInt64(cast Item.Home.Zip as int64))'#10 +
-    '  ], Codec.FieldPath(Path, ''Home''));'#10 +
-    '  const StateText: string := case Item.State of'#10 +
-    '    when M.Status.Pending: ''Pending'';'#10 +
-    '    when M.Status.Active: ''Active'';'#10 +
-    '    when M.Status.Closed: ''Closed'';'#10 +
-    '  end case;'#10 +
-    '  const RootVal: Writer.Value := try Codec.EncodeObject(['#10 +
-    '    Writer.Field(Name := ''Id'', Item := Codec.EncodeInt64(Item.Id)),'#10 +
-    '    Writer.Field(Name := ''Nickname'', Item := Nick),'#10 +
-    '    Writer.Field(Name := ''Tags'', Item := TagsVal),'#10 +
-    '    Writer.Field(Name := ''Home'', Item := HomeVal),'#10 +
-    '    Writer.Field(Name := ''State'', Item := Codec.EncodeString(StateText))'#10 +
-    '  ], Path);'#10 +
-    '  return Ok(Codec.FinishBytes(RootVal));'#10 +
-    'end function;'#10#10 +
-    'procedure CheckRoundTrip(Input: string);'#10 +
-    'begin'#10 +
-    '  const Raw: array of uint8 := Input.ToUtf8Bytes();'#10 +
-    '  const A: M.Profile := Gen.DecodeProfile(Raw).Unwrap();'#10 +
-    '  const B: M.Profile := HandDecodeProfile(Raw).Unwrap();'#10 +
-    '  if A <> B then panic(''decode mismatch''); end if;'#10 +
-    '  const EncA: array of uint8 := Gen.EncodeProfile(A).Unwrap();'#10 +
-    '  const EncB: array of uint8 := HandEncodeProfile(B).Unwrap();'#10 +
-    '  if EncA <> EncB then panic(''encode mismatch''); end if;'#10 +
-    '  const Again: M.Profile := Gen.DecodeProfile(EncA).Unwrap();'#10 +
-    '  if Again <> A then panic(''round-trip mismatch''); end if;'#10 +
-    'end procedure;'#10#10 +
-    'procedure CheckError(Input: string; Label: string);'#10 +
-    'begin'#10 +
-    '  const Raw: array of uint8 := Input.ToUtf8Bytes();'#10 +
-    '  case Gen.DecodeProfile(Raw) of'#10 +
-    '    when Ok(_): panic(''expected error for '' + Label);'#10 +
-    '    when Error(const A: Codec.CodecError):'#10 +
-    '      case HandDecodeProfile(Raw) of'#10 +
-    '        when Ok(_): panic(''handwritten succeeded for '' + Label);'#10 +
-    '        when Error(const B: Codec.CodecError):'#10 +
-    '          if (A.Kind <> B.Kind) or (A.Path <> B.Path) or (A.Offset <> B.Offset) then'#10 +
-    '            panic(''error mismatch for '' + Label);'#10 +
-    '          end if;'#10 +
-    '      end case;'#10 +
-    '  end case;'#10 +
-    'end procedure;'#10#10 +
-    'begin'#10 +
-    '  CheckRoundTrip(''{"Id":42,"Nickname":"ada","Tags":["a","b"],"Home":{"City":"Gothenburg","Zip":41101},"State":"Active"}'');'#10 +
-    '  CheckRoundTrip(''{"Id":7,"Tags":[],"Home":{"City":"Lund","Zip":22100},"State":"Pending"}'');'#10 +
-    '  CheckRoundTrip(''{"Id":9,"Nickname":null,"Tags":["x"],"Home":{"City":"Malmo","Zip":21118},"State":"Closed"}'');'#10 +
-    '  const Absent: M.Profile := Gen.DecodeProfile(''{"Id":7,"Tags":[],"Home":{"City":"Lund","Zip":22100},"State":"Pending"}''.ToUtf8Bytes()).Unwrap();'#10 +
-    '  if Absent.Nickname <> None then panic(''expected None for absent''); end if;'#10 +
-    '  const EncodedAbsent: string := StringOfBytes(Gen.EncodeProfile(Absent).Unwrap());'#10 +
-    '  if EncodedAbsent <> ''{"Id":7,"Nickname":null,"Tags":[],"Home":{"City":"Lund","Zip":22100},"State":"Pending"}'' then panic(''expected null for None''); end if;'#10 +
-    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A"},"State":"Active"}'', ''missing'');'#10 +
-    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Active","extra":true}'', ''unknown'');'#10 +
-    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A","Zip":999999999999},"State":"Active"}'', ''range'');'#10 +
-    '  CheckError(''{"Id":1.5,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Active"}'', ''fraction'');'#10 +
-    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Archived"}'', ''enum'');'#10 +
-    '  CheckError(''{"Id":1,"Id":2,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Active"}'', ''duplicate'');'#10 +
-    '  Console.Write(''PARITY_OK'');'#10 +
-    'end;'#10#10 +
-    'end program;'#10;
+  return 'program Main;' + #10 + #10 +
+    'uses Std.Collections.ArrayList as List;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Text.Json as Json;' + #10 +
+    'uses Std.Text.Json.Codec as Codec;' + #10 +
+    'uses Std.Text.Json.Writer as Writer;' + #10 + #10 +
+    'uses App.JsonCodecs as Gen;' + #10 +
+    'uses App.Model as M;' + #10 + #10 +
+    'function StringOfBytes(Data: array of uint8): string;' + #10 +
+    'begin' + #10 +
+    '  var Text: string := '''';' + #10 +
+    '  for B: uint8 in Data do' + #10 +
+    '    Text := Text + string.FromCodePoint(cast B as int64);' + #10 +
+    '  end for;' + #10 +
+    '  return Text;' + #10 +
+    'end function;' + #10 + #10 +
+    'function HandDecodeStatus(Doc: Json.JsonDocument; Index: int64; Path: string): result of [M.Status, Codec.CodecError];' +
+    #10 +
+    'begin' + #10 +
+    '  const Raw: string := try Codec.DecodeString(Doc, Index, Path);' + #10 +
+    '  return case Raw of' + #10 +
+    '    when ''Pending'': Ok(M.Status.Pending);' + #10 +
+    '    when ''Active'': Ok(M.Status.Active);' + #10 +
+    '    when ''Closed'': Ok(M.Status.Closed);' + #10 +
+    '    else Error(Codec.InvalidVariantError(''App.Model.Status'', Raw, Path, Doc.GetNode(Index).Position));' +
+    #10 +
+    '  end case;' + #10 +
+    'end function;' + #10 + #10 +
+    'function HandDecodeAddress(Doc: Json.JsonDocument; Index: int64; Path: string): result of [M.Address, Codec.CodecError];' +
+    #10 +
+    'begin' + #10 +
+    '  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);' + #10 +
+    '  discard try Codec.RejectUnknownFields(Doc, Obj, [''City'', ''Zip''], Path);' + #10 +
+    '  const At0: int64 := try Codec.RequireField(Doc, Obj, ''City'', Path);' + #10 +
+    '  const City: string := try Codec.DecodeString(Doc, At0, Codec.FieldPath(Path, ''City''));' +
+    #10 +
+    '  const At1: int64 := try Codec.RequireField(Doc, Obj, ''Zip'', Path);' + #10 +
+    '  const Zip: int32 := try Codec.DecodeInt32(Doc, At1, Codec.FieldPath(Path, ''Zip''));' + #10 +
+    '  return Ok(M.Address(City := City, Zip := Zip));' + #10 +
+    'end function;' + #10 + #10 +
+    'function HandDecodeProfile(Bytes: array of uint8): result of [M.Profile, Codec.CodecError];' +
+    #10 +
+    'begin' + #10 +
+    '  const Doc: Json.JsonDocument := try Codec.ParseDocument(Bytes);' + #10 +
+    '  const Path: string := Codec.RootPath();' + #10 +
+    '  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Doc.Root, Path);' + #10 +
+    '  discard try Codec.RejectUnknownFields(Doc, Obj, [''Id'', ''Nickname'', ''Tags'', ''Home'', ''State''], Path);' +
+    #10 +
+    '  const At0: int64 := try Codec.RequireField(Doc, Obj, ''Id'', Path);' + #10 +
+    '  const Id: int64 := try Codec.DecodeInt64(Doc, At0, Codec.FieldPath(Path, ''Id''));' + #10 +
+    '  var Nickname: option of [string] := None;' + #10 +
+    '  case Codec.OptionalField(Doc, Obj, ''Nickname'') of' + #10 +
+    '    when Some(const At1: int64):' + #10 +
+    '      const Val1: string := try Codec.DecodeString(Doc, At1, Codec.FieldPath(Path, ''Nickname''));' +
+    #10 +
+    '      Nickname := Some(Val1);' + #10 +
+    '    when None:' + #10 +
+    '      null;' + #10 +
+    '  end case;' + #10 +
+    '  const At2: int64 := try Codec.RequireField(Doc, Obj, ''Tags'', Path);' + #10 +
+    '  const RawTags: array of int64 := try Codec.RequireArray(Doc, At2, Codec.FieldPath(Path, ''Tags''));' +
+    #10 +
+    '  var Tags: List.Buffer of [string] := List.Empty();' + #10 +
+    '  for I: int64 := 0 to RawTags.Length() - 1 do' + #10 +
+    '    const Tag: string := try Codec.DecodeString(Doc, RawTags[I], Codec.IndexPath(Codec.FieldPath(Path, ''Tags''), I));' +
+    #10 +
+    '    List.Append(var Tags, Tag);' + #10 +
+    '  end for;' + #10 +
+    '  const At3: int64 := try Codec.RequireField(Doc, Obj, ''Home'', Path);' + #10 +
+    '  const Home: M.Address := try HandDecodeAddress(Doc, At3, Codec.FieldPath(Path, ''Home''));' +
+    #10 +
+    '  const At4: int64 := try Codec.RequireField(Doc, Obj, ''State'', Path);' + #10 +
+    '  const State: M.Status := try HandDecodeStatus(Doc, At4, Codec.FieldPath(Path, ''State''));' +
+    #10 +
+    '  return Ok(M.Profile(Id := Id, Nickname := Nickname, Tags := List.Finish(Tags), Home := Home, State := State));' +
+    #10 +
+    'end function;' + #10 + #10 +
+    'function HandEncodeProfile(Item: M.Profile): result of [array of uint8, Codec.CodecError];' +
+    #10 +
+    'begin' + #10 +
+    '  const Path: string := Codec.RootPath();' + #10 +
+    '  var Nick: Writer.Value := Codec.EncodeNull();' + #10 +
+    '  case Item.Nickname of' + #10 +
+    '    when Some(const Text: string):' + #10 +
+    '      Nick := Codec.EncodeString(Text);' + #10 +
+    '    when None:' + #10 +
+    '      null;' + #10 +
+    '  end case;' + #10 +
+    '  var EncTags: List.Buffer of [Writer.Value] := List.Empty();' + #10 +
+    '  for Tag: string in Item.Tags do' + #10 +
+    '    List.Append(var EncTags, Codec.EncodeString(Tag));' + #10 +
+    '  end for;' + #10 +
+    '  const TagsVal: Writer.Value := try Codec.EncodeArray(List.Finish(EncTags), Codec.FieldPath(Path, ''Tags''));' +
+    #10 +
+    '  const HomeVal: Writer.Value := try Codec.EncodeObject([' + #10 +
+    '    Writer.Field(Name := ''City'', Item := Codec.EncodeString(Item.Home.City)),' + #10 +
+    '    Writer.Field(Name := ''Zip'', Item := Codec.EncodeInt64(cast Item.Home.Zip as int64))' +
+    #10 +
+    '  ], Codec.FieldPath(Path, ''Home''));' + #10 +
+    '  const StateText: string := case Item.State of' + #10 +
+    '    when M.Status.Pending: ''Pending'';' + #10 +
+    '    when M.Status.Active: ''Active'';' + #10 +
+    '    when M.Status.Closed: ''Closed'';' + #10 +
+    '  end case;' + #10 +
+    '  const RootVal: Writer.Value := try Codec.EncodeObject([' + #10 +
+    '    Writer.Field(Name := ''Id'', Item := Codec.EncodeInt64(Item.Id)),' + #10 +
+    '    Writer.Field(Name := ''Nickname'', Item := Nick),' + #10 +
+    '    Writer.Field(Name := ''Tags'', Item := TagsVal),' + #10 +
+    '    Writer.Field(Name := ''Home'', Item := HomeVal),' + #10 +
+    '    Writer.Field(Name := ''State'', Item := Codec.EncodeString(StateText))' + #10 +
+    '  ], Path);' + #10 +
+    '  return Ok(Codec.FinishBytes(RootVal));' + #10 +
+    'end function;' + #10 + #10 +
+    'procedure CheckRoundTrip(Input: string);' + #10 +
+    'begin' + #10 +
+    '  const Raw: array of uint8 := Input.ToUtf8Bytes();' + #10 +
+    '  const A: M.Profile := Gen.DecodeProfile(Raw).Unwrap();' + #10 +
+    '  const B: M.Profile := HandDecodeProfile(Raw).Unwrap();' + #10 +
+    '  if A <> B then panic(''decode mismatch''); end if;' + #10 +
+    '  const EncA: array of uint8 := Gen.EncodeProfile(A).Unwrap();' + #10 +
+    '  const EncB: array of uint8 := HandEncodeProfile(B).Unwrap();' + #10 +
+    '  if EncA <> EncB then panic(''encode mismatch''); end if;' + #10 +
+    '  const Again: M.Profile := Gen.DecodeProfile(EncA).Unwrap();' + #10 +
+    '  if Again <> A then panic(''round-trip mismatch''); end if;' + #10 +
+    'end procedure;' + #10 + #10 +
+    'procedure CheckError(Input: string; Label: string);' + #10 +
+    'begin' + #10 +
+    '  const Raw: array of uint8 := Input.ToUtf8Bytes();' + #10 +
+    '  case Gen.DecodeProfile(Raw) of' + #10 +
+    '    when Ok(_): panic(''expected error for '' + Label);' + #10 +
+    '    when Error(const A: Codec.CodecError):' + #10 +
+    '      case HandDecodeProfile(Raw) of' + #10 +
+    '        when Ok(_): panic(''handwritten succeeded for '' + Label);' + #10 +
+    '        when Error(const B: Codec.CodecError):' + #10 +
+    '          if (A.Kind <> B.Kind) or (A.Path <> B.Path) or (A.Offset <> B.Offset) then' + #10 +
+    '            panic(''error mismatch for '' + Label);' + #10 +
+    '          end if;' + #10 +
+    '      end case;' + #10 +
+    '  end case;' + #10 +
+    'end procedure;' + #10 + #10 +
+    'begin' + #10 +
+    '  CheckRoundTrip(''{"Id":42,"Nickname":"ada","Tags":["a","b"],"Home":{"City":"Gothenburg","Zip":41101},"State":"Active"}'');' +
+    #10 +
+    '  CheckRoundTrip(''{"Id":7,"Tags":[],"Home":{"City":"Lund","Zip":22100},"State":"Pending"}'');' +
+    #10 +
+    '  CheckRoundTrip(''{"Id":9,"Nickname":null,"Tags":["x"],"Home":{"City":"Malmo","Zip":21118},"State":"Closed"}'');' +
+    #10 +
+    '  const Absent: M.Profile := Gen.DecodeProfile(''{"Id":7,"Tags":[],"Home":{"City":"Lund","Zip":22100},"State":"Pending"}''.ToUtf8Bytes()).Unwrap();' +
+    #10 +
+    '  if Absent.Nickname <> None then panic(''expected None for absent''); end if;' + #10 +
+    '  const EncodedAbsent: string := StringOfBytes(Gen.EncodeProfile(Absent).Unwrap());' + #10 +
+    '  if EncodedAbsent <> ''{"Id":7,"Nickname":null,"Tags":[],"Home":{"City":"Lund","Zip":22100},"State":"Pending"}'' then panic(''expected null for None''); end if;' +
+    #10 +
+    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A"},"State":"Active"}'', ''missing'');' +
+    #10 +
+    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Active","extra":true}'', ''unknown'');' +
+    #10 +
+    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A","Zip":999999999999},"State":"Active"}'', ''range'');' +
+    #10 +
+    '  CheckError(''{"Id":1.5,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Active"}'', ''fraction'');' +
+    #10 +
+    '  CheckError(''{"Id":1,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Archived"}'', ''enum'');' +
+    #10 +
+    '  CheckError(''{"Id":1,"Id":2,"Tags":[],"Home":{"City":"A","Zip":1},"State":"Active"}'', ''duplicate'');' +
+    #10 +
+    '  Console.Write(''PARITY_OK'');' + #10 +
+    'end program;' + #10;
 end function;
 
 @Test.Fact
@@ -254,7 +279,7 @@ begin
   WriteModelAndProject(
     Work.Directory,
     ModelSource,
-    'program Main; begin end; end program;'#10
+    'program Main; begin end program;' + #10
   );
   const OutputFile: string := Harness.Join(Work.Directory, 'src/app/jsoncodecs.fpas');
   const Run: Harness.Execution := Harness.Compiler(
@@ -276,12 +301,12 @@ end procedure;
 procedure RejectsPrivateField();
 begin
   AssertRejected(
-    'unit App.Model;'#10 +
-    'public type Secret = record'#10 +
-    '  public Name: string;'#10 +
-    '  Hidden: int64;'#10 +
-    'end record;'#10 +
-    'end unit;'#10,
+    'unit App.Model;' + #10 +
+    'public type Secret = record' + #10 +
+    '  public Name: string;' + #10 +
+    '  Hidden: int64;' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10,
     'App.Model.Secret',
     'Non-public field'
   );
@@ -291,12 +316,12 @@ end procedure;
 procedure RejectsDirectRecursiveRecord();
 begin
   AssertRejected(
-    'unit App.Model;'#10 +
-    'public type Node = record'#10 +
-    '  public Value: int64;'#10 +
-    '  public Next: option of Node;'#10 +
-    'end record;'#10 +
-    'end unit;'#10,
+    'unit App.Model;' + #10 +
+    'public type Node = record' + #10 +
+    '  public Value: int64;' + #10 +
+    '  public Next: option of [Node];' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10,
     'App.Model.Node',
     'Recursive record cycle'
   );
@@ -306,14 +331,14 @@ end procedure;
 procedure RejectsMutualRecursiveRecords();
 begin
   AssertRejected(
-    'unit App.Model;'#10 +
-    'public type First = record'#10 +
-    '  public Other: option of Second;'#10 +
-    'end record;'#10 +
-    'public type Second = record'#10 +
-    '  public Back: array of First;'#10 +
-    'end record;'#10 +
-    'end unit;'#10,
+    'unit App.Model;' + #10 +
+    'public type First = record' + #10 +
+    '  public Other: option of [Second];' + #10 +
+    'end record;' + #10 +
+    'public type Second = record' + #10 +
+    '  public Back: array of First;' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10,
     'App.Model.First',
     'Recursive record cycle'
   );
@@ -323,15 +348,15 @@ end procedure;
 procedure RejectsOwnedResourceWithRelease();
 begin
   AssertRejected(
-    'unit App.Model;'#10 +
-    'public type Handle = record'#10 +
-    '  public Id: int64;'#10 +
-    '  release procedure Drop(Self: Handle);'#10 +
-    '  begin'#10 +
-    '    discard Self;'#10 +
-    '  end procedure;'#10 +
-    'end record;'#10 +
-    'end unit;'#10,
+    'unit App.Model;' + #10 +
+    'public type Handle = record' + #10 +
+    '  public Id: int64;' + #10 +
+    '  release procedure Drop(Self: Handle);' + #10 +
+    '  begin' + #10 +
+    '    discard Self;' + #10 +
+    '  end procedure;' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10,
     'App.Model.Handle',
     'Owned resource'
   );
@@ -341,15 +366,15 @@ end procedure;
 procedure RejectsEnumWithPayloadVariant();
 begin
   AssertRejected(
-    'unit App.Model;'#10 +
-    'public type Shape = enum'#10 +
-    '  Empty;'#10 +
-    '  Circle(Radius: int64);'#10 +
-    'end enum;'#10 +
-    'public type Holder = record'#10 +
-    '  public Item: Shape;'#10 +
-    'end record;'#10 +
-    'end unit;'#10,
+    'unit App.Model;' + #10 +
+    'public type Shape = enum' + #10 +
+    '  Empty;' + #10 +
+    '  Circle(Radius: int64);' + #10 +
+    'end enum;' + #10 +
+    'public type Holder = record' + #10 +
+    '  public Item: Shape;' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10,
     'App.Model.Holder',
     'payload'
   );
@@ -387,61 +412,60 @@ begin
   Harness.Write(
     LibSrc,
     'types.fpas',
-    'unit Lib.Types;'#10 +
-    'uses Base.Types as B;'#10 +
-    'public type Customer = record'#10 +
-    '  public Id: int64;'#10 +
-    '  public Home: B.Address;'#10 +
-    'end record;'#10 +
-    'end unit;'#10
+    'unit Lib.Types;' + #10 +
+    'uses Base.Types as B;' + #10 +
+    'public type Customer = record' + #10 +
+    '  public Id: int64;' + #10 +
+    '  public Home: B.Address;' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10
   );
   Harness.Write(AppSrc, 'main.fpas', AppSource);
 end procedure;
 
 function LibV1(): string;
 begin
-  return 'unit Base.Types;'#10 +
-    'public type Address = record'#10 +
-    '  public City: string;'#10 +
-    'end record;'#10 +
-    'end unit;'#10;
+  return 'unit Base.Types;' + #10 +
+    'public type Address = record' + #10 +
+    '  public City: string;' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10;
 end function;
 
 function LibV2(): string;
 begin
-  return 'unit Base.Types;'#10 +
-    'public type Address = record'#10 +
-    '  public City: string;'#10 +
-    '  public Country: string;'#10 +
-    'end record;'#10 +
-    'end unit;'#10;
+  return 'unit Base.Types;' + #10 +
+    'public type Address = record' + #10 +
+    '  public City: string;' + #10 +
+    '  public Country: string;' + #10 +
+    'end record;' + #10 +
+    'end unit;' + #10;
 end function;
 
 function AppV1(): string;
 begin
-  return 'program Main;'#10 +
-    'uses Std.Console as Console;'#10 +
-    'uses App.JsonCodecs as Gen;'#10 +
-    'uses Lib.Types as T;'#10 +
-    'begin'#10 +
-    '  const Value: T.Customer := Gen.DecodeCustomer(''{"Id":1,"Home":{"City":"Uppsala"}}''.ToUtf8Bytes()).Unwrap();'#10 +
-    '  Console.Write(Value.Home.City);'#10 +
-    'end;'#10 +
-    'end program;'#10;
+  return 'program Main;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses App.JsonCodecs as Gen;' + #10 +
+    'uses Lib.Types as T;' + #10 +
+    'begin' + #10 +
+    '  const Value: T.Customer := Gen.DecodeCustomer(''{"Id":1,"Home":{"City":"Uppsala"}}''.ToUtf8Bytes()).Unwrap();' +
+    #10 +
+    '  Console.Write(Value.Home.City);' + #10 +
+    'end program;' + #10;
 end function;
 
 function AppV2(JsonInput: string): string;
 begin
-  return 'program Main;'#10 +
-    'uses Std.Console as Console;'#10 +
-    'uses App.JsonCodecs as Gen;'#10 +
-    'uses Lib.Types as T;'#10 +
-    'begin'#10 +
+  return 'program Main;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses App.JsonCodecs as Gen;' + #10 +
+    'uses Lib.Types as T;' + #10 +
+    'begin' + #10 +
     '  const Value: T.Customer := Gen.DecodeCustomer(''' + JsonInput +
-    '''.ToUtf8Bytes()).Unwrap();'#10 +
-    '  Console.Write(Value.Home.City + '','' + Value.Home.Country);'#10 +
-    'end;'#10 +
-    'end program;'#10;
+    '''.ToUtf8Bytes()).Unwrap();' + #10 +
+    '  Console.Write(Value.Home.City + '','' + Value.Home.Country);' + #10 +
+    'end program;' + #10;
 end function;
 
 @Test.Fact

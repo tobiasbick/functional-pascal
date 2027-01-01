@@ -13,7 +13,7 @@ uses Std.Ui.Gui.Views as Gui;
 
 uses Pages.Display.State as Local;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 const Names: array of string := [
   'Jonas Berg',

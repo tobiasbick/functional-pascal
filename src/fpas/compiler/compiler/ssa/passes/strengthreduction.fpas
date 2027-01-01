@@ -40,11 +40,11 @@ begin
   elsif Step.Kind = Op.Convert then
     return Graph.ValueTypes[Step.Inputs[0]] in [Op.TypeUInt8, Op.TypeUInt16, Op.TypeUInt32];
   elsif Step.Kind = Op.ShiftRight then
-    const Shift: option of uint64 := Flow.LiteralBits(Graph, Defs, Step.Inputs[1]);
+    const Shift: option of [uint64] := Flow.LiteralBits(Graph, Defs, Step.Inputs[1]);
     return (Shift is Some(_)) and (Shift.Unwrap() >= 1) and (Shift.Unwrap() < 64);
   elsif Step.Kind = Op.BitAnd then
     for Input: int64 in Step.Inputs do
-      const Mask: option of uint64 := Flow.LiteralBits(Graph, Defs, Input);
+      const Mask: option of [uint64] := Flow.LiteralBits(Graph, Defs, Input);
       if (Mask is Some(_)) and (Mask.Unwrap() <= MaxSigned) then
         return true;
       end if;
@@ -72,7 +72,7 @@ begin
   if Defs.Block = Mem.NullAddress then
     Defs := Flow.BuildDefs(Graph);
   end if;
-  const Right: option of uint64 := Flow.LiteralBits(Graph, Defs, Step.Inputs[1]);
+  const Right: option of [uint64] := Flow.LiteralBits(Graph, Defs, Step.Inputs[1]);
   if Right is None then
     return 0;
   end if;
@@ -112,7 +112,7 @@ begin
 
   const Previous: int64 := Divide.Inputs[1];
   const Current: int64 := Rest.Inputs[1];
-  const D: option of uint64 := Flow.LiteralBits(Graph, Defs, Current);
+  const D: option of [uint64] := Flow.LiteralBits(Graph, Defs, Current);
   if D is Some(_) then
     return (D.Unwrap() <> 0) and (D = Flow.LiteralBits(Graph, Defs, Previous));
   end if;
@@ -143,16 +143,16 @@ begin
     return Graph;
   end if;
 
-  const EmptyOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  const EmptyOps: ArrayList.Buffer of [Ssa.Instruction] := ArrayList.Empty();
   var Output: Ssa.Graph := Graph;
   var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
   var Counters: Mem.Address := Mem.NullAddress;
   var NextId: int64 := Graph.ValueTypes.Length();
-  var ExtraTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var ExtraTypes: ArrayList.Buffer of [uint64] := ArrayList.Empty();
   var Changed: boolean := false;
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
-    var Rewritten: ArrayList.Buffer of Ssa.Instruction := EmptyOps;
+    var Rewritten: ArrayList.Buffer of [Ssa.Instruction] := EmptyOps;
     var BlockChanged: boolean := false;
     var Previous: int64 := -1;
     for I: int64 := 0 to Ops.Length() - 1 do

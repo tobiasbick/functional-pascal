@@ -30,7 +30,7 @@ begin
 
   Capture.BeginProject(Graph);
   const Seed: Inputs.Snapshot := Inputs.EndCapture();
-  var Artifacts: ArrayList.Buffer of Incremental.Plan := ArrayList.Empty();
+  var Artifacts: ArrayList.Buffer of [Incremental.Plan] := ArrayList.Empty();
   ArrayList.Reserve(var Artifacts, Plan.Targets.Length());
   for Item: Build.Executable in Plan.Targets do
     ArrayList.Append(
@@ -48,8 +48,8 @@ end function;
 // Build Context or its selected Member. Override redirects the planned outputs.
 public function Process(
   Context: string;
-  Member: option of Workspace.Snapshot;
-  Override: option of string;
+  Member: option of [Workspace.Snapshot];
+  Override: option of [string];
   Exe: string;
   Optimize: boolean;
   OnBuild: Events.Observer
@@ -74,7 +74,7 @@ begin
       null;
   end case;
 
-  var Artifacts: ArrayList.Buffer of Incremental.Plan := ArrayList.Empty();
+  var Artifacts: ArrayList.Buffer of [Incremental.Plan] := ArrayList.Empty();
   const Total: int64 := Planned.Projects.Length();
   for Index: int64 := 0 to Total - 1 do
     const Plan: Build.ProjectPlan := Planned.Projects[Index];

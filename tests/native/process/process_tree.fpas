@@ -32,7 +32,5 @@ end procedure;
 
 begin
   Run(Process.Arguments());
-end;
-
 end program;
 

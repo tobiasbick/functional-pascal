@@ -35,10 +35,12 @@ end function;
 procedure CompletesAnUnfinishedMemberAndReplacesTheWholePrefixToken();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Prefix: string := 'program Probe;'#10'type Settings = record'#10
-    '  public Port: int64 := 1;'#10'  Mode: string := ''dev'';'#10
-    '  function Read(Self: Settings; Bias: int64): int64; begin return Self.Port + Bias; end function;'#10
-    'end record;'#10'begin'#10'  const Config: Settings := Settings();'#10'  discard Config.';
+  const Prefix: string := 'program Probe;' + #10 + 'type Settings = record' + #10 +
+    '  public Port: int64 := 1;' + #10 + '  Mode: string := ''dev'';' + #10 +
+    '  function Read(Self: Settings; Bias: int64): int64; begin return Self.Port + Bias; end function;' +
+    #10 +
+    'end record;' + #10 + 'begin' + #10 + '  const Config: Settings := Settings();' + #10 +
+    '  discard Config.';
   Harness.Write(Work.Directory, 'main.fpas', Prefix);
   const Bare: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '9', '18', [], 0);
   Harness.ExpectText(
@@ -62,7 +64,7 @@ begin
   Assert.DoesNotContainText('"name":"Mode"', Limited);
   Assert.ContainsText('"totalCount":3,"truncated":true', Limited);
 
-  Harness.Write(Work.Directory, 'main.fpas', Prefix + 'PoRT;'#10'end; end program;');
+  Harness.Write(Work.Directory, 'main.fpas', Prefix + 'PoRT;' + #10 + 'end program;');
   const Filtered: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '9', '20', [], 0);
   Harness.ExpectText(
     Filtered, [
@@ -81,11 +83,15 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Folder: string := Work.Directory;
   Harness.Write(
-    Folder, 'config.fpas', 'unit Config;'#10
-    'public type Settings = record'#10'  public Port: int64 := 1;'#10'  Secret: int64 := 2;'#10
-    '  public function Current(Self: Settings): int64; begin return Self.Port; end function;'#10
-    '  function PrivateRead(Self: Settings): int64; begin return Self.Secret; end function;'#10'end record;'#10
-    'public function Wrap of T(Value: T): T; begin return Value; end function;'#10'end unit;'
+    Folder, 'config.fpas', 'unit Config;' + #10 +
+      'public type Settings = record' + #10 + '  public Port: int64 := 1;' + #10 +
+      '  Secret: int64 := 2;' + #10 +
+      '  public function Current(Self: Settings): int64; begin return Self.Port; end function;' +
+      #10 +
+      '  function PrivateRead(Self: Settings): int64; begin return Self.Secret; end function;' +
+      #10 + 'end record;' + #10 +
+      'public function Wrap of [T](Value: T): T; begin return Value; end function;' + #10 +
+      'end unit;'
   );
   Harness.Write(
     Folder,
@@ -106,12 +112,13 @@ begin
     'demo.workspace',
     '{"version":1,"projects":["broken.fpasproj","app.fpasproj","lib.fpasproj"]}'
   );
-  const Main: string := 'program App; uses Config as Config;'#10'begin'#10;
+  const Main: string := 'program App; uses Config as Config;' + #10 + 'begin' + #10;
   Harness.Write(
     Folder,
     'main.fpas',
     Main +
-    '  const Item: Config.Settings := Config.Settings();'#10'  discard Item.'#10'end; end program;'
+    '  const Item: Config.Settings := Config.Settings();' + #10 + '  discard Item.' + #10 +
+    'end program;'
   );
 
   const Members: string := Complete(Folder, 'demo.workspace', 'main.fpas', '4', '16', [], 0);
@@ -124,12 +131,12 @@ begin
   Assert.DoesNotContainText('"name":"Secret"', Members);
   Assert.DoesNotContainText('"name":"PrivateRead"', Members);
 
-  Harness.Write(Folder, 'main.fpas', Main + '  discard Config.Wr'#10'end; end program;');
+  Harness.Write(Folder, 'main.fpas', Main + '  discard Config.Wr' + #10 + 'end program;');
   const Routine: string := Complete(Folder, 'demo.workspace', 'main.fpas', '3', '20', [], 0);
   Harness.ExpectText(
     Routine, [
       '"receiver":"Config"', '"prefix":"Wr"',
-      '"name":"Wrap","kind":"routine","signature":"function Wrap of T(Value: T): T;"'
+      '"name":"Wrap","kind":"routine","signature":"function Wrap of [T](Value: T): T;"'
     ]
   );
 end procedure;
@@ -138,8 +145,8 @@ end procedure;
 procedure CompletesAtomicTypesAndOperations();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Start: string := 'program Probe;'#10'uses Std.Execution.Atomics as A;'#10
-    'uses Runtime.Memory as M;'#10'begin'#10'  discard ';
+  const Start: string := 'program Probe;' + #10 + 'uses Std.Execution.Atomics as A;' + #10 +
+    'uses Runtime.Memory as M;' + #10 + 'begin' + #10 + '  discard ';
   Harness.Write(Work.Directory, 'main.fpas', Start + 'A.');
   const Cells: string := Complete(
     Work.Directory,
@@ -181,10 +188,11 @@ end procedure;
 procedure ReportsTheExpectedTypeAtEmptyAndNamedArguments();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Before: string := 'program Probe;'#10
-    'procedure Send(Count: int64; Caption: string); begin null; end procedure;'#10
-    'begin'#10'  const LabelText: string := ''example'';'#10'  const Amount: int64 := 1;'#10;
-  Harness.Write(Work.Directory, 'main.fpas', Before + '  Send(1, );'#10'end; end program;');
+  const Before: string := 'program Probe;' + #10 +
+    'procedure Send(Count: int64; Caption: string); begin null; end procedure;' + #10 +
+    'begin' + #10 + '  const LabelText: string := ''example'';' + #10 +
+    '  const Amount: int64 := 1;' + #10;
+  Harness.Write(Work.Directory, 'main.fpas', Before + '  Send(1, );' + #10 + 'end program;');
   const Positional: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '6', '11', [], 0);
   Harness.ExpectText(
     Positional, [
@@ -195,19 +203,23 @@ begin
   );
   Assert.DoesNotContainText('"name":"Amount"', Positional);
 
-  Harness.Write(Work.Directory, 'main.fpas', Before + '  Send(Caption := );'#10'end; end program;');
-  const Named: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '6', '19', [], 0);
+  Harness.Write(
+    Work.Directory,
+    'main.fpas',
+    Before + '  Send(Count := 1, Caption := );' + #10 + 'end program;'
+  );
+  const Named: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '6', '31', [], 0);
   Harness.ExpectText(Named, ['"expectedType":"string"', '"argument":{"index":2,"name":"Caption"']);
 
   Harness.Write(
     Work.Directory,
     'main.fpas',
-    Before + '  const Target: procedure(Size: int64; Text: string) := Send;'#10
-      '  Target(Text := LabelText, );'#10'end; end program;'
+    Before + '  const Target: procedure(Size: int64; Text: string) := Send;' + #10 +
+    '  Target(Amount, Text := );' + #10 + 'end program;'
   );
-  const Mixed: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '7', '29', [], 0);
+  const Mixed: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '7', '26', [], 0);
   Harness.ExpectText(
-    Mixed, ['"expectedType":"int64"', '"argument":{"index":1,"name":"Size"', '"name":"Amount"']
+    Mixed, ['"expectedType":"string"', '"argument":{"index":2,"name":"Text"', '"name":"LabelText"']
   );
   const Invalid: string := Complete(Work.Directory, 'main.fpas', 'main.fpas', '80', '1', [], 2);
   Assert.ContainsText('"status":"invalid_position"', Invalid);
@@ -217,9 +229,9 @@ end procedure;
 procedure CompletesFromStdinWithByteOffsetAndReadyToApplyEdits();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Source: string := 'program Probe;'#10
-    'procedure Bump(var Value: int64); begin Value := Value + 1; end procedure;'#10
-    'begin'#10'  var Count: int64 := 1;'#10'  Bump();'#10'end; end program;';
+  const Source: string := 'program Probe;' + #10 +
+    'procedure Bump(var Value: int64); begin Value := Value + 1; end procedure;' + #10 +
+    'begin' + #10 + '  var Count: int64 := 1;' + #10 + '  Bump();' + #10 + 'end program;';
   const Offset: int64 := Strings.IndexOf(Source, '  Bump(').Unwrap() + 7;
   const ViaStdin: Harness.Execution := Harness.CompilerStdin(
     Work.Directory,

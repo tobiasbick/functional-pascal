@@ -47,7 +47,7 @@ begin
     or ((cast Data[At + 2] as int64) shl 8) or cast Data[At + 3] as int64;
 end function;
 
-function Xing(Data: array of uint8; H: F.Header): result of (Tag, P.AudioError);
+function Xing(Data: array of uint8; H: F.Header): result of [Tag, P.AudioError];
 begin
   var At: int64 := H.Payload;
   if (H.Side = 6) and (At + 2 <= Data.Length()) and (Big(
@@ -107,7 +107,7 @@ begin
   return Ok(Info);
 end function;
 
-function Start(ReadAt: IO.Reader; Size: int64): result of (int64, P.AudioError);
+function Start(ReadAt: IO.Reader; Size: int64): result of [int64, P.AudioError];
 begin
   var Pos: int64 := 0;
   for I: int64 := 0 to 8 do
@@ -171,8 +171,8 @@ begin
 end function;
 
 // Inspect Size bytes through ReadAt. Validate each frame boundary and build a bounded seek index.
-public function Open(Size: uint64; ReadAt: IO.Reader): result of (Track, P.AudioError);
-ensures (R: result of (Track, P.AudioError)): not R.IsOk() or (R.Unwrap().Length > 0);
+public function Open(Size: uint64; ReadAt: IO.Reader): result of [Track, P.AudioError];
+ensures (R: result of [Track, P.AudioError]): not R.IsOk() or (R.Unwrap().Length > 0);
 begin
   if Size > 4294967303 then
     return Error(P.AudioError.LimitExceeded);
@@ -180,7 +180,7 @@ begin
   var Past: int64 := cast Size as int64;
   var At: int64 := try Start(ReadAt, Past);
   var Cache: F.Buffer := F.Buffer();
-  var Marks: List.Buffer of Mark := List.Empty();
+  var Marks: List.Buffer of [Mark] := List.Empty();
   var Count: int64 := 0;
   var Total: int64 := 0;
   var Layout: P.Format := P.Format();

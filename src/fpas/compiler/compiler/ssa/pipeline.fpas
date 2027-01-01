@@ -177,8 +177,8 @@ public function RunModule(
 ): ModuleResult;
 begin
   const FnCount: int64 := InitialGraphs.Length();
-  var GraphsVec: ArrayList.Buffer of Ssa.Graph := ArrayList.Empty();
-  var InlineVec: ArrayList.Buffer of boolean := ArrayList.Empty();
+  var GraphsVec: ArrayList.Buffer of [Ssa.Graph] := ArrayList.Empty();
+  var InlineVec: ArrayList.Buffer of [boolean] := ArrayList.Empty();
   ArrayList.Reserve(var GraphsVec, FnCount);
   ArrayList.Reserve(var InlineVec, FnCount);
   for I: int64 := 0 to FnCount - 1 do
@@ -241,7 +241,8 @@ begin
 
     CallCounts := array.Generate(
       FnCount,
-      function(I: int64): int64 begin
+      function(I: int64): int64;
+      begin
         return cast Scratch.GetU64(CountsBuf, I) as int64;
       end function
     );

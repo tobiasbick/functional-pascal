@@ -122,7 +122,8 @@ public function Analyze(Prog: Program.Module; Graphs: array of Ssa.Graph): array
 begin
   const Empty: Shape := Shape();
   return array.Generate(
-    Graphs.Length(), function(I: int64): Shape begin
+    Graphs.Length(), function(I: int64): Shape;
+    begin
       return Inspect(Prog, Graphs[I], Empty);
     end function
   );

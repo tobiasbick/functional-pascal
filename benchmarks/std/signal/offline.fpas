@@ -28,11 +28,12 @@ end function;
 function Measure(
   Session: Driver.Context;
   Limits: Device.Limits
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 begin
   for Count: int64 in [1024, 65536, 1048576] do
     const Input: array of int32 := array.Generate(
-      Count, function(I: int64): int32 begin
+      Count, function(I: int64): int32;
+      begin
         return cast (I mod 256) as int32;
       end function
     );
@@ -73,7 +74,5 @@ end function;
 
 begin
   discard Device.WithDevice(false, Measure).Unwrap();
-end;
-
 end program;
 

@@ -31,7 +31,7 @@ begin
       'drive-relative path uses the current directory'
     );
     Check(
-      Paths.Absolute(#92'future.txt').Unwrap() = Drive + #92'future.txt',
+      Paths.Absolute(#92 + 'future.txt').Unwrap() = Drive + #92 + 'future.txt',
       'root-relative path uses the current drive'
     );
   end if;
@@ -39,11 +39,11 @@ begin
   Check(Paths.Absolute('') is Error(Fs.IoError.InvalidPath), 'absolute rejects an empty path');
   Check(Paths.Canonical('') is Error(Fs.IoError.InvalidPath), 'canonical rejects an empty path');
   Check(
-    Paths.Absolute('name'#0'other') is Error(Fs.IoError.InvalidPath),
+    Paths.Absolute('name' + #0 + 'other') is Error(Fs.IoError.InvalidPath),
     'absolute rejects an embedded NUL'
   );
   Check(
-    Paths.Canonical('name'#0'other') is Error(Fs.IoError.InvalidPath),
+    Paths.Canonical('name' + #0 + 'other') is Error(Fs.IoError.InvalidPath),
     'canonical rejects an embedded NUL'
   );
 
@@ -137,7 +137,7 @@ begin
   Check(Paths.Normalize('/a//b/./../c/', PosixRules) = '/a/c', 'POSIX components');
   Check(Paths.Normalize('/../a', PosixRules) = '/a', 'POSIX root boundary');
   Check(Paths.Normalize('a/../../b', PosixRules) = '../b', 'relative parent segments');
-  Check(Paths.Normalize('a'#92'b', PosixRules) = 'a'#92'b', 'POSIX backslash in name');
+  Check(Paths.Normalize('a' + #92 + 'b', PosixRules) = 'a' + #92 + 'b', 'POSIX backslash in name');
   Check(Paths.Join('/base', '/child', PosixRules) = '/child', 'absolute POSIX operand');
   Check(Paths.Parent('/leaf', PosixRules) = '/', 'POSIX root parent');
   Check(Paths.Parent('leaf', PosixRules) = '', 'relative leaf parent');
@@ -149,7 +149,7 @@ begin
     Paths.Normalize('/é//東京/./../résumé/', PosixRules) = '/é/résumé',
     'multibyte dot components'
   );
-  Check(Paths.Parent('/é/東京/..'#92'📄', PosixRules) = '/é/東京', 'literal POSIX backslash');
+  Check(Paths.Parent('/é/東京/..' + #92 + '📄', PosixRules) = '/é/東京', 'literal POSIX backslash');
   Check(Paths.Stem('/ä/東京.文書', PosixRules) = '東京', 'multibyte extension boundary');
   Check(Paths.Extension('/ä/東京.文書', PosixRules) = '.文書', 'multibyte extension');
   Check(Paths.Extension('/a/.profile', PosixRules) = '', 'leading dot');
@@ -169,12 +169,12 @@ begin
   Check(Paths.RelativeTo('/a', 'b', PosixRules) = None, 'different root kinds');
 
   Check(
-    Paths.Normalize('C:'#92'dir'#92'..'#92'file', WindowsRules) = 'C:/file',
+    Paths.Normalize('C:' + #92 + 'dir' + #92 + '..' + #92 + 'file', WindowsRules) = 'C:/file',
     'Windows separators'
   );
-  Check(Paths.IsAbsolute('C:'#92'dir', WindowsRules), 'absolute drive path');
+  Check(Paths.IsAbsolute('C:' + #92 + 'dir', WindowsRules), 'absolute drive path');
   Check(not Paths.IsAbsolute('C:dir', WindowsRules), 'drive-relative path');
-  Check(not Paths.IsAbsolute(#92'dir', WindowsRules), 'root-relative path');
+  Check(not Paths.IsAbsolute(#92 + 'dir', WindowsRules), 'root-relative path');
   Check(Paths.Parent('D:leaf', WindowsRules) = 'D:', 'drive-relative parent');
   Check(Paths.Parent('D:/leaf', WindowsRules) = 'D:/', 'drive root parent');
   Check(Paths.Join('C:', 'leaf', WindowsRules) = 'C:leaf', 'bare drive join');
@@ -182,7 +182,11 @@ begin
   Check(Paths.Join('C:/base', 'D:leaf', WindowsRules) = 'D:leaf', 'different drive join');
   Check(Paths.Join('C:/base', '/leaf', WindowsRules) = 'C:/leaf', 'root-relative join');
   Check(
-    Paths.Join('C:/base', #92#92'höst/東京'#92'leaf', WindowsRules) = '//höst/東京/leaf',
+    Paths.Join(
+      'C:/base',
+      #92 + #92 + 'höst/東京' + #92 + 'leaf',
+      WindowsRules
+    ) = '//höst/東京/leaf',
     'absolute UNC replaces the drive and preserves multibyte names'
   );
   Check(
@@ -190,7 +194,10 @@ begin
     'single root join'
   );
   Check(
-    Paths.Normalize(#92#92'host'#92'share'#92'..'#92'leaf', WindowsRules) = '//host/share/leaf',
+    Paths.Normalize(
+      #92 + #92 + 'host' + #92 + 'share' + #92 + '..' + #92 + 'leaf',
+      WindowsRules
+    ) = '//host/share/leaf',
     'UNC share root boundary'
   );
   Check(Paths.IsAbsolute('//host/share', WindowsRules), 'absolute UNC share');
@@ -220,16 +227,21 @@ begin
   );
   Check(
     Paths.Normalize('//?/UNC/host/share/../leaf', WindowsRules) =
-    #92#92'?'#92'UNC'#92'host'#92'share'#92'leaf', 'verbatim UNC root boundary'
+    #92 + #92 + '?' + #92 + 'UNC' + #92 + 'host' + #92 + 'share' + #92 + 'leaf',
+    'verbatim UNC root boundary'
   );
   Check(not Paths.IsAbsolute('//?/UNC/host', WindowsRules), 'incomplete verbatim UNC root');
   Check(not Paths.IsAbsolute('//?/UNC', WindowsRules), 'missing verbatim UNC host');
   Check(
     Paths.Parent('//?/UNC/host/share/leaf', WindowsRules) =
-    #92#92'?'#92'UNC'#92'host'#92'share'#92, 'verbatim UNC parent'
+    #92 + #92 + '?' + #92 + 'UNC' + #92 + 'host' + #92 + 'share' + #92, 'verbatim UNC parent'
   );
   Check(
-    Paths.Join('//?/C:/base', '../leaf', WindowsRules) = #92#92'?'#92'C:'#92'leaf',
+    Paths.Join(
+      '//?/C:/base',
+      '../leaf',
+      WindowsRules
+    ) = #92 + #92 + '?' + #92 + 'C:' + #92 + 'leaf',
     'verbatim join'
   );
   Check(
@@ -238,7 +250,8 @@ begin
   );
   Check(
     Paths.Normalize('//?/UNC/höst/東京/../résumé', WindowsRules) =
-    #92#92'?'#92'UNC'#92'höst'#92'東京'#92'résumé', 'multibyte verbatim UNC root'
+    #92 + #92 + '?' + #92 + 'UNC' + #92 + 'höst' + #92 + '東京' + #92 + 'résumé',
+    'multibyte verbatim UNC root'
   );
   Check(
     Paths.RelativeTo('//höst/東京/é', '//Höst/東京/é/📄', WindowsRules) = Some('📄'),
@@ -248,7 +261,5 @@ begin
   Check(Paths.Parent('./C:/résumé', WindowsRules) = 'C:/', 'qualified normalized parent');
   CheckNativeResolution();
   CheckDirectoryNames();
-end;
-
 end program;
 

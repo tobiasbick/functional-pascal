@@ -24,11 +24,11 @@ type Msg = enum
   Reset;
 end enum;
 
-type Session = Head.Session of (State, Msg, boolean);
+type Session = Head.Session of [State, Msg, boolean];
 
-type View = Views.View of Msg;
+type View = Views.View of [Msg];
 
-type Transition = Mvu.Transition of (State, Msg, boolean);
+type Transition = Mvu.Transition of [State, Msg, boolean];
 
 type Key = Console.Key;
 
@@ -68,7 +68,7 @@ end function;
 
 function Start(Columns: int64): Session;
 begin
-  const Options: Head.Options of (State, boolean) := Head.Options();
+  const Options: Head.Options of [State, boolean] := Head.Options();
   return Head.Start(
     State(),
     Update,
@@ -83,10 +83,10 @@ begin
   Assert.Equal(Mvu.Admission.Accepted, Head.Send(var S, Input));
   const Step: Head.StepResult := Head.Step(var S).Unwrap();
   Assert.IsTrue(Step in [Head.StepResult.Rendered, Head.StepResult.Unchanged]);
-  const After: Head.SessionSnapshot of (State, Msg) := Head.Snapshot(S);
+  const After: Head.SessionSnapshot of [State, Msg] := Head.Snapshot(S);
   Assert.Equal(Some(Id), After.FocusId);
   var Focused: int64 := 0;
-  for Control: Frames.Control of Msg in Frames.Controls(After.Picture) do
+  for Control: Frames.Control of [Msg] in Frames.Controls(After.Picture) do
     if Control.Focused then
       Assert.Equal(Id, Control.Id);
       Assert.IsTrue(Control.Enabled);
@@ -123,9 +123,7 @@ begin
   Send(var S, Click(3, 0), 'check');
   Send(
     var S, Event.KeyPressed(
-      Key.Tab, Plain with
-        Shift := true;
-      end with
+      Key.Tab, Plain with (Shift := true)
     ), 'report'
   );
   Send(var S, Event.KeyPressed(Key.Tab, Plain), 'check');
@@ -180,9 +178,7 @@ begin
   Send(var S, Event.Resized(Console.Dimensions(Columns := Other, Rows := 25)), 'report');
   Send(
     var S, Event.KeyPressed(
-      Key.Tab, Plain with
-        Shift := true;
-      end with
+      Key.Tab, Plain with (Shift := true)
     ), 'menu'
   );
   Assert.IsTrue(Cell(S, 0, 3).Appearance.Underlined);

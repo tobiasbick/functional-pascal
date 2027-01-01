@@ -12,19 +12,19 @@ uses Std.Ui.Gui.Desktop as Desktop;
 uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Gui.Events as Events;
 
-type Armed of TMsg = record
-  Source: Events.Timer of TMsg;
+type Armed of [TMsg] = record
+  Source: Events.Timer of [TMsg];
   Started: uint64;
 end record;
 
 // Window state used to emit messages of type TMsg. Initialize Focused from the native window.
-public type State of TMsg = record
+public type State of [TMsg] = record
   // Focus state at the previous sample.
   public Focused: boolean;
   // Previous viewport, or None if the size was unavailable.
-  public Viewport: option of Events.Viewport := None;
+  public Viewport: option of [Events.Viewport] := None;
   // Timers and their interval start times in subscription order.
-  public Timers: array of Armed of TMsg := [];
+  public Timers: array of Armed of [TMsg] := [];
 end record;
 
 // Native inputs sampled once after a successful frame wait.
@@ -32,7 +32,7 @@ public type Input = record
   // Whether the window currently has focus.
   public Focused: boolean;
   // Current viewport, or None if the size is unavailable.
-  public Viewport: option of Events.Viewport := None;
+  public Viewport: option of [Events.Viewport] := None;
   // File paths dropped on the window during this frame.
   public Paths: array of string := [];
   // Whether the user requested that the window close.
@@ -47,9 +47,9 @@ public type TimerError = error
   Duplicate(Id: string) = 'Window timer IDs must be unique';
 end error;
 
-function SameSchedule of TMsg(
-  Current: array of Armed of TMsg;
-  Timers: array of Events.Timer of TMsg
+function SameSchedule of [TMsg](
+  Current: array of Armed of [TMsg];
+  Timers: array of Events.Timer of [TMsg]
 ): boolean;
 begin
   if Timers.Length() <> Current.Length() then
@@ -57,7 +57,7 @@ begin
   end if;
 
   for Index: int64 := 0 to Timers.Length() - 1 do
-    const Previous: Events.Timer of TMsg := Current[Index].Source;
+    const Previous: Events.Timer of [TMsg] := Current[Index].Source;
     if (Timers[Index].Id <> Previous.Id) or (Timers[Index].IntervalMs <> Previous.IntervalMs) then
       return false;
     end if;
@@ -67,11 +67,11 @@ begin
 end function;
 
 // Retain the start time of timers with the same ID and interval. Start new timers at Now.
-public function Arm of TMsg(
-  var Active: State of TMsg;
-  Timers: array of Events.Timer of TMsg;
+public function Arm of [TMsg](
+  var Active: State of [TMsg];
+  Timers: array of Events.Timer of [TMsg];
   Now: uint64
-): result of (boolean, TimerError);
+): result of [boolean, TimerError];
 begin
   if SameSchedule(Active.Timers, Timers) then
     // The tick message can change even when no timer needs to restart.
@@ -88,8 +88,8 @@ begin
     Ids[Active.Timers[Index].Source.Id] := Index;
   end for;
 
-  var Next: array of Armed of TMsg := [];
-  for Item: Events.Timer of TMsg in Timers do
+  var Next: array of Armed of [TMsg] := [];
+  for Item: Events.Timer of [TMsg] in Timers do
     if (Item.Id = '') or (Item.IntervalMs = 0) then
       return Error(TimerError.Invalid(Item.Id));
     end if;
@@ -100,7 +100,7 @@ begin
       if Index < 0 then
         return Error(TimerError.Duplicate(Item.Id));
       end if;
-      const Previous: Armed of TMsg := Active.Timers[Index];
+      const Previous: Armed of [TMsg] := Active.Timers[Index];
       if Previous.Source.IntervalMs = Item.IntervalMs then
         Started := Previous.Started;
       end if;
@@ -124,10 +124,10 @@ begin
 end function;
 
 // Return the time until the earliest due timer, or None when no timers are active.
-public function WaitMs of TMsg(Active: State of TMsg; Now: uint64): option of uint64;
+public function WaitMs of [TMsg](Active: State of [TMsg]; Now: uint64): option of [uint64];
 begin
-  var Wait: option of uint64 := None;
-  for Item: Armed of TMsg in Active.Timers do
+  var Wait: option of [uint64] := None;
+  for Item: Armed of [TMsg] in Active.Timers do
     const Passed: uint64 := Elapsed(Now, Item.Started);
     if Passed >= Item.Source.IntervalMs then
       return Some(0);
@@ -148,9 +148,9 @@ begin
 end function;
 
 // Translate a single frame of native inputs and one tick per due timer into messages.
-public function Collect of TMsg(
-  var Active: State of TMsg;
-  Selected: Events.Subscriptions of TMsg;
+public function Collect of [TMsg](
+  var Active: State of [TMsg];
+  Selected: Events.Subscriptions of [TMsg];
   Signals: Input;
   Now: uint64
 ): array of TMsg;
@@ -197,12 +197,10 @@ begin
   end if;
 
   for Index: int64 := 0 to Active.Timers.Length() - 1 do
-    const Item: Armed of TMsg := Active.Timers[Index];
+    const Item: Armed of [TMsg] := Active.Timers[Index];
     if Elapsed(Now, Item.Started) >= Item.Source.IntervalMs then
       Messages := Messages + [Item.Source.Tick];
-      Active.Timers[Index] := Item with
-        Started := Now;
-      end with;
+      Active.Timers[Index] := Item with (Started := Now);
     end if;
   end for;
 
@@ -259,7 +257,7 @@ begin
   return true;
 end function;
 
-function CopyPath(Path: cpointer of C.Char): option of string;
+function CopyPath(Path: cpointer of C.Char): option of [string];
 begin
   const Base: cpointer of uint8 := C.Assume(C.Erase(Path));
   var Length: int64 := 0;
@@ -287,7 +285,7 @@ begin
     return [];
   end if;
 
-  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
+  var Paths: ArrayList.Buffer of [string] := ArrayList.Empty();
   ArrayList.Reserve(var Paths, cast Count as int64);
   for Index: int64 := 0 to (cast Count as int64) - 1 do
     case Core.DroppedFile(Ui, cast Index as int32) of
@@ -309,10 +307,10 @@ end function;
 #if target.os = 'web'
 // Read the subscriptions Selected for the active browser frame in Ui. Update Active and
 // request the next timer deadline. The caller commits the returned TMsg values after presentation.
-public function BrowserMessages of TMsg(
+public function BrowserMessages of [TMsg](
   Ui: Core.Context;
-  var Active: State of TMsg;
-  Selected: Events.Subscriptions of TMsg
+  var Active: State of [TMsg];
+  Selected: Events.Subscriptions of [TMsg]
 ): array of TMsg;
 begin
   const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
@@ -328,7 +326,7 @@ begin
   var Items: array of TMsg := Collect(var Active, Selected, Signals, Now);
 
   if (Core.KeyMods(Ui) = Core.ModControl) and not Core.WantsKeyboard(Ui) then
-    for Shortcut: Events.PrimaryShortcut of TMsg in Selected.Shortcuts do
+    for Shortcut: Events.PrimaryShortcut of [TMsg] in Selected.Shortcuts do
       if Core.KeyPressed(Ui, KeyMap.ShortcutKey(Shortcut.Key).Unwrap()) then
         Items := Items + [Shortcut.Activate];
       end if;
@@ -336,7 +334,7 @@ begin
   end if;
 
   case Selected.WindowCommand of
-    when Some(const Command: Desktop.Command of TMsg):
+    when Some(const Command: Desktop.Command of [TMsg]):
       Items := Items + [Command.Complete(Desktop.Reply.Unavailable)];
     when None:
       null;

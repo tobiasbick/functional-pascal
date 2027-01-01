@@ -56,7 +56,5 @@ begin
   end case;
 
   Console.WriteLn($'checksum={Sum}');
-end;
-
 end program;
 

@@ -58,7 +58,7 @@ begin
 end function;
 
 // Keep both frames in the same immutable buffer as the package or SDK archive.
-function OpenBody(Pending: Model.DeferredBody): option of DecodedBody;
+function OpenBody(Pending: Model.DeferredBody): option of [DecodedBody];
 begin
   if not ValidRange(Pending) then
     return None;

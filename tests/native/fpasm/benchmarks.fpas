@@ -24,9 +24,9 @@ begin
     );
     const Name: string := Folder + '.exe';
     discard Harness.Compiler(Work.Directory, ['build', '--release', Input, Name], 0);
-    Harness.Run(Work.Directory, Name, ['--quick'], 0, 'checksum=832040'#10, []);
+    Harness.Run(Work.Directory, Name, ['--quick'], 0, 'checksum=832040' + #10, []);
     Encoding.RecursiveCalls(Harness.Join(Work.Directory, Name));
-    Harness.Run(Work.Directory, Name, [], 0, 'checksum=2971215073'#10, []);
+    Harness.Run(Work.Directory, Name, [], 0, 'checksum=2971215073' + #10, []);
   end for;
 end procedure;
 
@@ -42,7 +42,7 @@ begin
       []
     end if;
     discard Harness.Compiler(Work.Directory, ['build'] + Options + [Input, 'scan.exe'], 0);
-    Harness.Run(Work.Directory, 'scan.exe', ['--check'], 0, 'Byte search passed.'#10, []);
+    Harness.Run(Work.Directory, 'scan.exe', ['--check'], 0, 'Byte search passed.' + #10, []);
     if Release then
       Encoding.Vectors(Harness.Join(Work.Directory, 'scan.exe'), true);
       for Name: string in [
@@ -52,7 +52,7 @@ begin
         'fpasm-single',
         'fpasm-pair'
       ] do
-        Harness.Run(Work.Directory, 'scan.exe', [Name, '--quick'], 0, 'checksum=1048448'#10, []);
+        Harness.Run(Work.Directory, 'scan.exe', [Name, '--quick'], 0, 'checksum=1048448' + #10, []);
       end for;
     end if;
   end for;
@@ -73,7 +73,7 @@ begin
       'count.exe',
       [Name, '--quick', '--shared'],
       0,
-      'checksum=130816'#10,
+      'checksum=130816' + #10,
       []
     );
   end for;
@@ -131,14 +131,14 @@ begin
   ).Unwrap();
   Harness.Write(
     Work.Directory, 'entry.fpas',
-    'program SpanGuards;'#10 +
-    'uses Spans.Kernels as Kernels;'#10 +
-    'begin'#10 +
-    '  var Data: array of uint8 := array.CreateFilled(64, 0);'#10 +
-    '  Kernels.GroupsAll(var Data);'#10 +
-    '  Kernels.GroupsPrefix(var Data, 32);'#10 +
-    '  if (Data[31] <> 2) or (Data[32] <> 1) then panic(''span guard''); end if;'#10 +
-    'end; end program;'#10
+    'program SpanGuards;' + #10 +
+    'uses Spans.Kernels as Kernels;' + #10 +
+    'begin' + #10 +
+    '  var Data: array of uint8 := array.CreateFilled(64, 0);' + #10 +
+    '  Kernels.GroupsAll(var Data);' + #10 +
+    '  Kernels.GroupsPrefix(var Data, 32);' + #10 +
+    '  if (Data[31] <> 2) or (Data[32] <> 1) then panic(''span guard''); end if;' + #10 +
+    'end program;' + #10
   );
   discard Harness.Compiler(Work.Directory, ['build', '--release', 'entry.fpas', 'guards.exe'], 0);
   Encoding.SpanChecks(Harness.Join(Work.Directory, 'guards.exe'));
@@ -176,7 +176,7 @@ begin
   const Folder: string := Stage(Work.Directory, 'layout', []);
   const Input: string := Harness.Join(Folder, 'placement.fpas');
   discard Harness.Compiler(Work.Directory, ['build', '--release', Input, 'layout.exe'], 0);
-  Harness.Run(Work.Directory, 'layout.exe', ['--check'], 0, 'layout ok'#10, []);
+  Harness.Run(Work.Directory, 'layout.exe', ['--check'], 0, 'layout ok' + #10, []);
 end procedure;
 
 end unit;

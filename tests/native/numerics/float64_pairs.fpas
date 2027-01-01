@@ -65,7 +65,5 @@ begin
   then
     panic('Incorrect float64 lanes');
   end if;
-end;
-
 end program;
 

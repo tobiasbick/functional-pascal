@@ -17,8 +17,8 @@ uses Compiler.Workspace.Members as Members;
 uses Compiler.Workspace.ProjectModel as Model;
 
 type Sources = record
-  public Paths: Maps.Table of (string, string) := Maps.Empty();
-  public Parents: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+  public Paths: Maps.Table of [string, string] := Maps.Empty();
+  public Parents: LinkedHashMap.Table of [string, boolean] := LinkedHashMap.Empty(
     LinkedHashMap.HashText
   );
 end record;
@@ -130,7 +130,7 @@ function ScanDirectory(
   Full: string;
   Style: Paths.Style;
   Recursive: boolean
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   using const Cursor: Directory.Cursor := try (if Recursive then
     Directory.OpenTree(Full)
@@ -195,7 +195,7 @@ function ExpandPattern(
   Index: int64;
   Style: Paths.Style;
   Recursive: boolean
-): result of (boolean, Fs.IoError);
+): result of [boolean, Fs.IoError];
 begin
   using const Cursor: Directory.Cursor := try Directory.Open(Root);
   const Last: boolean := Index + 1 = Parts.Length();
@@ -289,7 +289,7 @@ public function Collect(
   Inputs: array of string;
   Recursive: boolean;
   Excludes: array of string
-): result of (array of string, string);
+): result of [array of string, string];
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   var Found: Sources := Sources();
@@ -360,14 +360,15 @@ begin
     end if;
   end for;
   const Exclusions: array of string := Patterns;
-  const Empty: ArrayList.Buffer of string := ArrayList.Empty();
-  const Selected: ArrayList.Buffer of string := Maps.Fold(
+  const Empty: ArrayList.Buffer of [string] := ArrayList.Empty();
+  const Selected: ArrayList.Buffer of [string] := Maps.Fold(
     Found.Paths, Empty,
     function(
-      State: ArrayList.Buffer of string;
-      Item: Maps.Entry of (string, string)
-    ): ArrayList.Buffer of string begin
-      var Output: ArrayList.Buffer of string := State;
+      State: ArrayList.Buffer of [string];
+      Item: Maps.Entry of [string, string]
+    ): ArrayList.Buffer of [string];
+    begin
+      var Output: ArrayList.Buffer of [string] := State;
       if not MatchesExclusion(Item.Value, Exclusions, Style) then
         ArrayList.Append(var Output, Item.Value);
       end if;

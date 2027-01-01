@@ -87,9 +87,7 @@ begin
   const Scene: S.Scene := S.Scene(Layers := [S.Layer(Id := 1, Items := [Art])], Hud := [Art]);
   const First: S.Scene := U.Draw(Scene, Layout, U.State()).Unwrap();
   const Other: S.Scene := U.Draw(
-    Scene with
-      Eye := Camera.Camera(X := 8.0, Y := -5.0, Zoom := 3);
-    end with, Layout, U.State()
+    Scene with (Eye := Camera.Camera(X := 8.0, Y := -5.0, Zoom := 3)), Layout, U.State()
   ).Unwrap();
   const Batch: S.Batch := S.Prepare(First, Port, 1000).Unwrap();
   Assert.Equal('art', Batch.Items[0].Asset);
@@ -108,7 +106,8 @@ begin
   const Line: string := '0123456789ABCDEF';
   const Caption: string := Line + Line + Line + Line + Line + Line + Line + Line;
   const Labels: array of U.Control := array.Generate(
-    128, function(Index: int64): U.Control begin
+    128, function(Index: int64): U.Control;
+    begin
       return U.Control(
         Id := $'line{Index}',
         Kind := U.Kind.Label,

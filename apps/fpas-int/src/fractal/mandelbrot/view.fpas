@@ -13,9 +13,9 @@ uses Std.Ui.Gui.Views as Views;
 uses Fractal.Mandelbrot.Render as R;
 uses Fractal.Mandelbrot.State as S;
 
-type Node = Views.View of S.Message;
+type Node = Views.View of [S.Message];
 
-type Item = Media.Item of (S.Message, Node);
+type Item = Media.Item of [S.Message, Node];
 
 // Bind the inspector to the same parameters as the renderer.
 public function Groups(M: S.Model): array of D.Group;
@@ -108,7 +108,8 @@ function Strip(Id: string; Content: D.Item): Node;
 begin
   return Node.Desktop(
     D.Scene(
-      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message begin
+      Id := Id, Content := Content, Changed := function(Value: D.Event): S.Message;
+      begin
         return S.Message.Desktop(Value);
       end function
     )
@@ -126,13 +127,15 @@ begin
     Width := Frame.Width,
     Height := Frame.Height,
     Revision := M.RenderedRevision,
-    Load := function(): Images.Pixels begin
+    Load := function(): Images.Pixels;
+    begin
       return Frame;
     end function
   );
   return Node.Social(
     Item.ImageCanvas(
-      'viewer', Picture, M.Start, M.Area, function(Value: Media.Gesture): S.Message begin
+      'viewer', Picture, M.Start, M.Area, function(Value: Media.Gesture): S.Message;
+      begin
         return S.Message.Inspect(Value);
       end function
     )

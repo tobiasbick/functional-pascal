@@ -7,7 +7,9 @@ uses Std.Ui.Gui.Canvas as D;
 uses Std.Ui.Gui.Cui.Bindings as R;
 uses Std.Ui.Gui.Feedback as F;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // UTF-8 text held until the frame ends.
 public type Text = cpointer of C.Char;
@@ -24,10 +26,10 @@ end record;
 @C.Layout
 public type Tool = record
   public Reserved: int32 := 0;
-  public Label: option of Text := None;
-  public Hint: option of Text := None;
-  public Keys: option of Text := None;
-  public Toggle: option of cpointer of boolean := None;
+  public Label: option of [Text] := None;
+  public Hint: option of [Text] := None;
+  public Keys: option of [Text] := None;
+  public Toggle: option of [cpointer of boolean] := None;
   public Disabled: boolean := false;
   public Tone: F.Tone := F.Tone.Neutral;
   public Flyout: boolean := false;
@@ -44,8 +46,8 @@ end record;
 @C.Layout
 public type ResultStyle = record
   public Reserved: int32 := 0;
-  public Caption: option of Text;
-  public Badge: option of Text;
+  public Caption: option of [Text];
+  public Badge: option of [Text];
   public Tone: F.Tone := F.Tone.Neutral;
   public Width: int32;
   public Height: int32;
@@ -67,7 +69,7 @@ public type Bulk = record
   public Reserved: int32 := 0;
   public Selected: cpointer of boolean;
   public Count: int32;
-  public Caption: option of Text := None;
+  public Caption: option of [Text] := None;
   public Anchor: uint32;
   public NoEscape: boolean := false;
 end record;
@@ -94,7 +96,7 @@ public procedure Divider(Ui: R.Context) external Cui name 'cui_toolbar_separator
 // Return true when the button activates.
 public function Button(
   Ui: R.Context;
-  Icon: option of Text;
+  Icon: option of [Text];
   var Style: Tool
 ): boolean external Cui name 'cui_toolbar_button_ex';
 
@@ -130,7 +132,7 @@ public function FormatBar(
   Ui: R.Context;
   Id: Text;
   var Value: D.Format;
-  Style: option of cpointer of C.Untyped
+  Style: option of [cpointer of C.Untyped]
 ): int32 external Cui name 'cui_format_bar_ex';
 
 // Return true when the image activates.

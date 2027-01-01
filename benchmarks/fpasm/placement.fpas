@@ -115,7 +115,5 @@ begin
     Compare(Loops, -1);
     Compare(Loops, 8192);
   end if;
-end;
-
 end program;
 

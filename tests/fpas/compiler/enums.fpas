@@ -40,7 +40,5 @@ begin
     when Some(Phase.Stopped):
       panic('wrong implicit enum arm');
   end case;
-end;
-
 end program;
 

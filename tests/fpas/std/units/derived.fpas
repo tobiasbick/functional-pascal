@@ -7,7 +7,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Units as Units;
 
-procedure ExpectUnitError of T(Expected: Units.UnitError; Actual: result of (T, Units.UnitError));
+procedure ExpectUnitError of [T](Expected: Units.UnitError; Actual: result of [T, Units.UnitError]);
 begin
   case Actual of
     when Ok(_):

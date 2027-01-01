@@ -41,8 +41,6 @@ begin
   end if;
 
   Console.WriteLn('process found');
-end;
-
 end program;
 
 ```

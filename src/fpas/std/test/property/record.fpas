@@ -97,7 +97,7 @@ begin
 end function;
 
 // Encode one choice record as a JSON object value.
-function EncodeChoice(Item: Choices.Choice): result of (Writer.Value, RecordError);
+function EncodeChoice(Item: Choices.Choice): result of [Writer.Value, RecordError];
 begin
   case Writer.Object(
     [
@@ -115,7 +115,7 @@ begin
 end function;
 
 // Encode one schedule decision record as a JSON object value.
-function EncodeDecision(Item: ScheduleDecision): result of (Writer.Value, RecordError);
+function EncodeDecision(Item: ScheduleDecision): result of [Writer.Value, RecordError];
 begin
   var CandidateNodes: array of Writer.Value := array.CreateFilled(
     Item.CandidateIds.Length(),
@@ -150,7 +150,7 @@ begin
 end function;
 
 // Validate all recording fields before serialization.
-function ValidateRecording(Rec: Recording): result of (boolean, RecordError);
+function ValidateRecording(Rec: Recording): result of [boolean, RecordError];
 begin
   if Rec.FormatVersion <> FormatVersion then
     return Error(RecordError.UnsupportedVersion(Rec.FormatVersion, FormatVersion));
@@ -182,7 +182,7 @@ end function;
 
 // Serialize Rec as compact version-1 JSON. Encodes uint64 values as decimal strings.
 // Rejects documents whose UTF-8 byte length exceeds MaxBytes.
-public function ToJson(Rec: Recording; MaxBytes: int64): result of (string, RecordError);
+public function ToJson(Rec: Recording; MaxBytes: int64): result of [string, RecordError];
 requires MaxBytes >= 0;
 begin
   discard try ValidateRecording(Rec);
@@ -260,7 +260,7 @@ function RequireField(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (int64, RecordError);
+): result of [int64, RecordError];
 begin
   case Json.Field(Doc, ObjIndex, Name) of
     when Some(const NodeIndex: int64):
@@ -275,7 +275,7 @@ function ReadStringField(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (string, RecordError);
+): result of [string, RecordError];
 begin
   const NodeIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Doc.GetNode(NodeIndex).Value of
@@ -291,7 +291,7 @@ function ReadInt64Field(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (int64, RecordError);
+): result of [int64, RecordError];
 begin
   const NodeIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Json.TryToInt64(Doc.GetNode(NodeIndex).Value) of
@@ -307,7 +307,7 @@ function ReadUInt32Field(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (uint32, RecordError);
+): result of [uint32, RecordError];
 begin
   const NodeIndex: int64 := try RequireField(Doc, ObjIndex, Name);
   case Json.TryToUInt64(Doc.GetNode(NodeIndex).Value) of
@@ -323,7 +323,7 @@ function ReadUInt64StringField(
   Doc: Json.JsonDocument;
   ObjIndex: int64;
   Name: string
-): result of (uint64, RecordError);
+): result of [uint64, RecordError];
 begin
   const Text: string := try ReadStringField(Doc, ObjIndex, Name);
   if not IsAsciiDigits(Text) then
@@ -342,7 +342,7 @@ end function;
 function ReadChoices(
   Doc: Json.JsonDocument;
   ArrayIndex: int64
-): result of (array of Choices.Choice, RecordError);
+): result of [array of Choices.Choice, RecordError];
 begin
   var Items: array of int64 := [];
   case Doc.GetNode(ArrayIndex).Value of
@@ -384,7 +384,7 @@ end function;
 function ReadSchedule(
   Doc: Json.JsonDocument;
   ArrayIndex: int64
-): result of (array of ScheduleDecision, RecordError);
+): result of [array of ScheduleDecision, RecordError];
 begin
   var Items: array of int64 := [];
   case Doc.GetNode(ArrayIndex).Value of
@@ -446,7 +446,7 @@ begin
 end function;
 
 // Parse and validate a version-1 JSON recording. Rejects inputs exceeding MaxBytes UTF-8 bytes.
-public function FromJson(Text: string; MaxBytes: int64): result of (Recording, RecordError);
+public function FromJson(Text: string; MaxBytes: int64): result of [Recording, RecordError];
 requires MaxBytes >= 0;
 begin
   const RawBytes: array of uint8 := Text.ToUtf8Bytes();

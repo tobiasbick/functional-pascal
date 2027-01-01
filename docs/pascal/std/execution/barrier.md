@@ -53,8 +53,6 @@ begin
   discard Barrier.CountDown(Gate);
   const Opened: boolean := Barrier.CountDown(Gate);
   Console.WriteLn($'opened={Opened}');
-end;
-
 end program;
 
 ```

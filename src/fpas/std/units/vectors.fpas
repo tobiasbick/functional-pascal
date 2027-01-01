@@ -74,7 +74,7 @@ end function;
 public function VelocityFromDisplacement2(
   Delta: Displacement2;
   Elapsed: Units.Duration
-): result of (Velocity2, Units.UnitError);
+): result of [Velocity2, Units.UnitError];
 begin
   return Planar.VelocityFromDisplacement2(Delta, Elapsed);
 end function;
@@ -85,7 +85,7 @@ end function;
 public function DisplacementFromVelocity2(
   Rate: Velocity2;
   Elapsed: Units.Duration
-): result of (Displacement2, Units.UnitError);
+): result of [Displacement2, Units.UnitError];
 begin
   return Planar.DisplacementFromVelocity2(Rate, Elapsed);
 end function;
@@ -95,7 +95,7 @@ end function;
 public function AccelerationFromVelocityChange2(
   Delta: Velocity2;
   Elapsed: Units.Duration
-): result of (Acceleration2, Units.UnitError);
+): result of [Acceleration2, Units.UnitError];
 begin
   return Planar.AccelerationFromVelocityChange2(Delta, Elapsed);
 end function;
@@ -106,7 +106,7 @@ end function;
 public function VelocityChangeFromAcceleration2(
   Rate: Acceleration2;
   Elapsed: Units.Duration
-): result of (Velocity2, Units.UnitError);
+): result of [Velocity2, Units.UnitError];
 begin
   return Planar.VelocityChangeFromAcceleration2(Rate, Elapsed);
 end function;
@@ -115,7 +115,7 @@ end function;
 public function ForceFromMassAndAcceleration2(
   Matter: Units.Mass;
   Rate: Acceleration2
-): result of (Force2, Units.UnitError);
+): result of [Force2, Units.UnitError];
 begin
   return Planar.ForceFromMassAndAcceleration2(Matter, Rate);
 end function;
@@ -125,7 +125,7 @@ end function;
 public function Work2(
   Applied: Force2;
   Delta: Displacement2
-): result of (Units.Energy, Units.UnitError);
+): result of [Units.Energy, Units.UnitError];
 begin
   return Planar.Work2(Applied, Delta);
 end function;
@@ -135,7 +135,7 @@ end function;
 public function TorqueZ2(
   LeverArm: Displacement2;
   Applied: Force2
-): result of (Units.Torque, Units.UnitError);
+): result of [Units.Torque, Units.UnitError];
 begin
   return Planar.TorqueZ2(LeverArm, Applied);
 end function;
@@ -157,7 +157,7 @@ end function;
 public function VelocityFromDisplacement3(
   Delta: Displacement3;
   Elapsed: Units.Duration
-): result of (Velocity3, Units.UnitError);
+): result of [Velocity3, Units.UnitError];
 begin
   return Spatial.VelocityFromDisplacement3(Delta, Elapsed);
 end function;
@@ -168,7 +168,7 @@ end function;
 public function DisplacementFromVelocity3(
   Rate: Velocity3;
   Elapsed: Units.Duration
-): result of (Displacement3, Units.UnitError);
+): result of [Displacement3, Units.UnitError];
 begin
   return Spatial.DisplacementFromVelocity3(Rate, Elapsed);
 end function;
@@ -178,7 +178,7 @@ end function;
 public function AccelerationFromVelocityChange3(
   Delta: Velocity3;
   Elapsed: Units.Duration
-): result of (Acceleration3, Units.UnitError);
+): result of [Acceleration3, Units.UnitError];
 begin
   return Spatial.AccelerationFromVelocityChange3(Delta, Elapsed);
 end function;
@@ -189,7 +189,7 @@ end function;
 public function VelocityChangeFromAcceleration3(
   Rate: Acceleration3;
   Elapsed: Units.Duration
-): result of (Velocity3, Units.UnitError);
+): result of [Velocity3, Units.UnitError];
 begin
   return Spatial.VelocityChangeFromAcceleration3(Rate, Elapsed);
 end function;
@@ -198,7 +198,7 @@ end function;
 public function ForceFromMassAndAcceleration3(
   Matter: Units.Mass;
   Rate: Acceleration3
-): result of (Force3, Units.UnitError);
+): result of [Force3, Units.UnitError];
 begin
   return Spatial.ForceFromMassAndAcceleration3(Matter, Rate);
 end function;
@@ -208,7 +208,7 @@ end function;
 public function Work3(
   Applied: Force3;
   Delta: Displacement3
-): result of (Units.Energy, Units.UnitError);
+): result of [Units.Energy, Units.UnitError];
 begin
   return Spatial.Work3(Applied, Delta);
 end function;
@@ -218,7 +218,7 @@ end function;
 public function Torque3FromLeverAndForce(
   LeverArm: Displacement3;
   Applied: Force3
-): result of (Torque3, Units.UnitError);
+): result of [Torque3, Units.UnitError];
 begin
   return Spatial.Torque3FromLeverAndForce(LeverArm, Applied);
 end function;

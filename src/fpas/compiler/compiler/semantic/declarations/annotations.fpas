@@ -12,6 +12,7 @@ uses Compiler.Semantic.Types.Signatures as Signatures;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Syntax;
 
 procedure Misplaced(var UnitData: Model.UnitSemantics; Position: int64; Message: string);
 begin
@@ -32,7 +33,12 @@ procedure CheckLiteral(var UnitData: Model.UnitSemantics; Id: int64; Wanted: str
 begin
   const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
   const Start: Tokens.Token := Tokens.Read(UnitData.Source.Document, Node.StartByte);
-  if (Wanted = 'string') and (Start.Tag = Tokens.Kind.Text) and (Node.Tag = Nodes.Kind.Literal) then
+  if (Wanted = 'string') and (Syntax.ConstantText(
+    UnitData.Source.Tree,
+    Id,
+    UnitData.Source.Document
+  ) <> None)
+  then
     return;
   end if;
 
@@ -163,31 +169,34 @@ procedure CheckElements(
 begin
   const Source: Model.UnitSemantics := State.Units[Definition.OwnerUnit];
   const Elements: array of int64 := Fields(Source, Definition);
-  const First: string := if Elements.Length() = 0 then
-    ''
-  else
-    Model.SymbolAt(State, Elements[0]).Name
-  end if;
   var Id: int64 := Marker.FirstChild;
   var Seen: array of string := [];
+  var Next: int64 := 0;
+  var HasNames: boolean := false;
   while Id >= 0 do
     const Argument: Nodes.Node := Model.NodeAt(UnitData, Id);
     const Named: boolean := Argument.Tag = Nodes.Kind.NamedArg;
-    const Name: string := if Named then
-      Argument.Name
-    else
-      First
-    end if;
-    if not Named and (Seen.Length() > 0) then
+    if not Named and (HasNames or (Next >= Elements.Length())) then
       Model.TokenProblem(
-        Codes.AnnotationArgument,
-        var UnitData,
-        Argument.StartByte,
-        'The annotation shorthand takes one argument'
+        if HasNames then
+          Codes.ArgumentOrder
+        else
+          Codes.AnnotationArgument
+        end if,
+        var UnitData, Argument.StartByte, if HasNames then
+          'Put positional arguments before named arguments'
+        else
+          'Too many annotation arguments'
+        end if
       );
       return;
     end if;
 
+    const Name: string := if Named then
+      Argument.Name
+    else
+      Model.SymbolAt(State, Elements[Next]).Name
+    end if;
     if not (Name in Definition.Members) then
       Model.TokenProblem(
         Codes.UnknownElement,
@@ -208,8 +217,31 @@ begin
       return;
     end if;
 
-    Seen := Seen + [Name];
     const Field: Model.Symbol := Model.SymbolAt(State, Definition.Members[Name]);
+    if Named then
+      HasNames := true;
+      while (Next < Elements.Length()) and (Elements[Next] <> Field.Id) do
+        Next := Next + 1;
+      end while;
+
+      if Next >= Elements.Length() then
+        Model.TokenProblem(
+          Codes.ArgumentOrder,
+          var UnitData,
+          Argument.StartByte,
+          'List annotation arguments in declaration order'
+        );
+        return;
+      end if;
+    end if;
+
+    Model.SetExpression(
+      var UnitData,
+      Id,
+      Model.Expression(TypeId := Field.TypeId, ParameterSlot := Next)
+    );
+    Next := Next + 1;
+    Seen := Seen + [Name];
     CheckLiteral(
       var UnitData, if Named then
         Argument.FirstChild
@@ -217,16 +249,6 @@ begin
         Id
       end if, ElementType(State, Field)
     );
-    if not Named and (Argument.NextSibling >= 0) then
-      Model.TokenProblem(
-        Codes.AnnotationArgument,
-        var UnitData,
-        Argument.EndByte,
-        'The annotation shorthand takes one argument'
-      );
-      return;
-    end if;
-
     Id := Argument.NextSibling;
   end while;
 

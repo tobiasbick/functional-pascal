@@ -683,7 +683,5 @@ begin
     ReportError('rk45_energy_drift', OdeRes.MaxRk45EnergyDrift);
     Console.WriteLn($'steps=rk4:{OdeRes.TotalRk4Steps} rk45:{OdeRes.TotalRk45Steps}');
   end if;
-end;
-
 end program;
 

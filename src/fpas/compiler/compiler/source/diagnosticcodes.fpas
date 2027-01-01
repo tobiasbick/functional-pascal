@@ -120,6 +120,8 @@ public const ArgumentType: string := 'FP3101';
 public const MissingArgument: string := 'FP3102';
 public const ExtraArgument: string := 'FP3103';
 public const DuplicateArgument: string := 'FP3104';
+// An argument follows a named one without a label or reverses the declared order.
+public const ArgumentOrder: string := 'FP3105';
 public const PassingMode: string := 'FP3107';
 public const UnknownParameter: string := 'FP3108';
 

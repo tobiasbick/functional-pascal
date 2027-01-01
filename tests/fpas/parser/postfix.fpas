@@ -22,7 +22,5 @@ end function;
 
 begin
   Make()[0].Check();
-end;
-
 end program;
 

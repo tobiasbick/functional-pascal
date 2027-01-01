@@ -8,8 +8,8 @@ type Fault = error
   Refused;
 end error;
 
-function Quick(): function(Environment: int64): result of (int64, Fault);
-  function Execute(Value: int64): result of (int64, Fault);
+function Quick(): function(Environment: int64): result of [int64, Fault];
+  function Execute(Value: int64): result of [int64, Fault];
   begin
     return Ok(Value);
   end function;
@@ -22,11 +22,12 @@ end function;
 function Escape(
   Within: Tasks.Scope;
   Value: int64
-): result of (Tasks.Handle of (int64, Fault), Fault);
+): result of [Tasks.Handle of [int64, Fault], Fault];
 begin
   return Ok(
     Tasks.Start(
-      Within, function(): result of (int64, Fault) begin
+      Within, function(): result of [int64, Fault];
+      begin
         return Quick()(Value);
       end function
     )
@@ -34,14 +35,13 @@ begin
 end function;
 
 begin
-  const Task: Tasks.Handle of (int64, Fault) := Tasks.Run(
-    function(WithinScope: Tasks.Scope): result of (Tasks.Handle of (int64, Fault), Fault) begin
+  const Task: Tasks.Handle of [int64, Fault] := Tasks.Run(
+    function(WithinScope: Tasks.Scope): result of [Tasks.Handle of [int64, Fault], Fault];
+    begin
       return Escape(WithinScope, 1);
     end function, 1
   ).Unwrap();
   // A handle is valid only while its scope runs.
   discard Tasks.Poll(Task);
-end;
-
 end program;
 

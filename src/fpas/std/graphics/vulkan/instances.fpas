@@ -45,11 +45,11 @@ public type Stream = cpointer of Instance;
 public function Prepare(
   Context: Canvas.Context;
   Count: int64
-): result of (boolean, Model.VulkanError);
+): result of [boolean, Model.VulkanError];
 requires Context.Settings.IsValid() and (Count > 0) and (Count <= Context.Settings.MaxCommands);
 begin
   if C.Load(Context.Data.Stream.Object) = 0 then
-    using const Layout: C.Block of Instance := C.Allocate(1);
+    using const Layout: C.Block of [Instance] := C.Allocate(1);
     if Layout.ElementSize() <> Stride then
       return Error(Model.VulkanError.InvalidReply('sprite instance layout'));
     end if;

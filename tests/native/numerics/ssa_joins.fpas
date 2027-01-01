@@ -33,7 +33,7 @@ end function;
 
 function PickOption(Flag: boolean; Left: string; Right: string): string;
 begin
-  const Value: option of string := if Flag then
+  const Value: option of [string] := if Flag then
     Some(Left)
   else
     None
@@ -48,7 +48,7 @@ end function;
 
 function PickOptionRecord(Flag: boolean; Left: string; Right: string): string;
 begin
-  const Value: option of Parcel := if Flag then
+  const Value: option of [Parcel] := if Flag then
     Some(Parcel(Text := Left, Count := Observe(5)))
   else
     None
@@ -75,7 +75,7 @@ end function;
 
 function PickResult(Flag: boolean; Left: string; Right: string): string;
 begin
-  const Value: result of (string, string) := if Flag then
+  const Value: result of [string, string] := if Flag then
     Ok(Left)
   else
     Error(Right)
@@ -122,7 +122,5 @@ begin
   end if;
 
   Console.WriteLn('ok');
-end;
-
 end program;
 

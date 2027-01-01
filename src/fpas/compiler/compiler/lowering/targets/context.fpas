@@ -169,7 +169,7 @@ begin
 end function;
 
 // Return the location recorded for node Id in the active unit, or None for an ordinary value.
-public function TryPlace(Id: int64): option of Model.Place;
+public function TryPlace(Id: int64): option of [Model.Place];
 begin
   if (ActiveUnit >= 0) and Model.HasPendingBody(Checked.Units[ActiveUnit]) then
     EnsureBody(ActiveUnit);

@@ -14,14 +14,14 @@ uses Std.Ui.Gui.Navigation.Widgets as Text;
 
 // Render the composer for Id in Scope. Use F and B for frame and editor storage.
 // Return changed text, selections and actions from Style.
-public function Draw of M(
-  var F: W.FrameState of M;
+public function Draw of [M](
+  var F: W.FrameState of [M];
   var B: Editors.Table;
   Scope: string;
   Id: string;
   Key: cpointer of C.Char;
   Style: A.Composer
-): option of A.Edit;
+): option of [A.Edit];
 begin
   const Files: int64 := Style.Attachments.Length();
   const Count: int64 := Style.Models.Length();
@@ -35,7 +35,7 @@ begin
     F.Failure := Some('Invalid composer values.');
     return None;
   end if;
-  const Buffer: option of Editors.Buffer := Editing.EditBuffer(
+  const Buffer: option of [Editors.Buffer] := Editing.EditBuffer(
     var F,
     var B,
     Scope,
@@ -48,10 +48,10 @@ begin
     return None;
   end if;
 
-  using const Models: C.Block of N.Model := C.Allocate(Count + 1);
+  using const Models: C.Block of [N.Model] := C.Allocate(Count + 1);
   for J: int64 := 0 to Count - 1 do
     const Item: A.Model := Style.Models[J];
-    const Name: option of cpointer of C.Char := W.Text(var F, Item.Name);
+    const Name: option of [cpointer of C.Char] := W.Text(var F, Item.Name);
     if Name is None then
       return None;
     end if;
@@ -67,9 +67,9 @@ begin
     );
   end for;
 
-  using const Names: C.Block of cpointer of C.Char := C.Allocate(Files + 1);
+  using const Names: C.Block of [cpointer of C.Char] := C.Allocate(Files + 1);
   for J: int64 := 0 to Files - 1 do
-    const Name: option of cpointer of C.Char := W.Text(var F, Style.Attachments[J]);
+    const Name: option of [cpointer of C.Char] := W.Text(var F, Style.Attachments[J]);
     if Name is None then
       return None;
     end if;
@@ -77,7 +77,7 @@ begin
     Names.Store(J, Name.Unwrap());
   end for;
 
-  using const Levels: C.Block of float32 := C.Allocate(Samples + 1);
+  using const Levels: C.Block of [float32] := C.Allocate(Samples + 1);
   for J: int64 := 0 to Samples - 1 do
     if not S.Nonnegative(Style.Levels[J]) or (Style.Levels[J] > 1.0) then
       F.Failure := Some('Recording levels must be between zero and one.');
@@ -87,11 +87,11 @@ begin
     Levels.Store(J, Style.Levels[J]);
   end for;
 
-  using const Selected: C.Block of int32 := C.Allocate(1);
-  using const Removed: C.Block of int32 := C.Allocate(1);
+  using const Selected: C.Block of [int32] := C.Allocate(1);
+  using const Removed: C.Block of [int32] := C.Allocate(1);
   Removed.Store(0, -1);
   Selected.Store(0, cast Style.Selected as int32);
-  using const O: C.Block of N.Composer := C.Allocate(1);
+  using const O: C.Block of [N.Composer] := C.Allocate(1);
   O.Store(
     0, N.Composer(
       Placeholder := Text.OptionalText(var F, Style.Placeholder),

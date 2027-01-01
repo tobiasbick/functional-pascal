@@ -419,7 +419,7 @@ begin
           var UnitData,
           Where,
           Codes.NativeOperation,
-          'Block.Text requires C.Block of C.Char'
+          'Block.Text requires C.Block of [C.Char]'
         );
       end if;
 

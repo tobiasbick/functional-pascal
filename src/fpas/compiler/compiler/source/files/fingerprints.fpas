@@ -23,13 +23,13 @@ const HexDigits: array of uint8 := '0123456789abcdef'.ToUtf8Bytes();
 
 type CachedFile = record
   public Size: uint64;
-  public Identity: option of Fs.FileIdentity;
-  public ModifiedAt: option of Fs.FileTime;
-  public ChangedAt: option of Fs.FileTime;
+  public Identity: option of [Fs.FileIdentity];
+  public ModifiedAt: option of [Fs.FileTime];
+  public ChangedAt: option of [Fs.FileTime];
   public Digest: array of uint8;
 end record;
 
-var FileCache: Maps.Table of (string, CachedFile) := Maps.Empty(Maps.HashText);
+var FileCache: Maps.Table of [string, CachedFile] := Maps.Empty(Maps.HashText);
 var StartUnix: int64 := -1;
 var StatCacheLoaded: string := '';
 var StatCacheDirty: boolean := false;
@@ -39,7 +39,7 @@ const StatCacheMagic: array of uint8 := 'FPASSTAT1'.ToUtf8Bytes();
 const StatCacheMaxBytes: int64 := 4194304;
 const StatCacheMaxEntries: int64 := 4096;
 
-procedure WriteTime(var Output: Stream.Writer; Value: option of Fs.FileTime);
+procedure WriteTime(var Output: Stream.Writer; Value: option of [Fs.FileTime]);
 begin
   case Value of
     when Some(const Stamp: Fs.FileTime):
@@ -51,7 +51,7 @@ begin
   end case;
 end procedure;
 
-function ReadTime(var Input: Stream.Reader): option of Fs.FileTime;
+function ReadTime(var Input: Stream.Reader): option of [Fs.FileTime];
 begin
   if not Stream.ReadFlag(var Input) then
     return None;
@@ -112,20 +112,20 @@ begin
   if not Input.Valid or (Count > StatCacheMaxEntries) then
     return;
   end if;
-  var Entries: Maps.Table of (string, CachedFile) := Maps.Empty(Maps.HashText);
+  var Entries: Maps.Table of [string, CachedFile] := Maps.Empty(Maps.HashText);
   for Index: int64 := 1 to Count do
     const FilePath: string := Stream.ReadText(var Input);
     const Size: uint64 := Stream.ReadU64(var Input);
     const HasId: boolean := Stream.ReadFlag(var Input);
-    var Id: option of Fs.FileIdentity := None;
+    var Id: option of [Fs.FileIdentity] := None;
     if HasId then
       const Volume: uint64 := Stream.ReadU64(var Input);
       const Low: uint64 := Stream.ReadU64(var Input);
       const High: uint64 := Stream.ReadU64(var Input);
       Id := Some(Fs.FileIdentity(Volume := Volume, Low := Low, High := High));
     end if;
-    const ModifiedAt: option of Fs.FileTime := ReadTime(var Input);
-    const ChangedAt: option of Fs.FileTime := ReadTime(var Input);
+    const ModifiedAt: option of [Fs.FileTime] := ReadTime(var Input);
+    const ChangedAt: option of [Fs.FileTime] := ReadTime(var Input);
     const Digest: array of uint8 := Stream.ReadFrame(var Input);
     if not Input.Valid or (FilePath = '') or (Digest.Length() <> 40)
       or (RecordedSize(Digest) <> Size)
@@ -162,7 +162,7 @@ begin
     return;
   end if;
 
-  const All: array of Maps.Entry of (string, CachedFile) := Maps.Entries(FileCache);
+  const All: array of Maps.Entry of [string, CachedFile] := Maps.Entries(FileCache);
   // Only stable files enter the cache. Persist the newest entries.
   const Count: int64 := if All.Length() > StatCacheMaxEntries then
     StatCacheMaxEntries
@@ -174,7 +174,7 @@ begin
   Stream.Append(var Output, StatCacheMagic);
   Stream.Number(var Output, Count);
   for Index: int64 := All.Length() - Count to All.Length() - 1 do
-    const Row: Maps.Entry of (string, CachedFile) := All[Index];
+    const Row: Maps.Entry of [string, CachedFile] := All[Index];
     const Item: CachedFile := Row.Value;
     Stream.Text(var Output, Row.Key);
     Stream.U64(var Output, Item.Size);
@@ -271,8 +271,8 @@ function DigestForStat(
   Path: string;
   Key: string;
   Info: Fs.EntryInfo;
-  Loaded: option of array of uint8
-): result of (array of uint8, Fs.IoError);
+  Loaded: option of [array of uint8]
+): result of [array of uint8, Fs.IoError];
 begin
   case Maps.TryGet(FileCache, Key) of
     when Some(const Cached: CachedFile) if SameMetadata(Cached, Info) and IsStable(Info):
@@ -308,7 +308,7 @@ end function;
 public function LoadedDigest(
   Path: string;
   Data: array of uint8;
-  Before: option of Fs.EntryInfo
+  Before: option of [Fs.EntryInfo]
 ): array of uint8;
 requires Path <> '';
 ensures (Digest: array of uint8): Digest.Length() = 40;
@@ -332,7 +332,7 @@ begin
 end function;
 
 // Return the length and SHA-256 of the file at Path, reusing only stable file digests.
-public function FileDigest(Path: string): result of (array of uint8, Fs.IoError);
+public function FileDigest(Path: string): result of [array of uint8, Fs.IoError];
 begin
   case Fs.Stat(Path) of
     when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
@@ -344,9 +344,9 @@ end function;
 
 // Return the fingerprint of a regular file at checkout-relative Path. The SDK inventory
 // uses one spelling per path and its own cache, so it can use Path as the lookup key.
-public function InventoryDigest(Path: string): result of (array of uint8, Fs.IoError);
+public function InventoryDigest(Path: string): result of [array of uint8, Fs.IoError];
 requires Path <> '';
-ensures (Reading: result of (array of uint8, Fs.IoError)): case Reading of
+ensures (Reading: result of [array of uint8, Fs.IoError]): case Reading of
   when Ok(const Data: array of uint8): Data.Length() = 40;
   when Error(_): true;
 end case;

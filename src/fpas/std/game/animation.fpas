@@ -88,8 +88,8 @@ end record;
 public function Create(
   Frames: array of Frame;
   Repeating: boolean
-): result of (Sequence, AnimationError);
-ensures (Answer: result of (Sequence, AnimationError)): not Answer.IsOk()
+): result of [Sequence, AnimationError];
+ensures (Answer: result of [Sequence, AnimationError]): not Answer.IsOk()
   or (Answer.Unwrap().Duration() > 0);
 begin
   if Frames.Length() = 0 then

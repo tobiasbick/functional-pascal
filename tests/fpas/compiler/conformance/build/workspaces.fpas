@@ -33,14 +33,14 @@ begin
   );
   Harness.Write(
     Directory, 'app.fpas',
-    'program App; uses Lib as Library; uses Std.Process as Proc; '#10 +
-    'begin Proc.SetExitCode(Library.Status()); end; end program;'
+    'program App; uses Lib as Library; uses Std.Process as Proc; ' + #10 +
+    'begin Proc.SetExitCode(Library.Status()); end program;'
   );
   Harness.Write(
     Directory, 'app.fpasproj',
     '{"version":1,"kind":"program","name":"ChosenApp","entry":"app.fpas","references":["lib.fpasproj"]}'
   );
-  Harness.Write(Directory, 'other.fpas', 'program Other; begin null; end; end program;');
+  Harness.Write(Directory, 'other.fpas', 'program Other; begin null; end program;');
   Harness.Write(
     Directory, 'other.fpasproj',
     '{"version":1,"kind":"program","name":"OtherApp","entry":"other.fpas"}'
@@ -134,8 +134,8 @@ procedure CheckFixEditsOnlyTheSelectedProject();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   WriteApps(Work.Directory);
-  const Source: string := 'program Probe; uses Std.Console as Console; '#10 +
-    'begin Console.WriteLine(''example''); end; end program;';
+  const Source: string := 'program Probe; uses Std.Console as Console; ' + #10 +
+    'begin Console.WriteLine(''example''); end program;';
   Harness.Write(Work.Directory, 'app.fpas', Source);
   Harness.Write(Work.Directory, 'other.fpas', Source);
 
@@ -197,9 +197,9 @@ begin
   Harness.Write(
     Directory,
     'first.fpas',
-    'program First; begin panic(''selected failure''); end; end program;'
+    'program First; begin panic(''selected failure''); end program;'
   );
-  Harness.Write(Directory, 'second.fpas', 'program Second; begin null; end; end program;');
+  Harness.Write(Directory, 'second.fpas', 'program Second; begin null; end program;');
   Harness.Write(
     Directory, 'primary.fpasproj',
     '{"version":1,"kind":"tests","name":"Primary","entries":["first.fpas","second.fpas"]}'
@@ -229,7 +229,7 @@ begin
   );
   Harness.ExpectText(Progress.Diagnostic, ['Workspace ', 'Test      1/1 ', 'Done']);
   Assert.ContainsText('1 passed, 1 failed', Progress.Output);
-  Assert.DoesNotContainText(#10'  RUN ', Progress.Diagnostic);
+  Assert.DoesNotContainText(#10 + '  RUN ', Progress.Diagnostic);
   const Retry: string := Report(Work.Directory, Selected + ['--rerun-failed', '--no-build'], 1);
   Harness.ExpectText(Retry, ['"name":"first"', '"passed":0,"failed":1']);
   Assert.DoesNotContainText('"name":"second"', Retry);

@@ -20,7 +20,9 @@ uses Tests.Reference.Host.Cui as R;
 uses Tests.Reference.Navigation.Native as N;
 uses Tests.Reference.Scenes as FramesUi;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Direct CUI state for a single window.
 public type State = record
@@ -58,7 +60,7 @@ end function;
 
 procedure Box(Ui: R.Context; Style: R.BoxOptions);
 begin
-  using const O: C.Block of R.BoxOptions := C.Allocate(1);
+  using const O: C.Block of [R.BoxOptions] := C.Allocate(1);
   O.Store(0, Style);
   discard R.Box(Ui, O.Address());
 end procedure;
@@ -96,7 +98,7 @@ begin
   );
   B.EndGroup(Ui);
   B.Group(Ui);
-  using const Values: C.Block of boolean := C.Allocate(3);
+  using const Values: C.Block of [boolean] := C.Allocate(3);
   for K: int64 := 0 to 2 do
     Values.Store(K, S.Pressed[K]);
   end for;
@@ -145,7 +147,7 @@ procedure Picture(Ui: R.Context; var Data: State);
 begin
   if Data.Texture = 0 then
     const P: X.Pixels := Landscape.Picture();
-    using const Pixels: C.Block of uint8 := C.Allocate(P.Data.Length());
+    using const Pixels: C.Block of [uint8] := C.Allocate(P.Data.Length());
     var At: int64 := 0;
     for V: uint8 in P.Data do
       Pixels.Store(At, V);
@@ -174,7 +176,7 @@ begin
   var Bar: B.Bar := B.Bar(Style := 2);
   B.Start(Ui, Text(Ui, 'canvas-result-actions'), var Bar);
   Tool(Ui, Icons.Maximize, B.Tool(Hint := R.FrameText(Ui, 'Expand')));
-  using const Saved: C.Block of boolean := C.Allocate(1);
+  using const Saved: C.Block of [boolean] := C.Allocate(1);
   Saved.Store(0, Data.S.Saved);
   Tool(
     Ui,
@@ -228,9 +230,9 @@ begin
       Radius := 14.0
     )
   );
-  using const O: C.Block of N.TextOptions := C.Allocate(1);
+  using const O: C.Block of [N.TextOptions] := C.Allocate(1);
   O.Store(0, N.TextOptions(Points := 12.0, Color := Token(7), Tabular := true));
-  using const Flags: C.Block of boolean := C.Allocate(5);
+  using const Flags: C.Block of [boolean] := C.Allocate(5);
   for K: int64 := 0 to 4 do
     B.Push(Ui, cast K as int32);
     var Value: boolean := S.Picked[K];
@@ -262,7 +264,7 @@ begin
   end for;
 
   R.EndBox(Ui);
-  using const Actions: C.Block of B.Action := C.Allocate(3);
+  using const Actions: C.Block of [B.Action] := C.Allocate(3);
   Actions.Store(0, B.Action(Icon := Text(Ui, Icons.Move), Label := Text(Ui, 'Move')));
   Actions.Store(1, B.Action(Icon := Text(Ui, Icons.Copy), Label := Text(Ui, 'Copy')));
   Actions.Store(
@@ -316,7 +318,7 @@ begin
     'Board',
     'Ideas placed freely and joined by lines. Drag an idea to move it, its edges to resize it; drag the empty canvas to pan, Shift and drag to select several. Pull a line from the handles of an idea onto another, or onto empty space for a new idea; double-click empty space for one too. Click a title or a line''s label to edit it (select a line to label it); right-click for a menu, Alt and the arrows walk along the lines, Delete removes the selection.'
   );
-  using const Button: C.Block of N.ButtonOptions := C.Allocate(1);
+  using const Button: C.Block of [N.ButtonOptions] := C.Allocate(1);
   Button.Store(
     0,
     N.ButtonOptions(Variant := Nav.ButtonVariant.Outline, Icon := R.FrameText(Ui, Icons.RotateCcw))

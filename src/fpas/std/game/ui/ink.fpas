@@ -17,7 +17,7 @@ public type Batch = record
   // First unused candidate ID for another sprite.
   public Next: int64 := 0;
   // Generated visible copies in paint order.
-  public Sprites: List.Buffer of S.Sprite := List.Empty();
+  public Sprites: List.Buffer of [S.Sprite] := List.Empty();
   // Maximum number of visible sprites to append.
   public Limit: int64;
   // True if drawing the complete overlay would exceed Limit.

@@ -11,9 +11,7 @@ procedure Retype(var UnitData: Model.UnitSemantics; Id: int64; TypeId: int64);
 begin
   const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
   Model.SetExpression(
-    var UnitData, Id, Info with
-      TypeId := TypeId;
-    end with
+    var UnitData, Id, Info with (TypeId := TypeId)
   );
 end procedure;
 

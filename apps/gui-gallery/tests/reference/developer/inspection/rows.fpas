@@ -10,7 +10,9 @@ uses Tests.Reference.Developer.Native as N;
 uses Tests.Reference.Developer.Rows as R;
 uses Tests.Reference.Host.Cui as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 function State(
   Ui: Raw.Context;
@@ -25,7 +27,7 @@ begin
 end function;
 
 // Copy Values into Ui for the current frame.
-public function Numbers of A(Ui: Raw.Context; Values: array of A): cpointer of A;
+public function Numbers of [A](Ui: Raw.Context; Values: array of A): cpointer of A;
 begin
   const P: cpointer of A := R.Space(Ui, Values.Length());
   for J: int64 := 0 to Values.Length() - 1 do

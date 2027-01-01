@@ -74,7 +74,7 @@ public type Scene = record
   // Position of the world at the grid origin and integer zoom.
   public Eye: Camera.Camera := Camera.Camera();
   // Map projection used for the playfield, if this scene contains a tile map.
-  public Map: option of Tiles.Projection := None;
+  public Map: option of [Tiles.Projection] := None;
   // Clear color for the drawable surface, including margins.
   public Clear: G.Color := G.Color();
   // Textured triangles drawn beneath world layers (for heightfields and sloped terrain).
@@ -94,7 +94,7 @@ public type Layout = record
   // Transform of a layer that follows the camera at full speed.
   public Playfield: Camera.Transform;
   // Projection that belongs to the displayed playfield.
-  public Map: option of Tiles.Projection := None;
+  public Map: option of [Tiles.Projection] := None;
   // Rounded transforms by layer ID.
   public Layers: dict of int64 to Camera.Transform;
   // HUD hit targets for this frame.
@@ -140,19 +140,19 @@ public type Display = record
   end function;
 
   // Return the playfield pixel at drawable X, Y on Self or None in a margin.
-  public function Pick(Self: Display; X: int32; Y: int32): option of G.Point;
+  public function Pick(Self: Display; X: int32; Y: int32): option of [G.Point];
   begin
     return Self.Mapping.Playfield.Pick(Self.View, X, Y);
   end function;
 
   // Return the cell under drawable X, Y on Self, or None outside the displayed map.
-  public function PickCell(Self: Display; X: int32; Y: int32): option of Tiles.Cell;
-  ensures (Hit: option of Tiles.Cell): (Hit is None) or (Self.Mapping.Map is Some(_));
+  public function PickCell(Self: Display; X: int32; Y: int32): option of [Tiles.Cell];
+  ensures (Hit: option of [Tiles.Cell]): (Hit is None) or (Self.Mapping.Map is Some(_));
   begin
     if Self.Mapping.Map is None then
       return None;
     end if;
-    const Pixel: option of G.Point := Self.Pick(X, Y);
+    const Pixel: option of [G.Point] := Self.Pick(X, Y);
     if Pixel is None then
       return None;
     end if;
@@ -161,7 +161,7 @@ public type Display = record
   end function;
 
   // Return the pixel of layer Id at drawable X, Y on Self or None outside the layer.
-  public function PickLayer(Self: Display; Id: int64; X: int32; Y: int32): option of G.Point;
+  public function PickLayer(Self: Display; Id: int64; X: int32; Y: int32): option of [G.Point];
   begin
     if not (Id in Self.Mapping.Layers) then
       return None;
@@ -171,9 +171,9 @@ public type Display = record
   end function;
 
   // Return the frontmost HUD target at drawable X, Y on Self or None outside the targets.
-  public function Hit(Self: Display; X: int32; Y: int32): option of int64;
+  public function Hit(Self: Display; X: int32; Y: int32): option of [int64];
   begin
-    const Pixel: option of G.Point := Self.View.Pick(X, Y);
+    const Pixel: option of [G.Point] := Self.View.Pick(X, Y);
     if Pixel is None then
       return None;
     end if;
@@ -200,8 +200,8 @@ public function Prepare(
   Picture: Scene;
   View: G.Viewport;
   Limit: int64
-): result of (Batch, SceneError);
-ensures (Value: result of (Batch, SceneError)): not Value.IsOk()
+): result of [Batch, SceneError];
+ensures (Value: result of [Batch, SceneError]): not Value.IsOk()
   or (Value.Unwrap().Items.Length() <=
   Limit);
 begin
@@ -218,7 +218,7 @@ begin
   if (Picture.Map is Some(_)) and not Picture.Map.Unwrap().IsValid() then
     return Error(SceneError.InvalidProjection);
   end if;
-  const Playfield: option of Camera.Transform := Picture.Eye.Layer(Camera.Scroll());
+  const Playfield: option of [Camera.Transform] := Picture.Eye.Layer(Camera.Scroll());
   if Playfield is None then
     return Error(SceneError.InvalidCamera);
   end if;
@@ -239,12 +239,12 @@ begin
     ArrayList.MaxLength
   end if;
   var Layers: dict of int64 to Camera.Transform := [:];
-  var Output: ArrayList.Buffer of Sprite := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Sprite] := ArrayList.Empty();
   for Plane: Layer in Arrays.SortBy(Picture.Layers, Before) do
     if Plane.Id in Layers then
       return Error(SceneError.DuplicateLayer(Plane.Id));
     end if;
-    const Eye: option of Camera.Transform := Picture.Eye.Layer(Plane.Scroll);
+    const Eye: option of [Camera.Transform] := Picture.Eye.Layer(Plane.Scroll);
     if Eye is None then
       return Error(SceneError.InvalidCamera);
     end if;
@@ -285,8 +285,8 @@ public function Frame(
   Prepared: Batch;
   Live: Textures;
   Revision: uint64
-): result of (G.Frame, SceneError);
-ensures (Value: result of (G.Frame, SceneError)): not Value.IsOk()
+): result of [G.Frame, SceneError];
+ensures (Value: result of [G.Frame, SceneError]): not Value.IsOk()
   or (Value.Unwrap().Quads.Length() = Prepared.Items.Length());
 begin
   for Item: Sprite in Prepared.Items do
@@ -302,7 +302,8 @@ begin
   end for;
 
   const Triangles: array of G.Triangle := array.Generate(
-    Prepared.Triangles.Length(), function(I: int64): G.Triangle begin
+    Prepared.Triangles.Length(), function(I: int64): G.Triangle;
+    begin
       const Tri: Face := Prepared.Triangles[I];
       return G.Triangle(
         Texture := Live[Tri.Asset],
@@ -315,7 +316,8 @@ begin
 
   // Allocate the exact number of quads once all names have passed validation.
   const Quads: array of G.Quad := array.Generate(
-    Prepared.Items.Length(), function(I: int64): G.Quad begin
+    Prepared.Items.Length(), function(I: int64): G.Quad;
+    begin
       const Item: Sprite := Prepared.Items[I];
       return G.Quad(
         Texture := Live[Item.Asset],
@@ -347,11 +349,11 @@ end function;
 // Pair Mapping with the actual viewport in Report only after presentation.
 // Return Previous unchanged when the renderer needs a retry.
 public function Presented(
-  Previous: option of Display;
+  Previous: option of [Display];
   Mapping: Layout;
   Report: G.Report
-): option of Display;
-ensures (Value: option of Display): (Report.Status = G.Status.Presented) or (Value = Previous);
+): option of [Display];
+ensures (Value: option of [Display]): (Report.Status = G.Status.Presented) or (Value = Previous);
 begin
   if (Report.Status = G.Status.Presented) and (Report.View is Some(_)) then
     return Some(Display(View := Report.View.Unwrap(), Mapping := Mapping));

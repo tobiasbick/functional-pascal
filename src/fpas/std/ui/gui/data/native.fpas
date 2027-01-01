@@ -5,7 +5,9 @@ unit Std.Ui.Gui.Data.Native;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Cui.Bindings as Raw;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // CUI Column layout.
 @C.Layout
@@ -58,7 +60,7 @@ public type TreeOptions = record
   // Native Reserved field.
   public Reserved: int32 := 0;
   // Native Icon field.
-  public Icon: option of cpointer of C.Char := None;
+  public Icon: option of [cpointer of C.Char] := None;
   // Native Leaf field.
   public Leaf: boolean := false;
   // Native Selected field.
@@ -93,7 +95,7 @@ public procedure EndTable(Ui: Raw.Context) external Cui name 'cui_table_end';
 public function Tree(
   Ui: Raw.Context;
   Label: cpointer of C.Char;
-  Open: option of cpointer of boolean;
+  Open: option of [cpointer of boolean];
   Settings: cpointer of TreeOptions
 ): boolean external Cui name 'cui_tree_begin';
 

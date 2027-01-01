@@ -68,7 +68,7 @@ public type Recurrence = record
   // Type outside the daylight interval.
   public StandardType: ZoneType;
   // Daylight type and rules, when the zone changes offsets.
-  public Saving: option of Seasonal;
+  public Saving: option of [Seasonal];
 end record;
 
 // Decoded TZif rules for a zone.
@@ -78,7 +78,7 @@ public type Table = record
   // Transitions in increasing Unix-second order.
   public Changes: array of Transition;
   // Future recurrence from the TZif footer.
-  public Tail: option of Recurrence;
+  public Tail: option of [Recurrence];
 end record;
 
 function RuleIndex(Year: int64; Day: RuleDay): int64;

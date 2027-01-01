@@ -11,9 +11,9 @@ uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 
-type Transition = Mvu.Transition of (boolean, boolean, boolean);
+type Transition = Mvu.Transition of [boolean, boolean, boolean];
 
-function Parse(Name: string): option of Gui.Renderer;
+function Parse(Name: string): option of [Gui.Renderer];
 begin
   return case Name of
     when 'auto': Some(Gui.Renderer.Automatic);
@@ -36,23 +36,23 @@ end function;
 function Update(Ticked: boolean; Tick: boolean): Transition;
 begin
   if Ticked then
-    const Close: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+    const Close: Mvu.HostRequest of [boolean] := Mvu.HostRequest.Control(Mvu.HostAction.Close);
     return Transition(Model := Ticked, Commands := [Mvu.Command.Host(Close)]);
   end if;
 
   return Transition(Model := Tick);
 end function;
 
-function View(Ticked: boolean): Views.View of boolean;
+function View(Ticked: boolean): Views.View of [boolean];
 begin
   return Views.View.Text('Renderer probe');
 end function;
 
-procedure Notify(Ticked: boolean; Request: Mvu.HostRequest of boolean);
+procedure Notify(Ticked: boolean; Request: Mvu.HostRequest of [boolean]);
 begin
 end procedure;
 
-procedure Check(Mode: Gui.Renderer; Backend: string; First: Mailboxes.Mailbox of int64);
+procedure Check(Mode: Gui.Renderer; Backend: string; First: Mailboxes.Mailbox of [int64]);
   procedure Observe(Frame: Events.Completed);
   begin
     if Frame.Number = 1 then
@@ -74,7 +74,7 @@ procedure Check(Mode: Gui.Renderer; Backend: string; First: Mailboxes.Mailbox of
     end if;
   end procedure;
 
-  function Subscribe(Ticked: boolean): Events.Subscriptions of boolean;
+  function Subscribe(Ticked: boolean): Events.Subscriptions of [boolean];
   begin
     return Events.Subscriptions(
       OnLayout := Some(Observe),
@@ -86,7 +86,7 @@ begin
   const Settings: Gui.Options := Gui.Options(
     Title := 'Renderer probe', Width := 480, Height := 320, Renderer := Mode
   );
-  const Outcome: result of (boolean, Gui.RunError) := Gui.RunWithSubscriptions(
+  const Outcome: result of [boolean, Gui.RunError] := Gui.RunWithSubscriptions(
     false, Update, View, Notify, Settings, Subscribe
   );
   if Outcome is Error(Gui.RunError.RendererUnavailable) then
@@ -126,9 +126,7 @@ begin
   Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Software));
   Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Vulkan));
 
-  const First: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const First: Mailboxes.Mailbox of [int64] := Mailboxes.Open(1);
   Check(Parse(Args[0]).Unwrap(), Backend, First);
-end;
-
 end program;
 

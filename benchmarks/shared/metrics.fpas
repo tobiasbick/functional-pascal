@@ -71,7 +71,7 @@ function QuerySysctl(
   NameLen: uint32;
   OldP: cpointer of uint8;
   var OldLen: C.Size;
-  NewP: option of cpointer of C.Untyped;
+  NewP: option of [cpointer of C.Untyped];
   NewLen: C.Size
 ): int32 external Host name 'sysctl';
 #endif
@@ -142,12 +142,12 @@ begin
   const Peak: uint64 := (cast Data.PeakKiB as uint64) * 1024;
 #if target.os = 'freebsd'
   if Peak = 0 then
-    using const Mib: C.Block of int32 := C.Allocate(4);
+    using const Mib: C.Block of [int32] := C.Allocate(4);
     Mib.Store(0, 1);
     Mib.Store(1, 14);
     Mib.Store(2, 1);
     Mib.Store(3, CurrentPid());
-    using const ProcInfo: C.Block of uint8 := C.Allocate(1088);
+    using const ProcInfo: C.Block of [uint8] := C.Allocate(1088);
     var Len: C.Size := C.ToSize(1088);
     if QuerySysctl(Mib.Address(), 4, ProcInfo.Address(), var Len, None, C.ToSize(0)) = 0 then
       const RssPtr: cpointer of int64 := C.Assume(

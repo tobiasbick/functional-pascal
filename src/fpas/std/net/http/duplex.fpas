@@ -20,15 +20,15 @@ public type Event = enum
 end enum;
 
 // Bound pending progress notifications and producer requests.
-public function OpenEvents(): Box.Mailbox of Event;
+public function OpenEvents(): Box.Mailbox of [Event];
 begin
   return Box.Open(4);
 end function;
 
 type Pump = record
   public Link: Transport.Channel;
-  public Events: Box.Mailbox of Event;
-  public Chunks: Box.Mailbox of array of uint8;
+  public Events: Box.Mailbox of [Event];
+  public Chunks: Box.Mailbox of [array of uint8];
 end record;
 
 // The reader and writer report progress to one idle clock. Neither sets its own idle deadline.
@@ -36,9 +36,9 @@ function Pull(
   Link: Pump;
   Count: uint64;
   Budget: Transport.Window
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
-  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Ops: Transport.Operations of [Transport.Channel] := Transport.Shared();
   const Data: array of uint8 := try Ops.Pull(Link.Link, Count, Budget);
   if Data.Length() > 0 then
     discard Box.Offer(Link.Events, Event.Progress(try Transport.Now()));
@@ -51,15 +51,15 @@ function Push(
   Link: Pump;
   Data: array of uint8;
   Budget: Transport.Window
-): result of (uint64, Model.HttpError);
+): result of [uint64, Model.HttpError];
 begin
-  const Ops: Transport.Operations of Transport.Channel := Transport.Shared();
+  const Ops: Transport.Operations of [Transport.Channel] := Transport.Shared();
   const Count: uint64 := try Ops.Push(Link.Link, Data, Budget);
   discard Box.Offer(Link.Events, Event.Progress(try Transport.Now()));
   return Ok(Count);
 end function;
 
-function Borrow(Link: Pump): result of (Transport.Channel, Model.HttpError);
+function Borrow(Link: Pump): result of [Transport.Channel, Model.HttpError];
 begin
   return Ok(Link.Link);
 end function;
@@ -68,7 +68,7 @@ function Next(
   Link: Pump;
   Offset: uint64;
   Limit: uint64
-): result of (array of uint8, Model.HttpError);
+): result of [array of uint8, Model.HttpError];
 begin
   if Box.Send(Link.Events, Event.Need(Offset, Limit)) is Box.Admission.Accepted then
     case Box.Receive(Link.Chunks, $ffffffffffffffff) of
@@ -83,14 +83,14 @@ begin
 end function;
 
 type PumpGuard = record
-  public Chunks: Box.Mailbox of array of uint8;
-  public OwnedEvents: option of Box.Mailbox of Event;
+  public Chunks: Box.Mailbox of [array of uint8];
+  public OwnedEvents: option of [Box.Mailbox of [Event]];
 
   release procedure Close(Self: PumpGuard);
   begin
     Box.Close(Self.Chunks);
     case Self.OwnedEvents of
-      when Some(const Queue: Box.Mailbox of Event):
+      when Some(const Queue: Box.Mailbox of [Event]):
         Box.Close(Queue);
       when None:
         null;
@@ -99,21 +99,21 @@ type PumpGuard = record
 end record;
 
 // Keep both task handles inside the scope. The caller retains the borrowed producer.
-public function Receive of (T, A, B)(
-  Within: option of Tasks.Scope;
-  Events: option of Box.Mailbox of Event;
+public function Receive of [T, A, B](
+  Within: option of [Tasks.Scope];
+  Events: option of [Box.Mailbox of [Event]];
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Clock: Transport.Deadline;
   Frame: Model.BodyMode;
   Source: A;
-  Hooks: Model.Callbacks of (A, B);
+  Hooks: Model.Callbacks of [A, B];
   Method: string;
   Url: string;
   var Input: Wire.Input;
   var Written: uint64;
   var Complete: boolean
-): result of (Head.Message, Model.HttpError);
+): result of [Head.Message, Model.HttpError];
 begin
   if Within is None then
     discard try Upload.Send(Link, Ops, var Clock, Frame, Source, Hooks, var Written);
@@ -126,7 +126,7 @@ begin
   const State: Pump := Pump(
     Link := try Ops.Borrow(Link),
     Events := case Events of
-      when Some(const Queue: Box.Mailbox of Event): Queue;
+      when Some(const Queue: Box.Mailbox of [Event]): Queue;
       when None: OpenEvents();
     end case,
     Chunks := Box.Open(1)
@@ -139,22 +139,20 @@ begin
       None
     end if
   );
-  const Shared: Transport.Operations of Pump := Transport.Operations(
+  const Shared: Transport.Operations of [Pump] := Transport.Operations(
     Pull := Pull,
     Push := Push,
     Borrow := Borrow
   );
-  const Initial: Transport.Deadline := Clock with
-    Limits := Clock.Limits with
-      IdleTimeoutMs := $ffffffffffffffff;
-      TotalTimeoutMs := None;
-    end with;
-  end with;
+  const Initial: Transport.Deadline := Clock with (
+    Limits := Clock.Limits with (IdleTimeoutMs := $ffffffffffffffff, TotalTimeoutMs := None)
+  );
   discard Tasks.Start(
-    Scope, function(): result of (boolean, Model.HttpError) begin
+    Scope, function(): result of [boolean, Model.HttpError];
+    begin
       var Local: Transport.Deadline := Initial;
       var Data: Wire.Input := Wire.Input();
-      const Outcome: result of (Head.Message, Model.HttpError) := Head.Read(
+      const Outcome: result of [Head.Message, Model.HttpError] := Head.Read(
         State, Shared, var Local, var Data, Initial.Limits.MaxHeaderBytes, Method, Url
       );
       discard Box.Send(
@@ -168,10 +166,11 @@ begin
     end function
   );
   discard Tasks.Start(
-    Scope, function(): result of (boolean, Model.HttpError) begin
+    Scope, function(): result of [boolean, Model.HttpError];
+    begin
       var Local: Transport.Deadline := Initial;
       var Bytes: uint64 := 0;
-      const Callbacks: Model.Callbacks of (Pump, boolean) := Model.Callbacks(
+      const Callbacks: Model.Callbacks of [Pump, boolean] := Model.Callbacks(
         Produce := Next,
         Consume := None
       );

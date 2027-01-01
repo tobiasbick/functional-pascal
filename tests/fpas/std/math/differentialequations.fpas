@@ -11,50 +11,50 @@ uses Std.Test.Assert as Assert;
 function ConstantAcceleration(
   T: float64;
   Y: array of float64
-): result of (array of float64, string);
+): result of [array of float64, string];
 begin
   discard T;
   return Ok([Y[1], 2.0]);
 end function;
 
-function ExponentialDecay(T: float64; Y: array of float64): result of (array of float64, string);
+function ExponentialDecay(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   return Ok([-Y[0]]);
 end function;
 
-function DecayRate5(T: float64; Y: array of float64): result of (array of float64, string);
+function DecayRate5(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   return Ok([-5.0 * Y[0]]);
 end function;
 
-function DecayRate20(T: float64; Y: array of float64): result of (array of float64, string);
+function DecayRate20(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   return Ok([-20.0 * Y[0]]);
 end function;
 
-function DecayRate50(T: float64; Y: array of float64): result of (array of float64, string);
+function DecayRate50(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   return Ok([-50.0 * Y[0]]);
 end function;
 
-function HarmonicOscillator(T: float64; Y: array of float64): result of (array of float64, string);
+function HarmonicOscillator(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   return Ok([Y[1], -Y[0]]);
 end function;
 
-function UnitVelocity(T: float64; Y: array of float64): result of (array of float64, string);
+function UnitVelocity(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   discard Y;
   return Ok([1.0]);
 end function;
 
-function PanicDerivative(T: float64; Y: array of float64): result of (array of float64, string);
+function PanicDerivative(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   discard Y;
@@ -64,14 +64,14 @@ end function;
 function WrongLengthDerivative(
   T: float64;
   Y: array of float64
-): result of (array of float64, string);
+): result of [array of float64, string];
 begin
   discard T;
   discard Y;
   return Ok([1.0, 2.0]);
 end function;
 
-function FailingDerivative(T: float64; Y: array of float64): result of (array of float64, string);
+function FailingDerivative(T: float64; Y: array of float64): result of [array of float64, string];
 begin
   discard T;
   discard Y;

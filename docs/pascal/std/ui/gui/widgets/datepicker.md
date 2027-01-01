@@ -11,7 +11,8 @@ Choose a calendar day. Pass the local ID, date, label and change handler.
 ```pascal fragment=gui-view
   const Sample: View := View.DatePicker(
     'due', Inputs.Date(Year := 2026, Month := 11, Day := 14), 'Due date',
-    function(Value: Inputs.Date): string begin
+    function(Value: Inputs.Date): string;
+    begin
       return 'date-changed';
     end function
   );

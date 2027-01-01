@@ -96,7 +96,5 @@ begin
   end for;
 
   Console.WriteLn('vectors ok');
-end;
-
 end program;
 

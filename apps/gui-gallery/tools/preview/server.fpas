@@ -15,7 +15,7 @@ uses Std.Text.Strings as Strings;
 // Resolve only exact public site names. Never interpret a request path as a file system path.
 type RouteTable = dict of string to string;
 
-function Routes(Root: string): result of (RouteTable, Fs.IoError);
+function Routes(Root: string): result of [RouteTable, Fs.IoError];
 begin
   var Types: RouteTable := [
     '/index.html': 'text/html; charset=utf-8',
@@ -47,16 +47,17 @@ begin
   return Ok(Types);
 end function;
 
-function Listen(Root: string; Types: RouteTable): result of (boolean, Net.SocketError);
+function Listen(Root: string; Types: RouteTable): result of [boolean, Net.SocketError];
 begin
-  const Stop: Boxes.Mailbox of boolean := Boxes.Open(1);
+  const Stop: Boxes.Mailbox of [boolean] := Boxes.Open(1);
   using const Listener: Net.TcpListener := try Net.ListenTcp(
     Net.Endpoint(Address := '127.0.0.1', Port := 8080)
   );
   Console.WriteLn('Open http://127.0.0.1:8080/ in a browser. Press Ctrl+C to stop.');
   return Server.Serve(
     Listener, Stop,
-    function(var Message: Server.Request): result of (Server.Response, Http.HttpError) begin
+    function(var Message: Server.Request): result of [Server.Response, Http.HttpError];
+    begin
       if Message.Method <> 'GET' then
         return Ok(Server.Response(Status := 405));
       end if;
@@ -90,7 +91,7 @@ end function;
 public function Preview(Root: string): boolean;
 requires Root <> '';
 begin
-  const Site: result of (RouteTable, Fs.IoError) := Routes(Root);
+  const Site: result of [RouteTable, Fs.IoError] := Routes(Root);
   if (Site is Error(_)) or not ('/index.html' in Site.Unwrap()) then
     Console.WriteErrorLn(
       'Missing or incomplete browser gallery. Run fpas run tools/web.fpas -- build first.'

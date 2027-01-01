@@ -22,7 +22,11 @@ begin
 end function;
 
 // Read the named field under ObjectIndex in Doc. Return None if the field is missing.
-public function Field(Doc: J.JsonDocument; ObjectIndex: int64; Name: string): option of J.JsonValue;
+public function Field(
+  Doc: J.JsonDocument;
+  ObjectIndex: int64;
+  Name: string
+): option of [J.JsonValue];
 requires (ObjectIndex >= 0) and (ObjectIndex < Doc.NodeCount());
 begin
   const Index: int64 := try J.Field(Doc, ObjectIndex, Name);
@@ -30,14 +34,18 @@ begin
 end function;
 
 // Read the signed integer Name from object Index in Doc.
-public function ReadNumber(Doc: J.JsonDocument; Index: int64; Name: string): option of int64;
+public function ReadNumber(Doc: J.JsonDocument; Index: int64; Name: string): option of [int64];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   return J.TryToInt64(try Field(Doc, Index, Name));
 end function;
 
 // Read the array of node indices for Name under Index in Doc.
-public function Children(Doc: J.JsonDocument; Index: int64; Name: string): option of array of int64;
+public function Children(
+  Doc: J.JsonDocument;
+  Index: int64;
+  Name: string
+): option of [array of int64];
 requires (Index >= 0) and (Index < Doc.NodeCount());
 begin
   const Value: J.JsonValue := try Field(Doc, Index, Name);
@@ -50,7 +58,7 @@ begin
 end function;
 
 // Read one in-range game key code or map coordinate from Value.
-public function Small(Value: J.JsonValue): option of int32;
+public function Small(Value: J.JsonValue): option of [int32];
 begin
   const N: int64 := try J.TryToInt64(Value);
   if (N < -2147483648) or (N > 2147483647) then
@@ -66,9 +74,9 @@ public function ReadCell(
   Index: int64;
   Name: string;
   Grid: T.Grid
-): option of T.Cell;
+): option of [T.Cell];
 requires Grid.IsValid() and (Index >= 0) and (Index < Doc.NodeCount());
-ensures (Value: option of T.Cell): (Value is None) or Grid.Contains(Value.Unwrap());
+ensures (Value: option of [T.Cell]): (Value is None) or Grid.Contains(Value.Unwrap());
 begin
   const Pair: array of int64 := try Children(Doc, Index, Name);
   if Pair.Length() <> 2 then

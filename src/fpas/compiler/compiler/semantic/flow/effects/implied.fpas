@@ -40,25 +40,25 @@ end record;
 // Calls that only the type arguments, owned values, and omitted fields of a program determine.
 public type Findings = record
   // Callback applications in checked bodies, including lazy generic imports.
-  public Applications: ArrayList.Buffer of Sites.Application := ArrayList.Empty();
+  public Applications: ArrayList.Buffer of [Sites.Application] := ArrayList.Empty();
   // Exclusions specific to one concrete callback application, never to its other uses.
   public Exclusions: Graphs.LabelMap := [:];
   // Direct calls.
-  public Links: ArrayList.Buffer of Link := ArrayList.Empty();
+  public Links: ArrayList.Buffer of [Link] := ArrayList.Empty();
   // Calls through callable values in instances of generic routines.
-  public Dispatches: ArrayList.Buffer of Dispatch := ArrayList.Empty();
+  public Dispatches: ArrayList.Buffer of [Dispatch] := ArrayList.Empty();
   // Callables of generic routines, keyed by their concrete signature.
   public Targets: Graphs.EdgeMap := [:];
   // Direct calls in contract clauses.
-  public Contracts: ArrayList.Buffer of ContractLink := ArrayList.Empty();
+  public Contracts: ArrayList.Buffer of [ContractLink] := ArrayList.Empty();
   // Clean units whose bodies were loaded on demand to expand generic declarations.
   public ExpandedUnits: dict of int64 to boolean := [:];
   // Next synthetic node ID beyond all symbol and instance nodes.
   public NextNode: int64 := 0;
   // Owning unit ID for each synthetic generic-instance node.
-  public NodeOwners: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public NodeOwners: Maps.Table of [int64, int64] := Maps.Empty(Maps.HashInt64);
   // Template symbol ID for each synthetic generic-instance node.
-  public TemplateOfNode: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  public TemplateOfNode: Maps.Table of [int64, int64] := Maps.Empty(Maps.HashInt64);
 end record;
 
 // One instance of the generic declaration Root. Bound holds its type arguments.
@@ -72,13 +72,13 @@ type Survey = record
   public Bodies: Sites.Bodies;
   public Found: Findings := Findings();
   // IDs of callables in instances, keyed by symbol and instance.
-  public Nodes: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+  public Nodes: Maps.Table of [string, int64] := Maps.Empty(Maps.HashText);
   public NextNode: int64;
   // Instances in discovery order.
-  public Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
-  public Pending: ArrayList.Buffer of Instance := ArrayList.Empty();
+  public Seen: Maps.Table of [string, boolean] := Maps.Empty(Maps.HashText);
+  public Pending: ArrayList.Buffer of [Instance] := ArrayList.Empty();
   // Release procedures of each owned type.
-  public Releases: Maps.Table of (int64, array of Release) := Maps.Empty(Maps.HashInt64);
+  public Releases: Maps.Table of [int64, array of Release] := Maps.Empty(Maps.HashInt64);
 end record;
 
 // The release procedure that runs for a value of the type Receiver.
@@ -373,8 +373,8 @@ public function Collect(var State: Model.WorkspaceSemantics): Findings;
 begin
   const Bodies: Sites.Bodies := Sites.Collect(State);
   var Work: Survey := Survey(Bodies := Bodies, NextNode := FirstInstanceId(State));
-  var LoadedGenericUnits: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
-  var CheckedTypes: Maps.Table of (int64, string) := Maps.Empty(Maps.HashInt64);
+  var LoadedGenericUnits: Maps.Table of [int64, boolean] := Maps.Empty(Maps.HashInt64);
+  var CheckedTypes: Maps.Table of [int64, string] := Maps.Empty(Maps.HashInt64);
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
     if not State.Units[UnitId].FlowValidated then
       Maps.Set(var LoadedGenericUnits, UnitId, true);
@@ -415,7 +415,7 @@ begin
     end if;
 
     case Maps.TryGet(Work.Bodies.Generic, Active.Root) of
-      when Some(const Items: ArrayList.Buffer of Sites.Site):
+      when Some(const Items: ArrayList.Buffer of [Sites.Site]):
         for Slot: int64 := 0 to ArrayList.Length(Items) - 1 do
           Expand(var State, var Work, Active, ArrayList.Get(Items, Slot));
         end for;

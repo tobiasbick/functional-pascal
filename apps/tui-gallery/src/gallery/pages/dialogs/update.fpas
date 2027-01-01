@@ -41,7 +41,7 @@ begin
 end function;
 
 // Map Input for control Id in S. The shell handles Tab and Shift+Tab.
-public function InputFor(S: State; Id: string; Input: Console.Event): option of Message;
+public function InputFor(S: State; Id: string; Input: Console.Event): option of [Message];
 begin
   if not S.Open then
     return None;
@@ -83,43 +83,35 @@ end function;
 
 function Read(S: State; Folder: string): State;
 begin
-  return S with
-    Request := S.Request + 1;
-    Folder := Folder;
-    Index := 0;
-    Entries := [];
-    Loading := true;
-    Failed := false;
-  end with;
+  return S with (
+    Request := S.Request +
+      1, Folder := Folder, Index := 0, Entries := [], Loading := true, Failed := false
+  );
 end function;
 
 function Close(S: State; Notice: string): State;
 begin
-  return S with
-    Open := false;
-    Notice := Notice;
-    Draft := Editor.State();
-    Loading := false;
-    Index := 0;
-    Entries := [];
-  end with;
+  return S with (
+    Open := false,
+    Notice := Notice,
+    Draft := Editor.State(),
+    Loading := false,
+    Index := 0,
+    Entries := []
+  );
 end function;
 
 function Browse(S: State; Input: Console.Event): State;
 begin
   case Input of
     when Console.Event.KeyPressed(const Key: Console.Key, _):
-      return S with
-        Index := Views.Move(S.Index, S.Entries.Length(), Local.Rows, Key);
-      end with;
+      return S with (Index := Views.Move(S.Index, S.Entries.Length(), Local.Rows, Key));
     when Console.Event.TextEntered(const Ch: string, const Held: Console.Modifiers):
       if not Held.Ctrl and not Held.Alt then
         for Offset: int64 := 1 to S.Entries.Length() do
           const Index: int64 := (S.Index + Offset) mod S.Entries.Length();
           if Strings.StartsWith(Strings.LowerAscii(S.Entries[Index]), Strings.LowerAscii(Ch)) then
-            return S with
-              Index := Index;
-            end with;
+            return S with (Index := Index);
           end if;
         end for;
       end if;
@@ -188,7 +180,7 @@ begin
       if not S.Loading then
         return Read(S, S.Parent);
       end if;
-    when Message.Loaded(const Request: int64, const Folder: string, const Parent: string, const Entries: option of array of string):
+    when Message.Loaded(const Request: int64, const Folder: string, const Parent: string, const Entries: option of [array of string]):
       if S.Loading and (S.Request = Request) then
         N.Loading := false;
         N.Folder := Folder;

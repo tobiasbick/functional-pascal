@@ -95,7 +95,5 @@ begin
   NonAsciiAtAllOffsets();
   FirstMatchingLaneWinsAcrossChunks();
   Console.WriteLn('delimiters ok');
-end;
-
 end program;
 

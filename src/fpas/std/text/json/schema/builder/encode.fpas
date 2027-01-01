@@ -21,7 +21,7 @@ end record;
 
 function DropContainer(Items: array of ObjectMap; Name: string): array of ObjectMap;
 begin
-  var Out: ArrayList.Buffer of ObjectMap := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [ObjectMap] := ArrayList.Empty();
   for Entry: ObjectMap in Items do
     if Entry.Name <> Name then
       ArrayList.Append(var Out, Entry);
@@ -38,7 +38,7 @@ function PutFieldKeepingContainers(
   Containers: array of ObjectMap
 ): Node;
 begin
-  var Out: ArrayList.Buffer of Writer.Field := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Writer.Field] := ArrayList.Empty();
   var Replaced: boolean := false;
   for Entry: Writer.Field in Base.Fields do
     if Entry.Name = Name then
@@ -70,7 +70,7 @@ end function;
 
 public function StringArrayValue(Items: array of string): Writer.Value;
 begin
-  var Values: ArrayList.Buffer of Writer.Value := ArrayList.Empty();
+  var Values: ArrayList.Buffer of [Writer.Value] := ArrayList.Empty();
   for Item: string in Items do
     ArrayList.Append(var Values, Writer.String(Item));
   end for;
@@ -90,7 +90,7 @@ begin
   );
 end function;
 
-public function NodeToWriter(Item: Node): result of (Writer.Value, Writer.WriteError);
+public function NodeToWriter(Item: Node): result of [Writer.Value, Writer.WriteError];
 begin
   if Item.TooDeep then
     return Error(Writer.WriteError.TooDeep);
@@ -104,7 +104,7 @@ begin
     return Writer.Object(Item.Fields);
   end if;
 
-  var Out: ArrayList.Buffer of Writer.Field := ArrayList.Empty();
+  var Out: ArrayList.Buffer of [Writer.Field] := ArrayList.Empty();
   for Entry: Writer.Field in Item.Fields do
     var Found: boolean := false;
     for Map: ObjectMap in Item.Containers do
@@ -148,7 +148,7 @@ begin
     return Base;
   end if;
 
-  var Values: ArrayList.Buffer of Writer.Value := ArrayList.Empty();
+  var Values: ArrayList.Buffer of [Writer.Value] := ArrayList.Empty();
   for Item: Node in Items do
     case NodeToWriter(Item) of
       when Ok(const Val: Writer.Value):
@@ -173,11 +173,11 @@ public function AppendObjectEntry(
   EntryVal: Writer.Value
 ): Node;
 begin
-  var NextContainers: ArrayList.Buffer of ObjectMap := ArrayList.Empty();
+  var NextContainers: ArrayList.Buffer of [ObjectMap] := ArrayList.Empty();
   var Found: boolean := false;
   for Map: ObjectMap in Base.Containers do
     if Map.Name = ContainerKey then
-      var Entries: ArrayList.Buffer of Writer.Field := ArrayList.Empty();
+      var Entries: ArrayList.Buffer of [Writer.Field] := ArrayList.Empty();
       for Entry: Writer.Field in Map.Entries do
         if Entry.Name <> EntryName then
           ArrayList.Append(var Entries, Entry);

@@ -48,7 +48,7 @@ Flush is explicit. Use `File.Seek` and `File.Size` only on handles that support 
 
 ## Handle failures
 
-`Failure of E` keeps the original error type. `Confirmed` counts bytes accepted before the failing attempt.
+`Failure of [E]` keeps the original error type. `Confirmed` counts bytes accepted before the failing attempt.
 It is zero for a read or a flush. For a failed write, resume at `Offset + Confirmed` only if recovery is safe.
 
 | Failure | Meaning |
@@ -82,7 +82,7 @@ function WriteOne(
   Offset: int64;
   Count: int64;
   WaitMs: uint64
-): result of (int64, Fs.IoError);
+): result of [int64, Fs.IoError];
 begin
   const Written: uint64 := try File.WriteChunk(Output, [Data[Offset]]);
   return Ok(cast Written as int64);
@@ -93,8 +93,6 @@ begin
   const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
   const Data: array of uint8 := [0, 79, 75, 10, 0];
   discard Transfer.WriteAll(Output, Data, 1, 3, Limit, WriteOne).Unwrap();
-end;
-
 end program;
 
 ```

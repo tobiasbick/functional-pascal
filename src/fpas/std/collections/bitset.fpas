@@ -60,16 +60,17 @@ begin
 end function;
 
 // A growable set of nonnegative int64 indices stored as packed bits.
-public type Set = record is Iterators.Iterable of int64
+public type Set = record is Iterators.Iterable of [int64]
   // Packed words in index order.
-  public Words: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  public Words: ArrayList.Buffer of [uint64] := ArrayList.Empty();
 
   // Read the set indices in increasing order. Skip words without set bits.
-  public function Iterate(Self: Set): Iterators.Cursor of int64;
+  public function Iterate(Self: Set): Iterators.Cursor of [int64];
   begin
     const WordCount: int64 := ArrayList.Length(Self.Words);
     return Iterators.Cursor.Positioned(
-      0, function(var Index: int64): option of int64 begin
+      0, function(var Index: int64): option of [int64];
+      begin
         while Index div 64 < WordCount do
           const Word: uint64 := ArrayList.Get(Self.Words, Index div 64);
           const Pending: uint64 := Word shr cast (Index mod 64) as uint64;
@@ -144,7 +145,8 @@ end procedure;
 public function Cardinality(Items: Set): int64;
 begin
   return ArrayList.Fold(
-    Items.Words, 0, function(Count: int64; Word: uint64): int64 begin
+    Items.Words, 0, function(Count: int64; Word: uint64): int64;
+    begin
       return Count + CountOnes(Word);
     end function
   );

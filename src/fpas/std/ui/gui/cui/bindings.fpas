@@ -5,7 +5,9 @@ unit Std.Ui.Gui.Cui.Bindings;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Layout as Layout;
 
-library Cui 'cui';
+library Cui
+  base 'cui';
+end library;
 
 // Opaque CUI rendering context.
 public type Context = cpointer of C.Untyped;
@@ -55,7 +57,7 @@ end record;
 @C.Layout
 public type BoxOptions = record
   public Reserved: int32 := 0;
-  public Id: option of cpointer of C.Char := None;
+  public Id: option of [cpointer of C.Char] := None;
   public Flow: Layout.Flow := Layout.Flow.Column;
   public Width: Extent := Extent();
   public Height: Extent := Extent();
@@ -96,7 +98,7 @@ end record;
 @C.Layout
 public type ScrollOptions = record
   public Reserved: int32 := 0;
-  public Id: option of cpointer of C.Char := None;
+  public Id: option of [cpointer of C.Char] := None;
   public Width: Extent := Extent(Kind := SizeKind.Grow, Value := 1.0);
   public Height: Extent := Extent(Kind := SizeKind.Grow, Value := 1.0);
   public Horizontal: boolean := false;
@@ -112,7 +114,7 @@ public type CardOptions = record
   // Reserved leading field.
   public Reserved: int32 := 0;
   // Optional native ID in the current scope.
-  public Id: option of cpointer of C.Char := None;
+  public Id: option of [cpointer of C.Char] := None;
   // Horizontal extent.
   public Width: Extent := Extent();
   // Vertical extent.
@@ -164,13 +166,13 @@ end record;
 public function FrameText(
   Ui: Context;
   Text: string
-): option of cpointer of C.Char external Cui name 'cui_frame_strdup';
+): option of [cpointer of C.Char] external Cui name 'cui_frame_strdup';
 
 // Reserve zeroed storage valid until the next frame.
 public function FrameAlloc(
   Ui: Context;
   Size: C.Size
-): option of cpointer of C.Untyped external Cui name 'cui_frame_alloc';
+): option of [cpointer of C.Untyped] external Cui name 'cui_frame_alloc';
 
 // Push a native widget ID scope.
 public procedure PushId(Ui: Context; Id: cpointer of C.Char) external Cui name 'cui_push_id';
@@ -209,7 +211,7 @@ public function DroppedCount(Ui: Context): int32 external Cui name 'cui_dropped_
 public function DroppedPath(
   Ui: Context;
   Index: int32
-): option of cpointer of C.Char external Cui name 'cui_dropped_file';
+): option of [cpointer of C.Char] external Cui name 'cui_dropped_file';
 
 // Begin the container described by Options. Return its native ID.
 public function Box(
@@ -232,7 +234,7 @@ public procedure Separator(Ui: Context) external Cui name 'cui_separator';
 // Begin a card with Options. Return true when the card receives a click.
 public function Card(
   Ui: Context;
-  Options: option of cpointer of CardOptions
+  Options: option of [cpointer of CardOptions]
 ): boolean external Cui name 'cui_card_begin';
 
 // End a card.
@@ -243,7 +245,7 @@ public function Dialog(
   Ui: Context;
   Title: cpointer of C.Char;
   var Open: boolean;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_dialog_begin';
 
 // End a modal after Dialog returns true.
@@ -310,7 +312,7 @@ public procedure SetClipboardText(
 public function Button(
   Ui: Context;
   Text: cpointer of C.Char;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_button_ex';
 
 // Draw a checkbox. Return true and write Value on change.
@@ -318,7 +320,7 @@ public function Checkbox(
   Ui: Context;
   Text: cpointer of C.Char;
   var Value: boolean;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_checkbox_ex';
 
 // Draw a switch. Return true and write Value on change.
@@ -326,7 +328,7 @@ public function Switch(
   Ui: Context;
   Text: cpointer of C.Char;
   var Value: boolean;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_switch_ex';
 
 // Native cui_slider_opts.
@@ -339,7 +341,7 @@ public type SliderOptions = record
   // Display the current value.
   public ShowValue: boolean := true;
   // Library-owned format string.
-  public Format: option of cpointer of C.Char := None;
+  public Format: option of [cpointer of C.Char] := None;
   // Block changes.
   public Disabled: boolean := false;
   // Track width.
@@ -353,7 +355,7 @@ public function Slider(
   var Value: float32;
   Minimum: float32;
   Maximum: float32;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_slider_ex';
 
 // Draw a tab strip. Return true and write Selected on change.
@@ -363,7 +365,7 @@ public function Tabs(
   Labels: cpointer of cpointer of C.Char;
   Count: int32;
   var Selected: int32;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): boolean external Cui name 'cui_tabs_ex';
 
 // Edit one line of UTF-8. Return the native change, submit, and focus flags.
@@ -372,7 +374,7 @@ public function Input(
   Id: cpointer of C.Char;
   Buffer: cpointer of C.Char;
   Capacity: C.Size;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): int32 external Cui name 'cui_input_ex';
 
 // Edit multiple lines of UTF-8. Return the native change and focus flags.
@@ -381,7 +383,7 @@ public function TextArea(
   Id: cpointer of C.Char;
   Buffer: cpointer of C.Char;
   Capacity: C.Size;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): int32 external Cui name 'cui_textarea_ex';
 
 // Edit a search string. Return the native change, submit, and focus flags.
@@ -390,7 +392,7 @@ public function Search(
   Id: cpointer of C.Char;
   Buffer: cpointer of C.Char;
   Capacity: C.Size;
-  Options: option of cpointer of C.Untyped
+  Options: option of [cpointer of C.Untyped]
 ): int32 external Cui name 'cui_search_ex';
 
 end unit;

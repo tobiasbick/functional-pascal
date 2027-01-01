@@ -37,7 +37,7 @@ public function Run(
   Name: string;
   Step: int64;
   var Size: uint64
-): result of (Commands.CommandResult, Model.BenchError);
+): result of [Commands.CommandResult, Model.BenchError];
 requires (Compiler <> '') and (Directory <> '') and (Name in Names);
 requires (Settings.Repository <> '') and (Settings.TimeoutMs > 0);
 begin

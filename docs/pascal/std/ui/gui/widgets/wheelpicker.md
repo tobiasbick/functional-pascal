@@ -14,7 +14,8 @@ Select an item on a wheel.
     ['Mon', 'Tue', 'Wed'],
     1,
     P.WheelStyle(Loop := true),
-    function(Value: int64): string begin
+    function(Value: int64): string;
+    begin
       return 'changed';
     end function
   );

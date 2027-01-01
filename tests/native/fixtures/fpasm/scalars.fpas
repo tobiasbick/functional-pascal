@@ -150,7 +150,5 @@ begin
       Floating.Root(-1.0, var Doubles);
     end if;
   end if;
-end;
-
 end program;
 

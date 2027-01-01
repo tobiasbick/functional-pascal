@@ -14,7 +14,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
   'discard C.Callback(Fn);',
   'FP3094: C.Callback needs an expected C function pointer type'
 )
-@Test.InlineData('discard 5 with A := 1; end with;', 'with needs a record')
+@Test.InlineData('discard 5 with ( A := 1 ) ;', 'with needs a record')
 @Test.InlineData('discard Error(1);', 'Error needs an expected result type')
 @Test.InlineData('discard Gen;', 'A generic routine value needs an expected callable type')
 @Test.InlineData('discard None;', 'None needs an expected option type')
@@ -27,7 +27,7 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
 @Test.InlineData('discard Shp.Foo;', 'Unknown enum variant Foo')
 @Test.InlineData('discard Shp.Nil();', 'A fieldless variant takes no payload')
 @Test.InlineData('discard Some();', 'Expected one payload argument')
-@Test.InlineData('discard Some(Foo := 1);', 'FP3017: The payload field is Value')
+@Test.InlineData('discard Some(Foo := 1);', 'FP3017: Some requires one positional value argument.')
 @Test.InlineData('discard [:];', 'An empty dictionary literal needs an expected dictionary type')
 @Test.InlineData('discard [];', 'An empty array literal needs an expected array type')
 @Test.InlineData('discard array.CreateFilled(''a'', 2);', 'Count must be an int64')
@@ -101,7 +101,7 @@ end procedure;
 @Test.Fact
 procedure ChecksCollectionEntriesAtInstantiation();
 begin
-  const PairSource: string := 'function Pair of (A, B)(Left: A; Right: B): array of A;'#10 +
+  const PairSource: string := 'function Pair of [A, B](Left: A; Right: B): array of A;' + #10 +
     'begin return [Left, Right]; end function;';
   Sample.Accept(PairSource, 'discard Pair(1, 2);');
   Sample.Reject(PairSource, 'discard Pair(1, true);', 'Literal entries need one type');

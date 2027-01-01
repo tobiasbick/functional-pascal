@@ -512,7 +512,8 @@ begin
     Blocks := [Ssa.Block(Terminator := Op.TermReturn, Operand := 66)]
   );
   Caller.Blocks[0].Operations := array.Generate(
-    65, function(I: int64): Ssa.Instruction begin
+    65, function(I: int64): Ssa.Instruction;
+    begin
       return Ssa.Instruction(Kind := Op.GlobalPlace, Destination := I, Aux0 := cast I as uint64);
     end function
   ) + [

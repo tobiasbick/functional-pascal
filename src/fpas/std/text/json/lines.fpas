@@ -46,7 +46,7 @@ end record;
 function RecordValue(
   var S: Reader;
   Tail: array of uint8
-): result of (option of Json.JsonDocument, LineError);
+): result of [option of [Json.JsonDocument], LineError];
 begin
   const Data: array of uint8 := Chunks.Finish(S.Pending, Tail);
   const StartAt: int64 := S.Start;
@@ -87,7 +87,7 @@ public function Feed(
   var S: Reader;
   Input: array of uint8;
   var Cursor: int64
-): result of (option of Json.JsonDocument, LineError);
+): result of [option of [Json.JsonDocument], LineError];
 requires (Cursor >= 0) and (Cursor <= Input.Length()) and (S.Limit >= 0) and (S.Limit <=
   Bytes.MaxLength);
 ensures Cursor <= Input.Length();
@@ -159,7 +159,7 @@ begin
 end function;
 
 // Close S. Return the final document if the last record has no LF.
-public function Finish(var S: Reader): result of (option of Json.JsonDocument, LineError);
+public function Finish(var S: Reader): result of [option of [Json.JsonDocument], LineError];
 requires (S.Limit >= 0) and (S.Limit <= Bytes.MaxLength);
 ensures S.Done;
 begin

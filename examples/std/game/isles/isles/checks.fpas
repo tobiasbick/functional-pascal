@@ -12,10 +12,10 @@ uses Std.Graphics as G;
 uses Isles.Probe as Probe;
 uses Isles.World as World;
 
-type Session = Game.Session of (World.Model, World.Action, int64, World.Model);
+type Session = Game.Session of [World.Model, World.Action, int64, World.Model];
 
 // Check the projection, camera target and upload count of a single displayed run in Report.
-public function Presented(Report: Desktop.Report of World.Model): boolean;
+public function Presented(Report: Desktop.Report of [World.Model]): boolean;
 begin
   const Stats: Desktop.Statistics := Report.Counters;
   if (Stats.Display is None) or (Stats.Uploads <> 1) or (Stats.PeakDrawCalls <> 1) then

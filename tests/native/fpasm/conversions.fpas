@@ -116,7 +116,7 @@ begin
   Harness.Write(
     Directory,
     'matrix.fpas',
-    Strings.Join(Main + Checks + ['end;', 'end program;', ''], #10)
+    Strings.Join(Main + Checks + ['end program;', ''], #10)
   );
 end procedure;
 

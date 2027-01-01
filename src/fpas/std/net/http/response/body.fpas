@@ -100,7 +100,7 @@ begin
 end function;
 
 // Validate a chunk size line including extensions and return its byte count.
-public function ChunkSize(Line: array of uint8): result of (uint64, Model.HttpError);
+public function ChunkSize(Line: array of uint8): result of [uint64, Model.HttpError];
 begin
   var At: int64 := 0;
   var Count: uint64 := 0;
@@ -132,7 +132,7 @@ begin
     return false;
   end if;
 
-  const Value: string := Strings.LowerAscii(Strings.TrimCharacters(Values[0], #9' '));
+  const Value: string := Strings.LowerAscii(Strings.TrimCharacters(Values[0], #9 + ' '));
   return (Value = 'gzip') or (Value = 'x-gzip');
 end function;
 
@@ -145,14 +145,14 @@ begin
   end case;
 end function;
 
-function PublishPlain of (A, B)(
+function PublishPlain of [A, B](
   Context: B;
-  Hooks: Model.Callbacks of (A, B);
+  Hooks: Model.Callbacks of [A, B];
   Info: Model.ResponseHead;
   Data: array of uint8;
-  Limit: option of uint64;
+  Limit: option of [uint64];
   var Target: Output
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   const Count: uint64 := cast Data.Length() as uint64;
   if (Limit <> None) and (Count > Limit.Unwrap() - Target.Count) then
@@ -164,7 +164,7 @@ begin
       Context: B;
       Info: Model.ResponseHead;
       Data: array of uint8
-    ): result of (boolean, Model.HttpError)):
+    ): result of [boolean, Model.HttpError]):
       Target.Delivered := true;
       if not (try Next(Context, Info, Data)) then
         return Error(Model.HttpError.ConsumerStopped);
@@ -180,15 +180,15 @@ begin
   return Ok(true);
 end function;
 
-function Publish of (A, B)(
+function Publish of [A, B](
   Context: B;
-  Hooks: Model.Callbacks of (A, B);
+  Hooks: Model.Callbacks of [A, B];
   Info: Model.ResponseHead;
   Data: array of uint8;
-  Limit: option of uint64;
-  WireLimit: option of uint64;
+  Limit: option of [uint64];
+  WireLimit: option of [uint64];
   var Target: Output
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   const WireLen: uint64 := cast Data.Length() as uint64;
   if (WireLimit <> None) and (WireLen > WireLimit.Unwrap() - Target.WireCount) then
@@ -228,19 +228,19 @@ begin
   return Ok(true);
 end function;
 
-function Copy of (T, A, B)(
+function Copy of [T, A, B](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Wire.Input;
   Info: Model.ResponseHead;
-  Limit: option of uint64;
-  WireLimit: option of uint64;
-  Amount: option of uint64;
+  Limit: option of [uint64];
+  WireLimit: option of [uint64];
+  Amount: option of [uint64];
   Context: B;
-  Hooks: Model.Callbacks of (A, B);
+  Hooks: Model.Callbacks of [A, B];
   var Target: Output
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   const Exact: boolean := Amount <> None;
   var Left: uint64 := case Amount of
@@ -248,7 +248,7 @@ begin
     when None: cast $ffffffffffffffff as uint64;
   end case;
   // Without content decoding the same bytes count against both limits.
-  var ActiveWireLimit: option of uint64 := WireLimit;
+  var ActiveWireLimit: option of [uint64] := WireLimit;
   if not Target.UseGzip and (Limit <> None)
     and ((WireLimit is None) or (Limit.Unwrap() < WireLimit.Unwrap()))
   then
@@ -290,12 +290,12 @@ begin
 end function;
 
 // Require CRLF after a payload on Link using Ops, Horizon and State.
-public function EndChunk of T(
+public function EndChunk of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Wire.Input
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   const First: array of uint8 := try Wire.ReadSome(Link, Ops, var Horizon, var State, 2);
   if First.Length() = 0 then
@@ -323,13 +323,13 @@ begin
 end function;
 
 // Validate trailing fields on Link within MaxHeader bytes using Ops, Horizon and State.
-public function Trailers of T(
+public function Trailers of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Wire.Input;
   MaxHeader: uint64
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   var Allowance: uint64 := MaxHeader;
   while true do
@@ -352,17 +352,17 @@ begin
   return Ok(true);
 end function;
 
-function Chunks of (T, A, B)(
+function Chunks of [T, A, B](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Wire.Input;
   Info: Model.ResponseHead;
   Limits: Model.Options;
   Context: B;
-  Hooks: Model.Callbacks of (A, B);
+  Hooks: Model.Callbacks of [A, B];
   var Target: Output
-): result of (boolean, Model.HttpError);
+): result of [boolean, Model.HttpError];
 begin
   while true do
     var Allowance: uint64 := Limits.MaxHeaderBytes;
@@ -389,17 +389,17 @@ begin
 end function;
 
 // Consume one final response, streaming or buffering bytes according to Hooks.
-public function Read of (T, A, B)(
+public function Read of [T, A, B](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Wire.Input;
   Message: Head.Message;
   Limits: Model.Options;
   Context: B;
-  Hooks: Model.Callbacks of (A, B);
+  Hooks: Model.Callbacks of [A, B];
   var Delivered: boolean
-): result of (Model.Response, Model.HttpError);
+): result of [Model.Response, Model.HttpError];
 begin
   const UseGzip: boolean := Limits.Decompress and not (Message.Frame is Head.Framing.NoBody)
     and IsGzipEncoding(Message.Info.Headers);
@@ -411,14 +411,14 @@ begin
     when Head.Framing.NoBody:
       null;
     when Head.Framing.Fixed(const Count: uint64):
-      const Done: result of (boolean, Model.HttpError) := Copy(
+      const Done: result of [boolean, Model.HttpError] := Copy(
         Link, Ops, var Horizon, var State, Message.Info, Limits.MaxBodyBytes, Limits.MaxWireBytes,
         Some(Count), Context, Hooks, var Target
       );
       Delivered := Delivered or Target.Delivered;
       discard try Done;
     when Head.Framing.Chunked:
-      const Done: result of (boolean, Model.HttpError) := Chunks(
+      const Done: result of [boolean, Model.HttpError] := Chunks(
         Link,
         Ops,
         var Horizon,
@@ -432,7 +432,7 @@ begin
       Delivered := Delivered or Target.Delivered;
       discard try Done;
     when Head.Framing.UntilClose:
-      const Done: result of (boolean, Model.HttpError) := Copy(
+      const Done: result of [boolean, Model.HttpError] := Copy(
         Link, Ops, var Horizon, var State, Message.Info, Limits.MaxBodyBytes, Limits.MaxWireBytes,
         None, Context, Hooks, var Target
       );

@@ -80,7 +80,7 @@ begin
 end function;
 
 // Split and unescape one result marker line after its prefix.
-function ParseMarkerLine(Line: string): option of ParsedMarker;
+function ParseMarkerLine(Line: string): option of [ParsedMarker];
 begin
   if not Strings.StartsWith(Line, MarkerPrefix) then
     return None;
@@ -146,9 +146,9 @@ begin
 end function;
 
 // Return the last valid result marker line found in Text, stripping trailing CR characters.
-function FindLastMarker(Text: string): option of ParsedMarker;
+function FindLastMarker(Text: string): option of [ParsedMarker];
 begin
-  var Found: option of ParsedMarker := None;
+  var Found: option of [ParsedMarker] := None;
   var Remaining: string := Text;
   while true do
     var Line: string := Remaining;
@@ -217,7 +217,7 @@ function ExecuteInTempDir(
   EnvVarName: string;
   JsonText: string;
   TimeoutMs: uint64
-): result of (Child.RunOutput, Fs.IoError);
+): result of [Child.RunOutput, Fs.IoError];
 begin
   using const ScopedDir: Temp.Entry := try Temp.CreateDirectory('', 'fpas-prop-');
   const DirPath: string := try Temp.Path(ScopedDir);
@@ -284,7 +284,7 @@ begin
   end if;
 
   const StdoutText: string := DecodeTextOrEmpty(Output.Stdout);
-  const Marker: option of ParsedMarker := case FindLastMarker(StdoutText) of
+  const Marker: option of [ParsedMarker] := case FindLastMarker(StdoutText) of
     when Some(const Found: ParsedMarker): Some(Found);
     when None: FindLastMarker(StderrText);
   end case;

@@ -133,7 +133,7 @@ end library;
 const MaxEnvUnits: int64 := 16777216;
 
 @C.SaveError
-function GetEnvironmentStringsW(): option of cpointer of C.WChar external Kernel32 name 'GetEnvironmentStringsW';
+function GetEnvironmentStringsW(): option of [cpointer of C.WChar] external Kernel32 name 'GetEnvironmentStringsW';
 
 function FreeEnvironmentStringsW(
   Env: cpointer of C.WChar
@@ -149,7 +149,7 @@ type EnvBlockGuard = record
   end procedure;
 end record;
 
-function DecodeUtf16Units(Units: array of int64): option of string;
+function DecodeUtf16Units(Units: array of int64): option of [string];
 begin
   const Count: int64 := Units.Length();
   if Count = 0 then
@@ -202,17 +202,17 @@ begin
   end case;
 end function;
 
-function CaptureHost(): result of (Snapshot, SnapshotError);
+function CaptureHost(): result of [Snapshot, SnapshotError];
 begin
-  var BlockPtrOpt: option of cpointer of C.WChar := GetEnvironmentStringsW();
+  var BlockPtrOpt: option of [cpointer of C.WChar] := GetEnvironmentStringsW();
   case BlockPtrOpt of
     when Some(const BlockPtr: cpointer of C.WChar):
       using const Guard: EnvBlockGuard := EnvBlockGuard(Ptr := BlockPtr);
-      var RawEntries: Lists.Buffer of string := Lists.Empty();
+      var RawEntries: Lists.Buffer of [string] := Lists.Empty();
       var InvalidCount: int64 := 0;
       var Cursor: int64 := 0;
       while Cursor < MaxEnvUnits do
-        var Units: Lists.Buffer of int64 := Lists.Empty();
+        var Units: Lists.Buffer of [int64] := Lists.Empty();
         while Cursor < MaxEnvUnits do
           const CodeUnit: int64 := C.FromWChar(C.Load(C.Offset(BlockPtr, Cursor)));
           Cursor := Cursor + 1;
@@ -240,9 +240,7 @@ begin
         PlatformRules.CaseInsensitiveAscii
       );
       return Ok(
-        Built with
-          Skipped := Built.Skipped + InvalidCount;
-        end with
+        Built with (Skipped := Built.Skipped + InvalidCount)
       );
     when None:
       return Error(SnapshotError.Unavailable(C.LastError()));
@@ -252,9 +250,9 @@ end function;
 const MaxEnvEntries: int64 := 131072;
 const MaxEntryBytes: int64 := 1048576;
 
-function ReadEnvCString(Ptr: cpointer of C.Char): option of string;
+function ReadEnvCString(Ptr: cpointer of C.Char): option of [string];
 begin
-  var Bytes: Lists.Buffer of uint8 := Lists.Empty();
+  var Bytes: Lists.Buffer of [uint8] := Lists.Empty();
   var Index: int64 := 0;
   while Index < MaxEntryBytes do
     const Raw: int64 := C.FromChar(C.Load(C.Offset(Ptr, Index)));
@@ -283,14 +281,14 @@ end function;
 
 function SnapshotFromEnviron(SymPtr: cpointer of C.Untyped): Snapshot;
 begin
-  const EnvironVar: cpointer of option of cpointer of option of cpointer of C.Char := C.Assume(
+  const EnvironVar: cpointer of option of [cpointer of option of [cpointer of C.Char]] := C.Assume(
     SymPtr
   );
   case C.Load(EnvironVar) of
     when None:
       return Snapshot.FromRawEntries([], PlatformRules.CaseSensitive);
-    when Some(const Vector: cpointer of option of cpointer of C.Char):
-      var RawEntries: Lists.Buffer of string := Lists.Empty();
+    when Some(const Vector: cpointer of option of [cpointer of C.Char]):
+      var RawEntries: Lists.Buffer of [string] := Lists.Empty();
       var InvalidCount: int64 := 0;
       var Index: int64 := 0;
       while Index < MaxEnvEntries do
@@ -313,13 +311,11 @@ begin
         Lists.Finish(RawEntries),
         PlatformRules.CaseSensitive
       );
-      return Built with
-        Skipped := Built.Skipped + InvalidCount;
-      end with;
+      return Built with (Skipped := Built.Skipped + InvalidCount);
   end case;
 end function;
 
-function CaptureFromLibC(): result of (option of Snapshot, C.LoadError);
+function CaptureFromLibC(): result of [option of [Snapshot], C.LoadError];
 begin
 #if target.os = 'freebsd'
   using const Handle: C.Library := try C.Open('libc.so.7');
@@ -334,7 +330,7 @@ begin
   end case;
 end function;
 
-function CaptureHost(): result of (Snapshot, SnapshotError);
+function CaptureHost(): result of [Snapshot, SnapshotError];
 begin
   case CaptureFromLibC() of
     when Ok(Some(const Value: Snapshot)):
@@ -344,7 +340,7 @@ begin
   end case;
 end function;
 #else
-function CaptureHost(): result of (Snapshot, SnapshotError);
+function CaptureHost(): result of [Snapshot, SnapshotError];
 begin
   return Error(SnapshotError.Unavailable(0));
 end function;
@@ -367,7 +363,7 @@ public type Snapshot = record
   ensures (Result: Snapshot): (Result.Count() >= 0) and (Result.SkippedCount() >= 0)
     and (Result.Count() + Result.SkippedCount() <= RawEntries.Length());
   begin
-    var Keyed: Lists.Buffer of KeyedEntry := Lists.Empty();
+    var Keyed: Lists.Buffer of [KeyedEntry] := Lists.Empty();
     var Skipped: int64 := 0;
     for Index: int64 := 0 to RawEntries.Length() - 1 do
       const Raw: string := RawEntries[Index];
@@ -388,7 +384,7 @@ public type Snapshot = record
     end for;
 
     const Sorted: array of KeyedEntry := Arrays.SortBy(Lists.Finish(Keyed), KeyedBefore);
-    var Deduped: Lists.Buffer of Entry := Lists.Empty();
+    var Deduped: Lists.Buffer of [Entry] := Lists.Empty();
     const Total: int64 := Sorted.Length();
     var Index: int64 := 0;
     while Index < Total do
@@ -408,13 +404,13 @@ public type Snapshot = record
 
   // Capture a read-only snapshot of the current process environment.
   // Entries that cannot be decoded as valid UTF-8 are skipped and counted in `SkippedCount()`.
-  public static function Capture(): result of (Snapshot, SnapshotError);
+  public static function Capture(): result of [Snapshot, SnapshotError];
   begin
     return CaptureHost();
   end function;
 
   // Return the value associated with `Name` under `Self.Rules()`, or `None` if absent.
-  public function Get(Self: Snapshot; Name: string): option of string;
+  public function Get(Self: Snapshot; Name: string): option of [string];
   begin
     if Name = '' then
       return None;

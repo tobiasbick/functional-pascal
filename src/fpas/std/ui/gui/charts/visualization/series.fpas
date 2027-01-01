@@ -24,15 +24,15 @@ begin
 end function;
 
 // Store Items in Data for the current frame F. Return false on invalid data.
-public function Marks of M(
-  var F: W.FrameState of M;
+public function Marks of [M](
+  var F: W.FrameState of [M];
   Items: array of V.Mark;
   Data: cpointer of N.Mark
 ): boolean;
 begin
   for J: int64 := 0 to Items.Length() - 1 do
     const A: V.Mark := Items[J];
-    const Label: option of cpointer of C.Char := W.Text(var F, A.Label);
+    const Label: option of [cpointer of C.Char] := W.Text(var F, A.Label);
     if Label is None then
       return false;
     end if;
@@ -52,10 +52,10 @@ begin
 end function;
 
 // Convert Format to a safe, fixed C format string in F.
-public function Pattern of M(
-  var F: W.FrameState of M;
+public function Pattern of [M](
+  var F: W.FrameState of [M];
   Format: V.NumberStyle
-): option of cpointer of C.Char;
+): option of [cpointer of C.Char];
 begin
   return case Format of
     when V.NumberStyle.Compact: None;
@@ -68,11 +68,11 @@ begin
 end function;
 
 // Store Names for Count entries in the frame arena. Return None for omitted labels or an error in F.
-public function Labels of M(
-  var F: W.FrameState of M;
+public function Labels of [M](
+  var F: W.FrameState of [M];
   Names: array of string;
   Count: int64
-): option of cpointer of cpointer of C.Char;
+): option of [cpointer of cpointer of C.Char];
 begin
   if Names.Length() = 0 then
     return None;
@@ -84,7 +84,7 @@ begin
   end if;
 
   // CUI keeps the heatmap label arrays through painting. Empty slots stay null.
-  const Storage: option of cpointer of C.Untyped := Raw.FrameAlloc(F.Ui, C.ToSize(Count * 8));
+  const Storage: option of [cpointer of C.Untyped] := Raw.FrameAlloc(F.Ui, C.ToSize(Count * 8));
   if Storage is None then
     F.Failure := Some('Could not allocate chart labels.');
     return None;
@@ -94,7 +94,7 @@ begin
     if Names[J] = '' then
       continue;
     end if;
-    const Name: option of cpointer of C.Char := W.Text(var F, Names[J]);
+    const Name: option of [cpointer of C.Char] := W.Text(var F, Names[J]);
     if Name is None then
       return None;
     end if;
@@ -105,13 +105,13 @@ begin
   return Some(Target);
 end function;
 
-function CopySeries of M(
-  var F: W.FrameState of M;
+function CopySeries of [M](
+  var F: W.FrameState of [M];
   Data: array of V.Series;
   Count: int64;
   Items: cpointer of Api.Series;
   Values: cpointer of float32
-): option of cpointer of Api.Series;
+): option of [cpointer of Api.Series];
 begin
   if Data.Length() = 0 then
     return None;
@@ -119,7 +119,7 @@ begin
 
   for J: int64 := 0 to Data.Length() - 1 do
     const S: V.Series := Data[J];
-    const Name: option of cpointer of C.Char := W.Text(var F, S.Name);
+    const Name: option of [cpointer of C.Char] := W.Text(var F, S.Name);
     if Name is None then
       return None;
     end if;
@@ -153,7 +153,11 @@ begin
 end function;
 
 // Draw Style at Key in F. Return the clicked axis or minus one.
-public function Radar of M(var F: W.FrameState of M; Key: cpointer of C.Char; Style: V.Web): int32;
+public function Radar of [M](
+  var F: W.FrameState of [M];
+  Key: cpointer of C.Char;
+  Style: V.Web
+): int32;
 begin
   const Count: int64 := Style.Axes.Length();
   const Total: int64 := Style.Series.Length();
@@ -165,21 +169,21 @@ begin
     return -1;
   end if;
 
-  const Axis: option of cpointer of cpointer of C.Char := Labels(
+  const Axis: option of [cpointer of cpointer of C.Char] := Labels(
     var F,
     Style.Axes,
     Count
   );
-  using const Items: C.Block of Api.Series := C.Allocate(Total);
-  using const Values: C.Block of float32 := C.Allocate(Count * Total);
-  const Data: option of cpointer of Api.Series := CopySeries(
+  using const Items: C.Block of [Api.Series] := C.Allocate(Total);
+  using const Values: C.Block of [float32] := C.Allocate(Count * Total);
+  const Data: option of [cpointer of Api.Series] := CopySeries(
     var F,
     Style.Series,
     Count,
     Items.Address(),
     Values.Address()
   );
-  using const O: C.Block of N.Web := C.Allocate(1);
+  using const O: C.Block of [N.Web] := C.Allocate(1);
   O.Store(
     0,
     N.Web(
@@ -205,8 +209,8 @@ begin
 end function;
 
 // Draw Style at Key in F. Return a flat point index or minus one.
-public function Scatter of M(
-  var F: W.FrameState of M;
+public function Scatter of [M](
+  var F: W.FrameState of [M];
   Key: cpointer of C.Char;
   Style: V.ScatterPlot
 ): int32;
@@ -229,17 +233,17 @@ begin
     Total := Total + Length;
   end for;
 
-  using const Clouds: C.Block of N.Cloud := C.Allocate(Count);
-  using const Points: C.Block of V.Point := C.Allocate(Total);
-  using const Sizes: C.Block of float32 := C.Allocate(Total);
+  using const Clouds: C.Block of [N.Cloud] := C.Allocate(Count);
+  using const Points: C.Block of [V.Point] := C.Allocate(Total);
+  using const Sizes: C.Block of [float32] := C.Allocate(Total);
   var Offset: int64 := 0;
   for J: int64 := 0 to Count - 1 do
     const S: V.Cloud := Style.Series[J];
-    const Name: option of cpointer of C.Char := W.Text(var F, S.Name);
+    const Name: option of [cpointer of C.Char] := W.Text(var F, S.Name);
     if Name is None then
       return -1;
     end if;
-    var Weights: option of cpointer of float32 := None;
+    var Weights: option of [cpointer of float32] := None;
     for K: int64 := 0 to S.Points.Length() - 1 do
       const P: V.Point := S.Points[K];
       if not Finite(P.X) or not Finite(P.Y) then
@@ -272,7 +276,7 @@ begin
     Offset := Offset + S.Points.Length();
   end for;
 
-  using const O: C.Block of N.ScatterPlot := C.Allocate(1);
+  using const O: C.Block of [N.ScatterPlot] := C.Allocate(1);
   O.Store(
     0,
     N.ScatterPlot(
@@ -293,8 +297,8 @@ begin
 end function;
 
 // Draw Style at Key in F. Return the current crosshair index or minus one.
-public function Prices of M(
-  var F: W.FrameState of M;
+public function Prices of [M](
+  var F: W.FrameState of [M];
   Key: cpointer of C.Char;
   Style: V.Prices
 ): int32;
@@ -309,7 +313,7 @@ begin
     return -1;
   end if;
 
-  using const Items: C.Block of V.Candle := C.Allocate(Count);
+  using const Items: C.Block of [V.Candle] := C.Allocate(Count);
   for J: int64 := 0 to Count - 1 do
     const P: V.Candle := Style.Candles[J];
     if not Finite(
@@ -332,9 +336,9 @@ begin
     Items.Store(J, P);
   end for;
 
-  using const Series: C.Block of Api.Series := C.Allocate(1 + Lines);
-  using const Values: C.Block of float32 := C.Allocate(1 + Lines * Count);
-  using const O: C.Block of N.Prices := C.Allocate(1);
+  using const Series: C.Block of [Api.Series] := C.Allocate(1 + Lines);
+  using const Values: C.Block of [float32] := C.Allocate(1 + Lines * Count);
+  using const O: C.Block of [N.Prices] := C.Allocate(1);
   O.Store(
     0,
     N.Prices(
@@ -358,15 +362,15 @@ begin
 end function;
 
 // Draw A in frame F. A metric has no selectable marks.
-public procedure Metric of M(var F: W.FrameState of M; A: V.Metric);
+public procedure Metric of [M](var F: W.FrameState of [M]; A: V.Metric);
 begin
   const Count: int64 := A.Spark.Length();
   if (Count > 2147483647) or not Finite(A.Delta) then
     F.Failure := Some('Invalid metric sample count or change.');
     return;
   end if;
-  const Label: option of cpointer of C.Char := W.Text(var F, A.Label);
-  const Value: option of cpointer of C.Char := W.Text(var F, A.Value);
+  const Label: option of [cpointer of C.Char] := W.Text(var F, A.Label);
+  const Value: option of [cpointer of C.Char] := W.Text(var F, A.Value);
   var O: N.MetricOptions := N.MetricOptions(
     Delta := A.Delta, DeltaLabel := Text.OptionalText(var F, A.DeltaLabel),
     Icon := Text.OptionalText(var F, A.Icon), Width := L.Extent(A.Width),
@@ -381,7 +385,7 @@ begin
     return;
   end if;
 
-  using const Samples: C.Block of float32 := C.Allocate(Count);
+  using const Samples: C.Block of [float32] := C.Allocate(Count);
   for K: int64 := 0 to Count - 1 do
     if not Finite(A.Spark[K]) then
       F.Failure := Some('A sparkline needs finite samples.');

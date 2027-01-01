@@ -269,7 +269,7 @@ public function Decode(
   Document: Directives.Document;
   Heading: Pool.Header;
   BodySize: int64
-): option of Pool.SyntaxFile;
+): option of [Pool.SyntaxFile];
 requires BodySize >= 0;
 begin
   var Input: Wire.Reader := Section;

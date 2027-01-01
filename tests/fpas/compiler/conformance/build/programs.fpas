@@ -10,10 +10,10 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 procedure RunsControl();
 begin
   Harness.CompileAndRun(
-    'compiler/control.fpas', 0, 'loop ok'#10
-    'logic ok'#10
-    'scope ok'#10
-    '', []
+    'compiler/control.fpas', 0, 'loop ok' + #10 +
+      'logic ok' + #10 +
+      'scope ok' + #10 +
+      '', []
   );
 end procedure;
 
@@ -200,9 +200,9 @@ end procedure;
 procedure RunsOwnedArrayGenerateFailure();
 begin
   Harness.CompileAndRun(
-    'runtime/owned-array-generate-failure.fpas', 1, 'release 1'#10
-    'release 0'#10
-    '', ['generator failed']
+    'runtime/owned-array-generate-failure.fpas', 1, 'release 1' + #10 +
+      'release 0' + #10 +
+      '', ['generator failed']
   );
 end procedure;
 
@@ -357,9 +357,9 @@ end procedure;
 procedure RunsRoutines();
 begin
   Harness.CompileAndRun(
-    'compiler/routines.fpas', 0, 'report'#10
-    'routines ok'#10
-    '', []
+    'compiler/routines.fpas', 0, 'report' + #10 +
+      'routines ok' + #10 +
+      '', []
   );
 end procedure;
 
@@ -367,8 +367,8 @@ end procedure;
 procedure RunsGlobals();
 begin
   Harness.CompileAndRun(
-    'compiler/globals.fpas', 0, 'globals ok'#10
-    '', []
+    'compiler/globals.fpas', 0, 'globals ok' + #10 +
+      '', []
   );
 end procedure;
 
@@ -376,8 +376,8 @@ end procedure;
 procedure RunsBytes();
 begin
   Harness.CompileAndRun(
-    'compiler/bytes.fpas', 0, 'bytes two ok'#10
-    '', []
+    'compiler/bytes.fpas', 0, 'bytes two ok' + #10 +
+      '', []
   );
 end procedure;
 
@@ -408,13 +408,13 @@ end procedure;
 @Test.Fact
 procedure RejectsMissingProgramCloser();
 begin
-  Harness.RejectFixture('parser/missing-program-closer.fpas', ['Expected end']);
+  Harness.RejectFixture('parser/missing-program-closer.fpas', ['Expected program']);
 end procedure;
 
 @Test.Fact
 procedure RejectsOldProgramCloser();
 begin
-  Harness.RejectFixture('parser/old-program-closer.fpas', ['Expected ;']);
+  Harness.RejectFixture('parser/old-program-closer.fpas', ['Expected program, found .']);
 end procedure;
 
 @Test.Fact
@@ -427,8 +427,8 @@ end procedure;
 procedure RunsArguments();
 begin
   Harness.CompileAndRun(
-    'compiler/arguments.fpas', 0, 'no arguments'#10
-    '', []
+    'compiler/arguments.fpas', 0, 'no arguments' + #10 +
+      '', []
   );
 end procedure;
 

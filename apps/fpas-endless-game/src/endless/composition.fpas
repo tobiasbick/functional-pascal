@@ -36,7 +36,7 @@ end function;
 
 // Queue a group of ground decorations from Items in Cards. Time is the shared wind phase.
 public procedure Scatter(
-  var Cards: List.Buffer of Depth.Card;
+  var Cards: List.Buffer of [Depth.Card];
   Items: array of S.Sprite;
   Time: float32
 );
@@ -52,7 +52,7 @@ end procedure;
 
 // Give each building and resident in Frame a projected contact row in Cards.
 // Keep the smoke, lamp and construction bars in front of their own roof only.
-public procedure Village(var Cards: List.Buffer of Depth.Card; Frame: R.Frame);
+public procedure Village(var Cards: List.Buffer of [Depth.Card]; Frame: R.Frame);
 requires Frame.Hits.Length() <= Frame.Items.Length();
 begin
   var Walker: float64 := 0.0;
@@ -94,7 +94,7 @@ end procedure;
 // Add directional silhouettes to Ground and sort Cards by foot position.
 // Return the visible content's hit regions in the same back-to-front order.
 public function Draw(
-  var Ground: List.Buffer of S.Face;
+  var Ground: List.Buffer of [S.Face];
   Cards: array of Depth.Card
 ): array of S.Region;
 requires Cards.Length() <= (List.MaxLength - Ground.Count) div 4;

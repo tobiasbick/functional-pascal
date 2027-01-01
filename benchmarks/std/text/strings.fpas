@@ -224,7 +224,5 @@ begin
   const Checksum: int64 := RunWorkload(Scale);
 
   Console.WriteLn('checksum=' + FormatDecimal(Checksum));
-end;
-
 end program;
 

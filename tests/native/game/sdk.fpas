@@ -51,7 +51,7 @@ begin
   ] do
     Harness.Write(
       Work.Directory, 'probe.fpas',
-      'program Probe; uses ' + Name + ' as X; begin null; end; end program;'
+      'program Probe; uses ' + Name + ' as X; begin null; end program;'
     );
     const Denied: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);
     Assert.ContainsText('FP3002', Denied.Diagnostic);
@@ -61,8 +61,8 @@ begin
   Harness.Write(
     Work.Directory, 'probe.fpas',
     'program Probe; uses Std.Game as Game; ' +
-    'function Number(State: Game.Session of (int64, int64, int64, int64)): int64; ' +
-    'begin return State.Number; end function; begin null; end; end program;'
+    'function Number(State: Game.Session of [int64, int64, int64, int64]): int64; ' +
+    'begin return State.Number; end function; begin null; end program;'
   );
   const Hidden: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'probe.fpas'], 1);
   Assert.ContainsText('FP3014', Hidden.Diagnostic);
@@ -110,7 +110,7 @@ begin
   const Delay: Harness.Execution := Harness.Compiler(
     Work.Directory, ['doc', 'Std.Game.Session.TickDelayNs'], 0
   );
-  Assert.ContainsText('option of uint64', Delay.Output);
+  Assert.ContainsText('option of [uint64]', Delay.Output);
 end procedure;
 
 @Test.Fact

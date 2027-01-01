@@ -61,7 +61,7 @@ begin
   return Total + Value;
 end function;
 
-function SumPositive(Items: array of Report): option of int64;
+function SumPositive(Items: array of Report): option of [int64];
 begin
   const Valid: array of Report := Arrays.Filter(Items, Available);
   if Valid.Length() = 0 then
@@ -93,8 +93,6 @@ begin
   PrintTotal(Batch);
   PrintTotal([Report(Site := 'A', Value := Reading.Measured(-2))]);
   PrintTotal([]);
-end;
-
 end program;
 
 ```

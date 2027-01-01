@@ -11,7 +11,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Pickers.State as PM;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of PM.Message;
+type View = Gui.View of [PM.Message];
 
 function Wheels(S: PM.State): View;
 begin
@@ -56,7 +56,8 @@ begin
             ],
             S.Day,
             P.WheelStyle(Width := Layout.Extent.Fixed(64.0), Loop := true, JoinRight := true),
-            function(Value: int64): PM.Message begin
+            function(Value: int64): PM.Message;
+            begin
               return PM.Message.SetDay(Value);
             end function
           ),
@@ -83,7 +84,8 @@ begin
               JoinRight := true,
               JoinLeft := true
             ),
-            function(Value: int64): PM.Message begin
+            function(Value: int64): PM.Message;
+            begin
               return PM.Message.SetMonth(Value);
             end function
           ),
@@ -105,14 +107,16 @@ begin
             ],
             S.Year,
             P.WheelStyle(Width := Layout.Extent.Fixed(80.0), JoinLeft := true),
-            function(Value: int64): PM.Message begin
+            function(Value: int64): PM.Message;
+            begin
               return PM.Message.SetYear(Value);
             end function
           )
         ], None
       ),
       View.TimeDial(
-        'dial', S.Dial, 232.0, function(Value: P.Clock): PM.Message begin
+        'dial', S.Dial, 232.0, function(Value: P.Clock): PM.Message;
+        begin
           return PM.Message.SetDial(Value);
         end function
       )
@@ -130,7 +134,8 @@ begin
             'height',
             S.Height,
             P.RulerStyle(Label := 'Height', Minimum := 120.0, Maximum := 220.0, Suffix := 'cm'),
-            function(Value: float32): PM.Message begin
+            function(Value: float32): PM.Message;
+            begin
               return PM.Message.SetHeight(Value);
             end function
           ),
@@ -147,7 +152,8 @@ begin
               Tenths := true,
               Suffix := '°C'
             ),
-            function(Value: float32): PM.Message begin
+            function(Value: float32): PM.Message;
+            begin
               return PM.Message.SetTemperature(Value);
             end function
           )
@@ -185,7 +191,8 @@ begin
             ],
             S.Price,
             P.HistogramStyle(Label := 'Price', Minimum := 0.0, Maximum := 240.0, Dollars := true),
-            function(Value: Sel.Interval): PM.Message begin
+            function(Value: Sel.Interval): PM.Message;
+            begin
               return PM.Message.SetPrice(Value);
             end function
           ),
@@ -218,7 +225,8 @@ begin
               ['C', 'C++', 'Rust', 'Zig', 'Go', 'Swift', 'Kotlin', 'Odin'],
               S.Languages,
               P.MultiStyle(Label := 'Languages', Searchable := true),
-              function(Value: array of boolean): PM.Message begin
+              function(Value: array of boolean): PM.Message;
+              begin
                 return PM.Message.SetLanguages(Value);
               end function
             )
@@ -233,7 +241,8 @@ begin
           'range',
           S.Range,
           P.RangeStyle(Width := Layout.Extent.Fixed(300.0)),
-          function(Value: P.DateRange): PM.Message begin
+          function(Value: P.DateRange): PM.Message;
+          begin
             return PM.Message.SetRange(Value);
           end function
         ),
@@ -241,7 +250,8 @@ begin
           'stay',
           S.Stay,
           P.RangeStyle(Width := Layout.Extent.Fixed(300.0), NoPresets := true),
-          function(Value: P.DateRange): PM.Message begin
+          function(Value: P.DateRange): PM.Message;
+          begin
             return PM.Message.SetStay(Value);
           end function
         )
@@ -252,7 +262,8 @@ begin
         View.CardSurface(
           Layout.CardOptions(Padding := 16.0), [
             View.RangeCalendar(
-              'inline-range', S.Stay, 2, function(Value: P.DateRange): PM.Message begin
+              'inline-range', S.Stay, 2, function(Value: P.DateRange): PM.Message;
+              begin
                 return PM.Message.SetStay(Value);
               end function
             )
@@ -264,14 +275,16 @@ begin
     View.Container(
       Row, [
         View.TimePicker(
-          'start', S.StartTime, P.TimeStyle(), function(Value: P.Clock): PM.Message begin
+          'start', S.StartTime, P.TimeStyle(), function(Value: P.Clock): PM.Message;
+          begin
             return PM.Message.SetStartTime(Value);
           end function
         ), View.TimePicker(
           'end',
           S.EndTime,
           P.TimeStyle(TwelveHour := true, MinuteStep := 15),
-          function(Value: P.Clock): PM.Message begin
+          function(Value: P.Clock): PM.Message;
+          begin
             return PM.Message.SetEndTime(Value);
           end function
         )

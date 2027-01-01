@@ -11,7 +11,8 @@ Prefix local IDs in a reusable child view. Scope itself draws no pixels. The pic
 ```pascal fragment=gui-view
   const Sample: View := View.Scope(
     'workspace', View.TextInput(
-      'name', 'Maya', function(Value: string): string begin
+      'name', 'Maya', function(Value: string): string;
+      begin
         return Value;
       end function
     )

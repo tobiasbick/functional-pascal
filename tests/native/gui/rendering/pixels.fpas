@@ -80,7 +80,7 @@ function BuildTestTree(
   DarkTheme: boolean;
   AccentOn: boolean;
   WideText: boolean
-): Views.View of PixelMsg;
+): Views.View of [PixelMsg];
 begin
   const LabelText: string := if WideText then
     'Rendering Check 12345 — ÄÖÜß Ω≈ç√∫˜µ≤≥÷ [Scale & Atlas Growth]'
@@ -134,8 +134,8 @@ procedure PaintUiScene(
 begin
   Core.SetViewport(Ui, LogicalW, LogicalH, Scale);
   Core.BeginFrame(Ui, 0.0);
-  const Inner: Views.View of PixelMsg := BuildTestTree(DarkTheme, AccentOn, WideText);
-  const Tree: Views.View of PixelMsg := Views.View.Appearance(
+  const Inner: Views.View of [PixelMsg] := BuildTestTree(DarkTheme, AccentOn, WideText);
+  const Tree: Views.View of [PixelMsg] := Views.View.Appearance(
     if DarkTheme then
       Nav.Theme.Dark
     else
@@ -144,7 +144,7 @@ begin
     Nav.Accent.Blue,
     Inner
   );
-  const Painted: result of (array of PixelMsg, Render.PaintError) := Render.Paint(
+  const Painted: result of [array of PixelMsg, Render.PaintError] := Render.Paint(
     Ui, Tree, var Buffers, FrameNo, None, false, Some(12.0), []
   );
   Assert.IsTrue(Painted.IsOk());
@@ -273,12 +273,12 @@ end procedure;
 // Verify incremental software rendering vs full render, damage reporting, and atlas/image teardown.
 procedure CheckSoftwareIncrementalAndDamage();
 begin
-  const SwOpt: option of Core.SwRenderer := Core.SwCreate();
+  const SwOpt: option of [Core.SwRenderer] := Core.SwCreate();
   Assert.IsTrue(SwOpt is Some(_));
   const Sw: Core.SwRenderer := SwOpt.Unwrap();
   const Iface: Core.RendererIface := Core.SwIface(Sw);
   const Bridge: Platform.State := Platform.Open().Unwrap();
-  using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+  using const Desc: C.Block of [Core.ContextDesc] := C.Allocate(1);
   Desc.Store(0, Core.ContextDesc(Renderer := Iface));
   const Ui: Core.Context := Core.Create(Some(Desc.Address())).Unwrap();
   Platform.BindWithRenderer(Ui, Bridge, Iface);
@@ -286,7 +286,7 @@ begin
   var Buffers: Editors.Table := Editors.Open();
 
   // Exercise image creation, partial update with padded stride > width*4, and replacement/destroy.
-  using const InitRgba: C.Block of uint8 := C.Allocate(8 * 8 * 4);
+  using const InitRgba: C.Block of [uint8] := C.Allocate(8 * 8 * 4);
   for I: int64 := 0 to 8 * 8 - 1 do
     InitRgba.Store(I * 4 + 0, cast 40 as uint8);
     InitRgba.Store(I * 4 + 1, cast 120 as uint8);
@@ -297,7 +297,7 @@ begin
   Assert.IsTrue(Img1 <> 0);
 
   // Partial 4x4 update with padded row stride of 24 bytes (width 4 * 4 = 16 < 24).
-  using const PatchRgba: C.Block of uint8 := C.Allocate(24 * 4);
+  using const PatchRgba: C.Block of [uint8] := C.Allocate(24 * 4);
   for Row: int64 := 0 to 3 do
     for Col: int64 := 0 to 3 do
       const Off: int64 := Row * 24 + Col * 4;
@@ -317,7 +317,7 @@ begin
   const W: int32 := 320;
   const H: int32 := 200;
   const Bytes: int64 := (cast W as int64) * (cast H as int64) * 4;
-  using const IncBuf: C.Block of uint8 := C.Allocate(Bytes);
+  using const IncBuf: C.Block of [uint8] := C.Allocate(Bytes);
 
   // Frame 1: initial full render with incremental enabled seeds CUI's tile cache.
   PaintUiScene(Ui, var Buffers, false, false, false, 320.0, 200.0, 1.0, 1);
@@ -367,7 +367,8 @@ begin
 
   const IncPixels: array of uint8 := array.Generate(
     Bytes,
-    function(I: int64): uint8 begin
+    function(I: int64): uint8;
+    begin
       return IncBuf.Load(I);
     end function
   );
@@ -388,7 +389,7 @@ end procedure;
 procedure CheckVulkanPixelParity(Layer: Vulkan.UiLayer);
 begin
   // 1. Direct 6-mode shading verification (TEXT, RRECT, SHADOW, IMAGE w/ stride update, SOLID, DITHER) + clip.
-  const SwOpt: option of Core.SwRenderer := Core.SwCreate();
+  const SwOpt: option of [Core.SwRenderer] := Core.SwCreate();
   Assert.IsTrue(SwOpt is Some(_));
   const Sw: Core.SwRenderer := SwOpt.Unwrap();
   const SwIface: Core.RendererIface := Core.SwIface(Sw);
@@ -397,7 +398,7 @@ begin
   const H: int32 := 192;
 
   // Create an 8x8 R8 glyph texture and an 8x8 RGBA8 image texture on BOTH Software and Vulkan.
-  using const R8Data: C.Block of uint8 := C.Allocate(64);
+  using const R8Data: C.Block of [uint8] := C.Allocate(64);
   for Y: int64 := 0 to 7 do
     for X: int64 := 0 to 7 do
       const Val: uint8 := if (X >= 1) and (X <= 6) and (Y >= 1) and (Y <= 6) then
@@ -409,7 +410,7 @@ begin
     end for;
   end for;
 
-  using const RgbaInit: C.Block of uint8 := C.Allocate(8 * 8 * 4);
+  using const RgbaInit: C.Block of [uint8] := C.Allocate(8 * 8 * 4);
   for Y: int64 := 0 to 7 do
     for X: int64 := 0 to 7 do
       const Off: int64 := (Y * 8 + X) * 4;
@@ -421,7 +422,7 @@ begin
   end for;
 
   // Non-tight padded stride (24 bytes per row for a 4-pixel-wide RGBA patch).
-  using const PatchData: C.Block of uint8 := C.Allocate(24 * 4);
+  using const PatchData: C.Block of [uint8] := C.Allocate(24 * 4);
   for Y: int64 := 0 to 3 do
     for X: int64 := 0 to 3 do
       const Off: int64 := Y * 24 + X * 4;
@@ -468,10 +469,10 @@ begin
   );
 
   // Build 6 quads (one for each shading mode) + 1 clipped quad.
-  using const Verts: C.Block of Core.DrawVertex := C.Allocate(28);
-  using const Indices: C.Block of uint32 := C.Allocate(42);
-  using const SwCmds: C.Block of Core.DrawCmd := C.Allocate(7);
-  using const VkCmds: C.Block of Core.DrawCmd := C.Allocate(7);
+  using const Verts: C.Block of [Core.DrawVertex] := C.Allocate(28);
+  using const Indices: C.Block of [uint32] := C.Allocate(42);
+  using const SwCmds: C.Block of [Core.DrawCmd] := C.Allocate(7);
+  using const VkCmds: C.Block of [Core.DrawCmd] := C.Allocate(7);
 
   // Quad 0: mode 4 (SOLID translucent)
   WriteQuad(
@@ -564,7 +565,7 @@ begin
   end for;
 
   const BgDark: Core.Color := Core.Color(Red := 28, Green := 32, Blue := 40, Alpha := 255);
-  using const SwDraw: C.Block of Core.DrawData := C.Allocate(1);
+  using const SwDraw: C.Block of [Core.DrawData] := C.Allocate(1);
   SwDraw.Store(
     0,
     Core.DrawData(
@@ -580,7 +581,7 @@ begin
       FontAtlas := SwR8
     )
   );
-  using const VkDraw: C.Block of Core.DrawData := C.Allocate(1);
+  using const VkDraw: C.Block of [Core.DrawData] := C.Allocate(1);
   VkDraw.Store(
     0,
     Core.DrawData(
@@ -598,7 +599,7 @@ begin
   );
 
   const Bytes: int64 := (cast W as int64) * (cast H as int64) * 4;
-  using const SwPixelsBuf: C.Block of uint8 := C.Allocate(Bytes);
+  using const SwPixelsBuf: C.Block of [uint8] := C.Allocate(Bytes);
   Core.SwSetIncremental(Sw, false);
   Core.SwRender(
     Sw,
@@ -611,7 +612,8 @@ begin
   );
   const SwRef: array of uint8 := array.Generate(
     Bytes,
-    function(I: int64): uint8 begin
+    function(I: int64): uint8;
+    begin
       return SwPixelsBuf.Load(I);
     end function
   );
@@ -657,7 +659,7 @@ begin
 
   // 2. Full CUI widget tree parity at TWO scale factors (1.0 and 2.0) and light/dark themes.
   const BridgeSw: Platform.State := Platform.Open().Unwrap();
-  using const SwDesc: C.Block of Core.ContextDesc := C.Allocate(1);
+  using const SwDesc: C.Block of [Core.ContextDesc] := C.Allocate(1);
   SwDesc.Store(0, Core.ContextDesc(Renderer := SwIface));
   const UiSw: Core.Context := Core.Create(Some(SwDesc.Address())).Unwrap();
   Platform.BindWithRenderer(UiSw, BridgeSw, SwIface);
@@ -666,7 +668,7 @@ begin
 
   const TexBridge: HostVulkan.TextureBridge := HostVulkan.OpenTextureCallbacks(Layer).Unwrap();
   const BridgeVk: Platform.State := Platform.Open().Unwrap();
-  using const VkDesc: C.Block of Core.ContextDesc := C.Allocate(1);
+  using const VkDesc: C.Block of [Core.ContextDesc] := C.Allocate(1);
   VkDesc.Store(0, Core.ContextDesc(Renderer := TexBridge.Iface));
   const UiVk: Core.Context := Core.Create(Some(VkDesc.Address())).Unwrap();
   Platform.BindWithRenderer(UiVk, BridgeVk, TexBridge.Iface);
@@ -719,15 +721,16 @@ begin
   Core.SwDestroy(Sw);
 end procedure;
 
-function RunVulkanParityInWindow(): result of (boolean, Window.WindowError);
+function RunVulkanParityInWindow(): result of [boolean, Window.WindowError];
 begin
   using const Win: Window.Handle := try Window.Open(
     Window.Options(Title := 'FPAS Phase 3 Pixel Parity', Width := 320, Height := 240)
   );
-  const VkRun: result of (boolean, Vulkan.VulkanError) := Vulkan.WithUiPresentation(
+  const VkRun: result of [boolean, Vulkan.VulkanError] := Vulkan.WithUiPresentation(
     Win,
     Vulkan.Options(VSync := true),
-    function(HostWin: Window.Handle; View: Vulkan.Presenter; Layer: Vulkan.UiLayer): boolean begin
+    function(HostWin: Window.Handle; View: Vulkan.Presenter; Layer: Vulkan.UiLayer): boolean;
+    begin
       discard HostWin;
       discard View;
       CheckVulkanPixelParity(Layer);

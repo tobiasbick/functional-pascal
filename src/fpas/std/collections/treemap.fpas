@@ -9,37 +9,44 @@ uses Std.Collections.TreeMap.Order as Order;
 const Missing: int64 := -1;
 
 // A Comparable key of type K and its associated value of type V.
-public type Entry of (K, V) where K: Comparable = record
+public type Entry of [K, V] = record
+  where K: Comparable;
+
   // Key used to order this entry.
   public Key: K;
   // Value stored for the key.
   public Value: V;
 end record;
 
-type Node of (K, V) where K: Comparable = record
-  Pair: Entry of (K, V);
+type Node of [K, V] = record
+  where K: Comparable;
+
+  Pair: Entry of [K, V];
   Left: int64 := Missing;
   Right: int64 := Missing;
   Height: int64 := 1;
 end record;
 
 // A balanced binary search tree from Comparable K to non-owning V.
-public type Table of (K, V) where K: Comparable = record is Iterators.Iterable of Entry of (K, V)
+public type Table of [K, V] = record is Iterators.Iterable of [Entry of [K, V]]
+  where K: Comparable;
+
   // Stored nodes, with holes for removed entries.
-  public Nodes: ArrayList.Buffer of option of Node of (K, V) := ArrayList.Empty();
+  public Nodes: ArrayList.Buffer of [option of [Node of [K, V]]] := ArrayList.Empty();
   // Vacant indices available to later insertions.
-  public FreeSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public FreeSlots: ArrayList.Buffer of [int64] := ArrayList.Empty();
   // Root node index, or -1 when empty.
   public Root: int64 := Missing;
   // Number of live entries.
   public Count: int64 := 0;
 
   // Read entries from this snapshot in ascending key order.
-  public function Iterate(Self: Table of (K, V)): Iterators.Cursor of Entry of (K, V);
+  public function Iterate(Self: Table of [K, V]): Iterators.Cursor of [Entry of [K, V]];
   begin
     return Order.Iterate(
-      Self.Root, function(Site: int64): Order.Branch of Entry of (K, V) begin
-        const Current: Node of (K, V) := ReadNode(Self, Site);
+      Self.Root, function(Site: int64): Order.Branch of [Entry of [K, V]];
+      begin
+        const Current: Node of [K, V] := ReadNode(Self, Site);
         return Order.Branch(Item := Current.Pair, Left := Current.Left, Right := Current.Right);
       end function
     );
@@ -47,26 +54,26 @@ public type Table of (K, V) where K: Comparable = record is Iterators.Iterable o
 end record;
 
 // Return an empty table with Comparable keys of type K and values of type V.
-public function Empty of (K, V)(): Table of (K, V);
+public function Empty of [K, V](): Table of [K, V];
 where K: Comparable;
 begin
   return Table();
 end function;
 
 // Return the number of K-to-V entries in Items.
-public function Length of (K, V)(Items: Table of (K, V)): int64;
+public function Length of [K, V](Items: Table of [K, V]): int64;
 where K: Comparable;
 begin
   return Items.Count;
 end function;
 
-function ReadNode of (K, V)(Items: Table of (K, V); Site: int64): Node of (K, V);
+function ReadNode of [K, V](Items: Table of [K, V]; Site: int64): Node of [K, V];
 where K: Comparable;
 begin
   return ArrayList.Get(Items.Nodes, Site).Unwrap();
 end function;
 
-function HeightAt of (K, V)(Items: Table of (K, V); Site: int64): int64;
+function HeightAt of [K, V](Items: Table of [K, V]; Site: int64): int64;
 where K: Comparable;
 begin
   return if Site = Missing then
@@ -76,7 +83,7 @@ begin
   end if;
 end function;
 
-procedure Store of (K, V)(var Items: Table of (K, V); Site: int64; Current: Node of (K, V));
+procedure Store of [K, V](var Items: Table of [K, V]; Site: int64; Current: Node of [K, V]);
 where K: Comparable;
 begin
   const LeftHeight: int64 := HeightAt(Items, Current.Left);
@@ -88,63 +95,53 @@ begin
   end if;
   ArrayList.Set(
     var Items.Nodes, Site, Some(
-      Current with
-        Height := Tallest + 1;
-      end with
+      Current with (Height := Tallest + 1)
     )
   );
 end procedure;
 
-function RotateLeft of (K, V)(var Items: Table of (K, V); Site: int64; Top: Node of (K, V)): int64;
+function RotateLeft of [K, V](var Items: Table of [K, V]; Site: int64; Top: Node of [K, V]): int64;
 where K: Comparable;
 begin
-  const Pivot: Node of (K, V) := ReadNode(Items, Top.Right);
+  const Pivot: Node of [K, V] := ReadNode(Items, Top.Right);
   Store(
-    var Items, Site, Top with
-      Right := Pivot.Left;
-    end with
+    var Items, Site, Top with (Right := Pivot.Left)
   );
   Store(
-    var Items, Top.Right, Pivot with
-      Left := Site;
-    end with
+    var Items, Top.Right, Pivot with (Left := Site)
   );
   return Top.Right;
 end function;
 
-function RotateRight of (K, V)(var Items: Table of (K, V); Site: int64; Top: Node of (K, V)): int64;
+function RotateRight of [K, V](var Items: Table of [K, V]; Site: int64; Top: Node of [K, V]): int64;
 where K: Comparable;
 begin
-  const Pivot: Node of (K, V) := ReadNode(Items, Top.Left);
+  const Pivot: Node of [K, V] := ReadNode(Items, Top.Left);
   Store(
-    var Items, Site, Top with
-      Left := Pivot.Right;
-    end with
+    var Items, Site, Top with (Left := Pivot.Right)
   );
   Store(
-    var Items, Top.Left, Pivot with
-      Right := Site;
-    end with
+    var Items, Top.Left, Pivot with (Right := Site)
   );
   return Top.Left;
 end function;
 
-function Balance of (K, V)(
-  var Items: Table of (K, V);
+function Balance of [K, V](
+  var Items: Table of [K, V];
   Site: int64;
-  Current: Node of (K, V);
+  Current: Node of [K, V];
   var Grew: boolean
 ): int64;
 where K: Comparable;
 begin
-  var Top: Node of (K, V) := Current;
+  var Top: Node of [K, V] := Current;
   const LeftHeight: int64 := HeightAt(Items, Top.Left);
   const RightHeight: int64 := HeightAt(Items, Top.Right);
   const Tilt: int64 := LeftHeight - RightHeight;
   // An insertion rotation restores the subtree's original height.
   Grew := false;
   if Tilt > 1 then
-    const Child: Node of (K, V) := ReadNode(Items, Top.Left);
+    const Child: Node of [K, V] := ReadNode(Items, Top.Left);
     if HeightAt(Items, Child.Right) > HeightAt(Items, Child.Left) then
       Top.Left := RotateLeft(var Items, Top.Left, Child);
     end if;
@@ -153,7 +150,7 @@ begin
   end if;
 
   if Tilt < -1 then
-    const Child: Node of (K, V) := ReadNode(Items, Top.Right);
+    const Child: Node of [K, V] := ReadNode(Items, Top.Right);
     if HeightAt(Items, Child.Left) > HeightAt(Items, Child.Right) then
       Top.Right := RotateRight(var Items, Top.Right, Child);
     end if;
@@ -172,10 +169,10 @@ begin
   return Site;
 end function;
 
-function AddNode of (K, V)(var Items: Table of (K, V); Pair: Entry of (K, V)): int64;
+function AddNode of [K, V](var Items: Table of [K, V]; Pair: Entry of [K, V]): int64;
 where K: Comparable;
 begin
-  const Current: Node of (K, V) := Node(Pair := Pair);
+  const Current: Node of [K, V] := Node(Pair := Pair);
   Items.Count := Items.Count + 1;
   case ArrayList.Pop(var Items.FreeSlots) of
     when Some(const Site: int64):
@@ -188,8 +185,8 @@ begin
   end case;
 end function;
 
-function InsertNode of (K, V)(
-  var Items: Table of (K, V);
+function InsertNode of [K, V](
+  var Items: Table of [K, V];
   Site: int64;
   Key: K;
   Value: V;
@@ -201,7 +198,7 @@ begin
     Grew := true;
     return AddNode(var Items, Entry(Key := Key, Value := Value));
   end if;
-  var Current: Node of (K, V) := ReadNode(Items, Site);
+  var Current: Node of [K, V] := ReadNode(Items, Site);
   const Left: boolean := Key < Current.Pair.Key;
   if (not Left) and not (Current.Pair.Key < Key) then
     Current.Pair.Value := Value;
@@ -236,7 +233,7 @@ begin
 end function;
 
 // Associate the Comparable Key of type K with Value of type V in Items.
-public procedure Set of (K, V)(var Items: Table of (K, V); Key: K; Value: V);
+public procedure Set of [K, V](var Items: Table of [K, V]; Key: K; Value: V);
 where K: Comparable;
 begin
   const Previous: int64 := Items.Root;
@@ -246,12 +243,12 @@ begin
 end procedure;
 
 // Return the value of type V associated with Key of type K, or None when absent.
-public function TryGet of (K, V)(Items: Table of (K, V); Key: K): option of V;
+public function TryGet of [K, V](Items: Table of [K, V]; Key: K): option of [V];
 where K: Comparable;
 begin
   var Site: int64 := Items.Root;
   while Site <> Missing do
-    const Current: Node of (K, V) := ReadNode(Items, Site);
+    const Current: Node of [K, V] := ReadNode(Items, Site);
     if Key < Current.Pair.Key then
       Site := Current.Left;
     elsif Current.Pair.Key < Key then
@@ -265,7 +262,7 @@ begin
 end function;
 
 // Return whether the Comparable Key occurs in Items with value type V.
-public function Contains of (K, V)(Items: Table of (K, V); Key: K): boolean;
+public function Contains of [K, V](Items: Table of [K, V]; Key: K): boolean;
 where K: Comparable;
 begin
   return TryGet(Items, Key) is Some(_);
@@ -273,10 +270,10 @@ end function;
 
 // Insert Key and Value in the K-to-V table when the key is absent.
 // Return the existing value, or None when inserted.
-public function PutIfAbsent of (K, V)(var Items: Table of (K, V); Key: K; Value: V): option of V;
+public function PutIfAbsent of [K, V](var Items: Table of [K, V]; Key: K; Value: V): option of [V];
 where K: Comparable;
 begin
-  const Found: option of V := TryGet(Items, Key);
+  const Found: option of [V] := TryGet(Items, Key);
   if Found is None then
     Set(var Items, Key, Value);
   end if;
@@ -285,8 +282,8 @@ begin
 end function;
 
 // Return the value for Key. Call Compute and insert its result when the key is absent.
-public function ComputeIfAbsent of (K, V)(
-  var Items: Table of (K, V);
+public function ComputeIfAbsent of [K, V](
+  var Items: Table of [K, V];
   Key: K;
   Compute: function(Key: K): V
 ): V;
@@ -302,10 +299,10 @@ begin
   end case;
 end function;
 
-function EndPair of (K, V)(Items: Table of (K, V); Start: int64; First: boolean): Entry of (K, V);
+function EndPair of [K, V](Items: Table of [K, V]; Start: int64; First: boolean): Entry of [K, V];
 where K: Comparable;
 begin
-  var Current: Node of (K, V) := ReadNode(Items, Start);
+  var Current: Node of [K, V] := ReadNode(Items, Start);
   while true do
     const Next: int64 := if First then
       Current.Left
@@ -321,7 +318,7 @@ begin
 end function;
 
 // Return the entry with the smallest key of type K, or None when Items is empty.
-public function FirstEntry of (K, V)(Items: Table of (K, V)): option of Entry of (K, V);
+public function FirstEntry of [K, V](Items: Table of [K, V]): option of [Entry of [K, V]];
 where K: Comparable;
 begin
   if Items.Root = Missing then
@@ -332,7 +329,7 @@ begin
 end function;
 
 // Return the entry with the largest key of type K, or None when Items is empty.
-public function LastEntry of (K, V)(Items: Table of (K, V)): option of Entry of (K, V);
+public function LastEntry of [K, V](Items: Table of [K, V]): option of [Entry of [K, V]];
 where K: Comparable;
 begin
   if Items.Root = Missing then
@@ -342,17 +339,17 @@ begin
   return Some(EndPair(Items, Items.Root, false));
 end function;
 
-function Neighbor of (K, V)(
-  Items: Table of (K, V);
+function Neighbor of [K, V](
+  Items: Table of [K, V];
   Key: K;
   Lower: boolean
-): option of Entry of (K, V);
+): option of [Entry of [K, V]];
 where K: Comparable;
 begin
-  var Found: option of Entry of (K, V) := None;
+  var Found: option of [Entry of [K, V]] := None;
   var Site: int64 := Items.Root;
   while Site <> Missing do
-    const Current: Node of (K, V) := ReadNode(Items, Site);
+    const Current: Node of [K, V] := ReadNode(Items, Site);
     const Candidate: boolean := if Lower then
       Current.Pair.Key < Key
     else
@@ -373,21 +370,21 @@ begin
 end function;
 
 // Return the entry with the greatest key of type K strictly below Key, or None.
-public function LowerEntry of (K, V)(Items: Table of (K, V); Key: K): option of Entry of (K, V);
+public function LowerEntry of [K, V](Items: Table of [K, V]; Key: K): option of [Entry of [K, V]];
 where K: Comparable;
 begin
   return Neighbor(Items, Key, true);
 end function;
 
 // Return the entry with the least key of type K strictly above Key, or None.
-public function HigherEntry of (K, V)(Items: Table of (K, V); Key: K): option of Entry of (K, V);
+public function HigherEntry of [K, V](Items: Table of [K, V]; Key: K): option of [Entry of [K, V]];
 where K: Comparable;
 begin
   return Neighbor(Items, Key, false);
 end function;
 
-function DeleteNode of (K, V)(
-  var Items: Table of (K, V);
+function DeleteNode of [K, V](
+  var Items: Table of [K, V];
   Site: int64;
   Key: K;
   var Removed: boolean
@@ -397,7 +394,7 @@ begin
   if Site = Missing then
     return Site;
   end if;
-  var Current: Node of (K, V) := ReadNode(Items, Site);
+  var Current: Node of [K, V] := ReadNode(Items, Site);
   if Key < Current.Pair.Key then
     Current.Left := DeleteNode(var Items, Current.Left, Key, var Removed);
   elsif Current.Pair.Key < Key then
@@ -428,7 +425,7 @@ begin
 end function;
 
 // Remove Key of type K and its associated value of type V. Return true when removed.
-public function Remove of (K, V)(var Items: Table of (K, V); Key: K): boolean;
+public function Remove of [K, V](var Items: Table of [K, V]; Key: K): boolean;
 where K: Comparable;
 begin
   var Removed: boolean := false;
@@ -438,51 +435,52 @@ begin
   return Removed;
 end function;
 
-procedure Visit of (K, V, A)(
-  Items: Table of (K, V);
+procedure Visit of [K, V, A](
+  Items: Table of [K, V];
   Site: int64;
   var State: A;
-  Accept: procedure(var State: A; Item: Entry of (K, V))
+  Accept: procedure(var State: A; Item: Entry of [K, V])
 );
 where K: Comparable;
 begin
   if Site = Missing then
     return;
   end if;
-  const Current: Node of (K, V) := ReadNode(Items, Site);
+  const Current: Node of [K, V] := ReadNode(Items, Site);
   Visit(Items, Current.Left, var State, Accept);
   Accept(var State, Current.Pair);
   Visit(Items, Current.Right, var State, Accept);
 end procedure;
 
 // Return the K-to-V pairs in Items in ascending key order.
-public function Entries of (K, V)(Items: Table of (K, V)): array of Entry of (K, V);
+public function Entries of [K, V](Items: Table of [K, V]): array of Entry of [K, V];
 where K: Comparable;
 begin
-  var Output: ArrayList.Buffer of Entry of (K, V) := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Entry of [K, V]] := ArrayList.Empty();
   ArrayList.Reserve(var Output, Items.Count);
   Visit(
     Items, Items.Root, var Output,
-    procedure(var Buffer: ArrayList.Buffer of Entry of (K, V); Item: Entry of (K, V)) begin
+    procedure(var Buffer: ArrayList.Buffer of [Entry of [K, V]]; Item: Entry of [K, V]);
+    begin
       ArrayList.Append(var Buffer, Item);
     end procedure
   );
   return ArrayList.Finish(Output);
 end function;
 
-procedure CollectRange of (K, V)(
-  Items: Table of (K, V);
+procedure CollectRange of [K, V](
+  Items: Table of [K, V];
   Site: int64;
   Low: K;
   High: K;
-  var Output: ArrayList.Buffer of Entry of (K, V)
+  var Output: ArrayList.Buffer of [Entry of [K, V]]
 );
 where K: Comparable;
 begin
   if Site = Missing then
     return;
   end if;
-  const Current: Node of (K, V) := ReadNode(Items, Site);
+  const Current: Node of [K, V] := ReadNode(Items, Site);
   const Key: K := Current.Pair.Key;
   if Low < Key then
     CollectRange(Items, Current.Left, Low, High, var Output);
@@ -499,10 +497,10 @@ end procedure;
 
 // Return K-to-V entries with keys from Low through High, inclusive, in ascending order.
 // Return an empty array when the bounds are reversed or no key is in range.
-public function Range of (K, V)(Items: Table of (K, V); Low: K; High: K): array of Entry of (K, V);
+public function Range of [K, V](Items: Table of [K, V]; Low: K; High: K): array of Entry of [K, V];
 where K: Comparable;
 begin
-  var Output: ArrayList.Buffer of Entry of (K, V) := ArrayList.Empty();
+  var Output: ArrayList.Buffer of [Entry of [K, V]] := ArrayList.Empty();
   if not (High < Low) then
     CollectRange(Items, Items.Root, Low, High, var Output);
   end if;
@@ -512,16 +510,17 @@ end function;
 
 // Fold the K-to-V entries in ascending key order. Combine updates A, starting at Initial.
 // Return Initial when Items is empty.
-public function Fold of (K, V, A)(
-  Items: Table of (K, V);
+public function Fold of [K, V, A](
+  Items: Table of [K, V];
   Initial: A;
-  Combine: function(State: A; Item: Entry of (K, V)): A
+  Combine: function(State: A; Item: Entry of [K, V]): A
 ): A;
 where K: Comparable;
 begin
   var State: A := Initial;
   Visit(
-    Items, Items.Root, var State, procedure(var Accumulated: A; Item: Entry of (K, V)) begin
+    Items, Items.Root, var State, procedure(var Accumulated: A; Item: Entry of [K, V]);
+    begin
       Accumulated := Combine(Accumulated, Item);
     end procedure
   );

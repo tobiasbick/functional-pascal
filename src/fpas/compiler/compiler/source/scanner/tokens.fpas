@@ -30,7 +30,7 @@ public type Token = record
   public At: int64;
   public Past: int64;
   // Lexical diagnostic for a malformed token.
-  public Failure: option of Diagnostics.Diagnostic := None;
+  public Failure: option of [Diagnostics.Diagnostic] := None;
 end record;
 
 const Keywords: dict of string to boolean := [

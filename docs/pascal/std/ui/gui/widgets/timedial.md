@@ -10,7 +10,8 @@ Set hours and minutes on a clock face.
 
 ```pascal fragment=gui-view
   const Sample: View := View.TimeDial(
-    'dial', P.Clock(Hour := 7, Minute := 25), 232.0, function(Value: P.Clock): string begin
+    'dial', P.Clock(Hour := 7, Minute := 25), 232.0, function(Value: P.Clock): string;
+    begin
       return 'changed';
     end function
   );

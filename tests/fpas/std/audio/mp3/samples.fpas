@@ -66,7 +66,8 @@ procedure RestoresHistoryAcrossSparseMarksAndLookahead();
 begin
   const UnitBytes: array of uint8 := Signal.Tone();
   const Data: array of uint8 := array.Generate(
-    576 * 116, function(I: int64): uint8 begin
+    576 * 116, function(I: int64): uint8;
+    begin
       return UnitBytes[I mod 576];
     end function
   );

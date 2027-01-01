@@ -11,7 +11,7 @@ uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Pickers as P;
 uses Std.Ui.Gui.Pickers.Native as Native;
 
-function Day(D: Inputs.Date): result of (Calendar.Date, Calendar.CalendarError);
+function Day(D: Inputs.Date): result of [Calendar.Date, Calendar.CalendarError];
 begin
   return Calendar.MakeDate(cast D.Year as int64, cast D.Month as int64, cast D.Day as int64);
 end function;
@@ -21,7 +21,7 @@ begin
   if R.First = Inputs.Date() then
     return R.Last = Inputs.Date();
   end if;
-  const First: result of (Calendar.Date, Calendar.CalendarError) := Day(R.First);
+  const First: result of [Calendar.Date, Calendar.CalendarError] := Day(R.First);
   if First is Error(_) then
     return false;
   end if;
@@ -39,8 +39,8 @@ begin
 end function;
 
 // Choose an inclusive date range in a popup. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure DateRangePicker of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure DateRangePicker of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: P.DateRange;
@@ -52,12 +52,12 @@ begin
     Frame.Failure := Some('Invalid DateRangePicker value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Key is None then
     return;
   end if;
 
-  using const Options: C.Block of Native.RangeOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.RangeOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.RangeOptions(
@@ -84,8 +84,8 @@ begin
 end procedure;
 
 // Select dates in an inline calendar. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure RangeCalendar of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure RangeCalendar of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: P.DateRange;
@@ -97,7 +97,7 @@ begin
     Frame.Failure := Some('Invalid RangeCalendar value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Key is None then
     return;
   end if;
@@ -110,8 +110,8 @@ begin
 end procedure;
 
 // Choose hours and minutes in a popup. Use Id for identity, Value for state and Style for presentation. Send proposals to Change. Draw in Frame under Scope.
-public procedure TimePicker of TMsg(
-  var Frame: Widgets.FrameState of TMsg;
+public procedure TimePicker of [TMsg](
+  var Frame: Widgets.FrameState of [TMsg];
   Scope: string;
   Id: string;
   Value: P.Clock;
@@ -125,12 +125,12 @@ begin
     Frame.Failure := Some('Invalid TimePicker value or options.');
     return;
   end if;
-  const Key: option of cpointer of C.Char := Widgets.IdText(var Frame, Id);
+  const Key: option of [cpointer of C.Char] := Widgets.IdText(var Frame, Id);
   if Key is None then
     return;
   end if;
 
-  using const Options: C.Block of Native.TimeOptions := C.Allocate(1);
+  using const Options: C.Block of [Native.TimeOptions] := C.Allocate(1);
   Options.Store(
     0,
     Native.TimeOptions(

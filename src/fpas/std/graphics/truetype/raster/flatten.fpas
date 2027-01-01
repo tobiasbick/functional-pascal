@@ -11,7 +11,7 @@ uses Std.Graphics.TrueType.Raster.Model as R;
 uses Std.Math as Math;
 
 type Path = record
-  Edges: List.Buffer of R.Edge := List.Empty();
+  Edges: List.Buffer of [R.Edge] := List.Empty();
   Segments: int64 := 0;
   Left: float64 := 0.0;
   Right: float64 := 0.0;
@@ -132,7 +132,7 @@ public function Prepare(
   Scale: float64;
   Bounds: B.Limits;
   var Segments: int64
-): result of (R.Tile, B.FontError);
+): result of [R.Tile, B.FontError];
 requires (Scale > 0.0) and (Scale <= 1024.0) and (Segments >= 0) and (Segments <=
   Bounds.MaxSegments);
 ensures Segments <= Bounds.MaxSegments;

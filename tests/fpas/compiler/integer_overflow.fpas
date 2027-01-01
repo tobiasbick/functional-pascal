@@ -4,7 +4,7 @@ program IntegerOverflow;
 
 uses Std.Math.Integer as Integer;
 
-procedure Bounds of T(Low: T; High: T);
+procedure Bounds of [T](Low: T; High: T);
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -76,7 +76,5 @@ begin
   Bounds(cast 0 as uint32, cast 4294967295 as uint32);
   Bounds(cast 0 as uint64, cast $FFFFFFFFFFFFFFFF as uint64);
   Bounds(cast 0 as uint128, cast $FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF as uint128);
-end;
-
 end program;
 

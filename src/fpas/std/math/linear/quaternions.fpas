@@ -34,9 +34,9 @@ begin
 end function;
 
 // Construct a unit rotation quaternion from `Axis` and `Angle` in radians, or `None` if `Axis` is zero.
-public function QuatFromAxisAngle(Axis: V.Vector3; Angle: float64): option of Quaternion;
+public function QuatFromAxisAngle(Axis: V.Vector3; Angle: float64): option of [Quaternion];
 begin
-  const Norm: option of V.Vector3 := V.Normalize3(Axis);
+  const Norm: option of [V.Vector3] := V.Normalize3(Axis);
   if Norm is None then
     return None;
   end if;
@@ -61,7 +61,7 @@ begin
 end function;
 
 // Return a unit-length quaternion with the same orientation as `Q`, or `None` if `Q` is zero.
-public function QuatNormalize(Q: Quaternion): option of Quaternion;
+public function QuatNormalize(Q: Quaternion): option of [Quaternion];
 begin
   const Scale: float64 := V.MaxAbs4(Q.X, Q.Y, Q.Z, Q.W);
   if Scale = 0.0 then
@@ -128,11 +128,11 @@ public function QuatSlerp(
   Start: Quaternion;
   Finish: Quaternion;
   Weight: float64
-): option of Quaternion;
+): option of [Quaternion];
 requires (Weight >= 0.0) and (Weight <= 1.0);
 begin
-  const NormA: option of Quaternion := QuatNormalize(Start);
-  const NormB: option of Quaternion := QuatNormalize(Finish);
+  const NormA: option of [Quaternion] := QuatNormalize(Start);
+  const NormB: option of [Quaternion] := QuatNormalize(Finish);
   if (NormA is None) or (NormB is None) then
     return None;
   end if;

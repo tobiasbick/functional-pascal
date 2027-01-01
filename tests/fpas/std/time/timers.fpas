@@ -24,7 +24,7 @@ begin
   Assert.IsTrue(Time.MonotonicMilliseconds().Unwrap() - Started >= 20);
 end procedure;
 
-function WaitLong(Ready: Mailboxes.Mailbox of boolean): result of (boolean, Timers.TimerError);
+function WaitLong(Ready: Mailboxes.Mailbox of [boolean]): result of [boolean, Timers.TimerError];
 begin
   discard Mailboxes.Send(Ready, true);
   return Timers.Sleep(Time.FromSeconds(300));
@@ -32,11 +32,12 @@ end function;
 
 function CancelWait(
   Scope: Tasks.Scope;
-  Ready: Mailboxes.Mailbox of boolean
-): result of (boolean, Timers.TimerError);
+  Ready: Mailboxes.Mailbox of [boolean]
+): result of [boolean, Timers.TimerError];
 begin
-  const Waiting: Tasks.Handle of (boolean, Timers.TimerError) := Tasks.Start(
-    Scope, function(): result of (boolean, Timers.TimerError) begin
+  const Waiting: Tasks.Handle of [boolean, Timers.TimerError] := Tasks.Start(
+    Scope, function(): result of [boolean, Timers.TimerError];
+    begin
       return WaitLong(Ready);
     end function
   );
@@ -50,10 +51,11 @@ end function;
 @Test.Fact
 procedure CancelsSleepingTask();
 begin
-  const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Ready: Mailboxes.Mailbox of [boolean] := Mailboxes.Open(1);
   Assert.IsTrue(
     Tasks.Run(
-      function(WithinScope: Tasks.Scope): result of (boolean, Timers.TimerError) begin
+      function(WithinScope: Tasks.Scope): result of [boolean, Timers.TimerError];
+      begin
         return CancelWait(WithinScope, Ready);
       end function, 2
     ).Unwrap()

@@ -70,8 +70,8 @@ function Rewrite(
   Body: Ssa.Block;
   Routines: array of Program.Routine;
   var State: Table;
-  var Introduced: ArrayList.Buffer of Expression;
-  var IntroducedCalls: ArrayList.Buffer of CallKey;
+  var Introduced: ArrayList.Buffer of [Expression];
+  var IntroducedCalls: ArrayList.Buffer of [CallKey];
   var Changed: boolean
 ): Ssa.Block;
 begin
@@ -191,8 +191,8 @@ begin
   const Tree: Flow.Dominators := Flow.ComputeDominators(Graph.Blocks);
   var Output: Ssa.Graph := Graph;
   var State: Table := Table(Numbers := Scratch.NewIdx(Graph.ValueTypes.Length()));
-  var Trail: ArrayList.Buffer of Expression := ArrayList.Empty();
-  var CallTrail: ArrayList.Buffer of CallKey := ArrayList.Empty();
+  var Trail: ArrayList.Buffer of [Expression] := ArrayList.Empty();
+  var CallTrail: ArrayList.Buffer of [CallKey] := ArrayList.Empty();
   // The preorder visits each subtree contiguously. Undo its expressions before a sibling.
   using const Marks: Scratch.Region := Scratch.Reserve(Graph.Blocks.Length());
   using const CallMarks: Scratch.Region := Scratch.Reserve(Graph.Blocks.Length());

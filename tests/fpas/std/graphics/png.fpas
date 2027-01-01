@@ -10,7 +10,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Std.Graphics.Png.Files as F;
 
-function Decode(Data: array of uint8): result of (G.Image, Png.PngError);
+function Decode(Data: array of uint8): result of [G.Image, Png.PngError];
 begin
   return Png.Decode(Data, Png.Limits());
 end function;

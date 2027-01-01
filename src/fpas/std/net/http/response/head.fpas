@@ -43,7 +43,7 @@ begin
 end function;
 
 // Parse and validate the response status Line.
-public function Status(Line: array of uint8): result of (StatusLine, Model.HttpError);
+public function Status(Line: array of uint8): result of [StatusLine, Model.HttpError];
 begin
   if (Line.Length() < 12) or (Line[0] <> 72) or (Line[1] <> 84) or (Line[2] <> 84)
     or (Line[3] <> 80) or (Line[4] <> 47) or (Line[5] <> 49) or (Line[6] <> 46)
@@ -71,9 +71,9 @@ begin
 end function;
 
 // Parse a decimal Content-Length field with optional outer whitespace.
-public function Decimal(Text: string): result of (uint64, Model.HttpError);
+public function Decimal(Text: string): result of [uint64, Model.HttpError];
 begin
-  const Value: string := Strings.TrimCharacters(Text, #9' ');
+  const Value: string := Strings.TrimCharacters(Text, #9 + ' ');
   if Value = '' then
     return Error(Model.HttpError.Protocol);
   end if;
@@ -92,9 +92,9 @@ begin
   end case;
 end function;
 
-function Length(Fields: array of string): result of (uint64, Model.HttpError);
+function Length(Fields: array of string): result of [uint64, Model.HttpError];
 begin
-  var Known: option of uint64 := None;
+  var Known: option of [uint64] := None;
   var Count: uint64 := 0;
   for Field: string in Fields do
     for Item: string in Strings.Split(Field, ',') do
@@ -114,7 +114,7 @@ function Classify(
   Fields: array of Model.Header;
   Method: string;
   Line: StatusLine
-): result of (Framing, Model.HttpError);
+): result of [Framing, Model.HttpError];
 begin
   const Sizes: array of string := Headers.Values(Fields, 'content-length');
   const Transfer: array of string := Headers.Values(Fields, 'transfer-encoding');
@@ -160,7 +160,7 @@ begin
   var SawKeepAlive: boolean := false;
   for Value: string in Headers.Values(Fields, 'connection') do
     for Token: string in Strings.Split(Value, ',') do
-      const Name: string := Strings.LowerAscii(Strings.TrimCharacters(Token, #9' '));
+      const Name: string := Strings.LowerAscii(Strings.TrimCharacters(Token, #9 + ' '));
       if Name = 'close' then
         SawClose := true;
       elsif Name = 'keep-alive' then
@@ -177,22 +177,22 @@ begin
 end function;
 
 // Parse the final response, skipping informational responses on the same connection.
-public function Read of T(
+public function Read of [T](
   Link: T;
-  Ops: Transport.Operations of T;
+  Ops: Transport.Operations of [T];
   var Horizon: Transport.Deadline;
   var State: Wire.Input;
   Allowance: uint64;
   Method: string;
   Url: string
-): result of (Message, Model.HttpError);
+): result of [Message, Model.HttpError];
 begin
   var Left: uint64 := Allowance;
   while Left > 0 do
     const Line: StatusLine := try Status(
       try Wire.ReadLine(Link, Ops, var Horizon, var State, var Left)
     );
-    var Buffer: ArrayList.Buffer of Model.Header := ArrayList.Empty();
+    var Buffer: ArrayList.Buffer of [Model.Header] := ArrayList.Empty();
     repeat
       const Field: array of uint8 := try Wire.ReadLine(Link, Ops, var Horizon, var State, var Left);
       if Field.Length() = 0 then
@@ -200,7 +200,7 @@ begin
       end if;
 
       ArrayList.Append(var Buffer, try Headers.Decode(Field));
-    until false;
+    end repeat until false;
     const Fields: array of Model.Header := ArrayList.Finish(Buffer);
     if Line.Status >= 200 then
       const Frame: Framing := try Classify(Fields, Method, Line);

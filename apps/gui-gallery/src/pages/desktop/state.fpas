@@ -95,7 +95,7 @@ public type Model = record
   // Divider position.
   public Ratio: float32 := 0.35;
   // Pending window operation.
-  public Pending: option of D.Request := None;
+  public Pending: option of [D.Request] := None;
   // Last window bounds.
   public Placement: string := 'Placement not read';
   // Clipboard preview.

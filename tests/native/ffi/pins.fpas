@@ -7,10 +7,11 @@ uses Std.Process as Process;
 
 type Visit = function(Index: int64): string;
 
-function MakePin(): C.Pinned of Visit;
+function MakePin(): C.Pinned of [Visit];
 begin
   const Prefix: string := 'pinned ' + Process.Platform();
-  const Read: Visit := function(Index: int64): string begin
+  const Read: Visit := function(Index: int64): string;
+  begin
     return Prefix + if Index = 4 then
       ' value'
     else
@@ -22,7 +23,7 @@ end function;
 
 function Expired(): cpointer of C.Untyped;
 begin
-  using const Pin: C.Pinned of Visit := MakePin();
+  using const Pin: C.Pinned of [Visit] := MakePin();
   return Pin.Handle();
 end function;
 
@@ -32,7 +33,7 @@ begin
     const Dead: Visit := C.Recall(Expired());
     discard Dead(4);
   else
-    using const Pin: C.Pinned of Visit := MakePin();
+    using const Pin: C.Pinned of [Visit] := MakePin();
     if 'wrong-type' in Arguments then
       const Wrong: string := C.Recall(Pin.Handle());
       panic(Wrong);
@@ -45,7 +46,5 @@ begin
       end if;
     end for;
   end if;
-end;
-
 end program;
 

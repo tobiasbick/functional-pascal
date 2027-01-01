@@ -35,8 +35,6 @@ begin
   for N: int64 in Items[1..2] do
     Console.WriteLn($'{N}');
   end for;
-end;
-
 end program;
 
 ```
@@ -125,8 +123,6 @@ begin
 
   Console.WriteLn(Original[0]);
   Console.WriteLn(Copy[0]);
-end;
-
 end program;
 
 ```

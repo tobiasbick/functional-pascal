@@ -9,16 +9,17 @@ uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-const Header: string := 'public function Pick(A: array of uint8; X: uint64): uint64;'#10'begin'#10'block entry:'#10;
-const Footer: string := 'return X'#10'end function;'#10;
+const Header: string := 'public function Pick(A: array of uint8; X: uint64): uint64;' + #10 +
+  'begin' + #10 + 'block entry:' + #10;
+const Footer: string := 'return X' + #10 + 'end function;' + #10;
 const Base: string := Header + Footer;
-const Avx: string := '@Target.Features(''avx2'')'#10;
-const Both: string := '@Target.Features(''fma,avx2'')'#10;
-const Caller: string := 'program Example; uses Tiny as K; begin if K.Pick([1], 7) <> 7 then panic(''result''); end if; end; end program;';
+const Avx: string := '@Target.Features(''avx2'')' + #10;
+const Both: string := '@Target.Features(''fma,avx2'')' + #10;
+const Caller: string := 'program Example; uses Tiny as K; begin if K.Pick([1], 7) <> 7 then panic(''result''); end if; end program;';
 
 procedure Write(Directory: string; Bodies: string);
 begin
-  Harness.Write(Directory, 'tiny.fpasm', 'unit Tiny;'#10 + Bodies + 'end unit;'#10);
+  Harness.Write(Directory, 'tiny.fpasm', 'unit Tiny;' + #10 + Bodies + 'end unit;' + #10);
   Harness.Write(Directory, 'example.fpas', Caller);
   Harness.Write(
     Directory, 'example.fpasproj',
@@ -63,12 +64,16 @@ begin
   Reject(Base + Base + Avx + Base, 'FP3001', 'Duplicate name');
   Reject(Base + Avx + Both + Base, 'FP3201', 'one Target.Features');
   Reject(
-    Both + Base + Base + '@Target.Features(''avx2,fma'')'#10 + Base,
+    Both + Base + Base + '@Target.Features(''avx2,fma'')' + #10 + Base,
     'FP3201', 'Duplicate feature set'
   );
-  Reject(Avx + Base + Base + '@Target.Features(''popcnt'')'#10 + Base, 'FP3201', 'strict subset');
   Reject(
-    Base + '@Target.Features(''avx2,bmi1'')'#10 + Base + Both + Base,
+    Avx + Base + Base + '@Target.Features(''popcnt'')' + #10 + Base,
+    'FP3201',
+    'strict subset'
+  );
+  Reject(
+    Base + '@Target.Features(''avx2,bmi1'')' + #10 + Base + Both + Base,
     'FP3201', 'strict subset'
   );
 end procedure;
@@ -89,8 +94,8 @@ end procedure;
 procedure FeatureListsAreLocalToFpasm();
 begin
   Harness.RejectSource(
-    'program Example;'#10 + Avx +
-    'procedure Only(); begin end procedure;'#10'begin end; end program;',
+    'program Example;' + #10 + Avx +
+    'procedure Only(); begin end procedure;' + #10 + 'begin end program;',
     ['FP3085', 'Unknown annotation']
   );
 end procedure;
@@ -98,26 +103,26 @@ end procedure;
 @Test.Fact
 procedure CheckEveryBodyWithItsOwnFeatures();
 begin
-  const Load: string := '%wide: v32u8 := span.load<v32u8> A, 0'#10;
+  const Load: string := '%wide: v32u8 := span.load<v32u8> A, 0' + #10;
   Reject(Header + Load + Footer + Avx + Base, 'FP3203', 'requires avx2');
   Reject(
-    Both + Base + Base + '@Target.Features(''fma'')'#10 + Header + Load + Footer,
+    Both + Base + Base + '@Target.Features(''fma'')' + #10 + Header + Load + Footer,
     'FP3203', 'requires avx2'
   );
   Reject(
-    Avx + Base + Header + 'jump next(0)'#10'block next(%x: v32u8):'#10 + Footer,
+    Avx + Base + Header + 'jump next(0)' + #10 + 'block next(%x: v32u8):' + #10 + Footer,
     'FP3203', 'requires avx2'
   );
   Reject(
-    Avx + Header + Load + 'span.store<v32u8> A, 0, %wide'#10 + Footer + Base,
+    Avx + Header + Load + 'span.store<v32u8> A, 0, %wide' + #10 + Footer + Base,
     'FP3204', 'read-only'
   );
   Reject(
-    Avx + Header + Load + '%mask: uint32 := v16u8.movemask %wide'#10 + Footer + Base,
+    Avx + Header + Load + '%mask: uint32 := v16u8.movemask %wide' + #10 + Footer + Base,
     'FP3203', 'Expected v16u8'
   );
   Reject(
-    Base + Both + Header + '%bad: v32u8 := v32u8.add %missing, %missing'#10 + Footer,
+    Base + Both + Header + '%bad: v32u8 := v32u8.add %missing, %missing' + #10 + Footer,
     'FP3203', 'Unknown FPASM operand'
   );
 end procedure;
@@ -162,7 +167,7 @@ begin
   Assert.IsTrue(Json.Item(Preview, Edits, 3) is Some(_));
   Assert.IsTrue(Json.Item(Preview, Edits, 4) is None);
 
-  Write(Work.Directory, Base + Avx + Header + 'return %bad'#10'end function;'#10);
+  Write(Work.Directory, Base + Avx + Header + 'return %bad' + #10 + 'end function;' + #10);
   Harness.Reject(Work.Directory, 'example.fpas', ['FP3203']);
   Write(Work.Directory, Base);
   const Single: Harness.Execution := Harness.Compiler(

@@ -139,9 +139,7 @@ begin
   discard F.Show(var Owner, F.Page());
   U.Apply(var Owner, U.Change.Open('ask'));
   const Down: W.Event := W.Event(Kind := W.Kind.Key, Code := W.Right, Pressed := true);
-  const Up: W.Event := Down with
-    Pressed := false;
-  end with;
+  const Up: W.Event := Down with (Pressed := false);
   Assert.IsTrue(U.Route(var Owner, Down).Consumed);
   discard F.Show(var Owner, Dialog());
   U.Apply(var Owner, U.Change.Dismiss);
@@ -149,9 +147,7 @@ begin
   discard F.Show(var Owner, F.Page());
   Assert.IsTrue(
     U.Route(
-      var Owner, Down with
-        Repeated := true;
-      end with
+      var Owner, Down with (Repeated := true)
     ).Consumed
   );
   Assert.IsTrue(U.Route(var Owner, Up).Consumed);

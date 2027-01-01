@@ -33,7 +33,7 @@ begin
 end function;
 
 // Schedule Finish in the parent message type M while an upload is busy.
-public function Timers of M(Model: Local.State; Finish: M): array of Events.Timer of M;
+public function Timers of [M](Model: Local.State; Finish: M): array of Events.Timer of [M];
 begin
   if Model.Upload = F.Status.Busy then
     return [Events.Timer(Id := 'upload', IntervalMs := 2000, Tick := Finish)];

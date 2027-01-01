@@ -228,12 +228,14 @@ begin
   const Width: int64 := 384;
   const Height: int64 := 392;
   const Colors: array of int64 := array.Generate(
-    Width * Height, function(I: int64): int64 begin
+    Width * Height, function(I: int64): int64;
+    begin
       return Paint(I mod Width, I div Width);
     end function
   );
   const Bytes: array of uint8 := array.Generate(
-    Width * Height * 4, function(I: int64): uint8 begin
+    Width * Height * 4, function(I: int64): uint8;
+    begin
       return cast ((Colors[I div 4] shr ((3 - I mod 4) * 8)) and 255) as uint8;
     end function
   );

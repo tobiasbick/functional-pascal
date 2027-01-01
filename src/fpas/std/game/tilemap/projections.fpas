@@ -139,8 +139,8 @@ public type Projection = record
   end function;
 
   // Return the lowest-ID cell of Self at world Pixel, or None outside the projected map.
-  public function Pick(Self: Projection; Pixel: G.Point): option of C.Cell;
-  ensures (Hit: option of C.Cell): (Hit is None) or Self.Grid.Contains(Hit.Unwrap());
+  public function Pick(Self: Projection; Pixel: G.Point): option of [C.Cell];
+  ensures (Hit: option of [C.Cell]): (Hit is None) or Self.Grid.Contains(Hit.Unwrap());
   begin
     // All signed cells fit inside 2^46 pixels of the origin. Check before subtracting.
     if not Self.IsValid() or (Pixel.X < Self.Origin.X - 70368744177664)

@@ -88,7 +88,7 @@ begin
     );
   end for;
 
-  Builder.Append(var Output, ']}'#10);
+  Builder.Append(var Output, ']}' + #10);
   return Builder.Finish(Output).ToUtf8Bytes();
 end function;
 
@@ -105,7 +105,7 @@ begin
   end case;
 end function;
 
-function ReadEntry(Doc: Json.JsonDocument; Index: int64): option of Entry;
+function ReadEntry(Doc: Json.JsonDocument; Index: int64): option of [Entry];
 begin
   const Rule: string := TextField(Doc, Index, 'rule');
   const Key: string := TextField(Doc, Index, 'key');
@@ -145,7 +145,7 @@ public function Read(
   Path: string;
   Context: string;
   Limits: Lint.Limits
-): result of (array of Entry, string);
+): result of [array of Entry, string];
 begin
   case Fs.Stat(Path) of
     when Ok(const Info: Fs.EntryInfo):

@@ -8,17 +8,17 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Views as Views;
 
 // Draw the grid fixture at Size. M is the message type of the returned view.
-public function GridScreen of M(Size: Console.Dimensions): Views.View of M;
-  function Grid(Width: int64; Plain: Tui.Style): Views.View of M;
+public function GridScreen of [M](Size: Console.Dimensions): Views.View of [M];
+  function Grid(Width: int64; Plain: Tui.Style): Views.View of [M];
   begin
     const TileWidth: int64 := 24;
     const Gap: int64 := 2;
     const Titles: array of string := ['Navigation', 'Content', 'Inspector'];
     const Count: int64 := Int.Clamp((Width + Gap) div (TileWidth + Gap), 1, Titles.Length());
-    var Lines: array of Views.View of M := [Views.View.Text('Responsive grid', Plain)];
+    var Lines: array of Views.View of [M] := [Views.View.Text('Responsive grid', Plain)];
     for Row: int64 := 0 to (Titles.Length() - 1) div Count do
       const First: int64 := Row * Count;
-      var Tiles: array of Views.View of M := [];
+      var Tiles: array of Views.View of [M] := [];
       for Index: int64 := First to Int.Min(First + Count, Titles.Length()) - 1 do
         Tiles := Tiles + [
           Views.View.Box(
@@ -37,11 +37,11 @@ public function GridScreen of M(Size: Console.Dimensions): Views.View of M;
 begin
   const Plain: Tui.Style := Tui.Style();
   const Hint: string := 'Press q to quit.';
-  const Space: Views.View of M := Views.View.Box(
+  const Space: Views.View of [M] := Views.View.Box(
     Views.View.Text('', Plain),
     Views.BoxOptions(Grow := 1)
   );
-  const Footer: Views.View of M := Views.View.Box(
+  const Footer: Views.View of [M] := Views.View.Box(
     Views.View.Text(Hint, Plain),
     Views.BoxOptions(Padding := Views.Insets(Left := Int.Max(0, Size.Columns - Hint.Length())))
   );

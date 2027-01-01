@@ -18,8 +18,8 @@ public type JpegError = M.JpegError;
 
 // Decode one baseline or progressive JPEG in Data within Bounds.
 // Return a complete sRGB image with alpha 255 or the first decoding error.
-public function Decode(Data: array of uint8; Bounds: Limits): result of (Graphics.Image, JpegError);
-ensures (R: result of (Graphics.Image, JpegError)): not R.IsOk()
+public function Decode(Data: array of uint8; Bounds: Limits): result of [Graphics.Image, JpegError];
+ensures (R: result of [Graphics.Image, JpegError]): not R.IsOk()
   or (R.Unwrap().IsValid() and (R.Unwrap().Pixels.Length() <= Bounds.MaxBytes));
 begin
   if not Bounds.IsValid() then

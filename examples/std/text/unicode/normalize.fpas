@@ -7,13 +7,11 @@ uses Std.Text.Unicode as Unicode;
 
 procedure Run();
 begin
-  Console.WriteLn(Unicode.Normalize('A'#778, Unicode.Form.NFC));
+  Console.WriteLn(Unicode.Normalize('A' + #778, Unicode.Form.NFC));
   Console.WriteLn(Unicode.CaseFold('Straße'));
 end procedure;
 
 begin
   Run();
-end;
-
 end program;
 

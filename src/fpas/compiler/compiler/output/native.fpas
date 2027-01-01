@@ -20,7 +20,7 @@ uses Compiler.Workspace.Store as Workspace;
 procedure NoOpPrepareDev(
   var World: Model.WorkspaceSemantics;
   EntryPath: string;
-  Project: option of Workspace.Snapshot
+  Project: option of [Workspace.Snapshot]
 );
 begin
   discard World;
@@ -37,7 +37,7 @@ end procedure;
 public var PrepareDevObjects: procedure(
   var World: Model.WorkspaceSemantics;
   EntryPath: string;
-  Project: option of Workspace.Snapshot
+  Project: option of [Workspace.Snapshot]
 ) := NoOpPrepareDev;
 
 // Callback invoked after lowering a dev build to persist newly built unit objects.
@@ -77,7 +77,7 @@ end procedure;
 // test suite of Project. DebugInfo requests debugger hooks. Optimize requests a release build.
 public function Compile(
   Path: string;
-  Project: option of Workspace.Snapshot;
+  Project: option of [Workspace.Snapshot];
   DebugInfo: boolean;
   Optimize: boolean
 ): SsaProgram.Module;
@@ -117,7 +117,7 @@ begin
 end function;
 
 // Compile the selected runtime source tree into a relocatable target archive.
-public function BuildArchive(): result of (array of uint8, string);
+public function BuildArchive(): result of [array of uint8, string];
 requires Analysis.RuntimeSource() <> '';
 begin
   Archive.Selected := Archive.Contents();

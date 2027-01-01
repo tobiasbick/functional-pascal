@@ -255,15 +255,14 @@ requires HasGraph.Length() = ActiveProgram.Routines.Length();
 begin
   const Empty: Ssa.Graph := Ssa.Graph();
   ActiveProgram.Routines := array.Generate(
-    ActiveProgram.Routines.Length(), function(I: int64): SsaProgram.Routine begin
+    ActiveProgram.Routines.Length(), function(I: int64): SsaProgram.Routine;
+    begin
       const Item: SsaProgram.Routine := ActiveProgram.Routines[I];
       if not HasGraph[I] then
         return Item;
       end if;
 
-      return Item with
-        Graph := Empty;
-      end with;
+      return Item with (Graph := Empty);
     end function
   );
 end procedure;

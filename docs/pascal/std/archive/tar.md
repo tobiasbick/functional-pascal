@@ -75,8 +75,6 @@ begin
   const Options: Tar.ReadOptions := Tar.ReadOptions();
   const Entries: array of Tar.Entry := Tar.ReadEntriesBytes(Uncompressed, Options).Unwrap();
   Console.WriteLn(Entries.Length());
-end;
-
 end program;
 
 ```

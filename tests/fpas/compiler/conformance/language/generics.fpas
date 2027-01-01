@@ -10,7 +10,7 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 @Test.InlineData('function Copy<T>(Value: T): T; begin return Value; end function;', 'Expected (')
 @Test.InlineData(
   'function Copy of (T)(Value: T): T; begin return Value; end function;',
-  'Expected at least two type parameters'
+  'Expected ['
 )
 procedure RejectsInvalidTypeParameterClauses(Declaration: string; Diagnostic: string);
 begin
@@ -21,7 +21,7 @@ end procedure;
 procedure RequiresEquatableConstraintInNestedRoutine();
 begin
   Harness.RejectDeclarations(
-    'procedure Outer(); function Inner of T(X: T; Y: T): boolean; begin return X = Y; end function; begin null; end procedure;',
+    'procedure Outer(); function Inner of [T](X: T; Y: T): boolean; begin return X = Y; end function; begin null; end procedure;',
     ['Equality requires operands of an Equatable type']
   );
 end procedure;
@@ -30,7 +30,7 @@ end procedure;
 procedure RejectsDuplicateTypeParameterT();
 begin
   Harness.RejectDeclarations(
-    'function Outer of T(X: T): T; function Inner of T(Y: T): T; begin return Y; end function; begin return X; end function;',
+    'function Outer of [T](X: T): T; function Inner of [T](Y: T): T; begin return Y; end function; begin return X; end function;',
     ['Duplicate type parameter T']
   );
 end procedure;
@@ -38,8 +38,9 @@ end procedure;
 @Test.Fact
 procedure RejectsClosuresCanOnlyCaptureImmutableValueBindings();
 begin
-  Harness.RejectStatements(
-    'var Mutable: int64 := 0; const Fn: function(): int64 := function(): int64 function Inner of T(Item: T): int64; begin return Mutable; end function; begin return Inner(1); end function;',
+  Harness.RejectDeclarations(
+    'function Outer of [T](Item: T): function(): T; begin var Mutable: T := Item;' + #10 +
+    '  return function(): T; begin return Mutable; end function; end function;',
     ['Closures can only capture immutable value bindings']
   );
 end procedure;
@@ -57,7 +58,7 @@ end procedure;
 procedure RejectsPayloadConstructorParameterTypeDoesNotMatchItsReturn();
 begin
   Harness.RejectStatements(
-    'const Bad: function(X: string): option of int64 := Some;',
+    'const Bad: function(X: string): option of [int64] := Some;',
     ['Payload constructor parameter type does not match its return type']
   );
 end procedure;
@@ -66,7 +67,7 @@ end procedure;
 procedure RejectsPayloadConstructorExpectsASingleValueParameter();
 begin
   Harness.RejectStatements(
-    'const Bad: function(var X: int64): option of int64 := Some;',
+    'const Bad: function(var X: int64): option of [int64] := Some;',
     ['Payload constructor expects a single value parameter']
   );
 end procedure;
@@ -75,8 +76,9 @@ end procedure;
 procedure RejectsCannotUseAResourcePayloadConstructorAsACallable();
 begin
   Harness.RejectDeclarations(
-    'type Owner = record Value: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;'#10
-    'procedure Bad(); begin const C: function(X: Owner): option of Owner := Some; end procedure;',
+    'type Owner = record Value: int64 := 0; release procedure Drop(Self: Owner); begin null; end procedure; end record;' +
+    #10 +
+    'procedure Bad(); begin const C: function(X: Owner): option of [Owner] := Some; end procedure;',
     ['Cannot use a resource payload constructor as a callable value']
   );
 end procedure;
@@ -85,7 +87,8 @@ end procedure;
 procedure RejectsArrayCreateFilledCannotCopyAResourceElementType();
 begin
   Harness.RejectDeclarations(
-    'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;'#10
+    'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;' +
+    #10 +
     'procedure Bad(); begin discard array.CreateFilled(2, Handle()); end procedure;',
     ['array.CreateFilled cannot copy a resource element type']
   );
@@ -104,8 +107,9 @@ end procedure;
 procedure RejectsAResourceRequiresAUsingConstBinding();
 begin
   Harness.RejectDeclarations(
-    'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;'#10
-    'function NewHandle(Index: int64): Handle; begin return Handle(); end function;'#10
+    'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;' +
+    #10 +
+    'function NewHandle(Index: int64): Handle; begin return Handle(); end function;' + #10 +
     'procedure Bad(); begin const Handles: array of Handle := array.Generate(2, NewHandle); end procedure;',
     ['A resource requires a using const binding']
   );
@@ -115,8 +119,8 @@ end procedure;
 procedure RejectsExplicitGenericArguments();
 begin
   Harness.RejectDeclarations(
-    'type Box of T = record Value: T; end record;'#10
-    'procedure Bad(); begin const B: Box of int64 := Box of int64(Value := 1); end procedure;',
+    'type Box of [T] = record Value: T; end record;' + #10 +
+    'procedure Bad(); begin const B: Box of [int64] := Box of [int64](Value := 1); end procedure;',
     ['Explicit generic arguments']
   );
 end procedure;
@@ -125,8 +129,8 @@ end procedure;
 procedure RejectsTooManyGenericRecordArguments();
 begin
   Harness.RejectDeclarations(
-    'type Box of T = record Value: T; end record;'#10
-    'type Bad = Box of (int64, string);', ['Incorrect number of type arguments']
+    'type Box of [T] = record Value: T; end record;' + #10 +
+    'type Bad = Box of [int64, string];', ['Incorrect number of type arguments']
   );
 end procedure;
 
@@ -134,7 +138,7 @@ end procedure;
 procedure RejectsTooFewGenericRecordArguments();
 begin
   Harness.RejectDeclarations(
-    'type Pair of (T, U) = record First: T; Second: U; end record; type Bad = Pair of int64;',
+    'type Pair of [T, U] = record First: T; Second: U; end record; type Bad = Pair of [int64];',
     ['Incorrect number of type arguments']
   );
 end procedure;
@@ -142,7 +146,7 @@ end procedure;
 @Test.Fact
 procedure RejectsOnlyRecordsEnumsAndErrors();
 begin
-  Harness.RejectDeclarations('type Bad of T = distinct T;', ['Only records, enums and errors']);
+  Harness.RejectDeclarations('type Bad of [T] = distinct T;', ['Only records, enums and errors']);
 end procedure;
 
 @Test.Fact
@@ -152,7 +156,7 @@ begin
 end procedure;
 
 @Test.Theory
-@Test.InlineData('type Loop of T = record Next: Loop of T; end record;')
+@Test.InlineData('type Loop of [T] = record Next: Loop of [T]; end record;')
 @Test.InlineData('type Loop = enum More(Next: Loop); end enum;')
 @Test.InlineData(
   'type Left = record Next: Right; end record; type Right = record Next: Left; end record;'
@@ -160,7 +164,7 @@ end procedure;
 procedure RejectsRecursiveDataWithoutAFiniteValue(Declaration: string);
 begin
   Harness.RejectSource(
-    'program Fixture;'#10 + Declaration + #10'begin end;'#10'end program;'#10,
+    'program Fixture;' + #10 + Declaration + #10 + 'begin end program;' + #10,
     ['FP3024', 'has no finite value', 'Add a base variant or an optional child']
   );
 end procedure;
@@ -169,8 +173,9 @@ end procedure;
 procedure RejectsUnboundedRecursiveTypeSpecializations();
 begin
   Harness.RejectSource(
-    'program Fixture;'#10'type Grow of T = record Next: array of Grow of array of T; end record;'#10
-    'begin end;'#10'end program;'#10,
+    'program Fixture;' + #10 +
+    'type Grow of [T] = record Next: array of Grow of [array of T]; end record;' + #10 +
+    'begin end program;' + #10,
     ['FP3023: Generic type instantiation depth limit exceeded']
   );
 end procedure;
@@ -179,9 +184,11 @@ end procedure;
 procedure RejectsEqualityThroughRecursiveCallableFields();
 begin
   Harness.RejectSource(
-    'program Fixture;'#10'type Chain of T = enum EndOfChain; More(Next: Chain of T; Item: T); end enum;'#10
-    'procedure Compare(Value: Chain of function(): int64); begin discard Value = Value; end procedure;'#10
-    'begin end;'#10'end program;'#10,
+    'program Fixture;' + #10 +
+    'type Chain of [T] = enum EndOfChain; More(Next: Chain of [T]; Item: T); end enum;' + #10 +
+    'procedure Compare(Value: Chain of [function(): int64]); begin discard Value = Value; end procedure;' +
+    #10 +
+    'begin end program;' + #10,
     ['Equality requires operands of an Equatable type']
   );
 end procedure;
@@ -190,7 +197,7 @@ end procedure;
 procedure RejectsReleaseProceduresCannotDeclareTypeParameters();
 begin
   Harness.RejectDeclarations(
-    'type Guard = record release procedure Drop of T(Self: Guard); begin null; end procedure; end record;',
+    'type Guard = record release procedure Drop of [T](Self: Guard); begin null; end procedure; end record;',
     ['Release procedures cannot declare type parameters']
   );
 end procedure;
@@ -199,7 +206,7 @@ end procedure;
 procedure RejectsAnErrorPayloadFieldMustHaveAPrintableType();
 begin
   Harness.RejectDeclarations(
-    'type Bad of T = error Invalid(Detail: T); end error;',
+    'type Bad of [T] = error Invalid(Detail: T); end error;',
     ['An error payload field must have a Printable type']
   );
 end procedure;
@@ -208,7 +215,7 @@ end procedure;
 procedure RejectsTheCauseFieldMustHaveAnErrorType();
 begin
   Harness.RejectDeclarations(
-    'type Bad of T = error Invalid(Cause: T); end error;',
+    'type Bad of [T] = error Invalid(Cause: T); end error;',
     ['The Cause field must have an Error type']
   );
 end procedure;
@@ -217,7 +224,8 @@ end procedure;
 procedure RequiresErrorTypeForCause();
 begin
   Harness.RejectDeclarations(
-    'type E of T where T: Error = error Invalid(Cause: T); end error; type Bad = E of string;',
+    'type E of [T] = error' + #10 + '  where T: Error;' + #10 +
+    '  Invalid(Cause: T); end error; type Bad = E of [string];',
     ['Type argument does not satisfy the constraint on T']
   );
 end procedure;
@@ -226,7 +234,8 @@ end procedure;
 procedure RequiresPrintableErrorTypeArgument();
 begin
   Harness.RejectDeclarations(
-    'type E of T where T: Printable = error Invalid(Detail: T); end error; type Bad = E of function(): int64;',
+    'type E of [T] = error' + #10 + '  where T: Printable;' + #10 +
+    '  Invalid(Detail: T); end error; type Bad = E of [function(): int64];',
     ['Type argument does not satisfy the constraint on T']
   );
 end procedure;
@@ -235,7 +244,7 @@ end procedure;
 procedure RejectsDivisionAndModuloRequireAConcreteNumericType();
 begin
   Harness.RejectDeclarations(
-    'function Bad of T(X: T; Y: T): T; where T: Numeric; begin return X div Y; end function;',
+    'function Bad of [T](X: T; Y: T): T; where T: Numeric; begin return X div Y; end function;',
     ['Division and modulo require a concrete numeric type']
   );
 end procedure;
@@ -244,7 +253,7 @@ end procedure;
 procedure RejectsUnaryMinusRequiresASignedNumericType();
 begin
   Harness.RejectDeclarations(
-    'function Bad of T(X: T): T; where T: Numeric; begin return -X; end function;',
+    'function Bad of [T](X: T): T; where T: Numeric; begin return -X; end function;',
     ['Unary minus requires a signed numeric type']
   );
 end procedure;
@@ -253,7 +262,7 @@ end procedure;
 procedure RejectsOnlyNumbersStringsAndFieldlessEnumsAreOrdered();
 begin
   Harness.RejectDeclarations(
-    'function Bad of T(X: T; Y: T): boolean; begin return X < Y; end function;',
+    'function Bad of [T](X: T; Y: T): boolean; begin return X < Y; end function;',
     ['Only numbers, strings, chars and fieldless enums are ordered']
   );
 end procedure;
@@ -262,7 +271,7 @@ end procedure;
 procedure RequiresEquatableConstraintInGenericRoutine();
 begin
   Harness.RejectDeclarations(
-    'function Bad of T(X: T; Y: T): boolean; begin return X = Y; end function;',
+    'function Bad of [T](X: T; Y: T): boolean; begin return X = Y; end function;',
     ['Equality requires operands of an Equatable type']
   );
 end procedure;
@@ -271,8 +280,9 @@ end procedure;
 procedure RequiresEquatableConcreteArgument();
 begin
   Harness.RejectDeclarations(
-    'function Bad of T(X: T; Y: T): boolean; where T: Equatable; begin return X = Y; end function;'#10
-    'procedure Run(); begin discard Bad(function(): int64 begin return 1; end function, function(): int64 begin return 1; end function); end procedure;',
+    'function Bad of [T](X: T; Y: T): boolean; where T: Equatable; begin return X = Y; end function;' +
+    #10 +
+    'procedure Run(); begin discard Bad(function(): int64; begin return 1; end function, function(): int64; begin return 1; end function); end procedure;',
     ['Type argument does not satisfy the constraint on T']
   );
 end procedure;
@@ -281,7 +291,7 @@ end procedure;
 procedure RequiresComparableConcreteArgument();
 begin
   Harness.RejectDeclarations(
-    'function Bad of T(X: T): T; where T: Comparable; begin return X; end function;'#10
+    'function Bad of [T](X: T): T; where T: Comparable; begin return X; end function;' + #10 +
     'procedure Run(); begin discard Bad(true); end procedure;',
     ['Type argument does not satisfy the constraint on T']
   );
@@ -291,7 +301,7 @@ end procedure;
 procedure RequiresNumericConcreteArgument();
 begin
   Harness.RejectDeclarations(
-    'function Bad of T(X: T): T; where T: Numeric; begin return X; end function;'#10
+    'function Bad of [T](X: T): T; where T: Numeric; begin return X; end function;' + #10 +
     'procedure Run(); begin discard Bad(''text''); end procedure;',
     ['Type argument does not satisfy the constraint on T']
   );
@@ -299,18 +309,18 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData(
-  'function Copy of T(Value: T): T; where T: Numeric; begin return Value; end function;',
+  'function Copy of [T](Value: T): T; where T: Numeric; begin return Value; end function;',
   'const Value: Percent := 50; discard Copy(Value);'
 )
 @Test.InlineData(
-  'type Box of T where T: Numeric = record Value: T; end record;',
-  'const Value: Box of Percent := Box(Value := 50); discard Value;'
+  'type Box of [T] = record' + #10 + '  where T: Numeric;' + #10 + '  Value: T; end record;',
+  'const Value: Box of [Percent] := Box(Value := 50); discard Value;'
 )
 procedure CheckAndBuildRejectSubrangeTypeArgumentsForNumeric(Declarations: string; Body: string);
 begin
   Harness.RejectSource(
-    'program Fixture;'#10'type Percent = int64 range 0..100;'#10 + Declarations +
-    #10'begin'#10 + Body + #10'end;'#10'end program;',
+    'program Fixture;' + #10 + 'type Percent = int64 range 0..100;' + #10 + Declarations +
+    #10 + 'begin' + #10 + Body + #10 + 'end program;',
     ['FP3021', 'Type argument does not satisfy the constraint on T']
   );
 end procedure;
@@ -319,7 +329,7 @@ end procedure;
 procedure RejectsCannotInferTypeArgumentForU();
 begin
   Harness.RejectDeclarations(
-    'type Either of (T, U) = enum Left(Value: T); Right(Value: U); end enum;'#10
+    'type Either of [T, U] = enum Left(Value: T); Right(Value: U); end enum;' + #10 +
     'procedure Bad(); begin discard Either.Left(1); end procedure;',
     ['FP3022: Cannot infer type argument for U']
   );
@@ -329,7 +339,7 @@ end procedure;
 procedure RejectsCannotInferTypeArgumentForT();
 begin
   Harness.RejectDeclarations(
-    'function Empty of T(): array of T; begin return []; end function;'#10
+    'function Empty of [T](): array of T; begin return []; end function;' + #10 +
     'procedure Bad(); begin discard Empty(); end procedure;', ['Cannot infer type argument for T']
   );
 end procedure;
@@ -338,7 +348,7 @@ end procedure;
 procedure RejectsArgumentTypeDoesNotMatchTheInferredGenericType();
 begin
   Harness.RejectDeclarations(
-    'function Same of T(X: T; Y: T): T; begin return X; end function;'#10
+    'function Same of [T](X: T; Y: T): T; begin return X; end function;' + #10 +
     'procedure Bad(); begin discard Same(1, ''text''); end procedure;',
     ['FP3101', 'parameter X (value string), found int64']
   );
@@ -348,7 +358,7 @@ end procedure;
 procedure RejectsGenericRoutineInstantiationDepthLimitExceeded();
 begin
   Harness.RejectDeclarations(
-    'function Grow of T(Input: T): int64; begin return Grow([Input]); end function;'#10
+    'function Grow of [T](Input: T): int64; begin return Grow([Input]); end function;' + #10 +
     'procedure Bad(); begin discard Grow(1); end procedure;',
     ['Generic routine instantiation depth limit exceeded']
   );
@@ -358,19 +368,21 @@ end procedure;
 procedure ConsoleWritesPrintableValues();
 begin
   Harness.RunSource(
-    'program PrintValues; uses Std.Console as Console;'#10
-    'type Pair = record public Name: string; public Count: int64; end record;'#10
-    'type Phase = enum Ready; Busy(Id: int64); end enum;'#10
-    'procedure Show of T(Value: T); where T: Printable; begin Console.WriteLn(Value); end procedure;'#10
-    'begin'#10
-    '  Console.Write(Text := ''raw:''); Show(42); Show(true);'#10
-    '  Show(Pair(Name := ''yes'', Count := 7)); Show([1, 2, 3]);'#10
-    '  Show(Phase.Ready); Show(Phase.Busy(2)); Show(cast 65 as char);'#10
-    '  Console.WriteError(7); Console.WriteErrorLn(false);'#10
-    'end; end program;',
+    'program PrintValues; uses Std.Console as Console;' + #10 +
+    'type Pair = record public Name: string; public Count: int64; end record;' + #10 +
+    'type Phase = enum Ready; Busy(Id: int64); end enum;' + #10 +
+    'procedure Show of [T](Value: T); where T: Printable; begin Console.WriteLn(Value); end procedure;' +
+    #10 +
+    'begin' + #10 +
+    '  Console.Write(Text := ''raw:''); Show(42); Show(true);' + #10 +
+    '  Show(Pair(Name := ''yes'', Count := 7)); Show([1, 2, 3]);' + #10 +
+    '  Show(Phase.Ready); Show(Phase.Busy(2)); Show(cast 65 as char);' + #10 +
+    '  Console.WriteError(7); Console.WriteErrorLn(false);' + #10 +
+    'end program;',
     0,
-    'raw:42'#10'true'#10'(Name: "yes", Count: 7)'#10'[1, 2, 3]'#10'Ready'#10'Busy(Id: 2)'#10'A'#10,
-    ['7false'#10]
+    'raw:42' + #10 + 'true' + #10 + '(Name: "yes", Count: 7)' + #10 + '[1, 2, 3]' + #10 + 'Ready' +
+    #10 + 'Busy(Id: 2)' + #10 + 'A' + #10,
+    ['7false' + #10]
   );
 end procedure;
 
@@ -383,8 +395,8 @@ end procedure;
 procedure ConsoleRejectsNonPrintableValues(Declarations: string; Statements: string);
 begin
   Harness.RejectSource(
-    'program Bad; uses Std.Console as Console;'#10 + Declarations + #10'begin'#10 +
-    Statements + #10'end; end program;',
+    'program Bad; uses Std.Console as Console;' + #10 + Declarations + #10 + 'begin' + #10 +
+    Statements + #10 + 'end program;',
     ['Type argument does not satisfy the constraint on T']
   );
 end procedure;
@@ -395,10 +407,10 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas',
-    'program Demo;'#10
-    'procedure ProcessWithEquality of (K, V)(Hash: function(Key: K): uint64; ' +
-    'Equal: function(Left: K; Right: K): boolean); where K: Equatable;'#10
-    'begin null; end procedure;'#10'begin null; end; end program;'
+    'program Demo;' + #10 +
+    'procedure ProcessWithEquality of [K, V](Hash: function(Key: K): uint64; ' +
+    'Equal: function(Left: K; Right: K): boolean); where K: Equatable;' + #10 +
+    'begin null; end procedure;' + #10 + 'begin null; end program;'
   );
   discard Harness.Compiler(Work.Directory, ['fmt', 'fixture.fpas'], 0);
   discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'fixture.fpas'], 0);
@@ -408,11 +420,11 @@ end procedure;
 procedure InfersGenericFunctionFromEarlierLiteral();
 begin
   Harness.RunSource(
-    'program ApplyValue;'#10
-    'function Copy of T(Value: T): T; begin return Value; end function;'#10
-    'function Apply of (T, U)(Value: T; Transform: function(Input: T): U): U;'#10
-    'begin return Transform(Value); end function;'#10
-    'begin if Apply(42, Copy) <> 42 then panic(''callable inference''); end if; end; end program;',
+    'program ApplyValue;' + #10 +
+    'function Copy of [T](Value: T): T; begin return Value; end function;' + #10 +
+    'function Apply of [T, U](Value: T; Transform: function(Input: T): U): U;' + #10 +
+    'begin return Transform(Value); end function;' + #10 +
+    'begin if Apply(42, Copy) <> 42 then panic(''callable inference''); end if; end program;',
     0, '', []
   );
 end procedure;

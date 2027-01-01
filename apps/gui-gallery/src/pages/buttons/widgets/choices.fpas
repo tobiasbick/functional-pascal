@@ -10,7 +10,7 @@ uses Std.Ui.Gui.Views as Gui;
 uses Pages.Buttons.State as Local;
 uses Shared.Sections as SectionsUi;
 
-type View = Gui.View of Local.Message;
+type View = Gui.View of [Local.Message];
 
 function Display(Index: int64): Local.Message;
 begin

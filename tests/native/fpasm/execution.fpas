@@ -17,9 +17,9 @@ const Audit: dict of string to string := [
 procedure Failure(Directory: string; CaseName: string; Code: string; Location: string);
 begin
   const Output: string := if CaseName in ['store', 'single-store', 'huge'] then
-    'store intact'#10
+    'store intact' + #10
   elsif CaseName = 'partial' then
-    'prefix intact'#10
+    'prefix intact' + #10
   else
     ''
   end if;
@@ -88,7 +88,7 @@ begin
   var Profile: dict of string to string := Audit;
   Profile['FPAS_PROFILE_OUTPUT'] := 'repeated.json';
   discard Harness.RunWithEnv(
-    Directory, 'kernel.exe', ['repeat'], Profile, ['FPAS_PROFILE_SAMPLE'], 0, 'repeat ok'#10
+    Directory, 'kernel.exe', ['repeat'], Profile, ['FPAS_PROFILE_SAMPLE'], 0, 'repeat ok' + #10
   );
   const Doc: Json.JsonDocument := Json.Parse(
     File.ReadBytes(Harness.Join(Directory, 'repeated.json')).Unwrap()
@@ -131,7 +131,7 @@ begin
     end if;
     discard Harness.Compiler(Work.Directory, ['build'] + Options + [Path, 'kernel.exe'], 0);
     const Run: Harness.Execution := Harness.RunWithEnv(
-      Work.Directory, 'kernel.exe', [], Audit, [], 0, Fixture + ' ok'#10
+      Work.Directory, 'kernel.exe', [], Audit, [], 0, Fixture + ' ok' + #10
     );
     Assert.Equal('', Run.Diagnostic);
     Failures(Work.Directory, Fixture);

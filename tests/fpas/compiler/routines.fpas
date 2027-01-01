@@ -100,7 +100,5 @@ begin
   Report(Zero());
   Report(Factorial(3));
   Console.WriteLn('routines ok');
-end;
-
 end program;
 

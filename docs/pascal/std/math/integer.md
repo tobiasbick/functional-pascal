@@ -8,7 +8,7 @@ Import the unit with `uses Std.Math.Integer as Integer;`.
 Both operands must have the same [integral type](../../language/types/generics.md#type-constraints),
 signed or unsigned, from 8 through 128 bits. The compiler infers `T` from the operands.
 
-| Operation | Return the low N bits as `T` | Return `option of T` |
+| Operation | Return the low N bits as `T` | Return `option of [T]` |
 | --- | --- | --- |
 | Addition | `WrappingAdd(Left, Right)` | `CheckedAdd(Left, Right)` |
 | Subtraction | `WrappingSubtract(Left, Right)` | `CheckedSubtract(Left, Right)` |

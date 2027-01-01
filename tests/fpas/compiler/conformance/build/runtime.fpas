@@ -13,11 +13,11 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 @Test.Fact
 procedure RejectsStaticStorageOutsideBundledImage();
 begin
-  const Source: string := 'program ImageStorage;'#10 +
-    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
-    '@Rt.Routine'#10'function Storage(): Mem.Address;'#10 +
-    'begin return Mem.StaticStorage(8); end function;'#10 +
-    'begin discard Storage(); end; end program;';
+  const Source: string := 'program ImageStorage;' + #10 +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;' + #10 +
+    '@Rt.Routine' + #10 + 'function Storage(): Mem.Address;' + #10 +
+    'begin return Mem.StaticStorage(8); end function;' + #10 +
+    'begin discard Storage(); end program;';
   Harness.RejectSource(Source, ['Runtime image addresses require the bundled runtime image']);
 end procedure;
 
@@ -25,7 +25,7 @@ end procedure;
 procedure RejectsBadSubFor();
 begin
   Harness.RejectSource(
-    'program BadSubFor; type High = int64 range 10..15; begin for I: High := 9 to 15 do null; end for; end; end program;',
+    'program BadSubFor; type High = int64 range 10..15; begin for I: High := 9 to 15 do null; end for; end program;',
     ['Integer literal outside subrange bounds']
   );
 end procedure;
@@ -34,7 +34,7 @@ end procedure;
 procedure RunsBadDynSubFor();
 begin
   Harness.RunSource(
-    'program BadDynSubFor; type High = int64 range 10..15; begin const Bad: int64 := 9; for I: High := Bad to 15 do null; end for; end; end program;',
+    'program BadDynSubFor; type High = int64 range 10..15; begin const Bad: int64 := 9; for I: High := Bad to 15 do null; end for; end program;',
     1,
     '',
     ['FP5101']
@@ -45,13 +45,12 @@ end procedure;
 procedure RunsFailing();
 begin
   Harness.RunSource(
-    'program Failing;'#10
-    'begin'#10
-    '  if 2 > 1 then'#10
-    '    panic(''stop'');'#10
-    '  end if;'#10
-    'end;'#10
-    'end program;'#10
+    'program Failing;' + #10 +
+    'begin' + #10 +
+    '  if 2 > 1 then' + #10 +
+    '    panic(''stop'');' + #10 +
+    '  end if;' + #10 +
+    'end program;' + #10 +
     '', 1, '', ['stop']
   );
 end procedure;
@@ -60,15 +59,14 @@ end procedure;
 procedure RejectsMissing();
 begin
   Harness.RejectSource(
-    'program Missing;'#10
-    'function F(): int64;'#10
-    'begin'#10
-    '  null;'#10
-    'end function;'#10
-    'begin'#10
-    '  discard F();'#10
-    'end;'#10
-    'end program;'#10
+    'program Missing;' + #10 +
+    'function F(): int64;' + #10 +
+    'begin' + #10 +
+    '  null;' + #10 +
+    'end function;' + #10 +
+    'begin' + #10 +
+    '  discard F();' + #10 +
+    'end program;' + #10 +
     '', ['Function may exit without returning a value']
   );
 end procedure;
@@ -77,12 +75,11 @@ end procedure;
 procedure UnwrapReportsTheIoErrorVariantAndNativeCode();
 begin
   Harness.RunSource(
-    'program Unwrap;'#10
-    'uses Std.Io.Fs as Fs;'#10
-    'begin'#10
-    '  discard Fs.ReadBytes(''missing.bin'').Unwrap();'#10
-    'end;'#10
-    'end program;'#10
+    'program Unwrap;' + #10 +
+    'uses Std.Io.Fs as Fs;' + #10 +
+    'begin' + #10 +
+    '  discard Fs.ReadBytes(''missing.bin'').Unwrap();' + #10 +
+    'end program;' + #10 +
     '', 1, '', ['FP5103', 'Unwrap of an error result', 'NotFound', 'OS error 2']
   );
 end procedure;
@@ -94,17 +91,19 @@ begin
   discard Dir.Create(Harness.Join(Work.Directory, 'child')).Unwrap();
   Harness.Write(
     Work.Directory, 'probe.fpas',
-    'program Probe;'#10 +
-    'uses Std.Process.Child as Child;'#10 +
-    'uses Std.Io.Fs as Fs;'#10 +
-    'begin'#10 +
-    '  const Run: result of (Child.RunOutput, Fs.IoError) := Child.RunWithOptions('#10 +
-    '    ''./absent.exe'', [''excluded-argument''],'#10 +
-    '    Child.StartOptions(WorkingDirectory := ''child'', Environment := [''PROBE'': ''excluded-value'']),'#10 +
-    '    Child.RunLimits());'#10 +
-    '  if not (Run is Error(Fs.IoError.NotFound)) then panic(''Unexpected result''); end if;'#10 +
-    '  discard Run.Unwrap();'#10 +
-    'end; end program;'
+    'program Probe;' + #10 +
+    'uses Std.Process.Child as Child;' + #10 +
+    'uses Std.Io.Fs as Fs;' + #10 +
+    'begin' + #10 +
+    '  const Run: result of [Child.RunOutput, Fs.IoError] := Child.RunWithOptions(' + #10 +
+    '    ''./absent.exe'', [''excluded-argument''],' + #10 +
+    '    Child.StartOptions(WorkingDirectory := ''child'', Environment := [''PROBE'': ''excluded-value'']),' +
+    #10 +
+    '    Child.RunLimits());' + #10 +
+    '  if not (Run is Error(Fs.IoError.NotFound)) then panic(''Unexpected result''); end if;' +
+    #10 +
+    '  discard Run.Unwrap();' + #10 +
+    'end program;'
   );
   Harness.Compile(Work.Directory, 'probe.fpas', 'probe.exe');
   const Failed: Harness.Execution := Harness.RunWithEnv(
@@ -133,9 +132,9 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'probe.fpas',
-    'program Probe; uses Std.Process.Child as Child; begin '#10 +
-    'discard Child.Run(''missing-fpas-program-0376'', [], Child.RunLimits()).Unwrap();'#10 +
-    'end; end program;'
+    'program Probe; uses Std.Process.Child as Child; begin ' + #10 +
+    'discard Child.Run(''missing-fpas-program-0376'', [], Child.RunLimits()).Unwrap();' + #10 +
+    'end program;'
   );
   Harness.Compile(Work.Directory, 'probe.fpas', 'probe.exe');
 
@@ -156,8 +155,8 @@ end procedure;
 procedure UnwrapReportsACharacterErrorAsACodePoint();
 begin
   Harness.RunSource(
-    'program Fixture; begin const Choice: result of (int64, char) := Error(#128512); '#10 +
-    'discard Choice.Unwrap(); end; end program;',
+    'program Fixture; begin const Choice: result of [int64, char] := Error(#128512); ' + #10 +
+    'discard Choice.Unwrap(); end program;',
     1, '', ['FP5103', 'Unwrap of an error result: Error(#128512)']
   );
 end procedure;
@@ -176,8 +175,8 @@ begin
   Harness.Write(
     Work.Directory,
     'fixture.fpas',
-    'program Fixture; begin const Choice: option of int64 := Some(7); ' +
-    Body + ' end; end program;'
+    'program Fixture; begin const Choice: option of [int64] := Some(7); ' +
+    Body + ' end program;'
   );
   const Checked: Harness.Execution := Harness.Compiler(
     Work.Directory,
@@ -191,13 +190,12 @@ end procedure;
 procedure RunsBadSubrangeAssign();
 begin
   Harness.RunSource(
-    'program BadSubrangeAssign;'#10
-    'type Percent = int64 range 0..100;'#10
-    'begin'#10
-    '  var P: Percent := 90;'#10
-    '  P := P + 20;'#10
-    'end;'#10
-    'end program;'#10
+    'program BadSubrangeAssign;' + #10 +
+    'type Percent = int64 range 0..100;' + #10 +
+    'begin' + #10 +
+    '  var P: Percent := 90;' + #10 +
+    '  P := P + 20;' + #10 +
+    'end program;' + #10 +
     '', 1, '', ['FP5101']
   );
 end procedure;
@@ -206,13 +204,12 @@ end procedure;
 procedure RunsBadSubrangeCtor();
 begin
   Harness.RunSource(
-    'program BadSubrangeCtor;'#10
-    'type Percent = int64 range 0..100;'#10
-    'begin'#10
-    '  var X: int64 := 101;'#10
-    '  discard cast X as Percent;'#10
-    'end;'#10
-    'end program;'#10
+    'program BadSubrangeCtor;' + #10 +
+    'type Percent = int64 range 0..100;' + #10 +
+    'begin' + #10 +
+    '  var X: int64 := 101;' + #10 +
+    '  discard cast X as Percent;' + #10 +
+    'end program;' + #10 +
     '', 1, '', ['FP5101']
   );
 end procedure;
@@ -221,9 +218,9 @@ end procedure;
 procedure RunsOverflowingGlobal();
 begin
   Harness.RunSource(
-    'program OverflowingGlobal;'#10
-    'const Overflow: int64 := 9223372036854775807 + 1;'#10
-    'begin end; end program;'#10
+    'program OverflowingGlobal;' + #10 +
+    'const Overflow: int64 := 9223372036854775807 + 1;' + #10 +
+    'begin end program;' + #10 +
     '', 1, '', ['FP5101']
   );
 end procedure;

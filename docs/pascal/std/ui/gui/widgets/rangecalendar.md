@@ -10,7 +10,8 @@ Select dates in an inline calendar.
 
 ```pascal fragment=gui-view
   const Sample: View := View.RangeCalendar(
-    'calendar', P.DateRange(), 2, function(Value: P.DateRange): string begin
+    'calendar', P.DateRange(), 2, function(Value: P.DateRange): string;
+    begin
       return 'changed';
     end function
   );

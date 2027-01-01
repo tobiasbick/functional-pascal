@@ -40,11 +40,13 @@ begin
 
   Harness.Write(
     Directory, 'libb/base.fpas',
-    'unit Libb.Base;'#10'public function Value(): int64; begin return 40; end function;'#10'end unit;'#10
+    'unit Libb.Base;' + #10 + 'public function Value(): int64; begin return 40; end function;' +
+    #10 + 'end unit;' + #10
   );
   Harness.Write(
     Directory, 'libb/unlisted.fpas',
-    'unit Libb.Unlisted;'#10'public function Value(): int64; begin return 1; end function;'#10'end unit;'#10
+    'unit Libb.Unlisted;' + #10 + 'public function Value(): int64; begin return 1; end function;' +
+    #10 + 'end unit;' + #10
   );
   Harness.Write(
     Directory, 'libb/libb.fpasproj',
@@ -52,7 +54,9 @@ begin
   );
   Harness.Write(
     Directory, 'liba/wrap.fpas',
-    'unit Liba.Wrap;'#10'uses Libb.Base as Base;'#10'public function Answer(): int64; begin return Base.Value() + 2; end function;'#10'end unit;'
+    'unit Liba.Wrap;' + #10 + 'uses Libb.Base as Base;' + #10 +
+    'public function Answer(): int64; begin return Base.Value() + 2; end function;' + #10 +
+    'end unit;'
   );
   Harness.Write(
     Directory, 'liba/liba.fpasproj',
@@ -60,8 +64,8 @@ begin
   );
   Harness.Write(
     Directory, 'app/main.fpas',
-    'program App;'#10'uses Std.Console as Console; uses Liba.Wrap as Wrap;'#10 +
-    'begin if Wrap.Answer() <> 42 then panic(''bad''); end if; Console.WriteLn(''ok''); end; end program;'
+    'program App;' + #10 + 'uses Std.Console as Console; uses Liba.Wrap as Wrap;' + #10 +
+    'begin if Wrap.Answer() <> 42 then panic(''bad''); end if; Console.WriteLn(''ok''); end program;'
   );
   Harness.Write(
     Directory, 'app/app.fpasproj',
@@ -74,9 +78,10 @@ begin
   discard Dir.Create(Harness.Join(Directory, 'suite')).Unwrap();
   Harness.Write(
     Directory, 'suite/checks.fpas',
-    'unit Suite.Checks;'#10'uses Std.Test as Test;'#10'uses Std.Test.Assert as Assert;'#10 +
-    'uses Liba.Wrap as Wrap;'#10'@Test.Fact'#10'procedure AnswerMatches();'#10 +
-    'begin Assert.Equal(42, Wrap.Answer()); end procedure;'#10'end unit;'#10
+    'unit Suite.Checks;' + #10 + 'uses Std.Test as Test;' + #10 +
+    'uses Std.Test.Assert as Assert;' + #10 +
+    'uses Liba.Wrap as Wrap;' + #10 + '@Test.Fact' + #10 + 'procedure AnswerMatches();' + #10 +
+    'begin Assert.Equal(42, Wrap.Answer()); end procedure;' + #10 + 'end unit;' + #10
   );
   Harness.Write(
     Directory, 'suite/suite.fpasproj',
@@ -103,7 +108,7 @@ begin
 
   ExpectCompiler(Work.Directory, ['build', 'libb/libb.fpasproj'], 0, []);
   ExpectCompiler(Work.Directory, ['build', 'app/app.fpasproj', Image], 0, []);
-  Harness.Run(Work.Directory, Image, [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, Image, [], 0, 'ok' + #10, []);
 end procedure;
 
 @Test.Fact
@@ -137,7 +142,7 @@ begin
   const App: string := Harness.Join(OutDir, Executable('app'));
   const ResultRow: Child.RunOutput := Child.Run(App, [], Child.RunLimits()).Unwrap();
   Assert.Equal(Child.ExitStatus.Exited(0), ResultRow.Status);
-  Harness.ExpectText(Utf8.Decode(ResultRow.Stdout).Unwrap(), ['ok'#10]);
+  Harness.ExpectText(Utf8.Decode(ResultRow.Stdout).Unwrap(), ['ok' + #10]);
   Assert.Equal(0, ResultRow.Stderr.Length());
 
   ExpectSuiteCatalog(Harness.Join(OutDir, Executable('suite')));
@@ -155,14 +160,14 @@ begin
   );
 
   ExpectCompiler(Work.Directory, ['build', 'app/app.fpasproj'], 0, []);
-  Harness.Run(Work.Directory, 'out/app.elf', [], 0, 'ok'#10, []);
+  Harness.Run(Work.Directory, 'out/app.elf', [], 0, 'ok' + #10, []);
 end procedure;
 
 procedure WriteTransitive(Directory: string; Clauses: string);
 begin
   Harness.Write(
     Directory, 'app/transitive.fpas',
-    'program Transitive;'#10 + Clauses + #10'begin discard Base.Value(); end; end program;'
+    'program Transitive;' + #10 + Clauses + #10 + 'begin discard Base.Value(); end program;'
   );
   Harness.Write(
     Directory, 'app/transitive.fpasproj',
@@ -189,7 +194,7 @@ procedure LoadedDependencyIsStillPrivateToItsOwner();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   CreateProjects(Work.Directory);
-  WriteTransitive(Work.Directory, 'uses Liba.Wrap as Wrap;'#10'uses Libb.Base as Base;');
+  WriteTransitive(Work.Directory, 'uses Liba.Wrap as Wrap;' + #10 + 'uses Libb.Base as Base;');
   ExpectCompiler(
     Work.Directory, ['build', 'app/transitive.fpasproj', 'out/t.elf'], 1,
     ['Unit Libb.Base does not belong to project transitive or its references']
@@ -352,12 +357,14 @@ begin
 
   Harness.Write(
     Directory, 'lib/secret.fpas',
-    'unit Lib.Secret;'#10'public function Hidden(): int64; begin return 40; end function;'#10'end unit;'#10
+    'unit Lib.Secret;' + #10 + 'public function Hidden(): int64; begin return 40; end function;' +
+    #10 + 'end unit;' + #10
   );
   Harness.Write(
     Directory, 'lib/api.fpas',
-    'unit Lib.Api;'#10'uses Lib.Secret as Secret;'#10 +
-    'public function Answer(): int64; begin return Secret.Hidden() + 2; end function;'#10'end unit;'#10
+    'unit Lib.Api;' + #10 + 'uses Lib.Secret as Secret;' + #10 +
+    'public function Answer(): int64; begin return Secret.Hidden() + 2; end function;' + #10 +
+    'end unit;' + #10
   );
   Harness.Write(
     Directory, 'lib/lib.fpasproj',
@@ -365,8 +372,9 @@ begin
   );
   Harness.Write(
     Directory, 'app/main.fpas',
-    'program App;'#10'uses Std.Console as Console; uses Lib.Api as Api;'#10 +
-    'begin if Api.Answer() <> 42 then panic(''bad''); end if; Console.WriteLn(''ok''); end; end program;'#10
+    'program App;' + #10 + 'uses Std.Console as Console; uses Lib.Api as Api;' + #10 +
+    'begin if Api.Answer() <> 42 then panic(''bad''); end if; Console.WriteLn(''ok''); end program;' +
+    #10
   );
   Harness.Write(
     Directory, 'app/app.fpasproj',
@@ -374,7 +382,8 @@ begin
   );
   Harness.Write(
     Directory, 'app/leak.fpas',
-    'program Leak;'#10'uses Lib.Secret as Secret;'#10'begin discard Secret.Hidden(); end; end program;'#10
+    'program Leak;' + #10 + 'uses Lib.Secret as Secret;' + #10 +
+    'begin discard Secret.Hidden(); end program;' + #10
   );
   Harness.Write(
     Directory, 'app/leak.fpasproj',
@@ -383,7 +392,7 @@ begin
 
   ExpectCompiler(Directory, ['check', 'lib/lib.fpasproj'], 0, []);
   ExpectCompiler(Directory, ['build', 'app/app.fpasproj'], 0, []);
-  Harness.Run(Directory, 'out/app.elf', [], 0, 'ok'#10, []);
+  Harness.Run(Directory, 'out/app.elf', [], 0, 'ok' + #10, []);
   ExpectCompiler(
     Directory,
     ['check', 'app/leak.fpasproj'],
@@ -403,7 +412,8 @@ begin
 
   Harness.Write(
     Directory, 'fake/custom.fpas',
-    'unit Std.Custom;'#10'public function Value(): int64; begin return 1; end function;'#10'end unit;'#10
+    'unit Std.Custom;' + #10 + 'public function Value(): int64; begin return 1; end function;' +
+    #10 + 'end unit;' + #10
   );
   Harness.Write(
     Directory, 'fake/custom.fpasproj',
@@ -411,7 +421,7 @@ begin
   );
   Harness.Write(
     Directory, 'app/main.fpas',
-    'program App;'#10'begin end; end program;'#10
+    'program App;' + #10 + 'begin end program;' + #10
   );
   Harness.Write(
     Directory, 'app/app.fpasproj',
@@ -443,7 +453,7 @@ end procedure;
 procedure CheckRejectsNamespaceWithoutSources();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'main.fpas', 'program App; begin null; end; end program;');
+  Harness.Write(Work.Directory, 'main.fpas', 'program App; begin null; end program;');
   Harness.Write(
     Work.Directory, 'app.fpasproj',
     '{"version":1,"name":"app","kind":"program","entry":"main.fpas","namespaces":["Missing"]}'
@@ -467,7 +477,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'private.fpas',
-    'program IntrinsicAccess; uses ' + UnitName + ' as Native; begin null; end; end program;'
+    'program IntrinsicAccess; uses ' + UnitName + ' as Native; begin null; end program;'
   );
 
   const Checked: Harness.Execution := Harness.Compiler(

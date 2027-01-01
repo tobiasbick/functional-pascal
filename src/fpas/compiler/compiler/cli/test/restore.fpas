@@ -16,9 +16,9 @@ function QuotePath(Path: string): string;
 begin
   var Quoted: string := #39;
   const Escaped: string := if Process.Platform() = 'windows' then
-    #39#39
+    #39 + #39
   else
-    #39#92#39#39
+    #39 + #92 + #39 + #39
   end if;
   for Index: int64 := 0 to Path.Length() - 1 do
     Quoted := Quoted + (if Path[Index] = #39 then
@@ -56,7 +56,7 @@ public function Load(
   Location: string;
   Exe: string;
   StandardRoot: string;
-  Optimize: option of boolean;
+  Optimize: option of [boolean];
   Paged: boolean;
   JsonMode: boolean;
   Continuing: boolean

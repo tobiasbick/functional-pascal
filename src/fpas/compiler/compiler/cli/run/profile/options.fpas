@@ -144,21 +144,21 @@ begin
     return ProfileProgram;
   end if;
 
-  return ProfileProgram with
-    Name := 'self';
-    Description := 'Profile this compiler during an uncached native build.';
+  return ProfileProgram with (
+    Name := 'self',
+    Description := 'Profile this compiler during an uncached native build.',
     Arguments := [
       Cli.ArgumentSpec(
         Name := 'INPUT',
         Required := false,
         Description := 'Program or project. Defaults to the compiler project.'
       )
-    ];
+    ],
     Examples := [
       'fpas profile self --sample',
       'fpas profile self --release --json hello.fpas'
-    ];
-  end with;
+    ]
+  );
 end function;
 
 // Return the command specification for comparing two saved profile reports.
@@ -192,7 +192,7 @@ begin
   );
 end function;
 
-function OutputFile(Call: Cli.Invocation; JsonMode: boolean; Preview: boolean): option of string;
+function OutputFile(Call: Cli.Invocation; JsonMode: boolean; Preview: boolean): option of [string];
 begin
   if not Call.IsSupplied('--output') then
     if not Preview then
@@ -270,7 +270,7 @@ begin
     return;
   end if;
   const Preview: boolean := Call.IsSupplied('--dry-run');
-  const Output: option of string := OutputFile(Call, JsonMode, Preview);
+  const Output: option of [string] := OutputFile(Call, JsonMode, Preview);
   if Output = None then
     return;
   end if;
@@ -334,7 +334,7 @@ begin
     Options.UsageError(Call.CommandPath, '--limit must be between 1 and 200.', JsonMode);
     return;
   end if;
-  const Output: option of string := OutputFile(Call, JsonMode, false);
+  const Output: option of [string] := OutputFile(Call, JsonMode, false);
   if Output = None then
     return;
   end if;

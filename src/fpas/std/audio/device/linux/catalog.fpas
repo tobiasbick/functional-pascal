@@ -18,7 +18,7 @@ end enum;
 // Opaque callback data. It stays valid only until the query releases its listeners.
 public type User = cpointer of C.Untyped;
 
-type Snapshot = Boxes.Mailbox of Notice;
+type Snapshot = Boxes.Mailbox of [Notice];
 
 procedure Publish(Data: User; Event: Notice);
 begin
@@ -56,7 +56,7 @@ begin
   Publish(Data, Notice.Failed);
 end procedure;
 
-function Collect(List: Snapshot): result of (array of Model.Output, Pcm.AudioError);
+function Collect(List: Snapshot): result of [array of Model.Output, Pcm.AudioError];
 begin
   var DefaultId: string := '';
   var Found: array of Model.Output := [];
@@ -89,14 +89,14 @@ end function;
 
 // Run Query synchronously and return its endpoints. Reserve one extra slot to detect overflow.
 public function Read(
-  Query: function(Data: User): result of (boolean, Pcm.AudioError)
-): result of (array of Model.Output, Pcm.AudioError);
-ensures (Value: result of (array of Model.Output, Pcm.AudioError)): not Value.IsOk()
+  Query: function(Data: User): result of [boolean, Pcm.AudioError]
+): result of [array of Model.Output, Pcm.AudioError];
+ensures (Value: result of [array of Model.Output, Pcm.AudioError]): not Value.IsOk()
   or (Value.Unwrap().Length() <= 512);
 begin
   const List: Snapshot := Boxes.Open(514);
-  using const Pin: C.Pinned of Snapshot := C.Pin(List);
-  const Done: result of (boolean, Pcm.AudioError) := Query(Pin.Handle());
+  using const Pin: C.Pinned of [Snapshot] := C.Pin(List);
+  const Done: result of [boolean, Pcm.AudioError] := Query(Pin.Handle());
   Boxes.Close(List);
   case Done of
     when Error(const Problem: Pcm.AudioError):

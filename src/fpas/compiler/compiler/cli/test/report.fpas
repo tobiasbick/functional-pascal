@@ -32,11 +32,11 @@ public type TestResult = record
   // Elapsed time recorded by the runner in milliseconds.
   public DurationMs: int64 := 0;
   // Exit status of a normally exited guest process, if available.
-  public ExitCode: option of int64 := None;
+  public ExitCode: option of [int64] := None;
   // Human-readable detail for an unsuccessful execution.
   public Message: string := '';
   // Comparison and call site reported by a failing assertion in the guest.
-  public Assertion: option of Assertions.Failure := None;
+  public Assertion: option of [Assertions.Failure] := None;
   // Captured guest standard output.
   public Stdout: string := '';
   // Captured guest and runtime diagnostic output.

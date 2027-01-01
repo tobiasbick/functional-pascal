@@ -55,8 +55,6 @@ uses Std.Text.Strings as Strings;
 
 begin
   Console.WriteLn(Strings.UpperAscii('Grüße'));
-end;
-
 end program;
 
 ```

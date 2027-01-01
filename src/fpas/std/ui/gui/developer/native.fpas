@@ -95,7 +95,7 @@ public type Vertex = record
   // Node title.
   public Label: Text;
   // Optional secondary line.
-  public Detail: option of Text := None;
+  public Detail: option of [Text] := None;
   // Semantic color index.
   public Tone: int32 := 0;
 end record;
@@ -110,7 +110,7 @@ public type Edge = record
   // Stroke multiplier. Zero selects the default width.
   public Weight: float32 := 0.0;
   // Optional edge label.
-  public Label: option of Text := None;
+  public Label: option of [Text] := None;
   // Solid, dashed or dotted line.
   public Style: int32 := 0;
   // CUI color tone. Zero uses the theme border.
@@ -129,7 +129,7 @@ public type Commit = record
   // Display date.
   public Date: Text;
   // Comma-separated labels.
-  public Refs: option of Text := None;
+  public Refs: option of [Text] := None;
   // First parent index or −1.
   public Parent: int32 := 0;
   // Second parent index or −1.
@@ -178,7 +178,7 @@ public type Field = record
   // CUI query type.
   public Kind: int32 := 0;
   // Choice labels.
-  public Choices: option of cpointer of Text := None;
+  public Choices: option of [cpointer of Text] := None;
   // Number of choices.
   public Count: int32 := 0;
 end record;
@@ -239,15 +239,15 @@ public type TraceOptions = record
   // Row height in points.
   public Row: float32 := 0.0;
   // Time markers.
-  public Markers: option of cpointer of Marker := None;
+  public Markers: option of [cpointer of Marker] := None;
   // Number of markers.
   public Count: int32 := 0;
   // Links between spans.
-  public Links: option of cpointer of C.Untyped := None;
+  public Links: option of [cpointer of C.Untyped] := None;
   // Number of links.
   public LinkCount: int32 := 0;
   // Span palette.
-  public Colors: option of cpointer of C.Untyped := None;
+  public Colors: option of [cpointer of C.Untyped] := None;
   // Palette length.
   public ColorCount: int32 := 0;
   // Unix seconds at time zero. Zero keeps the elapsed time ruler.
@@ -335,9 +335,9 @@ public type PairOptions = record
   // Reserved for CUI.
   public Reserved: int32 := 0;
   // Key placeholder.
-  public Key: option of Text := None;
+  public Key: option of [Text] := None;
   // Value placeholder.
-  public Value: option of Text := None;
+  public Value: option of [Text] := None;
   // Hide enable controls.
   public NoToggles: boolean := false;
   // Hide secret controls.
@@ -384,7 +384,7 @@ public type KeyOptions = record
   // Horizontal extent.
   public Width: Raw.Extent := Raw.Extent();
   // Category names.
-  public Categories: option of cpointer of Text := None;
+  public Categories: option of [cpointer of Text] := None;
   // Number of categories.
   public Count: int32 := 0;
   // Mutable modifier mask.

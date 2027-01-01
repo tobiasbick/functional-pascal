@@ -7,7 +7,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [API clients and real-time media](api-clients/README.md) | Audio, WebRTC, SIP and interoperability tests |
 | [Bootstrap performance and code size](bootstrap-performance.md) | Measure C compilation, runtime and compiler builds, and SDK publication |
 | [Build performance](build-performance.md) | Shorter compiler and runtime edit cycles, unit reuse, bootstrap time and compiler memory use |
-| [Canonical syntax gaps](canonical-syntax-gaps.md) | Closure semicolons, Printable formatting and duplicate syntax forms |
+| [Canonical syntax gaps](canonical-syntax-gaps.md) | Closure semicolons and duplicate syntax forms |
 | [CUI upstream bugs](cui-upstream-bugs.md) | Verify symptoms and search existing reports before filing |
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |

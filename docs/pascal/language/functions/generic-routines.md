@@ -51,7 +51,6 @@ The calls specialize the same routine for integers and strings.
 program Minimum;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 function Smaller of T(A: T; B: T): T;
 where T: Comparable;
@@ -64,7 +63,7 @@ begin
 end function;
 
 begin
-  Console.WriteLn(Format.Int64(Smaller(7, 3), Format.Radix.Decimal));
+  Console.WriteLn(Smaller(7, 3));
   Console.WriteLn(Smaller('pear', 'apple'));
 end;
 

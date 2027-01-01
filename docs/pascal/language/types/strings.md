@@ -36,12 +36,11 @@ The fourth scalar needs two bytes in UTF-8. Index 3 selects the complete scalar.
 program TextSize;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 begin
   const Word: string := 'café';
-  Console.WriteLn(Format.Int64(Word.Length(), Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Word.ToUtf8Bytes().Length(), Format.Radix.Decimal));
+  Console.WriteLn(Word.Length());
+  Console.WriteLn(Word.ToUtf8Bytes().Length());
   Console.WriteLn(cast Word[3] as string);
 end;
 

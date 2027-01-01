@@ -29,7 +29,6 @@ A [writable argument](functions/var-parameters.md) gives the callee exclusive ac
 program Changes;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 procedure ReplaceFirst(var Items: array of int64; Value: int64);
 requires Items.Length() > 0;
@@ -43,8 +42,8 @@ begin
   const Earlier: array of int64 := Current;
   ReplaceFirst(var Current, 9);
 
-  Console.WriteLn(Format.Int64(Earlier[0], Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Current[0], Format.Radix.Decimal));
+  Console.WriteLn(Earlier[0]);
+  Console.WriteLn(Current[0]);
 end;
 
 end program;

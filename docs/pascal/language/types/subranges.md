@@ -28,13 +28,12 @@ Both endpoints belong to the subrange.
 program Levels;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 type Brightness = int64 range 1..3;
 
 begin
   for Level: Brightness := 1 to 3 do
-    Console.WriteLn(Format.Int64(cast Level as int64, Format.Radix.Decimal));
+    Console.WriteLn(Level);
   end for;
 end;
 

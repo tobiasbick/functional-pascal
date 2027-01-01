@@ -4,7 +4,6 @@ program BytePacket;
 
 uses Std.Bytes as Bytes;
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 procedure Run();
 begin
@@ -16,9 +15,7 @@ begin
   Bytes.AppendBytes(var Packet, Payload);
   const WireBytes: array of uint8 := Bytes.Finish(Packet);
 
-  Console.WriteLn(
-    'Payload length: ' + Format.UInt64(cast WireBytes[0] as uint64, Format.Radix.Decimal)
-  );
+  Console.WriteLn($'Payload length: {WireBytes[0]}');
 end procedure;
 
 begin

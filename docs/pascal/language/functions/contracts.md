@@ -51,7 +51,6 @@ The caller supplies a nonnegative count. The function guarantees that the result
 program Capacity;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 function Limit(Count: int64): int64;
 requires Count >= 0;
@@ -65,7 +64,7 @@ begin
 end function;
 
 begin
-  Console.WriteLn(Format.Int64(Limit(12), Format.Radix.Decimal));
+  Console.WriteLn(Limit(12));
 end;
 
 end program;

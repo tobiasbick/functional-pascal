@@ -53,6 +53,25 @@ begin
 end procedure;
 
 @Test.Fact
+procedure WasmCommandBuildsPrintableFields();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Fixture('compiler/interpolation.fpas');
+  const Args: array of string := ['--target', 'wasi-wasm32', Source];
+  const Path: string := Harness.Join(Work.Directory, 'display.wasm');
+  discard Harness.Compiler(Work.Directory, ['check'] + Args, 0);
+  discard Harness.Compiler(Work.Directory, ['build'] + Args + [Path], 0);
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.IsTrue(Has(Data, 'Scores'));
+  Assert.IsTrue(Has(Data, 'Active'));
+  Assert.IsTrue(Has(Data, 'fd_write'));
+
+  discard Harness.Compiler(Work.Directory, ['check'] + Args, 0);
+  discard Harness.Compiler(Work.Directory, ['build'] + Args + [Path], 0);
+  Assert.Equal(Data, File.ReadBytes(Path).Unwrap());
+end procedure;
+
+@Test.Fact
 procedure WasmCommandImportsOnlyReachableServices();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

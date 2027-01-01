@@ -35,13 +35,13 @@ A runtime failure writes the diagnostic to standard error and selects status 1.
 
 ## Verification
 
-The [compiler tests](../../../../tests/fpas/compiler/conformance/build/wasmcommand.fpas) check import selection and output reuse.
+The [compiler tests](../../../../tests/fpas/compiler/conformance/build/wasmcommand.fpas) check import selection, output reuse and [`Printable` fields](../../../../tests/fpas/compiler/interpolation.fpas).
 Build the following fixtures with `--target wasi-wasm32` in both modes.
 Use the fixture name with the extension `.wasm` in one temporary directory.
 
 | Fixture | Check |
 | --- | --- |
-| [command](../../../../tests/fpas/compiler/wasm/command.fpas) | Expect `-0.0` and a newline on stdout, `stderr` on stderr and status 37. Add an argument to trigger a panic and status 1. |
+| [command](../../../../tests/fpas/compiler/wasm/command.fpas) | The program checks a nested enum and array. Expect `-0.0` and a newline on stdout, `stderr` on stderr and status 37. Add an argument to trigger a panic and status 1. |
 | [streams](../../../../tests/fpas/compiler/wasm/streams.fpas) | Supply binary input. Compare stdout with the input through EOF. |
 | [services](../../../../tests/fpas/compiler/wasm/services.fpas) | Set `--env FPAS_TEST=Grüße` and check for status zero. |
 | [files](../../../../tests/fpas/compiler/wasm/files.fpas) | Pass `denied` without preopens. Then mount an empty scratch directory as `/data` and run without arguments. Both runs must return zero. |

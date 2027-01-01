@@ -73,15 +73,14 @@ Reassigning the counter leaves the saved value unchanged.
 program Snapshot;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 begin
   var Count: int64 := 3;
   const Before: int64 := Count;
   Count := Count + 1;
 
-  Console.WriteLn(Format.Int64(Before, Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Count, Format.Radix.Decimal));
+  Console.WriteLn(Before);
+  Console.WriteLn(Count);
 end;
 
 end program;

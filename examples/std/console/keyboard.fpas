@@ -3,7 +3,6 @@
 program TerminalKeyboard;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 uses Std.Ui.Tui as Tui;
 
 function ClampColumn(Column: int64; Columns: int64): int64;
@@ -19,12 +18,8 @@ end function;
 
 procedure Draw(Session: Console.Terminal; Column: int64; Area: Console.Dimensions);
 begin
-  const Caption: string := 'Column ' + Format.Int64(
-    Column,
-    Format.Radix.Decimal
-  ) + ' | arrows move, q quits';
-  const SizeText: string := 'Size ' + Format.Int64(Area.Columns, Format.Radix.Decimal) + 'x' +
-    Format.Int64(Area.Rows, Format.Radix.Decimal);
+  const Caption: string := $'Column {Column} | arrows move, q quits';
+  const SizeText: string := $'Size {Area.Columns}x{Area.Rows}';
 
   discard Tui.Clear(Session).Unwrap();
   discard Tui.Draw(Session, Console.Cell(Column := 0, Row := 0), Caption, Tui.Style());

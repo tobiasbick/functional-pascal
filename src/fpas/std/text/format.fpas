@@ -178,7 +178,7 @@ begin
   return Render(Scale.Decimal(Value), Style, 34);
 end function;
 
-// A typed argument. Primitive and complex values in an Argument array literal select their matching case.
+// A runtime argument. Array literals keep primitive and complex values and store other Printable values as text.
 public type Argument = enum
   // Insert Value as text.
   StringValue(Value: string);
@@ -436,7 +436,7 @@ begin
   );
 end function;
 
-// Format Pattern with indexed Args or return the first error and its byte offset.
+// Format a runtime Pattern with indexed Args. Return the text or the first error and its byte offset.
 public function TryText(Pattern: string; Args: array of Argument): result of (string, FormatError);
 begin
   const Bytes: array of uint8 := Pattern.ToUtf8Bytes();
@@ -471,17 +471,6 @@ begin
   end while;
 
   return Ok(Builder.Finish(Output));
-end function;
-
-// Format Pattern with indexed Args. Panic on malformed patterns or incompatible arguments.
-public function Text(Pattern: string; Args: array of Argument): string;
-begin
-  case TryText(Pattern, Args) of
-    when Ok(const Value: string):
-      return Value;
-    when Error(FormatError.Invalid(const Offset: int64, const Message: string)):
-      panic('Format error at byte ' + Int64(Offset, Radix.Decimal) + ': ' + Message);
-  end case;
 end function;
 
 end unit;

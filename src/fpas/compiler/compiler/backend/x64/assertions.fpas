@@ -4,52 +4,10 @@ unit Compiler.Backend.X64.Assertions;
 
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
-uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.Types.Layouts as ValueLayouts;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
-
-procedure Fields(
-  State: Mem.Address;
-  StringCount: uint64;
-  FieldNames: array of uint64;
-  FieldTypes: array of uint64
-);
-begin
-  Code.Emit32(State, cast FieldTypes.Length() as uint64);
-  for Index: int64 := 0 to FieldTypes.Length() - 1 do
-    const Name: uint64 := FieldNames[Index];
-    if Name < StringCount then
-      Code.Relative(State, Code.TargetString, Name);
-    else
-      Code.Emit32(State, cast 0 as uint64);
-    end if;
-
-    Code.Emit32(State, FieldTypes[Index]);
-  end for;
-end procedure;
-
-procedure Layout(State: Mem.Address; Id: uint64);
-begin
-  const Prog: Program.Module := Code.Program();
-  const Desc: Program.TypeDesc := Types.Desc(Prog, Id);
-  const Kind: uint64 := Desc.Kind;
-  const StringCount: uint64 := cast Prog.Strings.Length() as uint64;
-  Code.Emit32(State, Kind);
-  if (Kind = Types.KindDistinct) or (Kind = Types.KindArray) or (Kind = Types.KindOption) then
-    Code.Emit32(State, Desc.First);
-  elsif (Kind = Types.KindDictionary) or (Kind = Types.KindResult) then
-    Code.Emit32(State, Desc.First);
-    Code.Emit32(State, Desc.Second);
-  elsif Kind = Types.KindRecord then
-    Fields(State, StringCount, Desc.FieldNames, Desc.FieldTypes);
-  elsif Kind = Types.KindEnum then
-    for Variant: Program.VariantDesc in Desc.Variants do
-      Code.Relative(State, Code.TargetString, Variant.Name);
-      Fields(State, StringCount, Variant.FieldNames, Variant.FieldTypes);
-    end for;
-  end if;
-end procedure;
 
 // Load the selector for compound type Id into Register. The linker resolves the layout address.
 public procedure Selector(State: Mem.Address; Register: uint64; Id: uint64);
@@ -82,7 +40,12 @@ begin
   var Index: uint64 := cast 0 as uint64;
   while Index < Count do
     Mem.StoreU64(Offsets, Index * cast 8 as uint64, Code.Here(State));
-    Layout(State, Index + Program.FirstDescriptor);
+    for Ref: ValueLayouts.NameRef in ValueLayouts.Write(
+      Code.Output(State), Prog.Types[cast Index as int64], cast Prog.Strings.Length() as uint64
+    ) do
+      Code.RecordFixup(State, Ref.Site, Code.TargetString, Ref.Index);
+    end for;
+
     Index := Index + cast 1 as uint64;
   end while;
 

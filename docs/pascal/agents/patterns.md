@@ -70,7 +70,6 @@ program Report;
 
 uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 function HasText(Value: string): boolean;
 begin
@@ -91,7 +90,7 @@ begin
   end for;
 
   for Key: string in Arrays.Sort(Names) do
-    Console.WriteLn(Key + ' ' + Format.Int64(Counts[Key], Format.Radix.Decimal));
+    Console.WriteLn($'{Key} {Counts[Key]}');
   end for;
 end;
 

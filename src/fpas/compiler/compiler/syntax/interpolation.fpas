@@ -11,7 +11,8 @@ uses Compiler.Syntax.Cursor as Cursor;
 uses Compiler.Syntax.Links as Links;
 uses Compiler.Syntax.Nodes as Nodes;
 
-// Build the ordinary Format.Text call while keeping the source offsets of its expressions.
+// Build Format.TryText(...).Unwrap() for the current token in Input. Expression reads each
+// field with Body as its block parser. Return the call node with the original field offsets.
 public function Parse(
   var Input: Cursor.State;
   Body: function(var State: Cursor.State; Closing: string): int64;
@@ -41,7 +42,7 @@ begin
   Cursor.LabelNode(var Input, Alias, Sigil, ImportName);
   Links.Close(Input.Edges, Alias);
   const Member: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Member, Alias);
-  Cursor.LabelNode(var Input, Member, Sigil, 'Text');
+  Cursor.LabelNode(var Input, Member, Sigil, 'TryText');
   Links.Close(Input.Edges, Member);
   const Call: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Call, Member);
   Cursor.LabelNode(var Input, Call, Sigil, '');
@@ -86,13 +87,25 @@ begin
         break;
       end if;
       const Child: int64 := Expression(var Input, Body);
-      Links.Attach(Input.Edges, Args, Child);
       At := Cursor.First(Input);
       Start := At;
+      var Coded: boolean := false;
       if (At < Limit) and ((Bytes[At] = 44) or (Bytes[At] = 58)) then
         while (At < Limit) and (Bytes[At] <> 125) and (Bytes[At] <> 123) do
+          Coded := Coded or (Bytes[At] = 58);
           At := At + 1;
         end while;
+      end if;
+
+      // Alignment alone still uses the console representation. Keep the expression's own
+      // modifier intact, including for literals, calls and anonymous routines.
+      if Coded then
+        Links.Attach(Input.Edges, Args, Child);
+      else
+        const Field: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Group, Child);
+        Cursor.SetModifier(var Input, Field, 'printable');
+        Links.Close(Input.Edges, Field);
+        Links.Attach(Input.Edges, Args, Field);
       end if;
 
       if (At >= Limit) or (Bytes[At] <> 125) then
@@ -120,7 +133,18 @@ begin
   Links.Close(Input.Edges, Args);
   Links.Attach(Input.Edges, Call, Args);
   Links.Close(Input.Edges, Call);
-  return Call;
+  const Closing: Tokens.Token := Tokens.Token(
+    Tag := Tokens.Kind.Text,
+    At := Limit,
+    Past := Head.Past
+  );
+  const Unwrap: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Member, Call);
+  Cursor.LabelNode(var Input, Unwrap, Closing, 'Unwrap');
+  Links.Close(Input.Edges, Unwrap);
+  const ResultCall: int64 := Links.Wrap(Input.Edges, Nodes.Kind.Call, Unwrap);
+  Cursor.LabelNode(var Input, ResultCall, Closing, '');
+  Links.Close(Input.Edges, ResultCall);
+  return ResultCall;
 end function;
 
 end unit;

@@ -213,16 +213,6 @@ begin
     and (Model.SymbolAt(State, Shape.Declaration).QualifiedName = 'Std.Text.Format.Argument');
 end function;
 
-// Return true if the formatter can pack Actual as the argument type Expected in State.
-public function CanFormat(State: Model.WorkspaceSemantics; Expected: int64; Actual: int64): boolean;
-begin
-  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Actual);
-  return (Actual = Expected) or Operators.IsComplex(State, Shape) or (Shape.Tag in [
-    Types.Kind.Unknown, Types.Kind.TextValue, Types.Kind.CharValue, Types.Kind.BoolValue,
-    Types.Kind.IntegerValue, Types.Kind.FractionValue
-  ]);
-end function;
-
 // Check the array or dictionary literal `Node` against the type `Expected` and return its type.
 // `Body` checks the bodies of anonymous routines, and `Nested` checks the elements.
 public function Collection(
@@ -303,12 +293,12 @@ begin
         Body
       );
       if Formatting then
-        if not CanFormat(State, FirstType, ValueNode.TypeId) then
+        if not Ownership.Satisfies(State, ValueNode.TypeId, Types.Constraint.PrintValue) then
           Model.Problem(
             var UnitData,
             Model.NameRange(Item),
             Codes.TypeMismatch,
-            'Expected a primitive format argument or Std.Math.Complex.Value'
+            'Format arguments must be Printable'
           );
         end if;
       else

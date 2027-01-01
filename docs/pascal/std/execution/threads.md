@@ -27,7 +27,6 @@ program RunThreads;
 
 uses Std.Console as Console;
 uses Std.Execution.Threads as Threads;
-uses Std.Text.Format as Format;
 
 type Fault = error
   Failed;
@@ -56,7 +55,7 @@ procedure Main();
 begin
   case Threads.Run(Compute, 2) of
     when Ok(const Value: int64):
-      Console.WriteLn(Format.Int64(Value, Format.Radix.Decimal));
+      Console.WriteLn(Value);
     when Error(_):
       Console.WriteLn('failed');
   end case;

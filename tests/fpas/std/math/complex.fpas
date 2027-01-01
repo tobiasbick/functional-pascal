@@ -109,9 +109,10 @@ end procedure;
 procedure Formatting();
 begin
   const Z: C.Value := C.Create(1.25, -2.5);
-  Assert.Equal('1.25-2.5i', $'{Z}');
+  Assert.Equal('(Real: 1.25, Imaginary: -2.5)', $'{Z}');
   Assert.Equal('1.25+2.50i', $'{C.Conjugate(Z):F2}');
-  Assert.Equal('  1.25-2.50i', Format.Text('{0,12:F2}', [Z]));
+  Assert.Equal('  1.25-2.50i', $'{Z,12:F2}');
+  Assert.Equal('1.25-2.5i', Format.TryText('{0}', [Z]).Unwrap());
   Assert.Equal('0.0-0.0i', $'{C.Create(0.0, -0.0):F1}');
   Assert.IsError(Format.TryText('{0:X}', [Z]));
 end procedure;

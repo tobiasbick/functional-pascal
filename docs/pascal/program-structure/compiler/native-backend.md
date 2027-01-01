@@ -31,6 +31,7 @@ The `Compiler.Ssa.Program.Module` tables hold strings, constants, types, globals
 - [In-memory SSA program model](../../../../src/fpas/compiler/compiler/ssa/program.fpas)
 - [Routine queries and metadata](../../../../src/fpas/compiler/compiler/backend/routines.fpas)
 - [Type identifiers and descriptors](../../../../src/fpas/compiler/compiler/backend/types.fpas)
+- [Value layouts](../../../../src/fpas/compiler/compiler/backend/types/layouts.fpas) for native and WebAssembly output. Both targets use the same type IDs, field order and relative name references.
 - [Comparison modes for native types](../../../../src/fpas/compiler/compiler/backend/comparisons.fpas)
 
 ## IR verification

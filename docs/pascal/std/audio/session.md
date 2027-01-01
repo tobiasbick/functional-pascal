@@ -45,7 +45,7 @@ end program;
 ```
 
 ```text stdout
-Left 1 right 0.0
+Left 1 right 0
 3
 ```
 

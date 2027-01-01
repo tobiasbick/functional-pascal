@@ -1,0 +1,80 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Layouts;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.Types.Layouts as ValueLayouts;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Ssa.Program as Program;
+
+// Return the static address of the display selector for Id, or zero for a primitive.
+// Only types reachable from a displayed value need a descriptor and member names.
+public function Selector(Id: uint64): int64;
+ensures (Address: int64): Address >= 0;
+begin
+  if (Id < Program.FirstDescriptor) or Buffer.Failed(M.Pool) then
+    return 0;
+  elsif Id in M.DisplaySelectors then
+    return M.DisplaySelectors[Id];
+  end if;
+
+  Buffer.Align(M.Pool, 4);
+  if M.DisplayTable = 0 then
+    M.DisplayTable := M.StaticStart + cast Buffer.Reserve(
+      M.Pool, cast M.Image.Types.Length() as uint64 * 4
+    ) as int64;
+  end if;
+
+  // Register the selector before following a recursive field. Relative offsets also
+  // work when a browser relocates the whole module into shared linear memory.
+  const Here: int64 := M.StaticStart + cast Buffer.Length(M.Pool) as int64;
+  M.DisplaySelectors[Id] := Here;
+  Buffer.U32(M.Pool, Code.Bits(M.DisplayTable - Here - 4));
+  Buffer.U32(M.Pool, Id);
+  if Buffer.Failed(M.Pool) then
+    return 0;
+  end if;
+
+  const Slot: uint64 := cast (M.DisplayTable - M.StaticStart) as uint64 +
+    (Id - Program.FirstDescriptor) * 4;
+  Buffer.Put32(M.Pool, Slot, Buffer.Length(M.Pool) - Slot - 4);
+  const Desc: Program.TypeDesc := Types.Desc(M.Image, Id);
+  for Ref: ValueLayouts.NameRef in ValueLayouts.Write(
+    M.Pool, Desc, cast M.Image.Strings.Length() as uint64
+  ) do
+    if Buffer.Failed(M.Pool) then
+      return 0;
+    end if;
+
+    Buffer.Put32(M.Pool, Ref.Site, Buffer.Length(M.Pool) - Ref.Site - 4);
+    discard M.Bytes(M.Image.Strings[cast Ref.Index as int64]);
+    Buffer.Byte(M.Pool, 0);
+  end for;
+
+  case Desc.Kind of
+    when Program.KindDistinct, Program.KindArray, Program.KindOption:
+      discard Selector(Desc.First);
+    when Program.KindDictionary, Program.KindResult:
+      discard Selector(Desc.First);
+      discard Selector(Desc.Second);
+    when Program.KindRecord:
+      for Child: uint64 in Desc.FieldTypes do
+        discard Selector(Child);
+      end for;
+    when Program.KindEnum:
+      for Variant: Program.VariantDesc in Desc.Variants do
+        for Child: uint64 in Variant.FieldTypes do
+          discard Selector(Child);
+        end for;
+      end for;
+    else
+      null;
+  end case;
+
+  return Here;
+end function;
+
+end unit;
+

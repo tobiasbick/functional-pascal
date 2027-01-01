@@ -11,7 +11,6 @@ Use small nonnegative values for the first two versions.
 program Receipt;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 function Total(Count: int64; Cents: int64): int64;
 begin
@@ -21,7 +20,7 @@ end function;
 begin
   const Quantity: int64 := 3;
   const Amount: int64 := Total(Quantity, 40);
-  Console.WriteLn(Format.Int64(Amount, Format.Radix.Decimal));
+  Console.WriteLn(Amount);
 end;
 
 end program;
@@ -35,7 +34,8 @@ end program;
 The function takes two typed parameters and returns one integer.
 Separate parameter declarations with `;` and call arguments with `,`.
 The two `const` bindings keep their initial values.
-Only the last line converts the amount to text.
+`Console.WriteLn` accepts the integer directly.
+To include a label, use [interpolation](../language/basics/interpolation.md) as in `Console.WriteLn($'Total: {Amount}')`.
 
 Change the quantity to 4. Check for an output of `160`.
 
@@ -48,7 +48,6 @@ Use `var` for the running total because each iteration replaces its value.
 program Receipt;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 type Line = record
   public Count: int64;
@@ -67,7 +66,7 @@ begin
     Amount := Amount + Total(Item);
   end for;
 
-  Console.WriteLn(Format.Int64(Amount, Format.Radix.Decimal));
+  Console.WriteLn(Amount);
 end;
 
 end program;
@@ -90,7 +89,6 @@ Keep the upper bounds as [caller obligations](../language/functions/contracts.md
 program Receipt;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 function Total(Count: int64; Cents: int64): option of int64;
 requires (Count <= 1000) and (Cents <= 1000000);
@@ -105,7 +103,7 @@ end function;
 begin
   case Total(-1, 40) of
     when Some(const Amount: int64):
-      Console.WriteLn(Format.Int64(Amount, Format.Radix.Decimal));
+      Console.WriteLn(Amount);
     when None:
       Console.WriteLn('invalid order');
   end case;

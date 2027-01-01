@@ -3,14 +3,22 @@
 program Validation;
 
 uses Std.Console as Console;
+uses Std.Process as Process;
 uses Std.Text.Format as Format;
 
 begin
-  case Format.TryText('Price: {0:F2}', ['unknown']) of
+  const Args: array of string := Process.Arguments();
+  const Pattern: string := if Args.Length() > 0 then
+    Args[0]
+  else
+    'Price: {0:X}'
+  end if;
+
+  case Format.TryText(Pattern, [12.5]) of
     when Ok(const Value: string):
       Console.WriteLn(Value);
     when Error(Format.FormatError.Invalid(const Offset: int64, const Message: string)):
-      Console.WriteLn(Format.Text('Byte {0}: {1}', [Offset, Message]));
+      Console.WriteLn($'Byte {Offset}: {Message}');
   end case;
 end;
 

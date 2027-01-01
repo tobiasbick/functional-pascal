@@ -40,6 +40,10 @@ public var Pool: Mem.Address := Mem.NullAddress;
 public var Bindings: int64 := 0;
 // Address of the per-instance execution cells.
 public var Cells: int64 := 0;
+// Static address of the relative type table used for Printable values.
+public var DisplayTable: int64 := 0;
+// Static selector addresses indexed by the displayed type ID.
+public var DisplaySelectors: dict of uint64 to int64 := [:];
 // Function index of the page supplier.
 public var Allocate: int64 := 0;
 // Current stack reservation, including the frame, explicit slots and runtime scratch.
@@ -76,6 +80,8 @@ begin
   Image := Prog;
   Bindings := 0;
   Cells := 0;
+  DisplayTable := 0;
+  DisplaySelectors := [:];
   Collector := -1;
   StackStart := StackBase + 32 + Prog.Globals.Length() * 8;
   if Web then
@@ -94,6 +100,7 @@ public procedure Finish();
 begin
   Image := Program.Module();
   Pool := Mem.NullAddress;
+  DisplaySelectors := [:];
   Addresses := [:];
 end procedure;
 

@@ -2,7 +2,32 @@
 
 program Interpolation;
 
+uses Std.Console as Console;
+
+type Age = distinct int64;
+
+type Row = record
+  Name: string;
+  Scores: array of int64;
+end record;
+
+type Status = enum
+  Idle;
+  Active(Person: Row);
+end enum;
+
+type LookupError = error
+  Missing(Id: int64);
+end error;
+
 var Calls: int64 := 0;
+
+procedure Compare of T(Value: T);
+where T: Printable;
+begin
+  Console.WriteLn(Value);
+  Console.WriteLn($'{Value}');
+end procedure;
 
 function Next(): int64;
 begin
@@ -50,6 +75,25 @@ begin
   if $'{Next()}{Next()}{Next() + 1}' <> '124' then
     panic('Evaluation order');
   end if;
+
+  if $'|{[Next(), Next()],9}|{[Next(), Next()],-9}|' <> '|   [4, 5]|[6, 7]   |' then
+    panic('Array evaluation order and alignment');
+  end if;
+
+  const Person: Row := Row(Name := 'Alé', Scores := [2, 3]);
+  const Years: Age := cast 42 as Age;
+  const Lookup: dict of string to int64 := ['one': 1, 'two': 2];
+  const Maybe: option of Row := Some(Person);
+  const Answer: result of (Row, LookupError) := Ok(Person);
+  Compare(Person);
+  Compare(Status.Active(Person));
+  Compare(Years);
+  Compare(Lookup);
+  Compare(Maybe);
+  Compare(Answer);
+  Compare(LookupError.Missing(7));
+  Compare(cast 9728 as char);
+  Compare(true);
 end;
 
 end program;

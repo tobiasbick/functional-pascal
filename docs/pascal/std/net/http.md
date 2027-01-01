@@ -27,12 +27,11 @@ program FetchPage;
 
 uses Std.Console as Console;
 uses Std.Net.Http as Http;
-uses Std.Text.Format as Format;
 
 begin
   const Request: Http.Request := Http.Request(Url := 'http://127.0.0.1:8080/page');
   const Answer: Http.Response := Http.Send(Request, [], Http.Options()).Unwrap();
-  Console.WriteLn(Format.UInt64(cast Answer.Head.Status as uint64, Format.Radix.Decimal));
+  Console.WriteLn(Answer.Head.Status);
 end;
 
 end program;

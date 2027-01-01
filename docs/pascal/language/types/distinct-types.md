@@ -23,19 +23,18 @@ The [domain-type tests](../../../../tests/fpas/compiler/types_extra.fpas) check 
 
 ## Keep identifiers separate
 
-Convert the identifier back to its base type at the output boundary.
+Pass the identifier directly to `Console.WriteLn`. It displays the underlying integer.
 
 ```pascal run
 program Ticket;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 type TicketId = distinct int64;
 
 procedure PrintTicket(Id: TicketId);
 begin
-  Console.WriteLn(Format.Int64(cast Id as int64, Format.Radix.Decimal));
+  Console.WriteLn(Id);
 end procedure;
 
 begin

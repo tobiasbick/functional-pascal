@@ -4,11 +4,20 @@ program Command;
 
 uses Std.Console as Console;
 uses Std.Process as Process;
-uses Std.Text.Format as Format;
+
+type Status = enum
+  Idle;
+  Ready(Samples: array of float64);
+end enum;
 
 begin
+  const State: option of Status := Some(Status.Ready([1.25, -2.5]));
+  if $'{State}' <> 'Some(Ready(Samples: [1.25, -2.5]))' then
+    panic('unexpected Printable output');
+  end if;
+
   Process.SetExitCode(37);
-  Console.WriteLn(Format.Float64(-0.0, Format.RealStyle.Fixed(1)));
+  Console.WriteLn($'{-0.0:F1}');
   Console.WriteError('stderr');
   if Process.Arguments().Length() > 0 then
     panic('failure after exit request');

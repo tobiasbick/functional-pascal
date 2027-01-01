@@ -3,12 +3,17 @@
 unit Native.Runtime.Assertions.Values;
 
 uses Native.Runtime.Addressing as Addressing;
-uses Native.Runtime.Aggregates as Aggregates;
 uses Native.Runtime.Comparison.Layout as Types;
-uses Native.Runtime.Interning as Interning;
 uses Native.Runtime.Json as Json;
 uses Native.Runtime.Numbers.Display as NumberText;
+#if target.arch = 'wasm32'
+uses Native.Runtime.Wasm.Objects as Objects;
+uses Native.Runtime.Wasm.Storage as Strings;
+#else
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Interning as Strings;
 uses Native.Runtime.Objects as Objects;
+#endif
 uses Native.Runtime.Text as Text;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -193,7 +198,7 @@ begin
   var Described: Mem.Address := Mem.NullAddress;
   if TypeId >= Layout.FirstTypeDescriptor then
     Described := Shape(Context, TypeId);
-    Kind := Objects.ReadU32(Described, cast 0 as uint64);
+    Kind := Addressing.ReadU32(Described, cast 0 as uint64);
   end if;
 
   // Kinds: 1 array, 2 dictionary, 3 record, 4 enum, 5 option, 6 result, 7 distinct, 8 subrange,
@@ -202,7 +207,7 @@ begin
     Value(
       Context,
       Preview,
-      Objects.ReadU32(Described, cast 4 as uint64),
+      Addressing.ReadU32(Described, cast 4 as uint64),
       Raw,
       Depth + cast 1 as uint64
     );
@@ -285,10 +290,10 @@ begin
     when 4:
       Variant := Types.VariantRow(Described, Tag);
 
-      Put(Preview, Objects.RelativeAddress(Variant, cast 0 as uint64));
-      Count := Objects.ReadU32(Variant, cast 4 as uint64);
+      Put(Preview, Addressing.RelativeAddress(Variant, cast 0 as uint64));
+      Count := Addressing.ReadU32(Variant, cast 4 as uint64);
       if Count = cast 0 as uint64 then
-        const Code: uint64 := Objects.ReadU32(Item, Layout.ObjectNativeCode);
+        const Code: uint64 := Addressing.ReadU32(Item, Layout.ObjectNativeCode);
         if Code <> cast 0 as uint64 then
           Put(Preview, Mem.Text(' (OS error '));
           if not Full(Preview) then
@@ -334,12 +339,12 @@ begin
     end if;
     var Child: uint64 := cast 0 as uint64;
     if Members <> Mem.NullAddress then
-      if Objects.ReadU32(Members, Index * cast 8 as uint64) <> cast 0 as uint64 then
-        Put(Preview, Objects.RelativeAddress(Members, Index * cast 8 as uint64));
+      if Addressing.ReadU32(Members, Index * cast 8 as uint64) <> cast 0 as uint64 then
+        Put(Preview, Addressing.RelativeAddress(Members, Index * cast 8 as uint64));
         Put(Preview, Mem.Text(': '));
       end if;
 
-      Child := Objects.ReadU32(Members, Index * cast 8 as uint64 + cast 4 as uint64);
+      Child := Addressing.ReadU32(Members, Index * cast 8 as uint64 + cast 4 as uint64);
     else
       const Slot: uint64 := if Kind = cast 2 as uint64 then
         Index and cast 1 as uint64
@@ -348,10 +353,15 @@ begin
       else
         cast 0 as uint64
       end if;
-      Child := Objects.ReadU32(Described, (cast 1 as uint64 + Slot) * cast 4 as uint64);
+      Child := Addressing.ReadU32(Described, (cast 1 as uint64 + Slot) * cast 4 as uint64);
     end if;
 
-    Value(Context, Preview, Child, Aggregates.Element(Item, Index), Depth + cast 1 as uint64);
+#if target.arch = 'wasm32'
+    const Field: uint64 := Objects.ReadField(Item, Index);
+#else
+    const Field: uint64 := Aggregates.Element(Item, Index);
+#endif
+    Value(Context, Preview, Child, Field, Depth + cast 1 as uint64);
     Index := Index + cast 1 as uint64;
   end while;
 
@@ -387,7 +397,7 @@ begin
     DisposePreview(Preview);
     Objects.Fail(cast 28 as uint64);
   end if;
-  const Rendered: Mem.Address := Interning.NewString(Text.Data(Output), Text.Length(Output));
+  const Rendered: Mem.Address := Strings.NewString(Text.Data(Output), Text.Length(Output));
   DisposePreview(Preview);
   return Mem.AddressBits(Rendered);
 end function;

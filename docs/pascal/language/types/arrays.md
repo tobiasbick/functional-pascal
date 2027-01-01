@@ -2,8 +2,8 @@
 
 `array of T` stores elements of one type. A literal such as `[1, 2, 3]` uses the expected element type or the first element's type.
 An empty literal `[]` requires an expected array type.
-In an `array of Std.Text.Format.Argument` literal, the compiler wraps each value in its matching [format argument](../../std/text/format.md#composite-formatting).
-The literal accepts strings, characters, booleans, primitive numbers and complex numbers.
+An `array of Std.Text.Format.Argument` literal accepts any [`Printable` value](generics.md#type-constraints).
+The compiler packs each value into a [format argument](../../std/text/format.md#composite-formatting).
 
 | Expression | Result |
 | --- | --- |
@@ -117,15 +117,14 @@ The assignment updates the second array. The original still contains the first r
 program Readings;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 begin
   const Original: array of int64 := [4, 8];
   var Copy: array of int64 := Original;
   Copy[0] := 9;
 
-  Console.WriteLn(Format.Int64(Original[0], Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Copy[0], Format.Radix.Decimal));
+  Console.WriteLn(Original[0]);
+  Console.WriteLn(Copy[0]);
 end;
 
 end program;

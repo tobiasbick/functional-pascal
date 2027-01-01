@@ -4,7 +4,6 @@ program ReduceRatio;
 
 uses Std.Console as Console;
 uses Std.Math.Integer as Integer;
-uses Std.Text.Format as Format;
 
 procedure Run();
 begin
@@ -12,10 +11,7 @@ begin
   const Height: uint64 := 1080;
   const Divisor: uint64 := Integer.Gcd(Width, Height);
 
-  Console.WriteLn(
-    Format.UInt64(Width div Divisor, Format.Radix.Decimal) + ':' +
-    Format.UInt64(Height div Divisor, Format.Radix.Decimal)
-  );
+  Console.WriteLn($'{Width div Divisor}:{Height div Divisor}');
 end procedure;
 
 begin

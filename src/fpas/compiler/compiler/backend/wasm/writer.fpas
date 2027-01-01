@@ -151,8 +151,9 @@ begin
           end if;
         end if;
 
-        if Collections.Operation(Graph, Step) <> 0 then
-          const Id: int64 := Collections.Dispatch(Prog);
+        const Mode: uint64 := Collections.Operation(Graph, Step);
+        if Mode <> 0 then
+          const Id: int64 := Collections.Dispatch(Prog, Mode);
           if Id >= 0 then
             AddRoot(var Selected, cast Id as uint64);
           end if;

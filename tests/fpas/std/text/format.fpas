@@ -11,39 +11,49 @@ procedure Messages();
 begin
   const Name: string := 'Ada';
   const Args: array of F.Argument := [Name, 7, true, cast 65 as char];
-  Assert.Equal('Hello, Ada!', F.Text('Hello, {0}!', [Name]));
-  Assert.Equal('{007} Ada true A 7', F.Text('{{{1:D3}}} {0} {2} {3} {1}', Args));
-  Assert.Equal('{}', F.Text('{{}}', []));
-  Assert.Equal('|  é|é  |', F.Text('|{0,3}|{0,-3}|', ['é']));
+  Assert.Equal('Hello, Ada!', $'Hello, {Name}!');
+  Assert.Equal('{007} Ada true A 7', F.TryText('{{{1:D3}}} {0} {2} {3} {1}', Args).Unwrap());
+  Assert.Equal('{}', F.TryText('{{}}', []).Unwrap());
+  Assert.Equal('|  é|é  |', F.TryText('|{0,3}|{0,-3}|', ['é']).Unwrap());
+end procedure;
+
+@Test.Fact('Use Printable text for compound values and preserve typed runtime arguments')
+procedure PrintableArguments();
+begin
+  const Packed: F.Argument := F.Argument.Signed64(42);
+  const Args: array of F.Argument := [[1, 2], Packed];
+  Assert.Equal('042 [1, 2] [1, 2]', F.TryText('{1:D3} {0} {0}', Args).Unwrap());
+  Assert.IsError(F.TryText('{0:X}', Args));
+  Assert.Equal('Signed64(Value: 42)', $'{Packed}');
 end procedure;
 
 @Test.Fact('Format numeric fields without narrowing the inputs')
 procedure Numbers();
 begin
-  Assert.Equal('Price: 12.50 EUR', F.Text('Price: {0:F2} EUR', [12.5]));
-  Assert.Equal('Color: #0000FF', F.Text('Color: #{0:X6}', [255]));
-  Assert.Equal('-003 ff 101 10', F.Text('{0:D3} {1:x} {2:B} {3:o}', [-3, 255, 5, 8]));
-  Assert.Equal('18446744073709551616', F.Text('{0}', [cast 18446744073709551616 as uint128]));
-  Assert.Equal('1.50', F.Text('{0:F}', [cast 1.5 as float32]));
+  Assert.Equal('Price: 12.50 EUR', $'Price: {12.5:F2} EUR');
+  Assert.Equal('Color: #0000FF', $'Color: #{255:X6}');
+  Assert.Equal('-003 ff 101 10', $'{-3:D3} {255:x} {5:B} {8:o}');
+  Assert.Equal('18446744073709551616', $'{cast 18446744073709551616 as uint128}');
+  Assert.Equal('1.50', $'{cast 1.5 as float32:F}');
   Assert.Equal(
     '1 2 3 4 5',
-    F.Text(
+    F.TryText(
       '{0} {1} {2} {3} {4}',
       [cast 1 as int8, cast 2 as int16, cast 3 as int32, cast 4 as int64, cast 5 as int128]
-    )
+    ).Unwrap()
   );
   Assert.Equal(
     '1 2 3 4 5',
-    F.Text(
+    F.TryText(
       '{0} {1} {2} {3} {4}',
       [cast 1 as uint8, cast 2 as uint16, cast 3 as uint32, cast 4 as uint64, cast 5 as uint128]
-    )
+    ).Unwrap()
   );
   Assert.Equal(
     '1.5 1.5 1.5',
-    F.Text('{0:F1} {1:F1} {2:F1}', [cast 1.5 as float16, cast 1.5 as float128, cast 1.5 as decimal])
+    $'{cast 1.5 as float16:F1} {cast 1.5 as float128:F1} {cast 1.5 as decimal:F1}'
   );
-  Assert.Equal('42', F.Text('{0}', [F.Argument.Signed64(42)]));
+  Assert.Equal('42', F.TryText('{0}', [F.Argument.Signed64(42)]).Unwrap());
 end procedure;
 
 @Test.Fact('Report invalid patterns with a UTF-8 byte offset')
@@ -94,10 +104,10 @@ begin
   Assert.Equal('1.25e+2', F.Float64(125.0, F.RealStyle.Scientific(2)));
   Assert.Equal('1.25e+2', F.Float128(cast 125.0 as float128, F.RealStyle.Scientific(2)));
   Assert.Equal('1.25e+2', F.Decimal(cast 125.0 as decimal, F.RealStyle.Scientific(2)));
-  Assert.Equal('1.25E+2 1.2500e+2', F.Text('{0:E2} {1:e4}', [125.0, 125.0]));
+  Assert.Equal('1.25E+2 1.2500e+2', $'{125.0:E2} {125.0:e4}');
   Assert.Equal(
     '1.50E+0 1.5000e+0',
-    F.Text('{0:E2} {1:e4}', [cast 1.5 as float32, cast 1.5 as decimal])
+    $'{cast 1.5 as float32:E2} {cast 1.5 as decimal:e4}'
   );
 
   // Subnormals and negative zero.

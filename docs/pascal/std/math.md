@@ -103,11 +103,10 @@ program MathDemo;
 
 uses Std.Console as Console;
 uses Std.Math as Math;
-uses Std.Text.Format as Format;
 
 begin
-  Console.WriteLn(Format.Int64(Math.ExactInt64(Math.Hypot(3.0, 4.0)), Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Math.ExactInt64(Math.Log2(8.0)), Format.Radix.Decimal));
+  Console.WriteLn(Math.ExactInt64(Math.Hypot(3.0, 4.0)));
+  Console.WriteLn(Math.ExactInt64(Math.Log2(8.0)));
 end;
 
 end program;

@@ -93,6 +93,10 @@ The first write copies the array. All writes still check the index.
 Build the [pixel fixture](../../../../tests/fpas/compiler/wasm/pixels.fpas) with `--target freestanding-wasm32 --release`.
 Invoke `fpas_main` and check for zero. It verifies all four channels of 103680 pixels and retained copies.
 The [collection emitter](../../../../src/fpas/compiler/compiler/backend/wasm/collections.fpas) packs arguments for the [FPAS collection routines](../../../../src/fpas/runtime/native/runtime/wasm/collections.fpas).
+For [`Printable` values](../../language/types/generics.md#type-constraints), the [text adapter](../../../../src/fpas/runtime/native/runtime/wasm/text.fpas)
+calls the [shared renderer](../../../../src/fpas/runtime/native/runtime/assertions/values.fpas).
+The [layout writer](../../../../src/fpas/compiler/compiler/backend/wasm/layouts.fpas) emits the descriptors and names reachable from each displayed type.
+Relative offsets keep names valid when the browser relocates the module.
 [Managed storage](../../../../src/fpas/runtime/native/runtime/wasm/storage.fpas) records the payload size and child layout.
 [Text conversion](../../../../src/fpas/runtime/native/runtime/wasm/text.fpas) handles UTF-8, Unicode scalars and decimal integers.
 [Root maps](../../../../src/fpas/compiler/compiler/backend/wasm/roots.fpas) describe global and local references and the child fields of each managed allocation.

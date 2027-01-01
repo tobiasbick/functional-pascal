@@ -59,7 +59,6 @@ The caller can read the new value after the exclusive borrow ends.
 program Counter;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 procedure Increment(var Value: int64);
 begin
@@ -69,7 +68,7 @@ end procedure;
 begin
   var Count: int64 := 4;
   Increment(var Count);
-  Console.WriteLn(Format.Int64(Count, Format.Radix.Decimal));
+  Console.WriteLn(Count);
 end;
 
 end program;

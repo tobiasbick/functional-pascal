@@ -31,36 +31,6 @@ Open work:
 - Remove immediately invoked closure calls (`end function(...)` and `end procedure(...)`).
 - Keep one closure form without a second shorthand syntax.
 
-## String interpolation, formatting, and output
-
-Four overlapping paths build or write formatted text:
-
-1. [String interpolation](../pascal/language/basics/interpolation.md) uses `$'...'`.
-   It stays on one line and the parser lowers it to `Format.Text` ([interpolation.fpas](../../src/fpas/compiler/compiler/syntax/interpolation.fpas)).
-2. `Format.Text` and `Format.TryText` ([format.md](../pascal/std/text/format.md)) use a compiler special case.
-   That rule packs mixed array literals into `Std.Text.Format.Argument` ([collections.fpas](../../src/fpas/compiler/compiler/semantic/expressions/collections.fpas), [format.fpas](../../src/fpas/std/text/format.fpas)).
-3. Manual `+` concatenation calls typed formatters such as `Format.Int64(Value, Format.Radix.Decimal)`.
-4. `Console.Write` and `Console.WriteLn` accept one `Printable` argument ([console.md](../pascal/std/console.md)).
-
-This split leaves a `Printable` gap.
-`Console.WriteLn` prints any `Printable` value, including records, enums, arrays, and `distinct` types.
-`$'...'` and `Format.Argument` accept only strings, `char`, `boolean`, numeric types, and `Complex`.
-
-Proposed canonical form:
-
-```text
-Console.WriteLn($'Count: {N}, Price: {Price:F2}, Item: {MyRecord}');
-```
-
-Open work:
-
-- Support every `Printable` type in `$'...'` placeholders without a format code, matching `Console.WriteLn` output.
-- Keep `$'...'` as the single standard way to build formatted text in source.
-- Keep `Console.Write` and `Console.WriteLn` at one `Printable` parameter.
-- Remove `Format.Text` from the public formatting workflow or keep it internal to lowering.
-- Reserve `Format.TryText` for untrusted runtime patterns with `result` error handling.
-- Reserve typed formatters in `Std.Text.Format` for explicit low-level formatting such as `RealStyle.RoundTrip`.
-
 ## Duplicate constraint, statement, and declaration forms
 
 Five additional constructs provide duplicate spellings or split rules for one concept:

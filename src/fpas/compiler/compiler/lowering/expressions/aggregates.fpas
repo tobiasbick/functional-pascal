@@ -19,8 +19,24 @@ uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 
-procedure PackArgument(Layout: int64; Position: int64);
+procedure PackArgument(Layout: int64; Entry: Nodes.Node);
 begin
+  const Plain: boolean := Entry.Modifier = 'printable';
+  if not Plain and (Val.ResultType = Layout) then
+    return;
+  end if;
+
+  // Keep exact scalar payloads. Real and complex formatting needs the original value only
+  // for a code or a runtime pattern. Other Printable values use the console renderer.
+  const Scalar: boolean := TypeSymbols.IsInteger(Val.ResultType) or (Val.ResultType in [
+    ImageWire.StringType, ImageWire.CharType, ImageWire.BooleanType
+  ]);
+  if not Scalar and (Plain or not (TypeSymbols.IsFloatOrDecimal(Val.ResultType)
+    or TypeSymbols.IsComplex(Val.ResultType)))
+  then
+    Val.SetResult(Val.PrintableText(), ImageWire.StringType);
+  end if;
+
   const Names: array of string := TypeSymbols.EnumOf(Layout).VariantNames;
   for Tag: int64 := 0 to Names.Length() - 1 do
     const Fields: array of int64 := Table.EnumFieldTypes(Layout, Tag);
@@ -46,7 +62,7 @@ begin
     end if;
   end for;
 
-  Origin.FailAt(Position, 'Expected a primitive format argument or Std.Math.Complex.Value');
+  Origin.FailAt(Entry.StartByte, 'Missing variant for checked Std.Text.Format.Argument payload');
 end procedure;
 
 // Emit the array or dictionary expression Item in Tree. CompileExpression emits each entry.
@@ -116,8 +132,8 @@ begin
       First
     end if;
     CompileExpression(Tree, LeftId);
-    if Formatting and (Val.ResultType <> First) then
-      PackArgument(First, Entry.StartByte);
+    if Formatting then
+      PackArgument(First, Entry);
     end if;
 
     if First <> 0 then

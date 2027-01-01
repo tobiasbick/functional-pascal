@@ -64,10 +64,11 @@ This keeps a small component even when the other component is much larger.
 
 ## Formatting and examples
 
-[Interpolation](../../language/basics/interpolation.md) and
-[Format.Text](../text/format.md#composite-formatting) write both components
-as `a+bi` or `a-bi`. A real format code applies to both components.
-Alignment pads the entire value.
+Without a format code, [interpolation](../../language/basics/interpolation.md) shows the record fields.
+For example, `$'{Z}'` can produce `(Real: 1.25, Imaginary: -2.5)`.
+Use `$'{Z:F2}'` to write `1.25-2.50i`. A real format code applies to both components.
+Alignment pads the entire value. In [runtime patterns](../text/format.md#composite-formatting),
+`Format.TryText` uses `a+bi` or `a-bi` and defaults to `RoundTrip` for each component.
 
 - [Coordinates and division](../../../../examples/std/math/complex/coordinates.fpas)
 - [Mandelbrot escape times](../../../../examples/std/math/complex/mandelbrot.fpas)

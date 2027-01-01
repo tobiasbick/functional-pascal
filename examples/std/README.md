@@ -159,7 +159,7 @@ bin/fpas test examples/std/test/addition.fpasproj
 ## Text
 
 - [Interpolate expressions](text/format/interpolation.fpas) and [align receipt columns](text/format/receipt.fpas).
-- [Format messages](text/format/messages.fpas) and [handle invalid patterns](text/format/validation.fpas) with `Std.Text.Format`.
+- [Insert a record into a message](text/format/messages.fpas) and [validate runtime patterns](text/format/validation.fpas) with `Format.TryText`.
 - [Format labels](text/utf8/labels.fpas). Decode input bytes with `Utf8`, split the text with
   `Strings`, and assemble a list with `Builder`.
 - [Read and write JSON](text/json/read-write.fpas). Build an object with `Json.Writer`

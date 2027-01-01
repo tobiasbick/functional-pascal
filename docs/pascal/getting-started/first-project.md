@@ -63,14 +63,13 @@ Save this program as `main.fpas`. The alias `Prices` selects the imported unit.
 program Receipt;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 uses Shop.Prices as Prices;
 
 begin
   case Prices.Total(3, 40) of
     when Some(const Amount: int64):
-      Console.WriteLn(Format.Int64(Amount, Format.Radix.Decimal));
+      Console.WriteLn(Amount);
     when None:
       Console.WriteLn('invalid order');
   end case;

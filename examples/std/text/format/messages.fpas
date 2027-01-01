@@ -3,13 +3,21 @@
 program Messages;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
+
+type Item = record
+  // Name of the product.
+  Name: string;
+  // Number of units in the order.
+  Count: int64;
+end record;
 
 begin
   const Name: string := 'Ada';
-  Console.WriteLn(Format.Text('Hello, {0}!', [Name]));
-  Console.WriteLn(Format.Text('{0,-8} #{1:D3}  Price: {2:F2} EUR', [Name, 7, 12.5]));
-  Console.WriteLn(Format.Text('Color: #{0:X6}', [255]));
+  const Order: Item := Item(Name := 'Tea', Count := 7);
+  Console.WriteLn($'Hello, {Name}!');
+  Console.WriteLn($'{Name,-8} #{Order.Count:D3}  Price: {12.5:F2} EUR');
+  Console.WriteLn($'Color: #{255:X6}');
+  Console.WriteLn($'Order: {Order}');
 end;
 
 end program;

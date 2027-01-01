@@ -24,8 +24,36 @@ end program;
 Hello, Ada! Two cost 25.00 EUR.
 ```
 
-Each field contains an expression. Expressions run once each, from left to right. Strings, characters,
-booleans, numeric values and [complex numbers](../../std/math/complex.md) work directly. Convert other values to text first.
+Each field contains an expression. Expressions run once each, from left to right.
+Without a format code, a field accepts any [`Printable` value](../types/generics.md#type-constraints).
+It produces the same text as [`Console.WriteLn`](../../std/console.md#rules) without the final line break.
+Alignment adds spaces around that text.
+
+```pascal run
+program OrderSummary;
+
+uses Std.Console as Console;
+
+type Item = record
+  Name: string;
+  Counts: array of int64;
+end record;
+
+begin
+  const Order: Item := Item(Name := 'Tea', Counts := [2, 3]);
+  Console.WriteLn($'Order: {Order}');
+end;
+
+end program;
+
+```
+
+```text stdout
+Order: (Name: "Tea", Counts: [2, 3])
+```
+
+In generic code, use `where T: Printable` to insert a value of type `T`.
+The compiler rejects functions and owned resources, including those in fields or payloads.
 
 ## Formatting a field
 
@@ -43,12 +71,11 @@ For example, `$'It''s "{Name}"'` produces `It's "Ada"` when `Name` is `'Ada'`.
 Inside a field, use ordinary string literals as in `$'Result: {Choose('yes', 'no')}'`.
 Keep nested interpolations in separate bindings.
 
-The compiler translates `$'Price: {Price:F2} EUR'` into the equivalent of
-`Format.Text('Price: {0:F2} EUR', [Price])`. It resolves
-[Std.Text.Format](../../std/text/format.md#composite-formatting) automatically.
-The same format codes and limits apply. Missing expressions and unmatched
-braces are compile errors. Invalid format codes and incompatible numeric
-formats cause a runtime panic. Use `Format.TryText` for user-supplied patterns.
+Use a numeric code for an integer, real number or [complex number](../../std/math/complex.md#formatting-and-examples).
+The compiler resolves [Std.Text.Format](../../std/text/format.md#composite-formatting) automatically.
+The same format codes and limits apply. Missing expressions and unmatched braces are compile errors.
+Invalid codes or incompatible arguments cause a runtime panic.
+For a pattern from a user or file, call `Format.TryText` and handle the result.
 
 ## Examples and source
 

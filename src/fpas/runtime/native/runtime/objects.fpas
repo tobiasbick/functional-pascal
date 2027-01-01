@@ -398,27 +398,14 @@ end function;
 @Rt.Routine
 public function ReadU32(Base: Mem.Address; Offset: uint64): uint64;
 begin
-  return cast Mem.LoadU8(Base, Offset) as uint64 or (cast Mem.LoadU8(
-    Base,
-    Offset + cast 1 as uint64
-  ) as uint64 shl cast 8 as uint64)
-    or (cast Mem.LoadU8(Base, Offset + cast 2 as uint64) as uint64 shl cast 16 as uint64)
-    or (cast Mem.LoadU8(Base, Offset + cast 3 as uint64) as uint64 shl cast 24 as uint64);
+  return Addressing.ReadU32(Base, Offset);
 end function;
 
 // Resolve the signed 32-bit offset at Base + Offset, which counts from the end of that field.
 @Rt.Routine
 public function RelativeAddress(Base: Mem.Address; Offset: uint64): Mem.Address;
 begin
-  const EndAddress: uint64 := Mem.AddressBits(Base) + Offset + cast 4 as uint64;
-  const Relative: uint64 := ReadU32(Base, Offset);
-  return Mem.AddressFromBits(
-    if Relative < cast 2147483648 as uint64 then
-      EndAddress + Relative
-    else
-      EndAddress - (cast 4294967296 as uint64 - Relative)
-    end if
-  );
+  return Addressing.RelativeAddress(Base, Offset);
 end function;
 
 // Write the low 32 bits of Value at Offset.

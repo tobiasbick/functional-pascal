@@ -91,7 +91,6 @@ Skip the negative reading. The next iteration adds 5 to the running total.
 program Readings;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 begin
   const Values: array of int64 := [2, -1, 5];
@@ -104,7 +103,7 @@ begin
     Total := Total + Value;
   end for;
 
-  Console.WriteLn(Format.Int64(Total, Format.Radix.Decimal));
+  Console.WriteLn(Total);
 end;
 
 end program;

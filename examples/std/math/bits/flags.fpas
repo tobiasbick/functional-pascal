@@ -4,14 +4,13 @@ program FeatureFlags;
 
 uses Std.Console as Console;
 uses Std.Math.Bits as Bits;
-uses Std.Text.Format as Format;
 
 procedure Run();
 begin
   const Flags: uint64 := $B;
   const Enabled: uint64 := Bits.CountOnes(Flags);
 
-  Console.WriteLn('Enabled flags: ' + Format.UInt64(Enabled, Format.Radix.Decimal));
+  Console.WriteLn($'Enabled flags: {Enabled}');
 end procedure;
 
 begin

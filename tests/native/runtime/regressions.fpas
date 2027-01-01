@@ -35,6 +35,7 @@ begin
     'uses Std.Interop.C as C;'#10 +
     'uses Std.Memory as Memory;'#10 +
     'uses Std.Process as Process;'#10 +
+    'uses Std.Text.Format as Format;'#10 +
     'type ProbeErr = error Failed; end error;'#10 +
     'type ManagedRec = record public Name: string; public Items: array of int64; end record;'#10 +
     'type VisitFn = function(Index: int64): string;'#10 +
@@ -208,7 +209,9 @@ begin
     '  if ($''{I16Min}'' <> ''-32768'') or ($''{U16Max}'' <> ''65535'') then panic(''16-bit display''); end if;'#10 +
     '  if ($''{I32Min}'' <> ''-2147483648'') or ($''{U32Max}'' <> ''4294967295'') then panic(''32-bit display''); end if;'#10 +
     '  if ($''{I64Zero}'' <> ''0'') or ($''{I64Neg1}'' <> ''-1'') or ($''{I64Min}'' <> ''-9223372036854775808'') or ($''{U64Max}'' <> ''18446744073709551615'') then panic(''64-bit display''); end if;'#10 +
-    '  if ($''{F32Sci}'' <> ''1.25e-10'') or ($''{F64Large}'' <> ''1.7976931348623157e+308'') then panic(''float display''); end if;'#10 +
+    '  if ($''{F32Sci}'' <> ''1.24999996E-10'') or ($''{F64Large}'' <> ''1.7976931348623157E+308'') then panic(''float display''); end if;'#10 +
+    '  if Format.Float32(F32Sci, Format.RealStyle.RoundTrip) <> ''1.25e-10'' then panic(''float32 round trip''); end if;'#10 +
+    '  if Format.Float64(F64Large, Format.RealStyle.RoundTrip) <> ''1.7976931348623157e+308'' then panic(''float64 round trip''); end if;'#10 +
     'end procedure;'#10 +
     'begin'#10 +
     '  if ''global-conflict'' in Process.Arguments() then'#10 +

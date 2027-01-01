@@ -102,13 +102,14 @@ begin
     );
   end if;
 
-  if Collections.Operation(Graph, Step) <> 0 then
-    const Id: int64 := Collections.Dispatch(M.Image);
+  const Mode: uint64 := Collections.Operation(Graph, Step);
+  if Mode <> 0 then
+    const Id: int64 := Collections.Dispatch(M.Image, Mode);
     if (Id < 0) or not (cast Id as uint64 in Functions) then
       return false;
     end if;
 
-    Collections.Emit(Out, Graph, Step, Functions[cast Id as uint64]);
+    Collections.Emit(Out, Graph, Step, Functions[cast Id as uint64], Mode);
     return true;
   end if;
 
@@ -217,6 +218,9 @@ begin
   end for;
 
   case Step.Kind of
+    when Op.StaticText:
+      M.WordPointer(Out, M.Bytes(M.Image.Strings[cast Step.Aux0 as int64]));
+      Buffer.Byte(M.Pool, 0);
     when Op.ConstBits, Op.LoadConst:
       if (Step.Kind = Op.LoadConst) and (Graph.ValueTypes[Step.Destination] = Op.TypeString) then
         M.WordPointer(

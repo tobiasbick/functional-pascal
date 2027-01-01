@@ -283,7 +283,7 @@ begin
       );
       if not Types.Generic(State.TypeTable, Expected) and not Types.Generic(State.TypeTable, Actual)
         and not Types.Compatible(State.TypeTable, Expected, Actual)
-        and not (Formatting and Collections.CanFormat(State, Expected, Actual))
+        and not (Formatting and Ownership.Satisfies(State, Actual, Types.Constraint.PrintValue))
       then
         return 'Literal entries need one type';
       end if;

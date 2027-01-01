@@ -3,15 +3,11 @@
 program TerminalMouse;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 uses Std.Ui.Tui as Tui;
 
 function Coordinates(At: Console.Cell): string;
 begin
-  return Format.Int64(
-    At.Column,
-    Format.Radix.Decimal
-  ) + ',' + Format.Int64(At.Row, Format.Radix.Decimal);
+  return $'{At.Column},{At.Row}';
 end function;
 
 procedure Draw(Session: Console.Terminal; Status: string);
@@ -31,13 +27,10 @@ begin
       when Some(const Input: Console.Event):
         case Input of
           when Console.Event.MouseDown(Console.Button.Left, const At: Console.Cell, _):
-            Status := 'Clicked ' + Coordinates(At);
+            Status := $'Clicked {Coordinates(At)}';
             Draw(Session, Status);
           when Console.Event.MouseWheel(const Delta: int64, const At: Console.Cell, _):
-            Status := 'Wheel ' + Format.Int64(
-              Delta,
-              Format.Radix.Decimal
-            ) + ' at ' + Coordinates(At);
+            Status := $'Wheel {Delta} at {Coordinates(At)}';
             Draw(Session, Status);
           when Console.Event.Resized(_):
             Draw(Session, Status);

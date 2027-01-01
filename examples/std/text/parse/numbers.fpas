@@ -9,7 +9,7 @@ uses Std.Text.Parse as Parse;
 procedure Run();
 begin
   const Value: int32 := Parse.Int32('7f', Format.Radix.Hexadecimal).Unwrap();
-  Console.WriteLn(Format.Int32(Value, Format.Radix.Decimal));
+  Console.WriteLn(Value);
 end procedure;
 
 begin

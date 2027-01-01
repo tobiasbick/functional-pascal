@@ -28,7 +28,6 @@ Insert each new word once. Later updates preserve its position.
 program Frequency;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 begin
   const Words: array of string := ['tea', 'milk', 'tea'];
@@ -42,7 +41,7 @@ begin
   end for;
 
   for Key: string in Counts do
-    Console.WriteLn(Key + ' ' + Format.Int64(Counts[Key], Format.Radix.Decimal));
+    Console.WriteLn($'{Key} {Counts[Key]}');
   end for;
 end;
 

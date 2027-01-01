@@ -4,7 +4,6 @@ program DesktopSlices;
 
 uses Std.Io.Fs.File as File;
 uses Std.Process as Process;
-uses Std.Text.Format as Format;
 uses Std.Ui.Gui as Gui;
 uses Std.Ui.Gui.Mapping as Mapping;
 uses Std.Ui.Gui.Views as Views;
@@ -204,7 +203,7 @@ begin
   else
     SliceView.Text(
       if State.Wrap then
-        'Characters: ' + Format.Int64(State.Value.Length(), Format.Radix.Decimal)
+        $'Characters: {State.Value.Length()}'
       else
         'Summary hidden.'
       end if

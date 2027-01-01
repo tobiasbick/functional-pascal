@@ -4,7 +4,6 @@ program SeededDice;
 
 uses Std.Console as Console;
 uses Std.Math.Random as Random;
-uses Std.Text.Format as Format;
 
 procedure Run();
 begin
@@ -12,7 +11,7 @@ begin
 
   for Roll: int64 := 1 to 5 do
     const Face: int64 := Random.Between(var State, 1, 6);
-    Console.WriteLn(Format.Int64(Face, Format.Radix.Decimal));
+    Console.WriteLn(Face);
   end for;
 end procedure;
 

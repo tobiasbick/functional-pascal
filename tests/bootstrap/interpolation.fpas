@@ -7,19 +7,30 @@ uses Std.Test as Test;
 uses Tests.Bootstrap.Harness as Bootstrap;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-procedure Both(Source: string);
+procedure Both(Source: string; Expected: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Bootstrap.Compile(Work.Directory, Source, 0, '');
   Harness.Compile(Work.Directory, Source, 'native.exe');
-  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
-  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
+  Harness.Run(Work.Directory, 'program.exe', [], 0, Expected, []);
+  Harness.Run(Work.Directory, 'native.exe', [], 0, Expected, []);
 end procedure;
 
-@Test.Fact
-procedure FormatsExpressionsOnceInOrder();
+function Pair(Text: string): string;
 begin
-  Both(Harness.Fixture('compiler/interpolation.fpas'));
+  return Text + #10 + Text + #10;
+end function;
+
+@Test.Fact
+procedure FormatsPrintableExpressionsOnceInOrder();
+begin
+  const Person: string := '(Name: "Alé", Scores: [2, 3])';
+  Both(
+    Harness.Fixture('compiler/interpolation.fpas'),
+    Pair(Person) + Pair('Active(Person: ' + Person + ')') + Pair('42') +
+    Pair('["one": 1, "two": 2]') + Pair('Some(' + Person + ')') +
+    Pair('Ok(' + Person + ')') + Pair('Missing(Id: 7)') + Pair('☀') + Pair('true')
+  );
 end procedure;
 
 @Test.Fact
@@ -28,9 +39,38 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'alias.fpas', 'program Demo; uses Std.Text.Format as F; ' +
-      'begin if $''{42}'' <> F.Text(''{0}'', [42]) then panic(''alias''); end if; end; end program;'
+      'begin if $''{42}'' <> F.TryText(''{0}'', [42]).Unwrap() then panic(''alias''); end if; end; end program;'
   );
-  Both(Harness.Join(Work.Directory, 'alias.fpas'));
+  Both(Harness.Join(Work.Directory, 'alias.fpas'), '');
+end procedure;
+
+@Test.Fact
+procedure RejectsInfallibleRuntimeFormatting();
+begin
+  Bootstrap.RejectBoth(
+    'uses Std.Text.Format as F;',
+    'discard F.Text(''{0}'', [1]);',
+    'FP3005: Unit does not export Text'
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData('function F(): int64; begin return 1; end function;', 'discard $''{F}'';')
+@Test.InlineData(
+  'type Handle = record release procedure Close(Self: Handle); begin null; end procedure; end record;',
+  'using const H: Handle := Handle(); discard $''{H}'';'
+)
+@Test.InlineData(
+  'function Show of T(Value: T): string; begin return $''{Value}''; end function;',
+  'null;'
+)
+@Test.InlineData(
+  'uses Std.Text.Format as F; function Get(): int64; begin return 1; end function;',
+  'discard F.TryText(''{0}'', [Get]);'
+)
+procedure RejectsNonPrintableValues(Declarations: string; Body: string);
+begin
+  Bootstrap.RejectBoth(Declarations, Body, 'FP3100: Format arguments must be Printable');
 end procedure;
 
 procedure Reject(Value: string; Reason: string);
@@ -55,7 +95,6 @@ end procedure;
 procedure RejectsMalformedFields();
 begin
   Reject('$''oops }''', 'Unexpected }');
-  Reject('$''{[1, 2]}''', 'Expected a primitive format argument');
   Reject('$''{ ) }''', 'Expected an expression');
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(

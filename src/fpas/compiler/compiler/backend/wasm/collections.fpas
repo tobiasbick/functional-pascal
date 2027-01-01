@@ -3,6 +3,7 @@
 unit Compiler.Backend.Wasm.Collections;
 
 uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Layouts as Layouts;
 uses Compiler.Backend.Wasm.Machine as M;
 uses Compiler.Source.RuntimeContracts as Contracts;
 uses Compiler.Ssa.Model as Ssa;
@@ -10,11 +11,18 @@ uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
 
-// Return the collection entry in Prog or -1 if the runtime is missing.
-public function Dispatch(Prog: Program.Module): int64;
+const Display: uint64 := 19;
+
+// Return the runtime entry for Mode in Prog, or -1 if it is missing.
+public function Dispatch(Prog: Program.Module; Mode: uint64): int64;
 begin
+  const Entry: int64 := if Mode = Display then
+    Contracts.RuntimeEntryManagedIntern
+  else
+    Contracts.RuntimeEntryManagedValue
+  end if;
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
-    if Prog.Routines[I].Entry = cast Contracts.RuntimeEntryManagedValue as uint64 then
+    if Prog.Routines[I].Entry = cast Entry as uint64 then
       return I;
     end if;
   end for;
@@ -39,7 +47,7 @@ begin
       when Op.TypeBoolean: cast 17 as uint64;
       when Op.TypeInt8, Op.TypeInt16, Op.TypeInt32, Op.TypeInt64: cast 15 as uint64;
       when Op.TypeUInt8, Op.TypeUInt16, Op.TypeUInt32, Op.TypeUInt64: cast 16 as uint64;
-      else cast 0 as uint64;
+      else Display;
     end case;
   elsif Step.Kind = Op.StringUtf8Bytes then
     return 10;
@@ -91,10 +99,15 @@ begin
   return 0;
 end function;
 
-// Call the selected runtime routine at Index for Step, using the current frame's argument words.
-public procedure Emit(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction; Index: int64);
+// Emit Step from Graph to Out using the runtime routine at Index and the selected Mode.
+public procedure Emit(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Index: int64;
+  Mode: uint64
+);
 begin
-  const Mode: uint64 := Operation(Graph, Step);
   const Args: array of int64 := Step.Inputs;
   if Mode in [cast 11 as uint64, 13, 14] then
     M.Get(Out, Graph, Args[1], true);
@@ -120,16 +133,25 @@ begin
   end for;
 
   M.Address(Out, M.WorkBase);
-  M.I64(
-    Out, if (Args.Length() > 1) and (Graph.ValueTypes[Args[1]] = Op.TypeString) then
-      cast 1 as uint64
-    else
-      cast 0 as uint64
-    end if
-  );
-  M.Access(Out, $37, 24);
-  M.I64(Out, 0);
-  M.I64(Out, Mode);
+  if Mode = Display then
+    const Id: uint64 := Graph.ValueTypes[Args[0]];
+    M.WordPointer(Out, Layouts.Selector(Id));
+    M.Access(Out, $37, 8);
+    M.I64(Out, 0);
+    M.I64(Out, Id);
+  else
+    M.I64(
+      Out, if (Args.Length() > 1) and (Graph.ValueTypes[Args[1]] = Op.TypeString) then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if
+    );
+    M.Access(Out, $37, 24);
+    M.I64(Out, 0);
+    M.I64(Out, Mode);
+  end if;
+
   M.Address(Out, M.WorkBase);
   Buffer.Byte(Out, $AD);
   M.Emit(Out, $10, Index);

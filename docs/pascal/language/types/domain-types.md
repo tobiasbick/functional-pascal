@@ -33,7 +33,6 @@ An alias accepts the original string. The identifier needs an explicit conversio
 program Progress;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 type Caption = string;
 
@@ -46,8 +45,8 @@ begin
   const Job: JobId := cast 12 as JobId;
   const Done: Percent := 75;
   Console.WriteLn(Title);
-  Console.WriteLn(Format.Int64(cast Job as int64, Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(cast Done as int64, Format.Radix.Decimal));
+  Console.WriteLn(Job);
+  Console.WriteLn(Done);
 end;
 
 end program;

@@ -5,7 +5,6 @@ program Queues;
 uses Std.Collections.ArrayDeque as ArrayDeque;
 uses Std.Collections.PriorityQueue as PriorityQueue;
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 function Earlier(Left: int64; Right: int64): boolean;
 begin
@@ -31,7 +30,7 @@ begin
 
   case PriorityQueue.Pop(var Deadlines) of
     when Some(const Deadline: int64):
-      Console.WriteLn('Earliest deadline: ' + Format.Int64(Deadline, Format.Radix.Decimal));
+      Console.WriteLn($'Earliest deadline: {Deadline}');
     when None:
       Console.WriteLn('No deadlines');
   end case;

@@ -12,5 +12,32 @@ begin
   return Mem.AddressFromBits(Mem.AddressBits(Base) + Offset);
 end function;
 
+// Read the packed 32-bit word at Offset bytes from Base without requiring word alignment.
+@Rt.Routine
+public function ReadU32(Base: Mem.Address; Offset: uint64): uint64;
+begin
+  return cast Mem.LoadU8(Base, Offset) as uint64 or (cast Mem.LoadU8(
+    Base,
+    Offset + cast 1 as uint64
+  ) as uint64 shl cast 8 as uint64)
+    or (cast Mem.LoadU8(Base, Offset + cast 2 as uint64) as uint64 shl cast 16 as uint64)
+    or (cast Mem.LoadU8(Base, Offset + cast 3 as uint64) as uint64 shl cast 24 as uint64);
+end function;
+
+// Resolve the signed 32-bit displacement at Base + Offset from the end of that field.
+@Rt.Routine
+public function RelativeAddress(Base: Mem.Address; Offset: uint64): Mem.Address;
+begin
+  const EndAddress: uint64 := Mem.AddressBits(Base) + Offset + cast 4 as uint64;
+  const Relative: uint64 := ReadU32(Base, Offset);
+  return Mem.AddressFromBits(
+    if Relative < cast 2147483648 as uint64 then
+      EndAddress + Relative
+    else
+      EndAddress - (cast 4294967296 as uint64 - Relative)
+    end if
+  );
+end function;
+
 end unit;
 

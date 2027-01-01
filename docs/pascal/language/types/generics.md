@@ -51,7 +51,7 @@ Combine requirements in one [where clause](constraints.md#constrain-a-type-param
 | `Printable` | Non-owning, non-callable types (including error families) | — |
 | `Error` | Native `error ... end error` families (and `Fs.IoError`) | `Printable` |
 
-- Use `where T: Printable` to pass a generic value to [Std.Console](../../std/console.md#example).
+- Use `where T: Printable` for [interpolation](../basics/interpolation.md) or to pass a generic value to [Std.Console](../../std/console.md#example).
   The compiler checks the fields and payloads. You need no formatting method.
 - A type parameter can also require a [user-defined constraint](constraints.md),
   such as `where Items: Iterators.Iterable of T`.
@@ -72,7 +72,6 @@ Each annotation determines the type of the field and the constructor argument.
 program Boxes;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 type Box of T = record
   public Value: T;
@@ -82,7 +81,7 @@ begin
   const Label: Box of string := Box(Value := 'size');
   const Size: Box of int64 := Box(Value := 4);
   Console.WriteLn(Label.Value);
-  Console.WriteLn(Format.Int64(Size.Value, Format.Radix.Decimal));
+  Console.WriteLn(Size.Value);
 end;
 
 end program;

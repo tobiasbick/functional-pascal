@@ -7,11 +7,13 @@ Use [Std.Text.Parse](parse.md) to read numbers back into a typed value.
 
 ## Composite formatting
 
-Use [string interpolation](../../language/basics/interpolation.md) for patterns written directly in source.
+Use [string interpolation](../../language/basics/interpolation.md) for text written in source.
+For example, `$'Hello, {Name}!'` inserts the value of `Name`.
+Without a code, interpolation uses the [console representation](../console.md#rules) for each `Printable` value.
+Use a typed formatter when you need a specific [radix](#integers) or [real style](#real-numbers).
 
-Import `Std.Text.Format` as `Format`. Use `Format.Text('Hello, {0}!', ['Ada'])`
-for a known pattern. It returns `Hello, Ada!` and panics on a formatting error.
-Use `Format.TryText(Pattern, Args)` for input you cannot trust. It returns
+For a pattern from a file or user, import `Std.Text.Format` as `Format`.
+Call `Format.TryText(Pattern, Args)` and handle its result. It returns
 `Ok(string)` or `Error(FormatError.Invalid(Offset, Message))`. The offset counts
 UTF-8 bytes from zero and can point immediately past the last byte for incomplete input.
 
@@ -27,26 +29,26 @@ for negative widths. It counts Unicode scalars and never truncates a value.
 | `Color: #{0:X6}` | `[255]` | `Color: #0000FF` |
 | `{{{0,-4}}}` | `['é']` | `{é   }` |
 
-Both functions take an `array of Format.Argument`. In an array literal with
-that expected type, the compiler wraps each supported value automatically.
-Existing arrays of other types need explicit conversion.
+`TryText` takes an `array of Format.Argument`. In a literal of this type,
+the compiler packs each [`Printable` value](../../language/types/generics.md#type-constraints) automatically.
+It preserves existing `Format.Argument` values. To use an array as one field, pass `[Items]`.
 
 - Strings and characters appear verbatim. Booleans print as `true` or `false`.
   These values accept no format code.
 - Integers default to decimal. Use `D` for decimal, `B` for binary, `O` for
   octal and `X` or `x` for uppercase or lowercase hexadecimal. Digits specify
   the minimum digit count. Zero padding follows the minus sign.
-- [Complex values](../math/complex.md) use real formatting on each component and align as one field.
-- Real numbers default to `RoundTrip`. Use `F` for fixed or `E` for scientific
+- In runtime patterns, [complex values](../math/complex.md#formatting-and-examples) use real formatting on each component and align as one field.
+- Real numbers in runtime patterns default to `RoundTrip`. Use `F` for fixed or `E` for scientific
   notation. Digits specify decimal places and default to two.
+- The compiler converts other `Printable` arguments to console text. These arguments accept alignment only.
 
 Codes also accept lowercase letters. Width magnitude and digits are limited
 to 20000. Missing arguments, malformed fields and incompatible codes fail.
 
 Run [messages](../../../../examples/std/text/format/messages.fpas) and
 [error handling](../../../../examples/std/text/format/validation.fpas).
-The [formatting tests](../../../../tests/fpas/std/text/format.fpas) cover both APIs.
-
+The [formatting tests](../../../../tests/fpas/std/text/format.fpas) cover interpolation and runtime patterns.
 
 ## Integers
 

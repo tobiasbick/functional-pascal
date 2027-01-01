@@ -125,12 +125,11 @@ Use integer division for whole minutes and the remainder for seconds.
 program Duration;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 begin
   const Seconds: int64 := 125;
-  Console.WriteLn(Format.Int64(Seconds div 60, Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Seconds mod 60, Format.Radix.Decimal));
+  Console.WriteLn(Seconds div 60);
+  Console.WriteLn(Seconds mod 60);
 end;
 
 end program;

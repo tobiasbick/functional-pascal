@@ -2,10 +2,22 @@
 
 unit Native.Runtime.Wasm.Text;
 
+uses Native.Runtime.Assertions.Values as Rendering;
 uses Native.Runtime.Utf8 as Utf8;
 uses Native.Runtime.Wasm.Storage as Storage;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
+
+// Render the value and selector in Args for TypeId. Heap is the shared ABI context.
+// Return the managed string word. Only modules that render these values link this entry.
+@Rt.Entry('managed_intern')
+@Rt.Routine
+public function Display(Heap: Mem.Address; TypeId: uint64; Args: Mem.Address): uint64;
+begin
+  return Rendering.ConsoleText(
+    Heap, Mem.LoadU64(Args, cast 0 as uint64), TypeId, Mem.LoadAddress(Args, cast 8 as uint64)
+  );
+end function;
 
 // Encode Unicode scalar Code as UTF-8. Return zero for invalid input.
 @Rt.Routine

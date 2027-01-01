@@ -5,7 +5,6 @@ program TerminalRenderer;
 uses Std.Console as Console;
 uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Execution.Tasks as Tasks;
-uses Std.Text.Format as Format;
 
 function Render(
   Output: Console.TerminalOutput;
@@ -48,7 +47,7 @@ begin
       when Some(Console.Event.MouseDown(_, _, _)):
         discard Mailboxes.Offer(Lines, 'Click');
       when Some(Console.Event.Resized(const Area: Console.Dimensions)):
-        discard Mailboxes.Offer(Lines, 'Width ' + Format.Int64(Area.Columns, Format.Radix.Decimal));
+        discard Mailboxes.Offer(Lines, $'Width {Area.Columns}');
       when Some(_), None:
         null;
     end case;

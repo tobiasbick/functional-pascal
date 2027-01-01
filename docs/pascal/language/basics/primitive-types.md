@@ -97,12 +97,11 @@ Convert a scalar to its code point and back. The conversion preserves the charac
 program CodePoint;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 begin
   const Letter: char := 'A';
   const Code: int64 := cast Letter as int64;
-  Console.WriteLn(Format.Int64(Code, Format.Radix.Decimal));
+  Console.WriteLn(Code);
   Console.WriteLn(string.FromCodePoint(Code));
 end;
 

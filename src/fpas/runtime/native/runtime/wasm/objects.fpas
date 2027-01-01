@@ -2,7 +2,9 @@
 
 unit Native.Runtime.Wasm.Objects;
 
+uses Native.Runtime.Addressing as Addressing;
 uses Runtime as Rt;
+uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 // Report a numeric runtime failure identified by Code to the current instance.
@@ -18,6 +20,27 @@ public function Get(Heap: Mem.Address; Value: uint64): Mem.Address;
 begin
   discard Heap;
   return Mem.AddressFromBits(Value);
+end function;
+
+// Return the variant tag in the upper half of the kind word of Item.
+@Rt.Routine
+public function Tag(Item: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Item, Layout.ObjectKind) shr 32;
+end function;
+
+// Return the start of the field data or UTF-8 bytes of Item.
+@Rt.Routine
+public function Fields(Item: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Item, Layout.ObjectFields);
+end function;
+
+// Read field Index of Item. All wasm32 aggregate fields occupy one word.
+@Rt.Routine
+public function ReadField(Item: Mem.Address; Index: uint64): uint64;
+begin
+  return Mem.LoadU64(Item, Layout.ObjectFields + Index * Layout.WordSize);
 end function;
 
 end unit;

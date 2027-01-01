@@ -44,8 +44,9 @@ Constraints are `Equatable`, `Comparable`, `Numeric`, `Integral`, `Printable`, a
 (`Numeric` implies `Comparable` and `Printable`; `Comparable` implies
 `Equatable`; `Equatable` and `Error` imply `Printable`).
 `Integral` implies `Numeric` and accepts only signed and unsigned integers.
-Use `T: Printable` for direct [console output](../std/console.md#example) with
-`Console.WriteLn(Value)`. Callables and owned values fail this constraint.
+Use `where T: Printable` to pass a value to [`Console.WriteLn`](../std/console.md#example)
+or insert it in [`$'Item: {Value}'`](../language/basics/interpolation.md).
+Callables and owned values fail this constraint.
 Use [Std.Math.Complex](../std/math/complex.md) for complex numbers. Use complex values for both `Z` and `Point` in `Z * Z + Point`. Complex numbers have no ordering and do not satisfy `Numeric`.
 
 Use [Std.Math.Integer](../std/math/integer.md#explicit-overflow-handling) for

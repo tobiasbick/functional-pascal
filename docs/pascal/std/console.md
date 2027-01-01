@@ -16,8 +16,10 @@ Standard text output and interactive terminal sessions. Import as
 
 ## Rules
 
-- All four routines accept a [`Printable` value](../language/types/generics.md#type-constraints).
-  They write strings and characters directly. Records show field names and values.
+- Each routine accepts one [`Printable` value](../language/types/generics.md#type-constraints).
+  To combine values, use [string interpolation](../language/basics/interpolation.md) as in `Console.WriteLn($'{Name}: {Count}')`.
+  A field without a format code uses the same representation as direct console output.
+- The console writes strings and characters directly. Records show field names and values.
   Arrays use brackets. Enum values show the variant and any payload.
   Nested strings use double quotes. LF and CRLF start a new line with four spaces.
   Other control characters stay escaped. Nested characters use their scalar number.

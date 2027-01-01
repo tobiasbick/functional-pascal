@@ -136,6 +136,25 @@ begin
   ResultLiteral := false;
 end procedure;
 
+// Return the string register for the current checked Printable value without writing to a stream.
+public function PrintableText(): int64;
+requires ResultType <> 0;
+ensures (Register: int64): Register >= 0;
+begin
+  if ResultType = ImageWire.StringType then
+    return ResultRegister;
+  end if;
+
+  const Message: int64 := ImageRoutines.AddRegister(ImageWire.StringType);
+  const Operation: int64 := if ResultType = ImageWire.CharType then
+    ImageWire.OpStringChr
+  else
+    ImageWire.OpValueText
+  end if;
+  discard ImageRoutines.Emit(Operation, Message, ResultRegister, 0, 0);
+  return Message;
+end function;
+
 // Publish the resource at Slot of type SlotType as a borrowed expression result.
 public procedure LoadResource(Slot: int64; SlotType: int64);
 begin

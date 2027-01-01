@@ -2,7 +2,6 @@
 
 program BrowserDesktop;
 
-uses Std.Text.Format as Format;
 uses Std.Ui.Gui as Gui;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Views as Views;
@@ -73,7 +72,7 @@ begin
         Screen.Text('Name'),
         Screen.TextInput('name', State.Name, Rename),
         Screen.Text('Hello, ' + State.Name),
-        Screen.Text('Observations: ' + Format.Int64(State.Count, Format.Radix.Decimal)),
+        Screen.Text($'Observations: {State.Count}'),
         Screen.Row(
           [
             Screen.Button('count', 'Add observation', Message.Increment, true),

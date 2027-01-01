@@ -87,14 +87,13 @@ program ReadGreeting;
 uses Std.Console as Console;
 uses Std.Net.Sockets as Net;
 uses Std.Net.Tls as Tls;
-uses Std.Text.Format as Format;
 
 begin
   const At: Net.Endpoint := Net.Endpoint(Address := '192.0.2.1', Port := 443);
   using const Stream: Tls.TlsStream := Tls.Connect(At, 'example.test', 5000).Unwrap();
   const Channel: Tls.TlsChannel := Tls.Share(Stream).Unwrap();
   const Data: array of uint8 := Channel.Read(1024, 5000).Unwrap();
-  Console.WriteLn(Format.Int64(Data.Length(), Format.Radix.Decimal));
+  Console.WriteLn(Data.Length());
 end;
 
 end program;

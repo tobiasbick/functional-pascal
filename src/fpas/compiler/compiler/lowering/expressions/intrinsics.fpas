@@ -237,18 +237,7 @@ begin
 
     Val.Expected := 0;
     CompileExpression(Tree, Args.UnwrapLabel(Tree, ArgNodes[0]).ValueId);
-    var Message: int64 := Val.ResultRegister;
-    if Val.ResultType <> ImageWire.StringType then
-      Message := ImageRoutines.AddRegister(ImageWire.StringType);
-      const Operation: int64 := if Val.ResultType = ImageWire.CharType then
-        ImageWire.OpStringChr
-      else
-        ImageWire.OpValueText
-      end if;
-      discard ImageRoutines.Emit(Operation, Message, Val.ResultRegister, 0, 0);
-    end if;
-
-    EmitConsoleCall(Message, WriteLine, ErrorStream);
+    EmitConsoleCall(Val.PrintableText(), WriteLine, ErrorStream);
     return;
   end if;
 

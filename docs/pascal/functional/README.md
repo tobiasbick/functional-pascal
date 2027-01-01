@@ -24,7 +24,6 @@ program Weather;
 
 uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 type Reading = enum
   Offline;
@@ -77,7 +76,7 @@ procedure PrintTotal(Items: array of Report);
 begin
   case SumPositive(Items) of
     when Some(const Total: int64):
-      Console.WriteLn(Format.Int64(Total, Format.Radix.Decimal));
+      Console.WriteLn(Total);
     when None:
       Console.WriteLn('no measurements');
   end case;

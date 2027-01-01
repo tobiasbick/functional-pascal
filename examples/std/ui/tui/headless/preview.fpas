@@ -3,7 +3,6 @@
 program HeadlessPreview;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Tui.Frames as Frames;
 uses Std.Ui.Tui.Headless as Headless;
@@ -22,7 +21,7 @@ end function;
 
 function Screen(Model: int64; Size: Console.Dimensions): View;
 begin
-  return View.Button('add', 'Count: ' + Format.Int64(Model, Format.Radix.Decimal), 1, true);
+  return View.Button('add', $'Count: {Model}', 1, true);
 end function;
 
 procedure Run();

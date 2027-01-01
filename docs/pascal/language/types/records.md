@@ -111,7 +111,6 @@ The update preserves the original and copies the field that the method leaves un
 program Move;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 type Point = record
   public X: int64;
@@ -128,9 +127,9 @@ end record;
 begin
   const Start: Point := Point(X := 2, Y := 3);
   const Moved: Point := Start.Right();
-  Console.WriteLn(Format.Int64(Start.X, Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Moved.X, Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(Moved.Y, Format.Radix.Decimal));
+  Console.WriteLn(Start.X);
+  Console.WriteLn(Moved.X);
+  Console.WriteLn(Moved.Y);
 end;
 
 end program;

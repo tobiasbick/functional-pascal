@@ -1,0 +1,70 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#program-model)
+
+unit Compiler.Backend.Types.Layouts;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// A relative reference to a field or variant name in a value layout.
+public type NameRef = record
+  // Byte offset of the four-byte displacement in the output buffer.
+  public Site: uint64;
+  // Index of the UTF-8 name in the module string table.
+  public Index: uint64;
+end record;
+
+procedure Fields(
+  Out: Mem.Address;
+  StringCount: uint64;
+  FieldNames: array of uint64;
+  FieldTypes: array of uint64;
+  var Names: array of NameRef
+);
+begin
+  Buffer.U32(Out, cast FieldTypes.Length() as uint64);
+  for Index: int64 := 0 to FieldTypes.Length() - 1 do
+    const Name: uint64 := FieldNames[Index];
+    if Name < StringCount then
+      Names := Names + [NameRef(Site := Buffer.Length(Out), Index := Name)];
+    end if;
+
+    Buffer.U32(Out, 0);
+    Buffer.U32(Out, FieldTypes[Index]);
+  end for;
+end procedure;
+
+// Append the runtime layout of Desc to Out. StringCount bounds the optional field names.
+// Return the name references for the target to resolve relative to the end of each slot.
+public function Write(
+  Out: Mem.Address;
+  Desc: Program.TypeDesc;
+  StringCount: uint64
+): array of NameRef;
+requires Out <> Mem.NullAddress;
+begin
+  var Names: array of NameRef := [];
+  Buffer.U32(Out, Desc.Kind);
+  case Desc.Kind of
+    when Program.KindDistinct, Program.KindArray, Program.KindOption:
+      Buffer.U32(Out, Desc.First);
+    when Program.KindDictionary, Program.KindResult:
+      Buffer.U32(Out, Desc.First);
+      Buffer.U32(Out, Desc.Second);
+    when Program.KindRecord:
+      Fields(Out, StringCount, Desc.FieldNames, Desc.FieldTypes, var Names);
+    when Program.KindEnum:
+      for Variant: Program.VariantDesc in Desc.Variants do
+        Names := Names + [NameRef(Site := Buffer.Length(Out), Index := Variant.Name)];
+        Buffer.U32(Out, 0);
+        Fields(Out, StringCount, Variant.FieldNames, Variant.FieldTypes, var Names);
+      end for;
+    else
+      null;
+  end case;
+
+  return Names;
+end function;
+
+end unit;
+

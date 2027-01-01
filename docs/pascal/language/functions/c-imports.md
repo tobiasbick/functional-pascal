@@ -76,7 +76,6 @@ Both functions count bytes before the terminating zero. The four scalars in `caf
 program ByteCount;
 
 uses Std.Console as Console;
-uses Std.Text.Format as Format;
 
 library Host
   linux 'libc.so.6';
@@ -91,7 +90,7 @@ function ByteLength(Text: string): uint64 external Host name 'strlen';
 #endif
 begin
   const Text: string := 'café';
-  Console.WriteLn(Format.Int64(cast ByteLength(Text) as int64, Format.Radix.Decimal));
+  Console.WriteLn(ByteLength(Text));
 end;
 
 end program;

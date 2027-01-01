@@ -35,5 +35,17 @@ begin
   return Base;
 end function;
 
+// Copy Length UTF-8 bytes from Bytes into a new managed string and return its address.
+@Rt.Routine
+public function NewString(Bytes: Mem.Address; Length: uint64): Mem.Address;
+begin
+  const Result: Mem.Address := Create(Length, cast 1 as uint64, false);
+  if Length <> 0 then
+    Mem.Copy(Data(Result), Bytes, Length);
+  end if;
+
+  return Result;
+end function;
+
 end unit;
 

@@ -2,7 +2,6 @@
 
 program DesktopWindowEvents;
 
-uses Std.Text.Format as Format;
 uses Std.Text.Strings as Strings;
 uses Std.Ui.Gui as Gui;
 uses Std.Ui.Gui.Events as Events;
@@ -141,9 +140,7 @@ begin
     [
       Screen.Text('Scratch notes'),
       Screen.TextArea('notes', Current.Memo, Edited),
-      Screen.Text(
-        FocusStatus + '  |  Timer ticks: ' + Format.Int64(Current.Ticks, Format.Radix.Decimal)
-      ),
+      Screen.Text($'{FocusStatus}  |  Timer ticks: {Current.Ticks}'),
       Screen.Text(DropStatus),
       Screen.Button('close', 'Close', Message.WantsClose, true),
       Screen.Dialog(

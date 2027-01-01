@@ -3,7 +3,6 @@
 unit Native.Runtime.Comparison.Layout;
 
 uses Native.Runtime.Addressing as Addressing;
-uses Native.Runtime.Objects as Objects;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
@@ -12,21 +11,21 @@ uses Runtime.Memory as Mem;
 @Rt.Routine
 public function Table(Selector: Mem.Address): Mem.Address;
 begin
-  return Objects.RelativeAddress(Selector, cast 0 as uint64);
+  return Addressing.RelativeAddress(Selector, cast 0 as uint64);
 end function;
 
 // Read the root type ID from the selector.
 @Rt.Routine
 public function Root(Selector: Mem.Address): uint64;
 begin
-  return Objects.ReadU32(Selector, cast 4 as uint64);
+  return Addressing.ReadU32(Selector, cast 4 as uint64);
 end function;
 
 // Return the layout for descriptor Id in Types.
 @Rt.Routine
 public function Shape(Types: Mem.Address; Id: uint64): Mem.Address;
 begin
-  return Objects.RelativeAddress(Types, (Id - Layout.FirstTypeDescriptor) * cast 4 as uint64);
+  return Addressing.RelativeAddress(Types, (Id - Layout.FirstTypeDescriptor) * cast 4 as uint64);
 end function;
 
 // Return the first word of the selected variant in the enum layout Data.
@@ -38,7 +37,7 @@ begin
   while Skipped < Tag do
     Position := Addressing.At(
       Position,
-      (cast 1 as uint64 + Objects.ReadU32(Position, cast 4 as uint64)) * cast 8 as uint64
+      (cast 1 as uint64 + Addressing.ReadU32(Position, cast 4 as uint64)) * cast 8 as uint64
     );
     Skipped := Skipped + cast 1 as uint64;
   end while;
@@ -53,11 +52,11 @@ begin
   var Current: uint64 := Id;
   while Current >= Layout.FirstTypeDescriptor do
     const Data: Mem.Address := Shape(Types, Current);
-    if Objects.ReadU32(Data, cast 0 as uint64) <> cast 7 as uint64 then
+    if Addressing.ReadU32(Data, cast 0 as uint64) <> cast 7 as uint64 then
       break;
     end if;
 
-    Current := Objects.ReadU32(Data, cast 4 as uint64);
+    Current := Addressing.ReadU32(Data, cast 4 as uint64);
   end while;
 
   return Current;
@@ -74,7 +73,7 @@ begin
   end if;
 
   const Data: Mem.Address := Shape(Types, Stored);
-  const Kind: uint64 := Objects.ReadU32(Data, cast 0 as uint64);
+  const Kind: uint64 := Addressing.ReadU32(Data, cast 0 as uint64);
   var Base: Mem.Address := Addressing.At(Data, cast 4 as uint64);
   var Mask: uint64 := cast 0 as uint64;
   var Stride: uint64 := cast 4 as uint64;
@@ -87,7 +86,7 @@ begin
       Base := Addressing.At(VariantRow(Data, Tag), cast 4 as uint64);
     end if;
 
-    if Objects.ReadU32(Base, cast 0 as uint64) = cast 0 as uint64 then
+    if Addressing.ReadU32(Base, cast 0 as uint64) = cast 0 as uint64 then
       Mem.StoreAddress(Cursor, cast 0 as uint64, Mem.NullAddress);
       return;
     end if;
@@ -111,7 +110,7 @@ begin
     return cast 0 as uint64;
   end if;
 
-  return Objects.ReadU32(
+  return Addressing.ReadU32(
     Base,
     (Field and Mem.LoadU64(Cursor, cast 8 as uint64)) * Mem.LoadU64(Cursor, cast 16 as uint64)
   );

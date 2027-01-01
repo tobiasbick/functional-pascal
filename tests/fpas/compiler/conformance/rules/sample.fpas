@@ -57,7 +57,6 @@ begin
     'program Sample;'#10 + Imports + Shared + Declarations + #10'begin'#10 + Statements +
     #10'end;'#10'end program;'#10
   );
-  discard Harness.Compiler(Work.Directory, ['check', 'fixture.fpas'], 0);
   Harness.Compile(Work.Directory, 'fixture.fpas', 'program.elf');
 end procedure;
 

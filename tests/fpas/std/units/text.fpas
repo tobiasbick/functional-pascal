@@ -93,55 +93,6 @@ begin
 end procedure;
 
 @Test.Fact
-procedure LosslessLengthAndSpeedRoundTrip();
-begin
-  const Samples: array of float64 := [
-    0.0,
-    -0.0,
-    Math.MinPositive,
-    Math.MinNormal,
-    1001.0,
-    -42.125,
-    Math.MaxFinite
-  ];
-
-  for Value: float64 in Samples do
-    const LengthSerialized: string := UnitsText.SerializeLength(Units.Length.FromMeters(Value));
-    const LengthParsed: float64 := UnitsText.ParseLength(LengthSerialized).Unwrap().ToMeters();
-    Assert.Equal(Value, LengthParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(LengthParsed));
-
-    const SpeedSerialized: string := UnitsText.SerializeSpeed(
-      Units.Speed.FromMetersPerSecond(Value)
-    );
-    const SpeedParsed: float64 := UnitsText.ParseSpeed(
-      SpeedSerialized
-    ).Unwrap().ToMetersPerSecond();
-    Assert.Equal(Value, SpeedParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(SpeedParsed));
-  end for;
-end procedure;
-
-@Test.Fact
-procedure LosslessMassRoundTripAndNegativeRejection();
-begin
-  const Samples: array of float64 := [0.0, Math.MinPositive, 0.45359237, Math.MaxFinite];
-
-  for Value: float64 in Samples do
-    const Serialized: string := UnitsText.SerializeMass(Units.Mass.FromKilograms(Value));
-    const Parsed: float64 := UnitsText.ParseMass(Serialized).Unwrap().ToKilograms();
-    Assert.Equal(Value, Parsed);
-    Assert.IsFalse(Math.SignBit(Parsed));
-  end for;
-
-  const NegZeroMass: float64 := UnitsText.ParseMass('-0 kg').Unwrap().ToKilograms();
-  Assert.Equal(0.0, NegZeroMass);
-  Assert.IsFalse(Math.SignBit(NegZeroMass));
-
-  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseMass('-1 kg')));
-end procedure;
-
-@Test.Fact
 procedure LosslessDurationRoundTrip();
 begin
   const Samples: array of int128 := [
@@ -404,10 +355,17 @@ begin
   ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseMass('-5 kg')));
 end procedure;
 
+procedure CheckValue(Quantity: string; Expected: float64; Actual: float64);
+begin
+  if (Actual <> Expected) or (Math.SignBit(Actual) <> Math.SignBit(Expected)) then
+    Assert.Fail($"{Quantity} changed from {Expected} to {Actual} during the text round trip");
+  end if;
+end procedure;
+
 @Test.Fact
 procedure LosslessSignedQuantitiesRoundTrip();
 begin
-  const Samples: array of float64 := [
+  for Value: float64 in [
     0.0,
     -0.0,
     Math.MinPositive,
@@ -415,166 +373,146 @@ begin
     1001.0,
     -42.125,
     Math.MaxFinite
-  ];
-
-  for Value: float64 in Samples do
-    const CurrentParsed: float64 := UnitsText.ParseElectricCurrent(
-      UnitsText.SerializeElectricCurrent(Units.ElectricCurrent.FromAmperes(Value))
-    ).Unwrap().ToAmperes();
-    Assert.Equal(Value, CurrentParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(CurrentParsed));
-
-    const TempDiffParsed: float64 := UnitsText.ParseTemperatureDifference(
-      UnitsText.SerializeTemperatureDifference(Units.TemperatureDifference.FromKelvin(Value))
-    ).Unwrap().ToKelvin();
-    Assert.Equal(Value, TempDiffParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(TempDiffParsed));
-
-    const AreaParsed: float64 := UnitsText.ParseArea(
-      UnitsText.SerializeArea(Units.Area.FromSquareMeters(Value))
-    ).Unwrap().ToSquareMeters();
-    Assert.Equal(Value, AreaParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(AreaParsed));
-
-    const VolumeParsed: float64 := UnitsText.ParseVolume(
-      UnitsText.SerializeVolume(Units.Volume.FromCubicMeters(Value))
-    ).Unwrap().ToCubicMeters();
-    Assert.Equal(Value, VolumeParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(VolumeParsed));
-
-    const AngleParsed: float64 := UnitsText.ParseAngle(
-      UnitsText.SerializeAngle(Units.Angle.FromRadians(Value))
-    ).Unwrap().ToRadians();
-    Assert.Equal(Value, AngleParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(AngleParsed));
-
-    const AccelParsed: float64 := UnitsText.ParseAcceleration(
-      UnitsText.SerializeAcceleration(Units.Acceleration.FromMetersPerSecondSquared(Value))
-    ).Unwrap().ToMetersPerSecondSquared();
-    Assert.Equal(Value, AccelParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(AccelParsed));
-
-    const ForceParsed: float64 := UnitsText.ParseForce(
-      UnitsText.SerializeForce(Units.Force.FromNewtons(Value))
-    ).Unwrap().ToNewtons();
-    Assert.Equal(Value, ForceParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(ForceParsed));
-
-    const PressureParsed: float64 := UnitsText.ParsePressure(
-      UnitsText.SerializePressure(Units.Pressure.FromPascals(Value))
-    ).Unwrap().ToPascals();
-    Assert.Equal(Value, PressureParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(PressureParsed));
-
-    const EnergyParsed: float64 := UnitsText.ParseEnergy(
-      UnitsText.SerializeEnergy(Units.Energy.FromJoules(Value))
-    ).Unwrap().ToJoules();
-    Assert.Equal(Value, EnergyParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(EnergyParsed));
-
-    const TorqueParsed: float64 := UnitsText.ParseTorque(
-      UnitsText.SerializeTorque(Units.Torque.FromNewtonMeters(Value))
-    ).Unwrap().ToNewtonMeters();
-    Assert.Equal(Value, TorqueParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(TorqueParsed));
-
-    const PowerParsed: float64 := UnitsText.ParsePower(
-      UnitsText.SerializePower(Units.Power.FromWatts(Value))
-    ).Unwrap().ToWatts();
-    Assert.Equal(Value, PowerParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(PowerParsed));
-
-    const ChargeParsed: float64 := UnitsText.ParseElectricCharge(
-      UnitsText.SerializeElectricCharge(Units.ElectricCharge.FromCoulombs(Value))
-    ).Unwrap().ToCoulombs();
-    Assert.Equal(Value, ChargeParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(ChargeParsed));
-
-    const VoltageParsed: float64 := UnitsText.ParseVoltage(
-      UnitsText.SerializeVoltage(Units.Voltage.FromVolts(Value))
-    ).Unwrap().ToVolts();
-    Assert.Equal(Value, VoltageParsed);
-    Assert.Equal(Math.SignBit(Value), Math.SignBit(VoltageParsed));
+  ] do
+    const LengthText: string := UnitsText.SerializeLength(Units.Length.FromMeters(Value));
+    CheckValue('Length', Value, UnitsText.ParseLength(LengthText).Unwrap().ToMeters());
+    const SpeedText: string := UnitsText.SerializeSpeed(Units.Speed.FromMetersPerSecond(Value));
+    CheckValue('Speed', Value, UnitsText.ParseSpeed(SpeedText).Unwrap().ToMetersPerSecond());
+    const ElectricCurrentText: string := UnitsText.SerializeElectricCurrent(
+      Units.ElectricCurrent.FromAmperes(Value)
+    );
+    CheckValue(
+      'ElectricCurrent',
+      Value,
+      UnitsText.ParseElectricCurrent(ElectricCurrentText).Unwrap().ToAmperes()
+    );
+    const TemperatureDifferenceText: string := UnitsText.SerializeTemperatureDifference(
+      Units.TemperatureDifference.FromKelvin(Value)
+    );
+    CheckValue(
+      'TemperatureDifference',
+      Value,
+      UnitsText.ParseTemperatureDifference(TemperatureDifferenceText).Unwrap().ToKelvin()
+    );
+    const AreaText: string := UnitsText.SerializeArea(Units.Area.FromSquareMeters(Value));
+    CheckValue('Area', Value, UnitsText.ParseArea(AreaText).Unwrap().ToSquareMeters());
+    const VolumeText: string := UnitsText.SerializeVolume(Units.Volume.FromCubicMeters(Value));
+    CheckValue('Volume', Value, UnitsText.ParseVolume(VolumeText).Unwrap().ToCubicMeters());
+    const AngleText: string := UnitsText.SerializeAngle(Units.Angle.FromRadians(Value));
+    CheckValue('Angle', Value, UnitsText.ParseAngle(AngleText).Unwrap().ToRadians());
+    const AccelerationText: string := UnitsText.SerializeAcceleration(
+      Units.Acceleration.FromMetersPerSecondSquared(Value)
+    );
+    CheckValue(
+      'Acceleration',
+      Value,
+      UnitsText.ParseAcceleration(AccelerationText).Unwrap().ToMetersPerSecondSquared()
+    );
+    const ForceText: string := UnitsText.SerializeForce(Units.Force.FromNewtons(Value));
+    CheckValue('Force', Value, UnitsText.ParseForce(ForceText).Unwrap().ToNewtons());
+    const PressureText: string := UnitsText.SerializePressure(Units.Pressure.FromPascals(Value));
+    CheckValue('Pressure', Value, UnitsText.ParsePressure(PressureText).Unwrap().ToPascals());
+    const EnergyText: string := UnitsText.SerializeEnergy(Units.Energy.FromJoules(Value));
+    CheckValue('Energy', Value, UnitsText.ParseEnergy(EnergyText).Unwrap().ToJoules());
+    const TorqueText: string := UnitsText.SerializeTorque(Units.Torque.FromNewtonMeters(Value));
+    CheckValue('Torque', Value, UnitsText.ParseTorque(TorqueText).Unwrap().ToNewtonMeters());
+    const PowerText: string := UnitsText.SerializePower(Units.Power.FromWatts(Value));
+    CheckValue('Power', Value, UnitsText.ParsePower(PowerText).Unwrap().ToWatts());
+    const ElectricChargeText: string := UnitsText.SerializeElectricCharge(
+      Units.ElectricCharge.FromCoulombs(Value)
+    );
+    CheckValue(
+      'ElectricCharge',
+      Value,
+      UnitsText.ParseElectricCharge(ElectricChargeText).Unwrap().ToCoulombs()
+    );
+    const VoltageText: string := UnitsText.SerializeVoltage(Units.Voltage.FromVolts(Value));
+    CheckValue('Voltage', Value, UnitsText.ParseVoltage(VoltageText).Unwrap().ToVolts());
   end for;
 end procedure;
 
 @Test.Fact
 procedure LosslessNonnegativeQuantitiesRoundTripAndNegativeRejection();
 begin
-  const Samples: array of float64 := [0.0, Math.MinPositive, 18.015, Math.MaxFinite];
-
-  for Value: float64 in Samples do
-    const TempParsed: float64 := UnitsText.ParseTemperature(
-      UnitsText.SerializeTemperature(Units.Temperature.FromKelvin(Value))
-    ).Unwrap().ToKelvin();
-    Assert.Equal(Value, TempParsed);
-    Assert.IsFalse(Math.SignBit(TempParsed));
-
-    const AmountParsed: float64 := UnitsText.ParseAmountOfSubstance(
-      UnitsText.SerializeAmountOfSubstance(Units.AmountOfSubstance.FromMoles(Value))
-    ).Unwrap().ToMoles();
-    Assert.Equal(Value, AmountParsed);
-    Assert.IsFalse(Math.SignBit(AmountParsed));
-
-    const LuminousParsed: float64 := UnitsText.ParseLuminousIntensity(
-      UnitsText.SerializeLuminousIntensity(Units.LuminousIntensity.FromCandelas(Value))
-    ).Unwrap().ToCandelas();
-    Assert.Equal(Value, LuminousParsed);
-    Assert.IsFalse(Math.SignBit(LuminousParsed));
-
-    const CyclesParsed: float64 := UnitsText.ParseCycles(
-      UnitsText.SerializeCycles(Units.Cycles.FromCycles(Value))
-    ).Unwrap().ToCycles();
-    Assert.Equal(Value, CyclesParsed);
-    Assert.IsFalse(Math.SignBit(CyclesParsed));
-
-    const FreqParsed: float64 := UnitsText.ParseFrequency(
-      UnitsText.SerializeFrequency(Units.Frequency.FromHertz(Value))
-    ).Unwrap().ToHertz();
-    Assert.Equal(Value, FreqParsed);
-    Assert.IsFalse(Math.SignBit(FreqParsed));
-
-    const DensityParsed: float64 := UnitsText.ParseDensity(
-      UnitsText.SerializeDensity(Units.Density.FromKilogramsPerCubicMeter(Value))
-    ).Unwrap().ToKilogramsPerCubicMeter();
-    Assert.Equal(Value, DensityParsed);
-    Assert.IsFalse(Math.SignBit(DensityParsed));
-
-    const ResistanceParsed: float64 := UnitsText.ParseResistance(
-      UnitsText.SerializeResistance(Units.Resistance.FromOhms(Value))
-    ).Unwrap().ToOhms();
-    Assert.Equal(Value, ResistanceParsed);
-    Assert.IsFalse(Math.SignBit(ResistanceParsed));
-
-    const CapacitanceParsed: float64 := UnitsText.ParseCapacitance(
-      UnitsText.SerializeCapacitance(Units.Capacitance.FromFarads(Value))
-    ).Unwrap().ToFarads();
-    Assert.Equal(Value, CapacitanceParsed);
-    Assert.IsFalse(Math.SignBit(CapacitanceParsed));
-
-    const MolarMassParsed: float64 := UnitsText.ParseMolarMass(
-      UnitsText.SerializeMolarMass(Units.MolarMass.FromKilogramsPerMole(Value))
-    ).Unwrap().ToKilogramsPerMole();
-    Assert.Equal(Value, MolarMassParsed);
-    Assert.IsFalse(Math.SignBit(MolarMassParsed));
-
-    const AmountConcParsed: float64 := UnitsText.ParseAmountConcentration(
-      UnitsText.SerializeAmountConcentration(
-        Units.AmountConcentration.FromMolesPerCubicMeter(Value)
-      )
-    ).Unwrap().ToMolesPerCubicMeter();
-    Assert.Equal(Value, AmountConcParsed);
-    Assert.IsFalse(Math.SignBit(AmountConcParsed));
-
-    const MassConcParsed: float64 := UnitsText.ParseMassConcentration(
-      UnitsText.SerializeMassConcentration(
-        Units.MassConcentration.FromKilogramsPerCubicMeter(Value)
-      )
-    ).Unwrap().ToKilogramsPerCubicMeter();
-    Assert.Equal(Value, MassConcParsed);
-    Assert.IsFalse(Math.SignBit(MassConcParsed));
+  for Value: float64 in [0.0, Math.MinPositive, 0.45359237, Math.MaxFinite] do
+    const MassText: string := UnitsText.SerializeMass(Units.Mass.FromKilograms(Value));
+    CheckValue('Mass', Value, UnitsText.ParseMass(MassText).Unwrap().ToKilograms());
   end for;
 
+  for Value: float64 in [0.0, Math.MinPositive, 18.015, Math.MaxFinite] do
+    const TemperatureText: string := UnitsText.SerializeTemperature(
+      Units.Temperature.FromKelvin(Value)
+    );
+    CheckValue(
+      'Temperature',
+      Value,
+      UnitsText.ParseTemperature(TemperatureText).Unwrap().ToKelvin()
+    );
+    const AmountOfSubstanceText: string := UnitsText.SerializeAmountOfSubstance(
+      Units.AmountOfSubstance.FromMoles(Value)
+    );
+    CheckValue(
+      'AmountOfSubstance',
+      Value,
+      UnitsText.ParseAmountOfSubstance(AmountOfSubstanceText).Unwrap().ToMoles()
+    );
+    const LuminousIntensityText: string := UnitsText.SerializeLuminousIntensity(
+      Units.LuminousIntensity.FromCandelas(Value)
+    );
+    CheckValue(
+      'LuminousIntensity',
+      Value,
+      UnitsText.ParseLuminousIntensity(LuminousIntensityText).Unwrap().ToCandelas()
+    );
+    const CyclesText: string := UnitsText.SerializeCycles(Units.Cycles.FromCycles(Value));
+    CheckValue('Cycles', Value, UnitsText.ParseCycles(CyclesText).Unwrap().ToCycles());
+    const FrequencyText: string := UnitsText.SerializeFrequency(Units.Frequency.FromHertz(Value));
+    CheckValue('Frequency', Value, UnitsText.ParseFrequency(FrequencyText).Unwrap().ToHertz());
+    const DensityText: string := UnitsText.SerializeDensity(
+      Units.Density.FromKilogramsPerCubicMeter(Value)
+    );
+    CheckValue(
+      'Density',
+      Value,
+      UnitsText.ParseDensity(DensityText).Unwrap().ToKilogramsPerCubicMeter()
+    );
+    const ResistanceText: string := UnitsText.SerializeResistance(Units.Resistance.FromOhms(Value));
+    CheckValue('Resistance', Value, UnitsText.ParseResistance(ResistanceText).Unwrap().ToOhms());
+    const CapacitanceText: string := UnitsText.SerializeCapacitance(
+      Units.Capacitance.FromFarads(Value)
+    );
+    CheckValue(
+      'Capacitance',
+      Value,
+      UnitsText.ParseCapacitance(CapacitanceText).Unwrap().ToFarads()
+    );
+    const MolarMassText: string := UnitsText.SerializeMolarMass(
+      Units.MolarMass.FromKilogramsPerMole(Value)
+    );
+    CheckValue(
+      'MolarMass',
+      Value,
+      UnitsText.ParseMolarMass(MolarMassText).Unwrap().ToKilogramsPerMole()
+    );
+    const AmountConcentrationText: string := UnitsText.SerializeAmountConcentration(
+      Units.AmountConcentration.FromMolesPerCubicMeter(Value)
+    );
+    CheckValue(
+      'AmountConcentration',
+      Value,
+      UnitsText.ParseAmountConcentration(AmountConcentrationText).Unwrap().ToMolesPerCubicMeter()
+    );
+    const MassConcentrationText: string := UnitsText.SerializeMassConcentration(
+      Units.MassConcentration.FromKilogramsPerCubicMeter(Value)
+    );
+    CheckValue(
+      'MassConcentration',
+      Value,
+      UnitsText.ParseMassConcentration(MassConcentrationText).Unwrap().ToKilogramsPerCubicMeter()
+    );
+  end for;
+
+  CheckValue('Mass', 0.0, UnitsText.ParseMass('-0 kg').Unwrap().ToKilograms());
   Assert.IsFalse(Math.SignBit(UnitsText.ParseTemperature('-0 K').Unwrap().ToKelvin()));
   Assert.IsFalse(Math.SignBit(UnitsText.ParseAmountOfSubstance('-0 mol').Unwrap().ToMoles()));
   Assert.IsFalse(Math.SignBit(UnitsText.ParseLuminousIntensity('-0 cd').Unwrap().ToCandelas()));
@@ -593,6 +531,7 @@ begin
     Math.SignBit(UnitsText.ParseMassConcentration('-0 kg/m³').Unwrap().ToKilogramsPerCubicMeter())
   );
 
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseMass('-1 kg')));
   ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseTemperature('-1 K')));
   ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseTemperature('-273.16 °C')));
   ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseTemperature('-459.68 °F')));

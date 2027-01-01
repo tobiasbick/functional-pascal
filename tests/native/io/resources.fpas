@@ -11,24 +11,15 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 @Test.Fact
 procedure ScheduledReadCannotCaptureAnOwner();
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(
-    Work.Directory, 'capture.fpas',
+  Harness.RejectSource(
     'program Capture; uses Std.Execution.Tasks as Tasks; uses Std.Net.Sockets as Net;' +
     'function Check(Scope: Tasks.Scope): result of (boolean, Net.SocketError); begin ' +
     'using const Socket: Net.UdpSocket := try Net.BindUdp(Net.Endpoint(Address := ''127.0.0.1'', Port := 0));' +
     'discard Tasks.Start(Scope, function(): result of (Net.Datagram, Net.SocketError) begin ' +
     'return Net.ReceiveFrom(Socket, 1, 1000); end function); return Ok(true); end function;' +
-    'begin discard Tasks.Run(Check, 1); end; end program;'
+    'begin discard Tasks.Run(Check, 1); end; end program;',
+    ['FP3064: Closures cannot capture resource bindings']
   );
-  const Reason: string := 'FP3064: Closures cannot capture resource bindings';
-  const Checked: Harness.Execution := Harness.Compiler(
-    Work.Directory,
-    ['check', 'capture.fpas'],
-    1
-  );
-  Harness.ExpectText(Checked.Diagnostic, [Reason]);
-  Harness.Reject(Work.Directory, 'capture.fpas', [Reason]);
 end procedure;
 
 @Test.Fact

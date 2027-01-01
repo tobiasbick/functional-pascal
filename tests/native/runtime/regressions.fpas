@@ -9,6 +9,7 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Json as Json;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
 
 function JsonInt(Doc: Json.JsonDocument; Key: string): int64;
 begin
@@ -321,6 +322,7 @@ end procedure;
 public procedure HostRequestsAndBoundedCpuPoolDirect();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.InstallCompiler(Work.Directory);
   const RuntimeCopy: string := Harness.Join(Work.Directory, 'runtime');
   discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), RuntimeCopy).Unwrap();
   Harness.Write(
@@ -417,11 +419,15 @@ begin
     'end; end program;'#10
   );
 
-  discard Harness.Compiler(
+  discard Fixture.Run(
+    Compiler,
     RuntimeCopy,
     [
-      'build', '--runtime-root=.', '--runtime-cache-dir=../rtcache',
-      'direct_probe.fpas', Harness.Join(Work.Directory, 'direct_probe.exe')
+      'build',
+      '--std-root',
+      Harness.Join(Harness.Repository(), 'bin/std'),
+      'direct_probe.fpas',
+      Harness.Join(Work.Directory, 'direct_probe.exe')
     ],
     0
   );

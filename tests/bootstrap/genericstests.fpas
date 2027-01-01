@@ -286,9 +286,7 @@ end procedure;
 @Test.Fact
 procedure AcceptsNestedTypeArgumentsAndDictionaryLiterals();
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(
-    Work.Directory, 'fixture.fpas',
+  Bootstrap.RunBoth(
     'program Fixture;'#10
     'type Box of T = record public Value: T; end record;'#10
     'type Pair of (A, B) = record public Left: A; public Right: B; end record;'#10
@@ -300,12 +298,6 @@ begin
     '  if Answer.Unwrap().Left.Value <> 2 then panic(''wrong value''); end if;'#10
     'end; end program;'
   );
-
-  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
-  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
-  discard Harness.Compiler(Work.Directory, ['check', 'fixture.fpas'], 0);
-  Harness.Compile(Work.Directory, 'fixture.fpas', 'native.exe');
-  Harness.Run(Work.Directory, 'native.exe', [], 0, '', []);
 end procedure;
 
 end unit;

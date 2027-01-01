@@ -2,7 +2,6 @@
 
 unit Tests.Native.Toolchain.Cross;
 
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.File as File;
 uses Std.Process as Process;
@@ -11,6 +10,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Test.Native as Bytes;
 uses Std.Text.Json as Json;
+uses Std.Text.Json.Codec as Codec;
 uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
@@ -26,12 +26,7 @@ function JsonArchivePath(Report: string): string;
 begin
   const Document: Json.JsonDocument := Json.Parse(Report.ToUtf8Bytes()).Unwrap();
   const Node: int64 := Json.Field(Document, Document.Root, 'runtimeArchive').Unwrap();
-  case Document.GetNode(Node).Value of
-    when Json.JsonValue.StringValue(const Path: string):
-      return Path;
-    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
-      panic('Expected a runtimeArchive string');
-  end case;
+  return Codec.DecodeString(Document, Node, '$.runtimeArchive').Unwrap();
 end function;
 
 function PeWord(Data: array of uint8; Offset: int64; Width: int64): int64;
@@ -211,57 +206,48 @@ begin
 end function;
 
 @Test.Fact
-@Test.TimeLimit(600000)
-procedure CrossBuildsRuntimeArchivesForAllNativeTargets();
+@Test.TimeLimit(180000)
+procedure SelectsAndReusesRuntimeArchivesForAllNativeTargets();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const RuntimeRoot: string := Harness.Join(Work.Directory, 'runtime');
-  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), RuntimeRoot).Unwrap();
-  for Name: string in Dir.List(RuntimeRoot).Unwrap() do
-    if Strings.EndsWith(Name, '.fpar') or Strings.EndsWith(Name, '.fpar.inputs')
-      or Strings.EndsWith(Name, '.fpar.lock')
-    then
-      discard File.Delete(Harness.Join(RuntimeRoot, Name)).Unwrap();
-    end if;
-  end for;
-
-  const Targets: array of string := ['windows-x86_64', 'linux-x86_64', 'freebsd-x86_64'];
-  for TargetName: string in Targets do
-    const Build: Harness.Execution := Harness.Compiler(
-      Work.Directory,
-      [
-        'runtime', 'build', '--target', TargetName, '--force',
-        '--runtime-root', RuntimeRoot, '--runtime-cache-dir', 'rt-cache', '--json'
-      ],
-      0
-    );
-    Assert.ContainsText('"status":"built"', Build.Output);
-    const ArchivePath: string := JsonArchivePath(Build.Output);
-    Assert.IsTrue(Strings.EndsWith(ArchivePath, TargetName + '.fpar'));
-    Assert.IsTrue(Fs.Exists(ArchivePath).Unwrap());
-
-    const Header: array of uint8 := File.ReadBytes(ArchivePath).Unwrap();
-    const Magic: string := 'FPAS ARC archive 4 ' + TargetName;
-    const MagicBytes: array of uint8 := Magic.ToUtf8Bytes();
-    Assert.Equal(MagicBytes, Bytes.SliceBytes(Header, 10, MagicBytes.Length()));
-
-    const Reuse: Harness.Execution := Harness.Compiler(
-      Work.Directory,
-      [
-        'runtime', 'build', '--target', TargetName,
-        '--runtime-root', RuntimeRoot, '--runtime-cache-dir', 'rt-cache', '--json'
-      ],
-      0
-    );
-    Assert.ContainsText('"status":"reused"', Reuse.Output);
-  end for;
-
-  // A relocated compiler missing a non-host archive directs the caller to runtime build --target.
+  const RuntimeRoot: string := Harness.Join(Harness.Repository(), 'bin/runtime');
   const MissingTarget: string := if Process.Platform() = 'freebsd' then
     'linux-x86_64'
   else
     'freebsd-x86_64'
   end if;
+
+  // Bootstrap already built all targets. Exercise a fresh custom cache on one non-host target.
+  for TargetName: string in ['windows-x86_64', 'linux-x86_64', 'freebsd-x86_64'] do
+    const Args: array of string := ['runtime', 'build', '--target', TargetName, '--json'];
+    const Installed: string := Harness.Join(RuntimeRoot, TargetName + '.fpar');
+    const Header: array of uint8 := File.ReadBytes(Installed).Unwrap();
+    const Magic: array of uint8 := ('FPAS ARC archive 4 ' + TargetName).ToUtf8Bytes();
+    Assert.Equal(Magic, Bytes.SliceBytes(Header, 10, Magic.Length()));
+    const Report: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
+    Assert.ContainsText('"status":"reused"', Report.Output);
+    Assert.Equal(Installed, JsonArchivePath(Report.Output));
+
+    if TargetName = MissingTarget then
+      const Custom: array of string := Args + [
+        '--runtime-root',
+        RuntimeRoot,
+        '--runtime-cache-dir',
+        'rt-cache'
+      ];
+      const Build: Harness.Execution := Harness.Compiler(Work.Directory, Custom + ['--force'], 0);
+      Assert.ContainsText('"status":"built"', Build.Output);
+      const Path: string := JsonArchivePath(Build.Output);
+      Assert.NotEqual(Installed, Path);
+      Assert.IsTrue(Strings.EndsWith(Path, TargetName + '.fpar'));
+      Assert.Equal(Magic, Bytes.SliceBytes(File.ReadBytes(Path).Unwrap(), 10, Magic.Length()));
+      const Reuse: Harness.Execution := Harness.Compiler(Work.Directory, Custom, 0);
+      Assert.ContainsText('"status":"reused"', Reuse.Output);
+      Assert.Equal(Path, JsonArchivePath(Reuse.Output));
+    end if;
+  end for;
+
+  // The missing archive diagnostic must name the target to build.
   const SdkDir: string := Harness.Join(Work.Directory, 'relocated');
   discard Dir.CreateAll(Harness.Join(SdkDir, 'runtime')).Unwrap();
   const Relocated: string := Fixture.InstallCompiler(SdkDir);

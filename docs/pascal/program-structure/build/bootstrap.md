@@ -43,7 +43,9 @@ Use `fpas sdk test --all` to run the full suite and set a new baseline.
 
 The full suite builds the foreign test libraries and checks the C11 scalar and vector operations.
 FPAS checks [fpas.workspace](../../../../fpas.workspace) and runs the workspace tests.
-These include the [Stage 1 suites](bootstrap-source.md#tests) and [release verification tests](distribution.md#verification).
+These include the [Stage 1 suites](bootstrap-source.md#tests).
+The [SDK driver tests](../../../../tests/native/toolchain/builddriver.fpas) use small fixtures to check release verification and packaging.
+Only [distribution](distribution.md#verification) rebuilds the release candidate for a byte comparison.
 The native and CLI cases use the installed compiler in `bin/`.
 
 `fpas sdk clean` keeps the stable host, the installed SDK, native test tools and release packages.

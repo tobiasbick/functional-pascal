@@ -63,7 +63,7 @@ begin
   else
     Tests.Request()
   end if;
-  const Folder: string := try Compiler.Prepare(Snapshot, Dist or (Testing and (Work.Plan = None)));
+  const Folder: string := try Compiler.Prepare(Snapshot, Dist);
   const Files: dict of string to string := if Dist then
     try Verification.Verify(Snapshot, Folder)
   else

@@ -109,7 +109,7 @@ begin
     return Ok(Layout.Host);
   end if;
 
-  // Full tests and distribution compare the installed executable with a fresh Release build.
+  // Distribution compares the candidate with a fresh Release build.
   const Optimize: boolean := RequireRelease or not Build.ReuseIndex;
   const Stamp: string := Layout.Dev + 'program';
   const Prior: string := try Storage.Read(Stamp);

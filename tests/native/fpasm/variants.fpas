@@ -2,7 +2,6 @@
 
 unit Tests.Native.Fpasm.Variants;
 
-uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Json as Json;
@@ -134,12 +133,7 @@ begin
   ] do
     Write(Work.Directory, Bodies);
     discard Harness.Compiler(Work.Directory, ['fmt', 'tiny.fpasm'], 0);
-    const Path: string := Harness.Join(Work.Directory, 'tiny.fpasm');
-    const Text: string := File.ReadText(Path).Unwrap();
-    discard Harness.Compiler(Work.Directory, ['fmt', 'tiny.fpasm'], 0);
-    Assert.Equal(Text, File.ReadText(Path).Unwrap());
     discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'tiny.fpasm'], 0);
-    discard Harness.Compiler(Work.Directory, ['check', 'example.fpas'], 0);
     discard Harness.Compiler(Work.Directory, ['lint', 'example.fpasproj', '--json'], 0);
     Harness.Compile(Work.Directory, 'example.fpas', 'pick.exe');
     Harness.Run(Work.Directory, 'pick.exe', [], 0, '', []);

@@ -36,7 +36,7 @@ The [target paths](../../../../src/fpas/compiler/compiler/cli/commands/sdk/layou
    Development builds, guide generation, workspace checks and tests share one project cache.
    A private edit can use `bin/std` when the installed archive matches the host and all source files and manifests match the checkout.
    If a file differs, is missing or is new, the build reads `src/fpas/std`.
-   A full test run needs a Release compiler for the byte comparison. Release builds always select the checkout.
+   Both test modes can reuse the development compiler. Distribution requires a Release compiler and uses the checkout.
    The driver also optimizes the compiler when it must rebuild the standard library archive.
    The CLI checks the candidate executable and its runtime before publication.
 3. The [asset builder](../../../../src/fpas/compiler/compiler/cli/commands/sdk/assets.fpas) reuses compatible guides, CUI and the [standard library archive](unit-objects.md#prebuilt-standard-library-archive).

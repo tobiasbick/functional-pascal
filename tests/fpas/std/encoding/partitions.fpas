@@ -2,92 +2,196 @@
 
 unit Tests.Fpas.Std.Encoding.Partitions;
 
-uses Std.Collections.Arrays as Arrays;
 uses Std.Encoding.Base32 as Base32;
+uses Std.Encoding.Csv as Csv;
 uses Std.Encoding.Hex as Hex;
+uses Std.Encoding.Xml as Xml;
+uses Std.Math.Integer as Int;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
+uses Std.Test.Property as Property;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Lines as JsonLines;
 
-// Each interior boundary independently ends a chunk or extends it.
-procedure CheckSplits(
+// Each set bit ends a chunk. Exhaust the masks through one padded Base32 group.
+procedure CheckSplits of (S, E)(
   Input: array of uint8;
   Expected: array of uint8;
-  Stream: function(Chunks: array of array of uint8): array of uint8
+  Initial: S;
+  Feed: escaping function(var State: S; Chunk: array of uint8): result of (array of uint8, E);
+  Finish: escaping function(var State: S): result of (array of uint8, E)
 );
+where E: Error;
 begin
-  const Count: int64 := if Input.Length() = 0 then
-    1
-  else
-    1 shl (Input.Length() - 1)
-  end if;
-  for Mask: int64 := 0 to Count - 1 do
-    var Chunks: array of array of uint8 := [];
+  const Stream: function(
+    Mask: int64
+  ): result of (array of uint8, E) := function(Mask: int64): result of (array of uint8, E) begin
+    var State: S := Initial;
+    var Output: array of uint8 := [];
     var Start: int64 := 0;
     for I: int64 := 0 to Input.Length() - 1 do
       if (I = Input.Length() - 1) or ((Mask and (1 shl I)) <> 0) then
-        Chunks := Chunks + [Arrays.Slice(Input, Start, I + 1 - Start)];
+        Output := Output + (try Feed(var State, Input[Start..I]));
         Start := I + 1;
       end if;
     end for;
 
-    Assert.Equal(Expected, Stream(Chunks));
-  end for;
+    return Ok(Output + (try Finish(var State)));
+  end function;
+
+  const Last: int64 := (1 shl Int.Max(0, Input.Length() - 1)) - 1;
+  if Input.Length() <= 8 then
+    for Mask: int64 := 0 to Last do
+      Assert.Equal(Expected, Stream(Mask).Unwrap());
+    end for;
+
+    return;
+  end if;
+
+  const Settings: Property.Config := Property.Config(RootSeed := 4648, Cases := 32);
+  Property.AssertPassed(
+    Property.Run(
+      'stream-partitions', Settings, function(var Src: Property.Source): Property.Verdict begin
+        const Mask: int64 := Property.NextInt64(var Src, 0, Last).Unwrap();
+        const Actual: result of (array of uint8, E) := Stream(Mask);
+        if not Actual.IsOk() or (Actual.Unwrap() <> Expected) then
+          return Property.Verdict.Fail(
+            'partition',
+            $"Input length {Input.Length()}, split mask {Mask}"
+          );
+        end if;
+
+        return Property.Verdict.Pass;
+      end function
+    )
+  );
 end procedure;
 
 @Test.Fact
-procedure EveryShortHexAndBase32PartitionMatchesOneShot();
+procedure HexAndBase32PartitionsMatchOneShot();
 begin
   for Plain: string in ['', 'f', 'fo', 'foo', 'foob', 'fooba', 'foobar'] do
     const Data: array of uint8 := Plain.ToUtf8Bytes();
     const Digits: array of uint8 := Hex.Encode(Data).Unwrap();
-    for Decode: boolean in [false, true] do
-      CheckSplits(
-        if Decode then
-          Digits
-        else
-          Data
-        end if,
-        if Decode then
-          Data
-        else
-          Digits
-        end if,
-        function(Chunks: array of array of uint8): array of uint8 begin
-          var State: Hex.State := Hex.Start(Decode);
-          var Output: array of uint8 := [];
-          for Chunk: array of uint8 in Chunks do
-            Output := Output + Hex.Feed(var State, Chunk).Unwrap();
-          end for;
-
-          return Output + Hex.Finish(var State).Unwrap();
-        end function
-      );
-      for Policy: Base32.Padding in [Base32.Padding.Required, Base32.Padding.Omitted] do
-        const Wire: array of uint8 := Base32.Encode(Data, Policy).Unwrap();
-        CheckSplits(
-          if Decode then
-            Wire
-          else
-            Data
-          end if,
-          if Decode then
-            Data
-          else
-            Wire
-          end if,
-          function(Chunks: array of array of uint8): array of uint8 begin
-            var State: Base32.State := Base32.Start(Decode, Policy);
-            var Output: array of uint8 := [];
-            for Chunk: array of uint8 in Chunks do
-              Output := Output + Base32.Feed(var State, Chunk).Unwrap();
-            end for;
-
-            return Output + Base32.Finish(var State).Unwrap();
-          end function
-        );
-      end for;
+    CheckSplits(Data, Digits, Hex.Start(false), Hex.Feed, Hex.Finish);
+    CheckSplits(Digits, Data, Hex.Start(true), Hex.Feed, Hex.Finish);
+    for Policy: Base32.Padding in [Base32.Padding.Required, Base32.Padding.Omitted] do
+      const Wire: array of uint8 := Base32.Encode(Data, Policy).Unwrap();
+      CheckSplits(Data, Wire, Base32.Start(false, Policy), Base32.Feed, Base32.Finish);
+      CheckSplits(Wire, Data, Base32.Start(true, Policy), Base32.Feed, Base32.Finish);
     end for;
   end for;
+end procedure;
+
+function ReadCsv(
+  Data: array of uint8;
+  Size: int64
+): result of (array of array of string, Csv.CsvError);
+begin
+  var Reader: Csv.Reader := try Csv.NewReader(Csv.ReadOptions());
+  var Rows: array of array of string := [];
+  var At: int64 := 0;
+  while At < Data.Length() do
+    const Past: int64 := Int.Min(At + Size, Data.Length());
+    Rows := Rows + (try Csv.Feed(var Reader, Data[At..Past - 1]));
+    At := Past;
+  end while;
+
+  return Ok(Rows + (try Csv.Finish(var Reader)));
+end function;
+
+function ReadXml(Data: array of uint8; Size: int64): result of (array of Xml.Event, Xml.XmlError);
+begin
+  var Reader: Xml.Reader := try Xml.NewReader(Xml.DefaultReadOptions());
+  var Events: array of Xml.Event := [];
+  var At: int64 := 0;
+  while At < Data.Length() do
+    const Past: int64 := Int.Min(At + Size, Data.Length());
+    Events := Events + (try Xml.Feed(var Reader, Data[At..Past - 1]));
+    At := Past;
+  end while;
+
+  return Ok(Events + (try Xml.FinishReader(var Reader)));
+end function;
+
+function ReadLines(
+  Data: array of uint8;
+  Size: int64
+): result of (array of string, JsonLines.LineError);
+begin
+  var Reader: JsonLines.Reader := JsonLines.Reader();
+  var Docs: array of string := [];
+  var At: int64 := 0;
+  while At < Data.Length() do
+    const Past: int64 := Int.Min(At + Size, Data.Length());
+    const Chunk: array of uint8 := Data[At..Past - 1];
+    var Cursor: int64 := 0;
+    while Cursor < Chunk.Length() do
+      case (try JsonLines.Feed(var Reader, Chunk, var Cursor)) of
+        when Some(const Doc: Json.JsonDocument):
+          Docs := Docs + [Json.Serialize(Doc)];
+        when None:
+          null;
+      end case;
+    end while;
+
+    At := Past;
+  end while;
+
+  case (try JsonLines.Finish(var Reader)) of
+    when Some(const Tail: Json.JsonDocument):
+      return Ok(Docs + [Json.Serialize(Tail)]);
+    when None:
+      return Ok(Docs);
+  end case;
+end function;
+
+function CheckSizes of T(Text: string; Read: function(Data: array of uint8; Size: int64): T): T;
+where T: Equatable;
+begin
+  const Data: array of uint8 := Text.ToUtf8Bytes();
+  const Whole: T := Read(Data, Data.Length());
+  for Size: int64 := 1 to 7 do
+    Assert.Equal(Whole, Read(Data, Size));
+  end for;
+
+  return Whole;
+end function;
+
+@Test.Fact
+procedure FormatsPreserveDecodedValuesAndOffsetsAcrossChunkBoundaries();
+begin
+  Assert.IsTrue(CheckSizes('a,b'#10'c"d,e', ReadCsv) is Error(_));
+  Assert.IsTrue(CheckSizes('{"a":1,"b":"ok"}'#10'[1,2,3]'#10, ReadLines).IsOk());
+  Assert.IsTrue(CheckSizes('{"ok":true}'#10'{bad}', ReadLines) is Error(_));
+  Assert.IsTrue(CheckSizes('<root id="1"><item>hi</item></root>', ReadXml).IsOk());
+  Assert.IsTrue(CheckSizes('<root><unclosed></root>', ReadXml) is Error(_));
+
+  const Settings: Property.Config := Property.Config(RootSeed := 303, Cases := 20);
+  Property.AssertPassed(
+    Property.Run(
+      'format-chunk-invariance',
+      Settings,
+      function(var Src: Property.Source): Property.Verdict begin
+        const Size: int64 := Property.NextInt64(var Src, 1, 7).Unwrap();
+        const A: string := Property.NextAsciiString(var Src, 1, 6).Unwrap();
+        const B: string := Property.NextAsciiString(var Src, 1, 6).Unwrap();
+        const Rows: array of array of string := [[A, B], ['x', 'y']];
+        const Data: array of uint8 := Csv.Write(Rows, Csv.WriteOptions()).Unwrap();
+        const Expected: result of (array of array of string, Csv.CsvError) := Ok(Rows);
+        for Step: int64 in [1, 2, Size] do
+          if ReadCsv(Data, Step) <> Expected then
+            return Property.Verdict.Fail(
+              'csv-chunk-valid',
+              $"CSV round trip failed for chunk size {Step}"
+            );
+          end if;
+        end for;
+
+        return Property.Verdict.Pass;
+      end function
+    )
+  );
 end procedure;
 
 end unit;

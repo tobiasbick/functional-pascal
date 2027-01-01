@@ -90,8 +90,6 @@ begin
     'program Flow;'#10 + Declarations + #10'begin discard Subject(); end; end program;'
   );
   if Expected = 0 then
-    const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', FileName], 0);
-    Harness.ExpectText(Checked.Diagnostic, []);
     Harness.Compile(Work.Directory, FileName, 'flow.exe');
   else
     Harness.Reject(Work.Directory, FileName, ['Function may exit without returning a value']);

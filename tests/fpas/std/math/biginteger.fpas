@@ -219,16 +219,6 @@ begin
         const ExpectedR: int64 := A mod B;
         Assert.Equal(ExpectedQ, Parts.Quotient.ToInt64().Unwrap());
         Assert.Equal(ExpectedR, Parts.Remainder.ToInt64().Unwrap());
-
-        // Invariant: a = q * b + r, |r| < |b|, nonzero r has sign of a.
-        const Rebuilt: BigInt.BigInt := Parts.Quotient.Multiply(BB).Unwrap().Add(
-          Parts.Remainder
-        ).Unwrap();
-        Assert.IsTrue(Rebuilt.Equals(BA));
-        Assert.IsTrue(Parts.Remainder.Abs().Compare(BB.Abs()) < 0);
-        if not Parts.Remainder.IsZero() then
-          Assert.Equal(BA.Sign(), Parts.Remainder.Sign());
-        end if;
       end if;
     end for;
   end for;

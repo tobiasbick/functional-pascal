@@ -13,11 +13,7 @@ uses Std.Crypto.Random as CryptoRandom;
 uses Std.Diagnostics.Trace as Trace;
 uses Std.Encoding.Base32 as Base32;
 uses Std.Encoding.Base64 as Base64;
-uses Std.Encoding.Csv as Csv;
 uses Std.Encoding.Hex as Hex;
-uses Std.Encoding.Toml as Toml;
-uses Std.Encoding.Xml as Xml;
-uses Std.Encoding.Yaml as Yaml;
 uses Std.Execution.Atomics as Atomics;
 uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Execution.Mutex as Mutex;
@@ -32,15 +28,11 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Test.Property as Property;
 uses Std.Test.Simulation as Sim;
-uses Std.Text.Json as Json;
-uses Std.Text.Json.Lines as JsonLines;
 uses Std.Time as Time;
 
 type TaskVoidError = error
   Failed;
 end error;
-
-// --- Row 1: Binary and encoding ---
 
 @Test.Fact
 procedure BinaryFailedReadsPreserveCursorAndCodecsRoundTrip();
@@ -137,8 +129,6 @@ begin
 
   Property.AssertPassed(Report);
 end procedure;
-
-// --- Row 2: Diagnostics ---
 
 function FixedWall(): result of (Time.Instant, Time.IoError);
 begin
@@ -305,291 +295,6 @@ begin
   Property.AssertPassed(Report);
 end procedure;
 
-// --- Row 3: Formats ---
-
-function CsvErrorOffset(Err: Csv.CsvError): int64;
-begin
-  return case Err of
-    when Csv.CsvError.InvalidOption(const Offset: int64, _, _, _): Offset;
-    when Csv.CsvError.InvalidUtf8(const Offset: int64, _, _, _): Offset;
-    when Csv.CsvError.InvalidQuote(const Offset: int64, _, _, _): Offset;
-    when Csv.CsvError.UnterminatedQuote(const Offset: int64, _, _, _): Offset;
-    when Csv.CsvError.DuplicateHeader(const Offset: int64, _, _, _): Offset;
-    when Csv.CsvError.WidthMismatch(const Offset: int64, _, _, _): Offset;
-    when Csv.CsvError.LimitExceeded(const Offset: int64, _, _, _): Offset;
-    when Csv.CsvError.StreamClosed(const Offset: int64, _, _, _): Offset;
-  end case;
-end function;
-
-function FeedCsvChunked(
-  Data: array of uint8;
-  ChunkSize: int64
-): result of (array of array of string, int64);
-begin
-  var R: Csv.Reader := Csv.NewReader(Csv.ReadOptions()).Unwrap();
-  var Rows: array of array of string := [];
-  var Pos: int64 := 0;
-  while Pos < Data.Length() do
-    const Step: int64 := if Pos + ChunkSize > Data.Length() then
-      Data.Length() - Pos
-    else
-      ChunkSize
-    end if;
-    case Csv.Feed(var R, Data[Pos..Pos + Step - 1]) of
-      when Ok(const Batch: array of array of string):
-        Rows := Rows + Batch;
-      when Error(const Err: Csv.CsvError):
-        return Error(CsvErrorOffset(Err));
-    end case;
-
-    Pos := Pos + Step;
-  end while;
-
-  case Csv.Finish(var R) of
-    when Ok(const Tail: array of array of string):
-      return Ok(Rows + Tail);
-    when Error(const Err: Csv.CsvError):
-      return Error(CsvErrorOffset(Err));
-  end case;
-end function;
-
-function JsonLineErrorOffset(Err: JsonLines.LineError): int64;
-begin
-  return case Err of
-    when JsonLines.LineError.Invalid(_, const Position: int64, _): Position;
-    when JsonLines.LineError.TooLong(_, const Position: int64): Position;
-    when JsonLines.LineError.Closed(const Position: int64): Position;
-  end case;
-end function;
-
-function FeedJsonLinesChunked(
-  Data: array of uint8;
-  ChunkSize: int64
-): result of (array of string, int64);
-begin
-  var R: JsonLines.Reader := JsonLines.Reader();
-  var Docs: array of string := [];
-  var Pos: int64 := 0;
-  while Pos < Data.Length() do
-    const Step: int64 := if Pos + ChunkSize > Data.Length() then
-      Data.Length() - Pos
-    else
-      ChunkSize
-    end if;
-    const Chunk: array of uint8 := Data[Pos..Pos + Step - 1];
-    var Cursor: int64 := 0;
-    while Cursor < Chunk.Length() do
-      case JsonLines.Feed(var R, Chunk, var Cursor) of
-        when Ok(const MaybeDoc: option of Json.JsonDocument):
-          case MaybeDoc of
-            when Some(const Doc: Json.JsonDocument):
-              Docs := Docs + [Json.Serialize(Doc)];
-            when None:
-              null;
-          end case;
-        when Error(const Err: JsonLines.LineError):
-          return Error(JsonLineErrorOffset(Err));
-      end case;
-    end while;
-
-    Pos := Pos + Step;
-  end while;
-
-  case JsonLines.Finish(var R) of
-    when Ok(const MaybeDoc: option of Json.JsonDocument):
-      case MaybeDoc of
-        when Some(const Doc: Json.JsonDocument):
-          return Ok(Docs + [Json.Serialize(Doc)]);
-        when None:
-          return Ok(Docs);
-      end case;
-    when Error(const Err: JsonLines.LineError):
-      return Error(JsonLineErrorOffset(Err));
-  end case;
-end function;
-
-function XmlErrorOffset(Err: Xml.XmlError): int64;
-begin
-  return case Err of
-    when Xml.XmlError.Malformed(const Offset: int64, _, _, _): Offset;
-    when Xml.XmlError.LimitExceeded(const Offset: int64, _, _, _): Offset;
-    when Xml.XmlError.Unsupported(const Offset: int64, _, _, _): Offset;
-    when Xml.XmlError.Closed(const Offset: int64, _, _, _): Offset;
-  end case;
-end function;
-
-function FeedXmlChunked(
-  Data: array of uint8;
-  ChunkSize: int64
-): result of (array of Xml.Event, int64);
-begin
-  var R: Xml.Reader := Xml.NewReader(Xml.DefaultReadOptions()).Unwrap();
-  var Events: array of Xml.Event := [];
-  var Pos: int64 := 0;
-  while Pos < Data.Length() do
-    const Step: int64 := if Pos + ChunkSize > Data.Length() then
-      Data.Length() - Pos
-    else
-      ChunkSize
-    end if;
-    case Xml.Feed(var R, Data[Pos..Pos + Step - 1]) of
-      when Ok(const Batch: array of Xml.Event):
-        Events := Events + Batch;
-      when Error(const Err: Xml.XmlError):
-        return Error(XmlErrorOffset(Err));
-    end case;
-
-    Pos := Pos + Step;
-  end while;
-
-  case Xml.FinishReader(var R) of
-    when Ok(const Tail: array of Xml.Event):
-      return Ok(Events + Tail);
-    when Error(const Err: Xml.XmlError):
-      return Error(XmlErrorOffset(Err));
-  end case;
-end function;
-
-function ReassembleChunked(Data: array of uint8; ChunkSize: int64): array of uint8;
-begin
-  var Out: array of uint8 := [];
-  var Pos: int64 := 0;
-  while Pos < Data.Length() do
-    const Step: int64 := if Pos + ChunkSize > Data.Length() then
-      Data.Length() - Pos
-    else
-      ChunkSize
-    end if;
-    Out := Out + Data[Pos..Pos + Step - 1];
-    Pos := Pos + Step;
-  end while;
-
-  return Out;
-end function;
-
-@Test.Fact
-procedure FormatsPreserveDecodedValuesAndOffsetsAcrossChunkBoundaries();
-begin
-  var Settings: Property.Config := Property.DefaultConfig();
-  Settings.RootSeed := 303;
-  Settings.Cases := 20;
-
-  const Report: Property.RunReport := Property.Run(
-    'format-chunk-invariance',
-    Settings,
-    function(var Src: Property.Source): Property.Verdict begin
-      const ChunkSize: int64 := cast Property.NextUInt64(var Src, 1, 7).Unwrap() as int64;
-      const FieldA: string := Property.NextAsciiString(var Src, 1, 6).Unwrap();
-      const FieldB: string := Property.NextAsciiString(var Src, 1, 6).Unwrap();
-
-      // CSV valid sample.
-      const CsvBytes: array of uint8 := Csv.Write(
-        [[FieldA, FieldB], ['x', 'y']],
-        Csv.WriteOptions()
-      ).Unwrap();
-      const CsvWhole: result of (array of array of string, int64) := FeedCsvChunked(
-        CsvBytes,
-        CsvBytes.Length() + 1
-      );
-      if (FeedCsvChunked(CsvBytes, 1) <> CsvWhole) or (FeedCsvChunked(CsvBytes, 2) <> CsvWhole)
-        or (FeedCsvChunked(CsvBytes, ChunkSize) <> CsvWhole)
-      then
-        return Property.Verdict.Fail('csv-chunk-valid', 'CSV chunk split changed output');
-      end if;
-
-      // CSV invalid sample preserves first invalid offset.
-      const BadCsv: array of uint8 := ('a,b' + #10 + 'c"d,e').ToUtf8Bytes();
-      const BadCsvWhole: result of (array of array of string, int64) := FeedCsvChunked(
-        BadCsv,
-        BadCsv.Length() + 1
-      );
-      if (FeedCsvChunked(BadCsv, 1) <> BadCsvWhole) or (FeedCsvChunked(BadCsv, 2) <> BadCsvWhole)
-        or (FeedCsvChunked(BadCsv, ChunkSize) <> BadCsvWhole)
-      then
-        return Property.Verdict.Fail('csv-chunk-err', 'CSV chunk split changed error offset');
-      end if;
-
-      // JSON Lines valid and invalid samples.
-      const JsonlBytes: array of uint8 := ('{"a":1,"b":"ok"}' + #10 + '[1,2,3]' +
-        #10).ToUtf8Bytes();
-      const JsonlWhole: result of (array of string, int64) := FeedJsonLinesChunked(
-        JsonlBytes,
-        JsonlBytes.Length() + 1
-      );
-      if (FeedJsonLinesChunked(JsonlBytes, 1) <> JsonlWhole)
-        or (FeedJsonLinesChunked(JsonlBytes, 2) <> JsonlWhole)
-        or (FeedJsonLinesChunked(JsonlBytes, ChunkSize) <> JsonlWhole)
-      then
-        return Property.Verdict.Fail('jsonl-chunk-valid', 'JSONL chunk split changed output');
-      end if;
-
-      const BadJsonl: array of uint8 := ('{"ok":true}' + #10 + '{bad}').ToUtf8Bytes();
-      const BadJsonlWhole: result of (array of string, int64) := FeedJsonLinesChunked(
-        BadJsonl,
-        BadJsonl.Length() + 1
-      );
-      if (FeedJsonLinesChunked(BadJsonl, 1) <> BadJsonlWhole)
-        or (FeedJsonLinesChunked(BadJsonl, 2) <> BadJsonlWhole)
-        or (FeedJsonLinesChunked(BadJsonl, ChunkSize) <> BadJsonlWhole)
-      then
-        return Property.Verdict.Fail('jsonl-chunk-err', 'JSONL chunk split changed error offset');
-      end if;
-
-      // XML valid and malformed samples.
-      const XmlBytes: array of uint8 := '<root id="1"><item>hi</item></root>'.ToUtf8Bytes();
-      const XmlWhole: result of (array of Xml.Event, int64) := FeedXmlChunked(
-        XmlBytes,
-        XmlBytes.Length() + 1
-      );
-      if (FeedXmlChunked(XmlBytes, 1) <> XmlWhole) or (FeedXmlChunked(XmlBytes, 2) <> XmlWhole)
-        or (FeedXmlChunked(XmlBytes, ChunkSize) <> XmlWhole)
-      then
-        return Property.Verdict.Fail('xml-chunk-valid', 'XML chunk split changed events');
-      end if;
-
-      const BadXml: array of uint8 := '<root><unclosed></root>'.ToUtf8Bytes();
-      const BadXmlWhole: result of (array of Xml.Event, int64) := FeedXmlChunked(
-        BadXml,
-        BadXml.Length() + 1
-      );
-      if (FeedXmlChunked(BadXml, 1) <> BadXmlWhole) or (FeedXmlChunked(BadXml, 2) <> BadXmlWhole)
-        or (FeedXmlChunked(BadXml, ChunkSize) <> BadXmlWhole)
-      then
-        return Property.Verdict.Fail('xml-chunk-err', 'XML chunk split changed error offset');
-      end if;
-
-      // TOML and YAML chunk-reassembly consistency.
-      const TomlBytes: array of uint8 := ('name = "fpas"' + #10 + 'count = 3' + #10).ToUtf8Bytes();
-      const TomlWhole: Toml.TomlDocument := Toml.Parse(TomlBytes).Unwrap();
-      const TomlRe: Toml.TomlDocument := Toml.Parse(
-        ReassembleChunked(TomlBytes, ChunkSize)
-      ).Unwrap();
-      if Toml.Write(TomlWhole, Toml.DefaultWriteOptions()).Unwrap() <>
-        Toml.Write(TomlRe, Toml.DefaultWriteOptions()).Unwrap()
-      then
-        return Property.Verdict.Fail('toml-chunk', 'TOML output mismatch');
-      end if;
-
-      const YamlBytes: array of uint8 := ('name: fpas' + #10 + 'count: 3' + #10).ToUtf8Bytes();
-      const YamlWhole: Yaml.YamlDocument := Yaml.Parse(YamlBytes).Unwrap();
-      const YamlRe: Yaml.YamlDocument := Yaml.Parse(
-        ReassembleChunked(YamlBytes, ChunkSize)
-      ).Unwrap();
-      if Yaml.Write(YamlWhole, Yaml.DefaultWriteOptions()).Unwrap() <>
-        Yaml.Write(YamlRe, Yaml.DefaultWriteOptions()).Unwrap()
-      then
-        return Property.Verdict.Fail('yaml-chunk', 'YAML output mismatch');
-      end if;
-
-      return Property.Verdict.Pass;
-    end function
-  );
-
-  Property.AssertPassed(Report);
-end procedure;
-
-// --- Row 4: Compression and archives ---
-
 @Test.Fact
 procedure CompressionEnforcesAggregateOutputLimits();
 begin
@@ -719,8 +424,6 @@ begin
   Assert.Equal(SentinelContent, File.ReadText(SentinelPath).Unwrap());
 end procedure;
 
-// --- Row 5: Exact arithmetic ---
-
 @Test.Fact
 procedure BigIntDivRemAndBigFractionReductionLawsHold();
 begin
@@ -784,8 +487,6 @@ begin
 
   Property.AssertPassed(Report);
 end procedure;
-
-// --- Row 6: System services ---
 
 procedure HoldAndTimeoutMutex(LockObj: Mutex.Mutex);
 begin

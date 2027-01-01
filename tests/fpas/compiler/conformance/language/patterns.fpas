@@ -39,19 +39,11 @@ end procedure;
 @Test.Fact
 procedure RejectsAnUnknownHostTypeInAPattern();
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(
-    Work.Directory, 'fixture.fpas', 'program Fixture; uses Std.Process.Native as Native;'#10 +
-      'begin case Some(1) of when Some(const X: Native.Unknown): null; when None: null; end case; end; end program;'
+  Harness.RejectSource(
+    'program Fixture; uses Std.Process.Native as Native;'#10 +
+    'begin case Some(1) of when Some(const X: Native.Unknown): null; when None: null; end case; end; end program;',
+    ['Unknown type Native.Unknown']
   );
-  const Message: array of string := ['Unknown type Native.Unknown'];
-  const Checked: Harness.Execution := Harness.Compiler(
-    Work.Directory,
-    ['check', 'fixture.fpas'],
-    1
-  );
-  Harness.ExpectText(Checked.Diagnostic, Message);
-  Harness.Reject(Work.Directory, 'fixture.fpas', Message);
 end procedure;
 
 @Test.Fact
@@ -270,19 +262,10 @@ end procedure;
 )
 procedure CheckAndBuildRequireElseForOpenDomains(Declarations: string; Body: string);
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(
-    Work.Directory, 'fixture.fpas',
-    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;'
+  Harness.RejectSource(
+    'program Fixture;'#10 + Declarations + #10'begin'#10 + Body + #10'end;'#10'end program;',
+    ['Expected else']
   );
-  const Message: array of string := ['Expected else'];
-  const Checked: Harness.Execution := Harness.Compiler(
-    Work.Directory,
-    ['check', 'fixture.fpas'],
-    1
-  );
-  Harness.ExpectText(Checked.Diagnostic, Message);
-  Harness.Reject(Work.Directory, 'fixture.fpas', Message);
 end procedure;
 
 @Test.Fact

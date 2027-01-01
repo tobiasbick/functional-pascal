@@ -9,8 +9,12 @@ uses Std.Process as Process;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Test.Native as Bytes;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Codec as Codec;
+uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
 
 function HasImportName(Image: array of uint8; Name: string): boolean;
 begin
@@ -24,18 +28,13 @@ begin
   return false;
 end function;
 
+const ProcessSource: string := 'native/runtime/abi/process.fpas';
+
 procedure AddRuntimeProbe(Directory: string; Root: string; Increment: string);
 begin
-  const Path: string := Root + '/native/runtime/abi/process.fpas';
-  const Data: array of uint8 := File.ReadBytes(Harness.Join(Directory, Path)).Unwrap();
-  const EndUnit: array of uint8 := 'end unit;'.ToUtf8Bytes();
-  var Start: int64 := Data.Length() - EndUnit.Length();
-  while (Start >= 0) and (Bytes.SliceBytes(Data, Start, EndUnit.Length()) <> EndUnit) do
-    Start := Start - 1;
-  end while;
-
-  Assert.IsTrue(Start >= 0);
-
+  const Original: string := File.ReadText(
+    Harness.Join(Harness.Repository(), 'bin/runtime/' + ProcessSource)
+  ).Unwrap();
   const Probe: string := #10'#if target.os = ''windows'''#10 +
     'library ProbeLibrary windows ''kernel32.dll''; end library;'#10 +
     '@Rt.Routine function Called(): uint32 external ProbeLibrary name ''GetACP'';'#10 +
@@ -53,61 +52,54 @@ begin
     '  discard Process.Run(Execution.Heap(), cast 4 as uint64, Words); end procedure;'#10 +
     '@Rt.Routine public function ExitAddress(): Mem.Address; begin return Mem.Callback(ExitProbe); end function;'#10 +
     '@Rt.Routine public procedure CallExit(Code: uint8); begin ExitProbe(Code); end procedure;'#10;
-  Harness.WriteBytes(
+  Harness.Write(
     Directory,
-    Path,
-    Bytes.SliceBytes(Data, 0, Start) + Probe.ToUtf8Bytes() + EndUnit
+    Root + '/' + ProcessSource,
+    Strings.SplitOnce(Original, 'end unit;').Unwrap().Before + Probe + 'end unit;'#10
   );
 end procedure;
 
-// Builds three full runtime archives and one incremental archive.
-@Test.Fact
-@Test.TimeLimit(600000)
-procedure RuntimeOverrideResolvesFromTheWorkingDirectory();
+function ArchivePath(Report: string): string;
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Sdk: string := Harness.Join(Harness.Repository(), 'bin/runtime');
-  const Root: string := 'runtime override';
-  discard Dir.CopyTree(Sdk, Harness.Join(Work.Directory, Root)).Unwrap();
-  AddRuntimeProbe(Work.Directory, Root, '5');
+  const Document: Json.JsonDocument := Json.Parse(Report.ToUtf8Bytes()).Unwrap();
+  const Node: int64 := Json.Field(Document, Document.Root, 'runtimeArchive').Unwrap();
+  return Codec.DecodeString(Document, Node, '$.runtimeArchive').Unwrap();
+end function;
+
+// Use the same source and archive to test an application override of a shared entry.
+procedure CheckSharedBindings(Sdk: string);
+begin
+  const Imports: string := 'program App; uses Native.Runtime.Abi.Process as Shared; ' +
+    'uses Runtime as Rt; uses Runtime.Memory as Mem; ';
   Harness.Write(
-    Work.Directory, 'app.fpas',
-    'program App; uses Std.Process as Proc; begin Proc.SetExitCode(7); end; end program;'
+    Sdk, 'app.fpas', Imports +
+      'library C windows ''ucrtbase.dll''; linux ''libc.so.6''; freebsd ''libc.so.7''; end library; ' +
+      '@Rt.Routine procedure Stop(Code: int32) external C name ''_exit''; ' +
+      '@Rt.Routine @Rt.Entry(''set_exit_code'') procedure Pick(Code: uint8); begin Stop(cast Code as int32); end procedure; ' +
+      '@Rt.Routine procedure CheckBinding(); begin if Shared.ExitAddress() = Mem.Callback(Pick) then ' +
+      'Shared.CallExit(11); end if; end procedure; begin CheckBinding(); end; end program;'
   );
-  const Info: Harness.Execution := Harness.Compiler(
-    Work.Directory, ['--runtime-root', './' + Root, 'env', '--json'], 0
-  );
-  Assert.Equal('', Info.Diagnostic);
-  Assert.ContainsText('"runtimeRoot":' + Harness.JsonPath(Work.Directory, Root), Info.Output);
-  Assert.ContainsText(
-    '"runtimeSource":' + Harness.JsonPath(Work.Directory, Root + '/runtime.fpas'),
-    Info.Output
-  );
-  const Text: Harness.Execution := Harness.Compiler(
-    Work.Directory,
-    ['env', '--runtime-root=' + Root],
-    0
-  );
-  Assert.ContainsText('Runtime root      ' + Harness.Join(Work.Directory, Root), Text.Output);
-  Assert.ContainsText(
-    'Runtime source    ' + Harness.Join(Work.Directory, Root + '/runtime.fpas'),
-    Text.Output
-  );
-  const ForceArgs: array of string := [
-    'runtime', 'build', '--force', '--runtime-root=' + Root,
-    '--runtime-cache-dir=runtime-cache'
-  ];
-  const Forced: Harness.Execution := Harness.Compiler(Work.Directory, ForceArgs, 0);
-  Assert.ContainsText('Built ', Forced.Output);
   const Args: array of string := [
     'build',
-    '--progress=jsonl',
-    '--runtime-cache-dir=runtime-cache',
-    '--runtime-root=' + Root,
+    '--runtime-root=.',
+    '--runtime-cache-dir=../runtime-cache',
     'app.fpas',
     'app.exe'
   ];
-  const Build: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
+  discard Harness.Compiler(Sdk, Args, 0);
+  Harness.Run(Sdk, 'app.exe', [], 11, '', []);
+  Harness.Write(
+    Sdk, 'app.fpas', Imports +
+      '@Rt.Routine @Rt.Entry(''set_exit_code'') procedure Pick(Code: uint8); begin Mem.Free(Mem.NullAddress); end procedure; ' +
+      '@Rt.Routine @Rt.Entry(''raw_free'') procedure Release(Base: Mem.Address); begin discard Shared.ExitAddress(); end procedure; ' +
+      'begin null; end; end program;'
+  );
+  const Rejected: Harness.Execution := Harness.Compiler(Sdk, Args, 1);
+  Assert.ContainsText('A runtime entry cannot call itself', Rejected.Diagnostic);
+end procedure;
+
+procedure CheckProbe(Directory: string; Build: Harness.Execution);
+begin
   Assert.ContainsText('"name":"Native.Runtime.Abi.Process.ExitProbe"', Build.Diagnostic);
   Assert.DoesNotContainText('UnusedProbe', Build.Diagnostic);
   const Called: string := if Process.Platform() = 'windows' then
@@ -122,37 +114,100 @@ begin
   end if;
   Assert.ContainsText('"name":"' + Called + '"', Build.Diagnostic);
   Assert.DoesNotContainText('"name":"' + Skipped + '"', Build.Diagnostic);
-  const Image: array of uint8 := File.ReadBytes(Harness.Join(Work.Directory, 'app.exe')).Unwrap();
+  const Image: array of uint8 := File.ReadBytes(Harness.Join(Directory, 'app.exe')).Unwrap();
   Assert.IsTrue(HasImportName(Image, Called));
   Assert.IsFalse(HasImportName(Image, Skipped));
-  Harness.Run(Work.Directory, 'app.exe', [], 12, '', []);
-  const SameArchive: Harness.Execution := Harness.Compiler(Work.Directory, ForceArgs, 0);
-  Assert.ContainsText('Built ', SameArchive.Output);
-  const Reused: Harness.Execution := Harness.Compiler(Work.Directory, Args, 0);
-  Assert.ContainsText('target.reused', Reused.Diagnostic);
+  Harness.Run(Directory, 'app.exe', [], 12, '', []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure RuntimeOverrideResolvesFromTheWorkingDirectory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Sdk: string := Harness.Join(Harness.Repository(), 'bin/runtime');
+  const Root: string := 'runtime override';
+  discard Dir.CopyTree(Sdk, Harness.Join(Work.Directory, Root)).Unwrap();
+  AddRuntimeProbe(Work.Directory, Root, '5');
+  Harness.Write(
+    Work.Directory, 'app.fpas',
+    'program App; uses Std.Process as Proc; begin Proc.SetExitCode(7); end; end program;'
+  );
+  Harness.Write(
+    Work.Directory, 'suite.fpasproj',
+    '{"version":1,"kind":"tests","name":"runtime-root","entries":["app.fpas"]}'
+  );
+
+  const Cache: string := '--runtime-cache-dir=runtime-cache';
+  const Environment: dict of string to string := ['FPAS_RUNTIME_ROOT': './' + Root];
+  const Info: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['env', '--json', Cache], Environment, ['FPAS_STD_ROOT'], 0
+  );
+  Assert.Equal('', Info.Diagnostic);
+  Assert.ContainsText('"runtimeRoot":' + Harness.JsonPath(Work.Directory, Root), Info.Output);
+  Assert.ContainsText(
+    '"runtimeSource":' + Harness.JsonPath(Work.Directory, Root + '/runtime.fpas'),
+    Info.Output
+  );
+  const Archive: string := ArchivePath(Info.Output);
+  Assert.IsFalse(Fs.Exists(Archive).Unwrap());
+  const Text: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['env', '--runtime-root=' + Root],
+    0
+  );
+  Assert.ContainsText('Runtime root      ' + Harness.Join(Work.Directory, Root), Text.Output);
+  Assert.ContainsText(
+    'Runtime source    ' + Harness.Join(Work.Directory, Root + '/runtime.fpas'),
+    Text.Output
+  );
+
+  const Args: array of string := ['build', '--progress=jsonl', Cache, 'app.fpas', 'app.exe'];
+  const Build: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, Args, Environment, ['FPAS_STD_ROOT'], 0
+  );
+  Assert.IsTrue(Fs.Exists(Archive).Unwrap());
+  Assert.IsTrue(Fs.Exists(Archive + '.inputs').Unwrap());
+  CheckProbe(Work.Directory, Build);
+
+  const Flag: string := '--runtime-root=' + Root;
+  const Runtime: array of string := ['runtime', 'build', Flag, Cache];
+  const Reused: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory,
+    Runtime + ['--json'],
+    ['FPAS_RUNTIME_ROOT': 'invalid runtime'],
+    ['FPAS_STD_ROOT'],
+    0
+  );
+  Assert.ContainsText('"status":"reused"', Reused.Output);
+  Assert.Equal(Archive, ArchivePath(Reused.Output));
+  const Tested: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, ['test', 'suite.fpasproj', '--json', Cache], Environment, ['FPAS_STD_ROOT'], 1
+  );
+  Assert.ContainsText('"exitCode":12', Tested.Output);
+
+  const Forced: Harness.Execution := Harness.Compiler(Work.Directory, Runtime + ['--force'], 0);
+  Assert.ContainsText('Built ', Forced.Output);
+  Assert.ContainsText(
+    'target.reused',
+    Harness.Compiler(Work.Directory, Args + [Flag], 0).Diagnostic
+  );
+  CheckSharedBindings(Harness.Join(Work.Directory, Root));
 
   discard Dir.CopyTree(Sdk, Harness.Join(Work.Directory, 'other-runtime')).Unwrap();
   AddRuntimeProbe(Work.Directory, 'other-runtime', '9');
-  const SwitchArgs: array of string := [
-    'build', '--progress=jsonl', '--runtime-cache-dir=runtime-cache',
-    '--runtime-root=other-runtime', 'app.fpas', 'app.exe'
-  ];
-  const Switched: Harness.Execution := Harness.Compiler(Work.Directory, SwitchArgs, 0);
+  const Switched: Harness.Execution := Harness.Compiler(
+    Work.Directory, Args + ['--runtime-root=other-runtime'], 0
+  );
   Assert.ContainsText('target.built', Switched.Diagnostic);
   Harness.Run(Work.Directory, 'app.exe', [], 16, '', []);
 
-  const Edited: string := 'third-runtime';
-  discard Dir.CopyTree(Sdk, Harness.Join(Work.Directory, Edited)).Unwrap();
-  const Source: string := 'native/runtime/abi/process.fpas';
-  AddRuntimeProbe(Work.Directory, Edited, '13');
-  Harness.WriteBytes(
-    Work.Directory, 'other-runtime/' + Source, File.ReadBytes(
-      Harness.Join(Work.Directory, Edited + '/' + Source)
-    ).Unwrap()
+  AddRuntimeProbe(Work.Directory, 'other-runtime', '13');
+  const Changed: Harness.Execution := Harness.CompilerWithEnv(
+    Work.Directory, Args, ['FPAS_RUNTIME_ROOT': 'other-runtime'], ['FPAS_STD_ROOT'], 0
   );
-  const Changed: Harness.Execution := Harness.Compiler(Work.Directory, SwitchArgs, 0);
   Assert.ContainsText(
-    '"phase":"check","file":' + Harness.JsonPath(Work.Directory, 'other-runtime/' + Source),
+    '"phase":"check","file":' + Harness.JsonPath(Work.Directory, 'other-runtime/' + ProcessSource),
     Changed.Diagnostic
   );
   Assert.ContainsText(
@@ -184,59 +239,22 @@ begin
   Harness.Run(Work.Directory, 'app.exe', [], 17, '', []);
 end procedure;
 
-// Builds a full runtime archive from changed runtime sources.
 @Test.Fact
-@Test.TimeLimit(600000)
-procedure SharedRuntimeDependenciesRetainTheirAbiBindings();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Sdk: string := Harness.Join(Work.Directory, 'runtime');
-  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), Sdk).Unwrap();
-  AddRuntimeProbe(Work.Directory, 'runtime', '5');
-  const Imports: string := 'program App; uses Native.Runtime.Abi.Process as Shared; ' +
-    'uses Runtime as Rt; uses Runtime.Memory as Mem; ';
-  Harness.Write(
-    Sdk, 'app.fpas', Imports +
-      'library C windows ''ucrtbase.dll''; linux ''libc.so.6''; freebsd ''libc.so.7''; end library; ' +
-      '@Rt.Routine procedure Stop(Code: int32) external C name ''_exit''; ' +
-      '@Rt.Routine @Rt.Entry(''set_exit_code'') procedure Pick(Code: uint8); begin Stop(cast Code as int32); end procedure; ' +
-      '@Rt.Routine procedure CheckBinding(); begin if Shared.ExitAddress() = Mem.Callback(Pick) then ' +
-      'Shared.CallExit(11); end if; end procedure; begin CheckBinding(); end; end program;'
-  );
-  const Args: array of string := [
-    'build',
-    '--runtime-root=.',
-    '--runtime-cache-dir=../cache',
-    'app.fpas',
-    'app.exe'
-  ];
-  discard Harness.Compiler(Sdk, Args, 0);
-  Harness.Run(Sdk, 'app.exe', [], 11, '', []);
-  Harness.Write(
-    Sdk, 'app.fpas', Imports +
-      '@Rt.Routine @Rt.Entry(''set_exit_code'') procedure Pick(Code: uint8); begin Mem.Free(Mem.NullAddress); end procedure; ' +
-      '@Rt.Routine @Rt.Entry(''raw_free'') procedure Release(Base: Mem.Address); begin discard Shared.ExitAddress(); end procedure; ' +
-      'begin null; end; end program;'
-  );
-  const Rejected: Harness.Execution := Harness.Compiler(Sdk, Args, 1);
-  Assert.ContainsText('A runtime entry cannot call itself', Rejected.Diagnostic);
-end procedure;
-
-@Test.Fact
-@Test.TimeLimit(180000)
 procedure NativeClocksWriteOneWord();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
+  const Compiler: string := Fixture.InstallCompiler(Work.Directory);
   const Root: string := Harness.Join(Work.Directory, 'runtime');
-  const Source: string := Harness.Join(
-    Harness.Repository(),
-    'tests/native/runtime/clock_storage.fpas'
-  );
-  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), Root).Unwrap();
-  Harness.Write(Root, 'clock.fpas', File.ReadText(Source).Unwrap());
-  discard Harness.Compiler(
+  const Repo: string := Harness.Repository();
+  discard Dir.CopyTree(Harness.Join(Repo, 'bin/runtime'), Root).Unwrap();
+  discard File.Copy(
+    Harness.Join(Repo, 'tests/native/runtime/clock_storage.fpas'),
+    Harness.Join(Root, 'clock.fpas')
+  ).Unwrap();
+  discard Fixture.Run(
+    Compiler,
     Root,
-    ['build', '--runtime-root=.', '--runtime-cache-dir=../cache', 'clock.fpas', 'clock.exe'],
+    ['build', '--std-root', Harness.Join(Repo, 'bin/std'), 'clock.fpas', 'clock.exe'],
     0
   );
   Harness.Run(Root, 'clock.exe', [], 0, '', []);

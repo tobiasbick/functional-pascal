@@ -240,7 +240,6 @@ begin
     'program App; uses Boxes as M; begin var B: M.Box := M.Box(Step := 3); B.Step := B.Step + 1;'#10 +
     'if M.Next(B) <> 7 then panic(''wrong count''); end if; end; end program;'
   );
-  discard Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 0);
   Harness.Compile(Work.Directory, 'main.fpas', 'program.elf');
   Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
   discard Harness.Compiler(Work.Directory, ['check', 'main.fpas'], 0);

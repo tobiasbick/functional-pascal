@@ -25,19 +25,11 @@ end procedure;
 @Test.Fact
 procedure RuntimeInvokeRequiresRuntimeRoutine();
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(
-    Work.Directory, 'bad-invoke.fpas',
+  Harness.RejectSource(
     'program BadInvoke;'#10'uses Runtime.Memory as Mem;'#10
-    'begin discard Mem.Invoke(Mem.NullAddress, Mem.NullAddress, cast 0 as uint64); end;'#10'end program;'#10
+    'begin discard Mem.Invoke(Mem.NullAddress, Mem.NullAddress, cast 0 as uint64); end;'#10'end program;'#10,
+    ['Invoke requires a runtime routine']
   );
-  const Checked: Harness.Execution := Harness.Compiler(
-    Work.Directory,
-    ['check', 'bad-invoke.fpas'],
-    1
-  );
-  Harness.ExpectText(Checked.Diagnostic, ['Invoke requires a runtime routine']);
-  Harness.Reject(Work.Directory, 'bad-invoke.fpas', ['Invoke requires a runtime routine']);
 end procedure;
 
 @Test.Fact
@@ -111,17 +103,13 @@ procedure RuntimeCallbackRejectsInvalidRoutines(
   Message: string
 );
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(
-    Work.Directory, 'bad.fpas',
+  Harness.RejectSource(
     'program Bad;'#10'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10 +
     TargetAnnotation + #10'procedure Target(); begin null; end procedure;'#10 +
     CallerAnnotation + #10'function AddressOfTarget(): Mem.Address;'#10 +
-    'begin return Mem.Callback(Target); end function;'#10'begin discard AddressOfTarget(); end; end program;'
+    'begin return Mem.Callback(Target); end function;'#10'begin discard AddressOfTarget(); end; end program;',
+    [Message]
   );
-  const Checked: Harness.Execution := Harness.Compiler(Work.Directory, ['check', 'bad.fpas'], 1);
-  Harness.ExpectText(Checked.Diagnostic, [Message]);
-  Harness.Reject(Work.Directory, 'bad.fpas', [Message]);
 end procedure;
 
 @Test.Fact

@@ -31,15 +31,8 @@ Stage 1 reads the compiler project and the standard library from the checkout.
 
 Stage 1 builds the [runtime archive](../build/runtime-archive.md) and the native compiler with the [FPAS backend](native-backend.md).
 The runtime entry program is [runtime.fpas](../../../../src/fpas/runtime/runtime.fpas).
-For [distribution](../build/distribution.md#verification), that compiler rebuilds the runtime and then itself.
-Both outputs must match the Stage 1 outputs byte for byte.
-
-```sh
-bin/fpas test --timeout-ms 600000 --filter PublishedCompilerReproducesItself tests/native/native-tests.fpasproj
-```
-
-The test builds the compiler from its source in a fresh directory and compares
-the resulting executable with the published compiler byte for byte.
+For [distribution](../build/distribution.md#verification), the Release compiler rebuilds the runtime and then itself.
+Both outputs must match the release candidate byte for byte.
 
 ## Compiler IR
 
@@ -353,7 +346,7 @@ bin/fpas build tests/native/numerics/mandelbrot.fpas .bootstrap/mandelbrot-nativ
 - [Multiline console values, assertion reports and JSON tests](../../../../tests/native/toolchain/multiline.fpas)
 - [Cache directory, ownership, and recovery tests](../../../../tests/native/toolchain/cache.fpas)
 - [Project and workspace tests](../../../../tests/native/toolchain/toolchain.fpas)
-- [PE32+ entry, compiler self-build, and SDK publication tests](../../../../tests/native/toolchain/publication.fpas)
+- [PE32+ entry and SDK publication tests](../../../../tests/native/toolchain/publication.fpas)
 - [Installed SDK guides and runtime archive tests](../../../../tests/native/toolchain/installedsdk.fpas)
 - [Runtime source selection and ABI tests](../../../../tests/native/toolchain/runtimesources.fpas)
 - [Stream and renderer tests](../../../../tests/native/process/streams.fpas)

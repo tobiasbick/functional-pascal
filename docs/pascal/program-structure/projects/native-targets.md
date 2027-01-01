@@ -23,7 +23,8 @@ bin/fpas build --target freebsd-x86_64 hello.fpas ./hello-freebsd
 ```
 
 Use `windows`, `linux`, `macos`, and `freebsd` tags inside `library ... end library;` declarations for cross-target C imports.
-See the [cross-compilation tests](../../../../tests/native/toolchain/cross.fpas) for archive, PE32+, and ELF verification.
+The [cross-compilation tests](../../../../tests/native/toolchain/cross.fpas) check all installed archives, PE32+ and ELF output.
+They also build a runtime in a separate cache for one non-host target and check that the compiler reuses it.
 
 ## Add a target
 
@@ -47,10 +48,9 @@ For targets that can run the compiler, follow these steps.
    structure sizes and offsets against the
    [shared runtime layouts](../compiler/native-layout.md).
    Check the [C support headers](../build/snapshot.md#shared-c-support) and generate a snapshot for the host.
-4. Update the CUI build and [distribution](../build/distribution.md) for the target's
-   library and executable names. Run
-   [full verification](../build/bootstrap.md#verify-a-change) on the target. It builds
-   and starts native programs and compares the published compiler with its self-build.
+4. Update the CUI build and [distribution](../build/distribution.md) for the target's library and executable names.
+   Run [full verification](../build/bootstrap.md#verify-a-change) on the target to build and start native programs.
+   Run [release verification](../build/distribution.md#verification) to compare the compiler and runtime with their self-builds.
 
 ## FreeBSD on x86-64
 

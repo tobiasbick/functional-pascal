@@ -34,7 +34,7 @@ It writes the archive and its input record to temporary files beside their
 destinations. It publishes each completed file with one rename.
 The compiler [inlines small runtime routines](../compiler/native-backend.md#runtime-inlining) before it writes the members.
 The archive content digest is part of the executable cache identity.
-See the [runtime environment test](../../../../tests/native/toolchain/runtimeenvironment.fpas).
+The [runtime override test](../../../../tests/native/toolchain/runtimesources.fpas) checks both ways to select the same archive.
 
 ## Members and references
 

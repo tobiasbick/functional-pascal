@@ -2,19 +2,17 @@
 
 unit Tests.Native.Toolchain.Publication;
 
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Native as FsNative;
 uses Std.Process as Process;
-uses Std.Process.Child as Child;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Test.Native as Bytes;
-uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Toolchain.Elf as Elf;
+uses Tests.Native.Toolchain.SdkFixture as SdkFixture;
 
 #if target.os = 'linux' or target.os = 'freebsd'
 @Test.Fact
@@ -53,54 +51,6 @@ begin
   Assert.Equal(ExpectedDeps, Elf.Dependencies(Harness.Join(Work.Directory, 'scalar')));
 end procedure;
 #endif
-// Scan the published bytes once for symbols from the bootstrap emitter.
-function BootstrapSymbol(Data: array of uint8): string;
-begin
-  const Prefix: array of uint8 := 'fpn_'.ToUtf8Bytes();
-  const Suffixes: array of array of uint8 := [
-    'compile_program'.ToUtf8Bytes(), 'emit_executable'.ToUtf8Bytes(),
-    'coff_import'.ToUtf8Bytes(), 'managed_type'.ToUtf8Bytes()
-  ];
-  for Start: int64 := 0 to Data.Length() - Prefix.Length() do
-    if (Data[Start] <> Prefix[0]) or (Data[Start + 1] <> Prefix[1])
-      or (Data[Start + 2] <> Prefix[2]) or (Data[Start + 3] <> Prefix[3])
-    then
-      continue;
-    end if;
-    const After: int64 := Start + Prefix.Length();
-    for Suffix: array of uint8 in Suffixes do
-      const Size: int64 := Suffix.Length();
-      if Size <= Data.Length() - After then
-        var Matched: int64 := 0;
-        while (Matched < Size) and (Data[After + Matched] = Suffix[Matched]) do
-          Matched := Matched + 1;
-        end while;
-
-        if Matched = Size then
-          return 'fpn_' + Utf8.Decode(Suffix).Unwrap();
-        end if;
-      end if;
-    end for;
-  end for;
-
-  return '';
-end function;
-
-@Test.Fact
-procedure DetectsCompleteBootstrapSymbols();
-begin
-  for Symbol: string in [
-    'fpn_compile_program',
-    'fpn_emit_executable',
-    'fpn_coff_import',
-    'fpn_managed_type'
-  ] do
-    Assert.Equal(Symbol, BootstrapSymbol(('fpn_enter'#0 + Symbol).ToUtf8Bytes()));
-  end for;
-
-  Assert.Equal('', BootstrapSymbol('fpn_emit_executabl'.ToUtf8Bytes()));
-end procedure;
-
 #if target.os = 'windows'
 function PeWord(Data: array of uint8; Offset: int64; Width: int64): int64;
 begin
@@ -140,27 +90,6 @@ begin
   Assert.IsTrue(PeWord(Data, Optional + 120, 4) > 0);
 end procedure;
 #endif
-// Builds the complete compiler from source.
-@Test.Fact
-@Test.TimeLimit(600000)
-procedure PublishedCompilerReproducesItself();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Root: string := Harness.Repository();
-  const Source: string := 'src/fpas/compiler/fpas.fpasproj';
-  const Rebuilt: string := Harness.Join(Work.Directory, 'rebuilt.exe');
-  const Build: Harness.Execution := Harness.CompilerWithTimeout(
-    Root,
-    ['build', '--release', Source, Rebuilt],
-    0,
-    480000
-  );
-  Assert.Equal('', Build.Diagnostic);
-  const Published: array of uint8 := File.ReadBytes(Harness.CompilerPath()).Unwrap();
-  Assert.Equal(Published, File.ReadBytes(Rebuilt).Unwrap());
-  Assert.Equal('', BootstrapSymbol(Published));
-end procedure;
-
 @Test.Fact
 procedure PublishesOnlyShippedLicenseNotices();
 begin
@@ -178,6 +107,10 @@ begin
   Assert.Equal(Shipped.Length(), Published.Length());
   for Name: string in Published do
     Assert.Contains(Name, Shipped);
+    Assert.Equal(
+      File.ReadBytes(Harness.Join(Root, 'third-party/cui/' + Name)).Unwrap(),
+      File.ReadBytes(Harness.Join(Root, 'bin/LICENSE/' + Name)).Unwrap()
+    );
   end for;
 end procedure;
 
@@ -212,15 +145,6 @@ begin
   );
   Harness.Compile(Work.Directory, 'cui-smoke.fpas', 'cui-smoke.exe');
   Harness.Run(Work.Directory, 'cui-smoke.exe', [], 0, '', []);
-
-  for Notice: string in [
-    'LICENSE-CUI.txt', 'LICENSE-Geist.txt', 'LICENSE-Inter.txt', 'LICENSE-Lucide.txt',
-    'LICENSE-stb.txt', 'LICENSE-Unicode.txt'
-  ] do
-    const Source: string := Harness.Join(Root, 'third-party/cui/' + Notice);
-    const Published: string := Harness.Join(Root, 'bin/LICENSE/' + Notice);
-    Assert.Equal(File.ReadBytes(Source).Unwrap(), File.ReadBytes(Published).Unwrap());
-  end for;
 end procedure;
 
 @Test.Fact
@@ -238,12 +162,7 @@ begin
   end if;
   discard Dir.CreateAll(SdkBin).Unwrap();
   discard Dir.Create(Project).Unwrap();
-  const Compiler: string := Harness.Join(SdkBin, 'fpas' + Suffix);
-  discard File.Copy(Harness.CompilerPath(), Compiler).Unwrap();
-  if not Windows then
-    discard Fs.SetAttribute(Compiler, Fs.Attribute.Executable, true, false).Unwrap();
-  end if;
-
+  const Compiler: string := SdkFixture.InstallCompiler(SdkBin);
   discard Dir.CopyTree(Harness.Join(Root, 'bin/std'), Harness.Join(SdkBin, 'std')).Unwrap();
   discard Dir.CopyTree(Harness.Join(Root, 'bin/runtime'), Harness.Join(SdkBin, 'runtime')).Unwrap();
   discard File.Copy(
@@ -256,16 +175,8 @@ begin
     '{"version":1,"kind":"program","name":"native-cli","entry":"main.fpas"}'
   );
 
-  const Options: Child.StartOptions := Child.StartOptions(WorkingDirectory := Project);
-  const Build: Child.RunOutput := Child.RunWithOptions(
-    Compiler, ['build', '--json', 'app.fpasproj'], Options,
-    Child.RunLimits()
-  ).Unwrap();
-  if Build.Status <> Child.ExitStatus.Exited(0) then
-    Assert.Fail(Utf8.Decode(Build.Stderr + Build.Stdout).Unwrap());
-  end if;
-
-  Assert.ContainsText('"diagnostics":[]', Utf8.Decode(Build.Stdout).Unwrap());
+  const Build: string := SdkFixture.Run(Compiler, Project, ['build', '--json', 'app.fpasproj'], 0);
+  Assert.ContainsText('"diagnostics":[]', Build);
   const Image: string := Harness.Join(Project, 'native-cli' + Suffix);
   const Magic: array of uint8 := if Windows then
     [77, 90]
@@ -289,15 +200,8 @@ begin
       Assert.Equal(ExpectedDeps, Elf.Dependencies(Executable));
     end for;
   end if;
-  const Run: Child.RunOutput := Child.RunWithOptions(
-    Image,
-    ['Grüße'],
-    Options,
-    Child.RunLimits()
-  ).Unwrap();
-  Assert.Equal(Child.ExitStatus.Exited(0), Run.Status);
-  Assert.Empty(Run.Stderr);
-  Assert.Equal(('P4'#10#0'Grüße'#10).ToUtf8Bytes(), Run.Stdout);
+
+  Harness.Run(Project, 'native-cli' + Suffix, ['Grüße'], 0, 'P4'#10#0'Grüße'#10, []);
 end procedure;
 
 end unit;

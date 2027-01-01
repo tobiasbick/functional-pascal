@@ -15,54 +15,60 @@ begin
   );
 end procedure;
 
-@Test.Theory
-@Test.InlineData('int8', '126', '127', '-127', '-128')
-@Test.InlineData('int16', '32766', '32767', '-32767', '-32768')
-@Test.InlineData('int32', '2147483646', '2147483647', '-2147483647', '-2147483648')
-@Test.InlineData(
-  'int64',
-  '9223372036854775806',
-  '9223372036854775807',
-  '-9223372036854775807',
-  '-9223372036854775808'
-)
-@Test.InlineData(
-  'int128', '$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE', '$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
-  '-$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', '-$80000000000000000000000000000000'
-)
-@Test.InlineData('uint8', '254', '255', '1', '0')
-@Test.InlineData('uint16', '65534', '65535', '1', '0')
-@Test.InlineData('uint32', '4294967294', '4294967295', '1', '0')
-@Test.InlineData('uint64', '18446744073709551614', '18446744073709551615', '1', '0')
-@Test.InlineData(
-  'uint128',
-  '$FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE',
-  '$FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
-  '1',
-  '0'
-)
-procedure VisitsBothIntegerLimits(
-  CounterType: string;
+function Limits(
+  Kind: string;
   BeforeMax: string;
-  MaxValue: string;
+  High: string;
   AfterMin: string;
-  MinValue: string
-);
+  Low: string
+): string;
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  WriteFixture(
-    Work.Directory, '',
-    'var Ascending: array of ' + CounterType + ' := [];'#10 +
-    'for Up: ' + CounterType + ' := ' + BeforeMax + ' to ' + MaxValue + ' do'#10 +
+  return 'begin'#10 +
+    $"var Ascending: array of {Kind} := [];" + #10 +
+    $"for Up: {Kind} := {BeforeMax} to {High} do" + #10 +
     '  Ascending := Ascending + [Up];'#10'  continue;'#10'end for;'#10 +
-    'var Descending: array of ' + CounterType + ' := [];'#10 +
-    'for Down: ' + CounterType + ' := ' + AfterMin + ' downto ' + MinValue + ' do'#10 +
+    $"var Descending: array of {Kind} := [];" + #10 +
+    $"for Down: {Kind} := {AfterMin} downto {Low} do" + #10 +
     '  Descending := Descending + [Down];'#10'end for;'#10 +
-    'if (Ascending <> [' + BeforeMax + ', ' + MaxValue + ']) or (Descending <> [' +
-    AfterMin + ', ' + MinValue + ']) then panic(''Incorrect iteration order or count''); end if;'
+    $"if (Ascending <> [{BeforeMax}, {High}]) or (Descending <> [{AfterMin}, {Low}])" +
+    $" then panic('Incorrect {Kind} iteration order or count'); end if;" + #10'end;'#10;
+end function;
+
+@Test.Fact
+procedure VisitsBothIntegerLimits();
+begin
+  Bootstrap.RunSource(
+    'program Limits;'#10'begin'#10 +
+    Limits('int8', '126', '127', '-127', '-128') +
+    Limits('int16', '32766', '32767', '-32767', '-32768') +
+    Limits('int32', '2147483646', '2147483647', '-2147483647', '-2147483648') +
+    Limits(
+      'int64',
+      '9223372036854775806',
+      '9223372036854775807',
+      '-9223372036854775807',
+      '-9223372036854775808'
+    ) +
+    Limits(
+      'int128',
+      '$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE',
+      '$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+      '-$7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+      '-$80000000000000000000000000000000'
+    ) +
+    Limits('uint8', '254', '255', '1', '0') +
+    Limits('uint16', '65534', '65535', '1', '0') +
+    Limits('uint32', '4294967294', '4294967295', '1', '0') +
+    Limits('uint64', '18446744073709551614', '18446744073709551615', '1', '0') +
+    Limits(
+      'uint128',
+      '$FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE',
+      '$FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+      '1',
+      '0'
+    ) +
+    'end;'#10'end program;'
   );
-  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 0, '');
-  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
 end procedure;
 
 @Test.Fact

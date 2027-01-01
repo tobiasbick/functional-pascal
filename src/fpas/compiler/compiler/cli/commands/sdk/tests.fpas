@@ -76,7 +76,7 @@ end function;
 public type Request = record
   // Input digests to record only after all selected tests pass.
   public Snapshot: dict of string to string := [:];
-  // None selects the complete workspace, including the Release self-build.
+  // None selects the complete workspace.
   public Plan: option of array of Suites.Suite := None;
 end record;
 

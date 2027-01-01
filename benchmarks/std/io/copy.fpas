@@ -1,0 +1,203 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#bounded-copies)
+
+program CopyStreams;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Streams.Memory as Memory;
+uses Std.Io.Streams.Readers as Readers;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+const Width: int64 := 4096;
+const Cases: array of string := [
+  'copy-memory-direct',
+  'copy-memory',
+  'copy-file-direct',
+  'copy-file'
+];
+
+function NeverCancelled(): boolean;
+begin
+  return false;
+end function;
+
+function Deadline(): Transfer.Deadline;
+begin
+  return Transfer.Start(60000, NeverCancelled).Unwrap();
+end function;
+
+function Elapsed(Start: uint64; Count: int64; Expected: int64): uint64;
+begin
+  const Stop: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if Count <> Expected then
+    panic('Incomplete copy');
+  end if;
+
+  return Stop - Start;
+end function;
+
+function InMemory(Direct: boolean; Size: int64): uint64;
+begin
+  const Data: array of uint8 := array.Generate(
+    Size, function(I: int64): uint8 begin
+      return cast (I mod 251) as uint8;
+    end function
+  );
+  const Source: Memory.Source := Memory.Open(Data, 0, Size).Unwrap();
+  const Target: Memory.Sink := Memory.Create(Size).Unwrap();
+  const Limit: Transfer.Deadline := Deadline();
+  var Count: int64 := 0;
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if Direct then
+    var Buffer: array of uint8 := array.CreateFilled(Width, cast 0 as uint8);
+    while Count < Size do
+      if not (Memory.Pull(
+        Source,
+        var Buffer,
+        0,
+        Width,
+        60000
+      ) is Ok(Transfer.ReadStep.Data(Width)))
+      then
+        panic('Short memory read');
+      end if;
+
+      Count := Count + Memory.Push(Target, Buffer, 0, Width, 60000).Unwrap();
+    end while;
+  else
+    var Reader: Readers.Reader of (Memory.Source, Fs.IoError) := Readers.Create(
+      Width,
+      None,
+      Memory.Pull
+    ).Unwrap();
+    Count := Readers.Copy(
+      var Reader,
+      Source,
+      Target,
+      Size,
+      Limit,
+      Memory.Push
+    ).Unwrap().Transferred;
+  end if;
+  const Taken: uint64 := Elapsed(Start, Count, Size);
+  if Memory.Snapshot(Target).Unwrap() <> Data then
+    panic('Invalid memory copy');
+  end if;
+
+  return Taken;
+end function;
+
+function OnDisk(Direct: boolean; Size: int64): uint64;
+begin
+  using const A: Temp.Entry := Temp.CreateFile('', 'copy-source-').Unwrap();
+  using const B: Temp.Entry := Temp.CreateFile('', 'copy-target-').Unwrap();
+  const InputPath: string := Temp.Path(A).Unwrap();
+  const OutputPath: string := Temp.Path(B).Unwrap();
+  const Block: array of uint8 := array.Generate(
+    Width, function(I: int64): uint8 begin
+      return cast (I mod 251) as uint8;
+    end function
+  );
+  begin
+    using const Seed: File.Writer := File.OpenWrite(
+      InputPath,
+      File.WriteMode.Truncate,
+      File.LinkPolicy.Reject
+    ).Unwrap();
+    for I: int64 := 1 to Size div Width do
+      discard File.WriteAll(Seed, Block).Unwrap();
+    end for;
+  end;
+
+  using const Input: File.Reader := File.OpenRead(InputPath).Unwrap();
+  using const Output: File.Writer := File.OpenWrite(
+    OutputPath,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  const Limit: Transfer.Deadline := Deadline();
+  var Count: int64 := 0;
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if Direct then
+    while Count < Size do
+      const Part: array of uint8 := File.ReadChunk(Input, cast Width as uint64).Unwrap();
+      if Part.Length() = 0 then
+        panic('Short file read');
+      end if;
+
+      Count := Count + cast File.WriteAll(Output, Part).Unwrap() as int64;
+    end while;
+  else
+    var Reader: Readers.Reader of (File.Reader, Fs.IoError) := Readers.Create(
+      Width,
+      None,
+      File.Pull
+    ).Unwrap();
+    Count := Readers.Copy(var Reader, Input, Output, Size, Limit, File.Push).Unwrap().Transferred;
+  end if;
+  const Taken: uint64 := Elapsed(Start, Count, Size);
+  discard File.Seek(Output, 0).Unwrap();
+  for I: int64 := 1 to Size div Width do
+    if File.ReadChunk(Output, cast Width as uint64).Unwrap() <> Block then
+      panic('Invalid file copy');
+    end if;
+  end for;
+
+  return Taken;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Size: int64 := if '--quick' in Args then
+    Width * 8
+  elsif '--large' in Args then
+    Width * 2560
+  else
+    Width * 256
+  end if;
+  const Summary: boolean := '--summary' in Args;
+  const Last: int64 := if Summary then
+    5
+  else
+    0
+  end if;
+  var Sum: int64 := 0;
+  for Round: int64 := 0 to Last do
+    for I: int64 := 0 to Cases.Length() - 1 do
+      const Index: int64 := if Round mod 2 = 0 then
+        I
+      else
+        Cases.Length() - 1 - I
+      end if;
+      const Name: string := Cases[Index];
+      if (Name in Args) or (Args.Length() = 0) or (Args = [
+        '--quick'
+      ]) or (Args = ['--summary'])
+      then
+        const Took: uint64 := if Index < 2 then
+          InMemory(Index = 0, Size)
+        else
+          OnDisk(Index = 2, Size)
+        end if;
+        if Summary and (Round > 0) then
+          Console.WriteLn($"{Name} ns={Took}");
+        end if;
+
+        Sum := Sum + Size;
+      end if;
+    end for;
+  end for;
+
+  if Sum = 0 then
+    panic('Select a copy case');
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

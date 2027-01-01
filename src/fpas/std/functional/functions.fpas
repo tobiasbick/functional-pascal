@@ -1,0 +1,18 @@
+// [Documentation](../../../../docs/pascal/std/functional/functions.md)
+
+unit Std.Functional.Functions;
+
+// Return a function from T to U. Each call applies First to its input, then Second to the intermediate M.
+public function Compose of (T, M, U)(
+  First: escaping function(Item: T): M;
+  Second: escaping function(Item: M): U
+): function(Item: T): U;
+begin
+  return function(Item: T): U begin
+    const Intermediate: M := First(Item);
+    return Second(Intermediate);
+  end function;
+end function;
+
+end unit;
+

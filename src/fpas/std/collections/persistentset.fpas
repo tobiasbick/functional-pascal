@@ -1,0 +1,69 @@
+// [Documentation](../../../../docs/pascal/std/collections/persistentset.md)
+
+unit Std.Collections.PersistentSet;
+
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.PersistentMap as Map;
+uses Std.Collections.TreeMap as Tree;
+
+// An immutable set of distinct Comparable values T in ascending order.
+public type Set of T where T: Comparable = record is Iterators.Iterable of T
+  Keys: Map.Table of (T, boolean) := Map.Empty();
+
+  // Return a cursor over the values of Self in ascending order.
+  public function Iterate(Self: Set of T): Iterators.Cursor of T;
+  begin
+    return Iterators.Map(
+      Self.Keys.Iterate(), function(Pair: Tree.Entry of (T, boolean)): T begin
+        return Pair.Key;
+      end function
+    );
+  end function;
+end record;
+
+// Return the number of distinct values of type T in Items.
+public function Length of T(Items: Set of T): int64;
+where T: Comparable;
+ensures (Count: int64): Count >= 0;
+begin
+  return Map.Length(Items.Keys);
+end function;
+
+// Return an empty set of Comparable values T.
+public function Empty of T(): Set of T;
+where T: Comparable;
+ensures (Items: Set of T): Length(Items) = 0;
+begin
+  return Set();
+end function;
+
+// Return whether Item of type T belongs to Items.
+public function Contains of T(Items: Set of T; Item: T): boolean;
+where T: Comparable;
+ensures (Found: boolean): (Length(Items) > 0) or not Found;
+begin
+  return Map.Contains(Items.Keys, Item);
+end function;
+
+// Return a version of Items containing Item of type T. Reuse Items when Item is present.
+public function Add of T(Items: Set of T; Item: T): Set of T;
+where T: Comparable;
+ensures (Updated: Set of T): Contains(Updated, Item);
+begin
+  if Contains(Items, Item) then
+    return Items;
+  end if;
+
+  return Set(Keys := Map.Set(Items.Keys, Item, true));
+end function;
+
+// Return a version of Items without Item of type T.
+public function Remove of T(Items: Set of T; Item: T): Set of T;
+where T: Comparable;
+ensures (Updated: Set of T): not Contains(Updated, Item);
+begin
+  return Set(Keys := Map.Remove(Items.Keys, Item));
+end function;
+
+end unit;
+

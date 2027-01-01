@@ -62,13 +62,17 @@ The public catalogue is the `exports` list in
 | `Std.Collections.LinkedHashMap` | Update key-value pairs in insertion order |
 | `Std.Collections.LinkedHashSet` | Store distinct values and compute set operations |
 | `Std.Collections.LinkedList` | Store a sequence as a chain of links |
+| [`Std.Collections.PersistentMap`](../pascal/std/collections/persistentmap.md) | Keep versions of an ordered map |
+| [`Std.Collections.PersistentSet`](../pascal/std/collections/persistentset.md) | Keep versions of an ordered set |
 | `Std.Collections.PriorityQueue` | Remove values in priority order |
-| `Std.Collections.Sequences` | Limit, combine, and group cursor values |
+| `Std.Collections.Sequences` | Filter, combine, window, fold and group cursor values |
 | `Std.Collections.Tree` | Build and traverse binary tree nodes |
 | `Std.Collections.TreeMap` | Update key-value pairs in key order |
 | `Std.Collections.TreeSet` | Store distinct values in ascending order |
 | [`Std.Compress.Deflate`](../pascal/std/compress/deflate.md) | Compress and decompress raw RFC 1951 DEFLATE streams in one call or in chunks |
 | `Std.Compress.Gzip` | Compress and decompress gzip data in one call or in chunks |
+| [`Std.Compress.Streams`](../pascal/std/compress/streams.md) | Transform bytes under a deadline and publish verified files |
+| [`Std.Compress.Streams.Records`](../pascal/std/compress/streams.md#records) | Read CSV rows and JSON Lines from compressed streams |
 | [`Std.Compress.Zlib`](../pascal/std/compress/zlib.md) | Compress and decompress RFC 1950 zlib streams with Adler-32 verification |
 | [`Std.Compress.Zstd`](../pascal/std/compress/zstd.md) | Compress and decompress RFC 8878 Zstandard frames in one call or in chunks |
 | `Std.Console` | Write printable values and work with terminal sessions, cells, and input |
@@ -97,6 +101,10 @@ The public catalogue is the `exports` list in
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
+| [`Std.Functional.Functions`](../pascal/std/functional/functions.md) | Compose unary functions in call order |
+| [`Std.Functional.Memo`](../pascal/std/functional/memo.md) | Cache successful results by key in a caller-owned dictionary |
+| [`Std.Functional.Options`](../pascal/std/functional/options.md) | Compose optional values and stop at the first absence |
+| [`Std.Functional.Results`](../pascal/std/functional/results.md) | Compose results, convert errors and stop at the first failure |
 | [`Std.Game`](../pascal/std/game.md) | Run fixed ticks and explicit turns with ordered input, effects, [checkpoints](../pascal/std/game.md#save-a-step) and headless replay |
 | [`Std.Game.Animation`](../pascal/std/game/animation.md) | Select atlas rectangles by tick for repeating and one-shot sequences |
 | [`Std.Game.Camera2D`](../pascal/std/game/camera2d.md) | Track targets, zoom, scroll layers and invert displayed coordinates |
@@ -125,6 +133,11 @@ The public catalogue is the `exports` list in
 | `Std.Io.Fs.Temp` | Scoped temporary files and directories |
 | `Std.Io.Fs.Watch` | Directory change notifications |
 | `Std.Io.Streams` | Open standard streams and read UTF-8 lines |
+| `Std.Io.Streams.Delimited` | Read fields and byte lines across blocks |
+| `Std.Io.Streams.Memory` | Read a memory range or collect bounded output |
+| `Std.Io.Streams.Readers` | Read buffered sections and copy byte ranges |
+| [`Std.Io.Streams.Transfer`](../pascal/std/io/streams/transfer.md) | Transfer byte ranges through borrowed handles under one deadline |
+| `Std.Io.Streams.Writers` | Buffer output and resume short writes |
 | `Std.Io.Pipes` | Local connections with byte reads and writes |
 | `Std.Math` | Trigonometry, logarithms, powers, and other floating-point functions |
 | [`Std.Math.BigInteger`](../pascal/std/math/biginteger.md) | Arbitrary-precision signed integers with bounded resource limits |
@@ -271,8 +284,8 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Deflate`, `Std.Compress.Gzip`, `Std.Archive.Zip`, and `Std.Graphics.Png` |
-| `Std.Compress.Deflate.Encode` | `Std.Compress.Deflate` |
-| `Std.Compress.Zstd.Decode`, `Std.Compress.Zstd.Encode`, `Std.Compress.Zstd.Fse`, `Std.Compress.Zstd.Huffman` | `Std.Compress.Zstd` |
+| `Std.Compress.Streams.Codecs` | `Std.Compress.Streams` |
+| `Std.Compress.Zstd.Decode`, `Std.Compress.Zstd.Dictionary`, `Std.Compress.Zstd.Encode`, `Std.Compress.Zstd.Fse`, `Std.Compress.Zstd.Huffman` | `Std.Compress.Zstd` |
 | `Std.Execution.Tasks.Combinators` | `Std.Execution.Tasks` |
 | `Std.Graphics.Jpeg.*` | `Std.Graphics.Jpeg` |
 | `Std.Graphics.Png.*` | `Std.Graphics.Png` |
@@ -290,6 +303,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
 | `Std.Io.Fs.Mapping.Host` | `Std.Io.Fs.Mapping` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
+| `Std.Io.Streams.Ranges` | `Std.Io.Streams.Transfer` |
 | `Std.Memory.Shared.Host`, `Std.Memory.Shared.Layout` | `Std.Memory.Shared` |
 | `Std.Math.Signs` | `Std.Math` |
 | `Std.Math.Linear.Matrices`, `Std.Math.Linear.Quaternions`, `Std.Math.Linear.Vectors` | `Std.Math.Linear` |
@@ -440,6 +454,14 @@ Moving a directory does not rename an API.
   Use [`Std.Game.Navigation`](../pascal/std/game/navigation.md) for routes and budgets on a logical tile grid.
   Use [`Std.Game.Ui`](../pascal/std/game/ui.md) for controls inside the game window.
   Keep desktop controls in `Std.Ui.Gui`.
+
+## Functional operations
+
+`Std.Functional.Functions` composes callbacks that can escape. `Std.Functional.Memo` calls a function on a cache miss.
+The caller controls the keys and table lifetime. `Std.Collections` owns the storage and the persistent collections.
+`Std.Functional.Options` and `Std.Functional.Results` combine values of the built-in container types.
+They use `Std.Collections` for cursors, pairs and array storage. Collections remain independent of these operations.
+The language owns `try`, pattern matching and resource transfers. Only non-owning values can enter a collected array.
 
 ## Reserved names
 

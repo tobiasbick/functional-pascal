@@ -6,7 +6,11 @@ Later phases use these foundations for specific workloads.
 
 Phase 1 is complete on Windows and Linux under WSL2. See the [SDK results](01-resources.md#sdk-verification)
 and [baseline measurements](01-baselines.md).
-Phases 2 through 11 remain open.
+Phase 2 is complete on both hosts. See the [SDK results](02-functional.md#phase-2-verification)
+and [snapshot measurements](02-snapshots.md).
+Phase 3 is complete on both native hosts. See the [stream verification results](03-streams.md#step-33-verification)
+and [gzip measurements](03-streams.md#measure-gzip-decoding).
+Continue with [step 4.1. Consolidate text codecs](04-text.md#41-consolidate-text-codecs).
 Names for proposed units and routines describe design candidates.
 Use the [handbook](../../pascal/std/README.md) for supported behavior and the [gap list](../std-gap.md) for known issues.
 The [export manifest](../../../src/fpas/std/core.fpasproj) lists source units.

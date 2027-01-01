@@ -3,6 +3,8 @@
 unit Std.Net.Sockets;
 
 uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Streams.Ranges as Ranges;
+uses Std.Io.Streams.Transfer as Transfer;
 uses Std.Net.Sockets.Native as Native;
 uses Std.Text.Utf8 as Utf8;
 
@@ -257,6 +259,39 @@ ensures (Shared: result of (UdpChannel, SocketError)): not Shared.IsOk() or Shar
   0;
 begin
   return Ok(UdpChannel(Token := try Native.ShareUdp(Socket)));
+end function;
+
+// Borrow Input and read up to Count bytes into Target at Offset. Wait at most WaitMs milliseconds.
+// Return progress, end of stream or the original read error.
+public function PullTcp(
+  Input: TcpStream;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, SocketError);
+requires (Count > 0) and Ranges.Fits(Target.Length(), Offset, Count);
+begin
+  const Data: array of uint8 := try Read(Input, cast Ranges.Min(Count, 65536) as uint64, WaitMs);
+  return Ok(Ranges.Store(Data, var Target, Offset));
+end function;
+
+// Offer Count bytes of Data at Offset to Output. Wait at most WaitMs milliseconds.
+// Return the accepted prefix length or the original write error.
+public function PushTcp(
+  Output: TcpStream;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, SocketError);
+requires Ranges.Fits(Data.Length(), Offset, Count);
+ensures (Sent: result of (int64, SocketError)): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
+  and (Sent.Unwrap() <= Count));
+begin
+  const N: int64 := Ranges.Min(Count, 65536);
+  const Used: uint64 := try Write(Output, Ranges.Part(Data, Offset, N), WaitMs);
+  return Ok(cast Used as int64);
 end function;
 
 end unit;

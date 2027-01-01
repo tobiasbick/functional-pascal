@@ -1,0 +1,129 @@
+// [Documentation](../../../../../docs/pascal/std/io/streams/writers.md)
+
+unit Std.Io.Streams.Writers;
+
+uses Std.Bytes.Blocks as Blocks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Streams.Ranges as Ranges;
+uses Std.Io.Streams.Transfer as Transfer;
+
+// Bounded buffer for a handle H with adapter errors E. Keep one state per destination.
+public type Writer of (H, E) where E: Error = record
+  Push: function(
+    Output: H;
+    Data: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (int64, E);
+  Data: array of uint8;
+  First: int64 := 0;
+  Last: int64 := 0;
+end record;
+
+// Return the number of unconfirmed bytes in State for handle H and error E.
+public function Pending of (H, E)(State: Writer of (H, E)): int64;
+where E: Error;
+ensures (N: int64): (N >= 0) and (N <= State.Data.Length());
+begin
+  return State.Last - State.First;
+end function;
+
+// Allocate Capacity bytes for Push on a borrowed handle H with error E. Return Limit for invalid sizes.
+public function Create of (H, E)(
+  Capacity: int64;
+  Push: escaping function(
+    Output: H;
+    Data: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (int64, E)
+): result of (Writer of (H, E), Fs.IoError);
+where E: Error;
+ensures (Opened: result of (Writer of (H, E), Fs.IoError)): not Opened.IsOk() or (Pending(
+  Opened.Unwrap()
+) = 0);
+begin
+  if (Capacity <= 0) or (Capacity > 65536) then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  return Ok(Writer(Push := Push, Data := array.CreateFilled(Capacity, cast 0 as uint8)));
+end function;
+
+// Send pending bytes in State to Output of type H under Limit. Return the confirmed count or error E.
+// Retain only the unsent suffix after an error. Leave any host synchronization to the caller.
+public function Flush of (H, E)(
+  var State: Writer of (H, E);
+  Output: H;
+  Limit: Transfer.Deadline
+): result of (int64, Transfer.Failure of E);
+where E: Error;
+ensures (Sent: result of (int64, Transfer.Failure of E)): not Sent.IsOk() or (Pending(State) = 0);
+begin
+  const Count: int64 := Pending(State);
+  if Count = 0 then
+    return Ok(0);
+  end if;
+  const Sent: result of (int64, Transfer.Failure of E) := Transfer.WriteAll(
+    Output,
+    State.Data,
+    State.First,
+    Count,
+    Limit,
+    State.Push
+  );
+  case Sent of
+    when Ok(_):
+      State.First := 0;
+      State.Last := 0;
+    when Error(const Failure: Transfer.Failure of E):
+      State.First := State.First + case Failure of
+        when Transfer.Failure.InvalidRange: 0;
+        when Transfer.Failure.NoProgress(const N: int64): N;
+        when Transfer.Failure.InvalidCount(const N: int64): N;
+        when Transfer.Failure.Stopped(const N: int64, _): N;
+        when Transfer.Failure.Failed(const N: int64, _): N;
+      end case;
+  end case;
+
+  return Sent;
+end function;
+
+// Queue a prefix of Count bytes of Data at Offset in State for Output of type H.
+// Flush a full buffer under Limit before accepting new bytes. On error E no new bytes are queued.
+// Return the queued count. A short success leaves the remaining input with the caller.
+public function Write of (H, E)(
+  var State: Writer of (H, E);
+  Output: H;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  Limit: Transfer.Deadline
+): result of (int64, Transfer.Failure of E);
+where E: Error;
+ensures (Queued: result of (int64, Transfer.Failure of E)): not Queued.IsOk()
+  or ((Queued.Unwrap() >=
+  0) and (Queued.Unwrap() <= Count));
+begin
+  if not Ranges.Fits(Data.Length(), Offset, Count) then
+    return Error(Transfer.Failure.InvalidRange);
+  end if;
+
+  if Count = 0 then
+    return Ok(0);
+  end if;
+
+  if State.Last = State.Data.Length() then
+    discard try Flush(var State, Output, Limit);
+  end if;
+  const Used: int64 := Ranges.Min(Count, State.Data.Length() - State.Last);
+  const At: uint64 := cast State.Last as uint64;
+  Blocks.Copy(Ranges.Part(Data, Offset, Used), var State.Data, At);
+  State.Last := State.Last + Used;
+  return Ok(Used);
+end function;
+
+end unit;
+

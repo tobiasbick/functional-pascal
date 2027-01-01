@@ -1,0 +1,120 @@
+// [Documentation](../../../../docs/pascal/std/functional/options.md#tests)
+
+unit Tests.Fpas.Std.Functional.Options;
+
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.Sequences as Sequences;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Functional.Options as Options;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure MapAndThenAndOrElseSelectExactlyOneBranch();
+begin
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Present: option of int64 := Some(65);
+  const Absent: option of int64 := None;
+  const Letter: function(Item: int64): string := function(Item: int64): string begin
+    discard Atomics.FetchAddI64(Calls, 1);
+    return string.FromCodePoint(Item);
+  end function;
+  const Lookup: function(
+    Item: int64
+  ): option of string := function(Item: int64): option of string begin
+    discard Atomics.FetchAddI64(Calls, 1);
+    if Item = 65 then
+      return Some('A');
+    end if;
+
+    return None;
+  end function;
+  const Fallback: function(): option of int64 := function(): option of int64 begin
+    discard Atomics.FetchAddI64(Calls, 1);
+    return Some(66);
+  end function;
+
+  Assert.IsTrue(Options.Map(Absent, Letter) is None);
+  Assert.IsTrue(Options.AndThen(Absent, Lookup) is None);
+  Assert.IsTrue(Options.OrElse(Present, Fallback) is Some(65));
+  Assert.Equal(0, Atomics.LoadI64(Calls));
+
+  Assert.Equal('A', Options.Map(Present, Letter).Unwrap());
+  Assert.Equal('A', Options.AndThen(Present, Lookup).Unwrap());
+  Assert.IsTrue(Options.AndThen(Some(66), Lookup) is None);
+  Assert.IsTrue(Options.OrElse(Absent, Fallback) is Some(66));
+  Assert.Equal(4, Atomics.LoadI64(Calls));
+end procedure;
+
+@Test.Fact
+procedure ZipRequiresBothValuesAndEvaluatesTheRightArgument();
+begin
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Left: option of int64 := Some(7);
+  const Right: option of string := Some('seven');
+  const MissingLeft: option of int64 := None;
+  const MissingRight: option of string := None;
+  const ReadRight: function(): option of string := function(): option of string begin
+    discard Atomics.FetchAddI64(Calls, 1);
+    return Right;
+  end function;
+
+  const Pair: Sequences.Pair of (int64, string) := Options.Zip(Left, Right).Unwrap();
+  Assert.Equal(7, Pair.Left);
+  Assert.Equal('seven', Pair.Right);
+  Assert.IsTrue(Options.Zip(Left, MissingRight) is None);
+  Assert.IsTrue(Options.Zip(MissingLeft, ReadRight()) is None);
+  Assert.IsTrue(Options.Zip(MissingLeft, MissingRight) is None);
+  Assert.Equal(1, Atomics.LoadI64(Calls));
+end procedure;
+
+function AsLetter(Item: int64): option of string;
+begin
+  return Some(string.FromCodePoint(Item));
+end function;
+
+@Test.Fact
+procedure CollectAndTraverseReturnOrderedSnapshotsIncludingEmptyInput();
+begin
+  const Empty: array of int64 := [];
+  const NoValues: array of option of int64 := [];
+  Assert.Equal(0, Options.Collect(Iterators.FromArray(NoValues)).Unwrap().Length());
+  Assert.Equal(0, Options.Traverse(Iterators.FromArray(Empty), AsLetter).Unwrap().Length());
+  const Data: array of option of int64 := [Some(9), Some(5), Some(3), Some(5)];
+  var Source: Iterators.Cursor of option of int64 := Iterators.FromArray(Data);
+  discard Iterators.Cursor.Next(var Source);
+  Assert.Equal([5, 3, 5], Options.Collect(Source).Unwrap());
+  Assert.IsTrue(Iterators.Cursor.Next(var Source).Unwrap() is Some(5));
+  Assert.Equal(['B', 'A'], Options.Traverse(Iterators.FromArray([66, 65]), AsLetter).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure FirstAbsenceStopsReadingAndTransforming();
+begin
+  const Reads: Atomics.I64 := Atomics.NewI64(0);
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Input: Iterators.Cursor of int64 := Iterators.Indexed(
+    1000, function(Index: int64): int64 begin
+      discard Atomics.FetchAddI64(Reads, 1);
+      return Index;
+    end function
+  );
+  const Step: function(Item: int64): option of int64 := function(Item: int64): option of int64 begin
+    discard Atomics.FetchAddI64(Calls, 1);
+    if Item = 2 then
+      return None;
+    end if;
+
+    return Some(Item);
+  end function;
+
+  Assert.IsTrue(Options.Traverse(Input, Step) is None);
+  Assert.Equal(3, Atomics.LoadI64(Reads));
+  Assert.Equal(3, Atomics.LoadI64(Calls));
+  Assert.IsTrue(Options.Collect(Iterators.Map(Input, Step)) is None);
+  Assert.Equal(6, Atomics.LoadI64(Reads));
+  Assert.Equal(6, Atomics.LoadI64(Calls));
+end procedure;
+
+end unit;
+

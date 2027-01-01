@@ -1,0 +1,111 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program FunctionalBenchmarks;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Iterators as Iterators;
+uses Std.Console as Console;
+uses Std.Functional.Results as Results;
+uses Std.Process as Process;
+
+type InputError = error
+  Negative(Value: int64);
+end error;
+
+function DoubleValue(Item: int64): result of (int64, InputError);
+begin
+  if Item < 0 then
+    return Error(InputError.Negative(Item));
+  end if;
+
+  return Ok(2 * Item);
+end function;
+
+function RunCase(Name: string; Data: array of int64): result of (array of int64, InputError);
+begin
+  if Name = 'result-traverse' then
+    return Results.Traverse(Iterators.FromArray(Data), DoubleValue);
+  elsif Name = 'result-eager' then
+    const Wrapped: array of result of (int64, InputError) := Arrays.Map(Data, DoubleValue);
+    return Results.Collect(Iterators.FromArray(Wrapped));
+  end if;
+
+  var Items: List.Buffer of int64 := List.Empty();
+  for Item: int64 in Data do
+    case DoubleValue(Item) of
+      when Ok(const Value: int64):
+        List.Append(var Items, Value);
+      when Error(const Cause: InputError):
+        return Error(Cause);
+    end case;
+  end for;
+
+  return Ok(List.Finish(Items));
+end function;
+
+function Measure(Name: string; Count: int64; Fail: boolean): int64;
+begin
+  const Data: array of int64 := array.Generate(
+    Count, function(Index: int64): int64 begin
+      if Fail and (Index = 2) then
+        return -1;
+      end if;
+
+      return Index;
+    end function
+  );
+  case RunCase(Name, Data) of
+    when Error(const Cause: InputError):
+      if not Fail or not (Cause is InputError.Negative(-1)) then
+        panic('Unexpected failure');
+      end if;
+
+      return 1;
+    when Ok(const Values: array of int64):
+      if Fail or (Values.Length() <> Count) then
+        panic('Unexpected success');
+      end if;
+
+      var Sum: int64 := 0;
+      for I: int64 := 0 to Count - 1 do
+        if Values[I] <> 2 * I then
+          panic('Wrong result order');
+        end if;
+
+        Sum := Sum + Values[I];
+      end for;
+
+      return Sum;
+  end case;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Count: int64 := if '--quick' in Args then
+    256
+  else
+    16384
+  end if;
+  const All: boolean := (Args.Length() = 0) or ((Args.Length() = 1) and ('--quick' in Args));
+  var Sum: int64 := 0;
+
+  for Name: string in ['result-loop', 'result-traverse', 'result-eager'] do
+    if All or (Name in Args) then
+      Sum := Sum + Measure(Name, Count, false);
+    end if;
+
+    if All or ((Name + '-error') in Args) then
+      Sum := Sum + Measure(Name, Count, true);
+    end if;
+  end for;
+
+  if Sum = 0 then
+    panic('Expected a functional case');
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

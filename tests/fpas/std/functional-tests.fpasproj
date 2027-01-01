@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-functional-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-functional-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Functional"]
+}

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-transfer",
+  "kind": "program",
+  "entry": "transfer.fpas",
+  "output": "../../../build/benchmarks/bench-transfer"
+}

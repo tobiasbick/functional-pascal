@@ -1,0 +1,110 @@
+// [Documentation](../../../../docs/pascal/std/collections/persistentmap.md)
+
+unit Tests.Fpas.Std.Collections.PersistentMap;
+
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.PersistentMap as Map;
+uses Std.Collections.TreeMap as Tree;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure VersionsBranchAndKeepPendingCursors();
+begin
+  const Empty: Map.Table of (string, int64) := Map.Empty();
+  const First: Map.Table of (string, int64) := Map.Set(Empty, 'b', 2);
+  const Base: Map.Table of (string, int64) := Map.Set(Map.Set(First, 'a', 1), 'c', 3);
+  var Pending: Iterators.Cursor of Tree.Entry of (string, int64) := Base.Iterate();
+  Assert.Equal('a', Iterators.Cursor.Next(var Pending).Unwrap().Key);
+  var Saved: Iterators.Cursor of Tree.Entry of (string, int64) := Pending;
+  const Edited: Map.Table of (string, int64) := Map.Set(Base, 'b', 22);
+  const Deleted: Map.Table of (string, int64) := Map.Remove(Base, 'b');
+
+  Assert.Equal(0, Map.Length(Empty));
+  Assert.Equal(1, Map.Length(First));
+  Assert.Equal(3, Map.Length(Edited));
+  Assert.Equal(2, Map.Length(Deleted));
+  Assert.IsTrue(Map.TryGet(Base, 'b') is Some(2));
+  Assert.IsTrue(Map.TryGet(Edited, 'b') is Some(22));
+  Assert.IsTrue(Map.TryGet(Deleted, 'b') is None);
+  Assert.Equal(2, Map.Length(Map.Remove(Deleted, 'b')));
+  Assert.Equal(2, Iterators.Cursor.Next(var Pending).Unwrap().Value);
+  Assert.Equal(3, Iterators.Cursor.Next(var Pending).Unwrap().Value);
+  Assert.IsTrue(Iterators.Cursor.Next(var Pending) is None);
+  Assert.Equal(2, Iterators.Cursor.Next(var Saved).Unwrap().Value);
+  Assert.Equal(3, Iterators.Cursor.Next(var Saved).Unwrap().Value);
+end procedure;
+
+procedure Compare(Items: Map.Table of (int64, int64); Reference: Tree.Table of (int64, int64));
+begin
+  const Expected: array of Tree.Entry of (int64, int64) := Tree.Entries(Reference);
+  Assert.Equal(Expected.Length(), Map.Length(Items));
+  var I: int64 := 0;
+  for Pair: Tree.Entry of (int64, int64) in Items do
+    Assert.Equal(Expected[I].Key, Pair.Key);
+    Assert.Equal(Expected[I].Value, Pair.Value);
+    Assert.Equal(Pair.Value, Map.TryGet(Items, Pair.Key).Unwrap());
+    I := I + 1;
+  end for;
+
+  Assert.Equal(Expected.Length(), I);
+end procedure;
+
+@Test.Fact
+procedure MixedInsertReplaceAndRemoveAgreeWithTreeMap();
+begin
+  var Items: Map.Table of (int64, int64) := Map.Empty();
+  var Reference: Tree.Table of (int64, int64) := Tree.Empty();
+  for I: int64 := 0 to 256 do
+    const Key: int64 := (I * 83) mod 257;
+    Items := Map.Set(Items, Key, I);
+    Tree.Set(var Reference, Key, I);
+  end for;
+
+  const Saved: Map.Table of (int64, int64) := Items;
+  const Original: Tree.Table of (int64, int64) := Reference;
+  Compare(Items, Reference);
+  for I: int64 := 0 to 256 do
+    const Key: int64 := (I * 43) mod 257;
+    Items := Map.Set(Items, Key, -I);
+    Tree.Set(var Reference, Key, -I);
+    if I mod 2 = 0 then
+      Items := Map.Remove(Items, Key);
+      Assert.IsTrue(Tree.Remove(var Reference, Key));
+      Assert.IsFalse(Map.Contains(Items, Key));
+    end if;
+
+    if I mod 32 = 0 then
+      Compare(Items, Reference);
+    end if;
+  end for;
+
+  for I: int64 := 256 downto 0 do
+    Items := Map.Remove(Items, I);
+    discard Tree.Remove(var Reference, I);
+  end for;
+
+  Compare(Items, Reference);
+  Compare(Saved, Original);
+end procedure;
+
+@Test.Fact
+procedure SortedUpdatesRemainSearchableAcrossLongPaths();
+begin
+  var Items: Map.Table of (int64, int64) := Map.Empty();
+  for I: int64 := 0 to 4095 do
+    Items := Map.Set(Items, I, I);
+  end for;
+  const Saved: Map.Table of (int64, int64) := Items;
+  for I: int64 := 0 to 4095 do
+    Assert.Equal(I, Map.TryGet(Items, I).Unwrap());
+    Items := Map.Remove(Items, I);
+  end for;
+
+  Assert.Equal(0, Map.Length(Items));
+  Assert.Equal(4096, Map.Length(Saved));
+  Assert.IsTrue(Map.Contains(Saved, 2047));
+end procedure;
+
+end unit;
+

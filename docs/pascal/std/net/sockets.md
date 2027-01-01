@@ -4,6 +4,10 @@ Import `Std.Net.Sockets` to exchange TCP bytes or UDP datagrams. Bind
 each `TcpListener`, `TcpStream`, or `UdpSocket` with `using const` to close it
 when the scope ends.
 
+Use `PullTcp` and `PushTcp` as [byte transfer callbacks](../io/streams/transfer.md#choose-callbacks)
+for `TcpStream`. They preserve socket errors and the remaining wait.
+UDP datagrams have message boundaries and use `SendTo` and `ReceiveFrom`.
+
 ## Endpoints
 
 An `Endpoint` contains a numeric IP literal in `Address` and a host-order

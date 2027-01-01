@@ -8,6 +8,20 @@ uses Std.Compress.Zstd.Encode as Encode;
 // Failure reported while encoding or decoding a Zstandard stream.
 public type ZstdError = Decode.ZstdError;
 
+// Prepared formatted dictionary for repeated decoding.
+public type Dictionary = Decode.Dictionary;
+
+// Validate Data within MaxBytes and return its reusable entropy tables and history.
+public function PrepareDictionary(
+  Data: array of uint8;
+  MaxBytes: uint64
+): result of (Dictionary, ZstdError);
+ensures (Prepared: result of (Dictionary, ZstdError)): not Prepared.IsOk()
+  or (cast Data.Length() as uint64 <= MaxBytes);
+begin
+  return Decode.PrepareDictionary(Data, MaxBytes);
+end function;
+
 // Encoder block compression strategy.
 public type CompressionMode = Decode.CompressionMode;
 
@@ -41,7 +55,7 @@ public function DecodeStep(
   Input: array of uint8
 ): result of (StepResult, ZstdError);
 begin
-  return Decode.DecodeStep(var State, Input);
+  return Decode.DecodeStep(var State, Input, false);
 end function;
 
 // Finish incremental decoding, verifying that a complete frame ended cleanly.

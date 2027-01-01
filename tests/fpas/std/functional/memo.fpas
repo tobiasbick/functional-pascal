@@ -1,0 +1,71 @@
+// [Documentation](../../../../docs/pascal/std/functional/memo.md)
+
+unit Tests.Fpas.Std.Functional.Memo;
+
+uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Functional.Memo as Memo;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+type Problem = error
+  Missing(Key: int64);
+end error;
+
+@Test.Fact
+procedure CallerControlsKeysInvalidationAndLifetime();
+begin
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  var Table: dict of int64 to string := [:];
+  var Other: dict of int64 to string := [:];
+  const Compute: function(
+    Key: int64
+  ): result of (string, Problem) := function(Key: int64): result of (string, Problem) begin
+    discard Atomics.FetchAddI64(Calls, 1);
+    if Key < 0 then
+      return Error(Problem.Missing(Key));
+    end if;
+
+    return Ok(string.FromCodePoint(Key));
+  end function;
+
+  Assert.Equal('A', Memo.GetOrCompute(var Table, 65, Compute).Unwrap());
+  Assert.Equal('B', Memo.GetOrCompute(var Table, 66, Compute).Unwrap());
+  Assert.Equal('A', Memo.GetOrCompute(var Table, 65, Compute).Unwrap());
+  Assert.Equal(2, Atomics.LoadI64(Calls));
+  const Saved: dict of int64 to string := Table;
+  Assert.IsTrue(Dictionaries.Remove(var Table, 65));
+  Assert.Equal('A', Memo.GetOrCompute(var Table, 65, Compute).Unwrap());
+  Assert.Equal('A', Memo.GetOrCompute(var Other, 65, Compute).Unwrap());
+  Assert.Equal(4, Atomics.LoadI64(Calls));
+
+  Assert.IsTrue(Memo.GetOrCompute(var Table, -1, Compute) is Error(Problem.Missing(-1)));
+  Assert.IsTrue(Memo.GetOrCompute(var Table, -1, Compute) is Error(Problem.Missing(-1)));
+  Assert.Equal(6, Atomics.LoadI64(Calls));
+  Assert.Equal(2, Table.Length());
+  Assert.IsFalse(-1 in Table);
+  Assert.Equal('A', Saved[65]);
+  Assert.Equal(1, Other.Length());
+end procedure;
+
+@Test.Fact
+procedure PresentEmptyOptionIsACachedSuccess();
+begin
+  var Table: dict of string to option of int64 := [:];
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Lookup: function(
+    Key: string
+  ): result of (option of int64, Problem) := function(
+    Key: string
+  ): result of (option of int64, Problem) begin
+    discard Atomics.FetchAddI64(Calls, 1);
+    Assert.Equal('empty', Key);
+    return Ok(None);
+  end function;
+  Assert.IsTrue(Memo.GetOrCompute(var Table, 'empty', Lookup) is Ok(None));
+  Assert.IsTrue(Memo.GetOrCompute(var Table, 'empty', Lookup) is Ok(None));
+  Assert.Equal(1, Atomics.LoadI64(Calls));
+end procedure;
+
+end unit;
+

@@ -90,7 +90,9 @@ tests after. `break;` and `continue;` target the innermost loop.
   [ArrayView](../std/collections/arrayview.md) reads a slice without copying its elements.
   Its `Slice` method takes a start and a count. Array syntax uses an inclusive end index.
 - Use `for in` over standard collections, records that declare `is Iterators.Iterable of T`,
-  or compose [sequence cursors](../std/collections/sequences.md).
+  or compose [sequence cursors](../std/collections/sequences.md). Use `Iterators.Map` for one output per input.
+  Use `Sequences.FilterMap` to skip absent results and `Sequences.FlatMap` to concatenate inner cursors.
+  Use `Sequences.Scan` for running states and `Sequences.Fold` for the final state.
 - Collections have value semantics: assigning a copy produces an independent value.
 
 <!-- repository-only -->

@@ -87,6 +87,9 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Task | Read |
 | --- | --- |
 | Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects/projects.md) and [testing](../program-structure/cli/testing.md) |
+| Keep multiple ordered versions | [`Std.Collections.PersistentMap`](../std/collections/persistentmap.md) and [`Std.Collections.PersistentSet`](../std/collections/persistentset.md) |
+| Compose callbacks or cache a successful result by key | [`Std.Functional.Functions`](../std/functional/functions.md) and [`Std.Functional.Memo`](../std/functional/memo.md) |
+| Chain callbacks that can return absence or failure | [`Std.Functional.Options`](../std/functional/options.md) and [`Std.Functional.Results`](../std/functional/results.md) |
 | Read bounded binary fields or encode identifiers | [`Std.Bytes.Binary`](../std/bytes/binary.md), [Hex](../std/encoding/hex.md), [Base32](../std/encoding/base32.md) and [UUIDs](../std/uuid.md) |
 | Record events, time spans or compare workloads | [`Std.Diagnostics.Log`](../std/diagnostics/log.md), [`Std.Diagnostics.Trace`](../std/diagnostics/trace.md) and [`Std.Diagnostics.Benchmark`](../std/diagnostics/benchmark.md) |
 | Read structured data or generate record codecs | [`Std.Encoding.Csv`](../std/encoding/csv.md), [`Std.Encoding.Xml`](../std/encoding/xml.md), [`Std.Encoding.Yaml`](../std/encoding/yaml.md), [`Std.Encoding.Toml`](../std/encoding/toml.md) and [`Std.Text.Json.Codec`](../std/text/json/codec.md) |
@@ -141,6 +144,10 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Define types, including recursive types, or organize them in units | [Types and units](types.md) |
 | Declare a constraint, satisfy it with a record, or iterate over your own type | [User-defined constraints](../language/types/constraints.md) |
 | Match values, propagate errors, or manage resources | [Patterns, errors and resources](patterns-errors.md) |
+| Transfer a byte range through a borrowed handle | [`Std.Io.Streams.Transfer`](../std/io/streams/transfer.md) |
+| Transform compressed bytes or read CSV and JSON Lines | [`Std.Compress.Streams`](../std/compress/streams.md), [`Std.Compress.Streams.Records`](../std/compress/streams.md#records) |
+| Buffer or copy a bounded stream | [`Std.Io.Streams.Readers`](../std/io/streams/readers.md), [`Std.Io.Streams.Writers`](../std/io/streams/writers.md) |
+| Split fields or keep a bounded result in memory | [`Std.Io.Streams.Delimited`](../std/io/streams/delimited.md), [`Std.Io.Streams.Memory`](../std/io/streams/memory.md) |
 | Read or patch independent byte ranges with `File.Share` | [`Std.Io.Fs.File.Share`](../std/io/fs/file.md#positional-access) |
 | Choose parallel math, array generation, bounded files or child processes | [Parallel operations](parallel.md) |
 | Generate secure random bytes or hash data and files | [`Std.Crypto.Random`](../std/crypto/random.md) and [`Std.Crypto.Hash`](../std/crypto/hash.md) |

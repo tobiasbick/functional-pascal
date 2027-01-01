@@ -1,0 +1,339 @@
+// [Documentation](../../../docs/pascal/std/io/streams/transfer.md)
+
+unit Tests.Native.Io.Transfer;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Net.Tls as Tls;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+function NeverCancelled(): boolean;
+begin
+  return false;
+end function;
+
+function Budget(): Transfer.Deadline;
+begin
+  return Transfer.Start(10000, NeverCancelled).Unwrap();
+end function;
+
+function Pull(
+  Mode: int64;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, Tls.TlsError);
+begin
+  Assert.IsTrue((WaitMs > 0) and (WaitMs <= 10000));
+  if Mode = 0 then
+    Target[Offset] := 42;
+    return Ok(Transfer.ReadStep.Data(1));
+  elsif Mode = 1 then
+    return Ok(Transfer.ReadStep.WouldBlock);
+  elsif Mode = 2 then
+    return Ok(Transfer.ReadStep.EndOfStream);
+  elsif Mode = 3 then
+    return Error(Tls.TlsError.Truncated);
+  elsif Mode = 4 then
+    return Ok(Transfer.ReadStep.Data(0));
+  end if;
+
+  return Ok(Transfer.ReadStep.Data(Count + 1));
+end function;
+
+@Test.Fact
+procedure ReadDistinguishesShortInputWouldBlockEndAndTruncation();
+begin
+  const Limit: Transfer.Deadline := Budget();
+  var Data: array of uint8 := [1, 2, 3, 4];
+  const Saved: array of uint8 := Data;
+  Assert.IsTrue(Transfer.Read(0, var Data, 1, 2, Limit, Pull) is Ok(Transfer.ReadStep.Data(1)));
+  Assert.IsTrue(Transfer.Read(1, var Data, 2, 1, Limit, Pull) is Ok(Transfer.ReadStep.WouldBlock));
+  Assert.IsTrue(Transfer.Read(2, var Data, 2, 1, Limit, Pull) is Ok(Transfer.ReadStep.EndOfStream));
+  Assert.IsTrue(
+    Transfer.Read(
+      3,
+      var Data,
+      2,
+      1,
+      Limit,
+      Pull
+    ) is Error(Transfer.Failure.Failed(0, Tls.TlsError.Truncated))
+  );
+  Assert.IsTrue(
+    Transfer.Read(4, var Data, 2, 1, Limit, Pull) is Error(Transfer.Failure.InvalidCount(0))
+  );
+  Assert.IsTrue(
+    Transfer.Read(5, var Data, 2, 1, Limit, Pull) is Error(Transfer.Failure.InvalidCount(0))
+  );
+  Assert.IsTrue(Data = [1, 42, 3, 4]);
+  Assert.IsTrue(Saved = [1, 2, 3, 4]);
+end procedure;
+
+function Push(
+  Mode: int64;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, Fs.IoError);
+begin
+  Assert.IsTrue(WaitMs > 0);
+  Assert.Equal(4, Offset + Count);
+  Assert.Equal(cast Offset as uint8, Data[Offset]);
+  if Offset = 1 then
+    return Ok(1);
+  end if;
+
+  if Mode = 0 then
+    return Ok(1);
+  elsif Mode = 1 then
+    return Ok(0);
+  elsif Mode = 2 then
+    return Error(Fs.IoError.DiskFull);
+  elsif Mode = 3 then
+    return Ok(Count + 1);
+  end if;
+
+  return Ok(-1);
+end function;
+
+@Test.Fact
+procedure RetryOnlyTheSuffixAndKeepTheConfirmedCount();
+begin
+  const Data: array of uint8 := [0, 1, 2, 3, 4];
+  const Limit: Transfer.Deadline := Budget();
+  Assert.Equal(1, Transfer.Write(0, Data, 1, 3, Limit, Push).Unwrap());
+  Assert.Equal(3, Transfer.WriteAll(0, Data, 1, 3, Limit, Push).Unwrap());
+  Assert.IsTrue(
+    Transfer.WriteAll(1, Data, 1, 3, Limit, Push) is Error(Transfer.Failure.NoProgress(1))
+  );
+  Assert.IsTrue(
+    Transfer.WriteAll(
+      2,
+      Data,
+      1,
+      3,
+      Limit,
+      Push
+    ) is Error(Transfer.Failure.Failed(1, Fs.IoError.DiskFull))
+  );
+  Assert.IsTrue(
+    Transfer.WriteAll(3, Data, 1, 3, Limit, Push) is Error(Transfer.Failure.InvalidCount(1))
+  );
+  Assert.IsTrue(
+    Transfer.WriteAll(4, Data, 1, 3, Limit, Push) is Error(Transfer.Failure.InvalidCount(1))
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(-1, 1)
+@Test.InlineData(1, -1)
+@Test.InlineData(2, 2)
+@Test.InlineData(4, 0)
+@Test.InlineData(1, 9223372036854775807)
+@Test.InlineData(9223372036854775807, 1)
+procedure RejectInvalidRangesBeforeCheckingTheDeadline(Offset: int64; Count: int64);
+begin
+  var Data: array of uint8 := [0, 1, 2];
+  const Expired: Transfer.Deadline := Transfer.Start(0, NeverCancelled).Unwrap();
+  Assert.IsTrue(
+    Transfer.Read(0, var Data, Offset, Count, Expired, Pull) is Error(Transfer.Failure.InvalidRange)
+  );
+  Assert.IsTrue(
+    Transfer.Write(0, Data, Offset, Count, Expired, Push) is Error(Transfer.Failure.InvalidRange)
+  );
+  Assert.IsTrue(Data = [0, 1, 2]);
+end procedure;
+
+@Test.Fact
+procedure EmptyWriteNeedsNoWaitAndEmptyReadIsInvalid();
+begin
+  var Data: array of uint8 := [0];
+  const Expired: Transfer.Deadline := Transfer.Start(0, NeverCancelled).Unwrap();
+  Assert.IsTrue(
+    Transfer.Read(0, var Data, 0, 0, Expired, Pull) is Error(Transfer.Failure.InvalidRange)
+  );
+  Assert.IsTrue(
+    Transfer.Read(
+      0,
+      var Data,
+      0,
+      1,
+      Expired,
+      Pull
+    ) is Error(Transfer.Failure.Stopped(0, Transfer.Stop.Timeout))
+  );
+  Assert.Equal(0, Transfer.Write(0, Data, 1, 0, Expired, Push).Unwrap());
+  Assert.Equal(0, Transfer.WriteAll(0, Data, 1, 0, Expired, Push).Unwrap());
+end procedure;
+
+function Slow(
+  Output: int64;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, Fs.IoError);
+begin
+  Assert.Equal(0, Offset);
+  discard Timers.Sleep(Time.FromMilliseconds(cast WaitMs as int64 + 5)).Unwrap();
+  return Ok(1);
+end function;
+
+@Test.Fact
+procedure ShortWriteDoesNotRestartTheClock();
+begin
+  const Limit: Transfer.Deadline := Transfer.Start(100, NeverCancelled).Unwrap();
+  Assert.IsTrue(
+    Transfer.WriteAll(
+      0,
+      [1, 2],
+      0,
+      2,
+      Limit,
+      Slow
+    ) is Error(Transfer.Failure.Stopped(1, Transfer.Stop.Timeout))
+  );
+end procedure;
+
+@Test.Fact
+procedure CancellationStopsTheNextWriteAndWait();
+begin
+  const Checks: Atomics.I64 := Atomics.NewI64(0);
+  const Limit: Transfer.Deadline := Transfer.Start(
+    10000, function(): boolean begin
+      return Atomics.FetchAddI64(Checks, 1) > 0;
+    end function
+  ).Unwrap();
+  Assert.IsTrue(
+    Transfer.WriteAll(
+      0,
+      [0, 1, 2, 3],
+      1,
+      3,
+      Limit,
+      Push
+    ) is Error(Transfer.Failure.Stopped(1, Transfer.Stop.Cancelled))
+  );
+  Assert.Equal(2, Atomics.LoadI64(Checks));
+  Assert.IsTrue(Transfer.Remaining(Limit) is Error(Transfer.Stop.Cancelled));
+end procedure;
+
+function Sync(Output: File.Writer; WaitMs: uint64): result of (boolean, Fs.IoError);
+begin
+  return File.Sync(Output);
+end function;
+
+@Test.Fact
+procedure FileRetainsItsOwnerAndPositionAcrossFlushAndReads();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'transfer-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  const Limit: Transfer.Deadline := Budget();
+  begin
+    using const Output: File.Writer := File.OpenWrite(
+      Path,
+      File.WriteMode.Truncate,
+      File.LinkPolicy.Reject
+    ).Unwrap();
+    Assert.Equal(2, Transfer.WriteAll(Output, [0, 3, 4, 0], 1, 2, Limit, File.Push).Unwrap());
+    Assert.IsTrue(Transfer.Flush(Output, Limit, Sync).Unwrap());
+    Assert.Equal(1, Transfer.Write(Output, [5], 0, 1, Limit, File.Push).Unwrap());
+  end;
+
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+  var Target: array of uint8 := [9, 9, 9, 9, 9];
+  Assert.IsTrue(
+    Transfer.Read(Input, var Target, 1, 2, Limit, File.Pull) is Ok(Transfer.ReadStep.Data(2))
+  );
+  Assert.IsTrue(
+    Transfer.Read(Input, var Target, 3, 2, Limit, File.Pull) is Ok(Transfer.ReadStep.Data(1))
+  );
+  Assert.IsTrue(
+    Transfer.Read(Input, var Target, 1, 1, Limit, File.Pull) is Ok(Transfer.ReadStep.EndOfStream)
+  );
+  Assert.IsTrue(Target = [9, 3, 4, 5, 9]);
+  Assert.Equal(cast 3 as uint64, File.Size(Input).Unwrap());
+  Assert.Equal(cast 0 as uint64, File.Seek(Input, 0).Unwrap());
+  Assert.IsTrue(File.ReadChunk(Input, 3).Unwrap() = [3, 4, 5]);
+end procedure;
+
+@Test.Fact
+procedure PipeTimeoutPreservesTheConnectionAndOnlyPeerShutdownEndsInput();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'transfer-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Address: string := if Style = Paths.Style.Posix then
+    Root + '/pipe'
+  else
+    Paths.Name(Root, Style)
+  end if;
+  using const Server: Pipes.Handle := Pipes.Listen(Address).Unwrap();
+  using const Client: Pipes.Handle := Pipes.Connect(Address, 5000).Unwrap();
+  var Target: array of uint8 := [7, 7, 7];
+  const Short: Transfer.Deadline := Transfer.Start(50, NeverCancelled).Unwrap();
+  Assert.IsTrue(
+    Transfer.Read(
+      Server,
+      var Target,
+      1,
+      1,
+      Short,
+      Pipes.Pull
+    ) is Error(Transfer.Failure.Failed(0, Fs.IoError.Timeout))
+  );
+  Assert.IsTrue(Target = [7, 7, 7]);
+
+  const Limit: Transfer.Deadline := Budget();
+  Assert.Equal(1, Transfer.WriteAll(Client, [1, 8, 2], 1, 1, Limit, Pipes.Push).Unwrap());
+  Assert.IsTrue(
+    Transfer.Read(Server, var Target, 1, 1, Limit, Pipes.Pull) is Ok(Transfer.ReadStep.Data(1))
+  );
+  Assert.IsTrue(Target = [7, 8, 7]);
+  discard Pipes.CloseWrite(Client, 5000).Unwrap();
+  Assert.IsTrue(
+    Transfer.Read(Server, var Target, 1, 1, Limit, Pipes.Pull) is Ok(Transfer.ReadStep.EndOfStream)
+  );
+end procedure;
+
+function RejectFlush(Output: Atomics.I64; WaitMs: uint64): result of (boolean, Fs.IoError);
+begin
+  discard Atomics.FetchAddI64(Output, 1);
+  return Error(Fs.IoError.DiskFull);
+end function;
+
+@Test.Fact
+procedure FlushChecksTheDeadlineAndReportsItsOwnErrorOnce();
+begin
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Expired: Transfer.Deadline := Transfer.Start(0, NeverCancelled).Unwrap();
+  Assert.IsTrue(
+    Transfer.Flush(
+      Calls,
+      Expired,
+      RejectFlush
+    ) is Error(Transfer.Failure.Stopped(0, Transfer.Stop.Timeout))
+  );
+  Assert.IsTrue(
+    Transfer.Flush(
+      Calls,
+      Budget(),
+      RejectFlush
+    ) is Error(Transfer.Failure.Failed(0, Fs.IoError.DiskFull))
+  );
+  Assert.Equal(1, Atomics.LoadI64(Calls));
+end procedure;
+
+end unit;
+

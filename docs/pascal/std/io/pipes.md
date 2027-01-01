@@ -4,6 +4,10 @@ Import with `uses Std.Io.Pipes as Pipes;`. Use a pipe to transfer bytes between
 two local processes. Bind each handle with
 `using const` to close it at scope exit.
 
+Use `Pipes.Pull` and `Pipes.Push` as [byte transfer callbacks](streams/transfer.md#choose-callbacks)
+for a connected `Handle`. They pass the remaining wait to the host. A timeout leaves the connection open.
+Use `File.Pull` and `File.Push` for anonymous file endpoints.
+
 ## Anonymous streams
 
 `OpenStream()` returns `result of (StreamPipe, Fs.IoError)`. Bind the pair with

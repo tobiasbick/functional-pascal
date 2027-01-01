@@ -1,0 +1,55 @@
+// [Documentation](../../../../../docs/pascal/std/io/streams/transfer.md)
+
+unit Std.Io.Streams.Ranges;
+
+uses Std.Bytes.Blocks as Blocks;
+uses Std.Io.Fs.Native as Native;
+uses Std.Io.Streams.Transfer as Transfer;
+
+// Return whether Count bytes at Offset fit within Size bytes without adding unchecked indices.
+public function Fits(Size: int64; Offset: int64; Count: int64): boolean;
+begin
+  return (Offset >= 0) and (Offset <= Size) and (Count >= 0) and (Count <= Size - Offset);
+end function;
+
+// Return the prefix of Count that fits in one native operation or the available Space.
+public function Min(Count: int64; Space: int64): int64;
+ensures (N: int64): (N <= Count) and (N <= Space);
+begin
+  return if Count < Space then
+    Count
+  else
+    Space
+  end if;
+end function;
+
+// Return Count bytes of Data at Offset, sharing a complete block.
+public function Part(Data: array of uint8; Offset: int64; Count: int64): array of uint8;
+requires Fits(Data.Length(), Offset, Count);
+ensures (PartBytes: array of uint8): PartBytes.Length() = Count;
+begin
+  if Count = Data.Length() then
+    return Data;
+  end if;
+
+  return Native.SliceBytes(Data, Offset, Count);
+end function;
+
+// Copy Data into Target at Offset. An empty host read indicates end of input.
+public function Store(
+  Data: array of uint8;
+  var Target: array of uint8;
+  Offset: int64
+): Transfer.ReadStep;
+requires Fits(Target.Length(), Offset, Data.Length());
+begin
+  if Data.Length() = 0 then
+    return Transfer.ReadStep.EndOfStream;
+  end if;
+
+  Blocks.Copy(Data, var Target, cast Offset as uint64);
+  return Transfer.ReadStep.Data(Data.Length());
+end function;
+
+end unit;
+

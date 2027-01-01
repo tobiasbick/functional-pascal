@@ -1,0 +1,248 @@
+// [Documentation](../../../../../docs/pascal/std/io/streams/transfer.md)
+
+unit Std.Io.Streams.Transfer;
+
+uses Std.Io.Fs as Fs;
+uses Std.Time as Time;
+
+// Outcome of a read from a nonempty range.
+public type ReadStep = enum
+  // Count bytes are available at the requested offset.
+  Data(Count: int64);
+  // No more input can arrive.
+  EndOfStream;
+  // No data is available yet. The caller can wait and retry.
+  WouldBlock;
+end enum;
+
+// Reason for stopping before the next host operation.
+public type Stop = error
+  // The caller requested cancellation.
+  Cancelled;
+  // The shared time budget expired.
+  Timeout;
+  // The monotonic clock returned Cause.
+  Clock(Cause: Fs.IoError);
+end error;
+
+// Failure of a transfer with adapter error E. Confirmed counts bytes accepted by earlier calls.
+public type Failure of E where E: Error = error
+  // The requested range is outside the buffer or the read length is zero.
+  InvalidRange;
+  // The adapter reported a count outside its allowed range.
+  InvalidCount(Confirmed: int64);
+  // The adapter accepted no bytes from a nonempty write.
+  NoProgress(Confirmed: int64);
+  // Reason prevented the next call.
+  Stopped(Confirmed: int64; Reason: Stop);
+  // The adapter returned its own Cause.
+  Failed(Confirmed: int64; Cause: E);
+end error;
+
+// A monotonic time budget and cancellation probe shared by all attempts.
+public type Deadline = record
+  Started: uint64;
+  TimeoutMs: uint64;
+  Cancelled: function(): boolean;
+end record;
+
+// Start a budget of TimeoutMs milliseconds. Retain Cancelled to check before every transfer.
+// Return an I/O error if the monotonic clock fails.
+public function Start(
+  TimeoutMs: uint64;
+  Cancelled: escaping function(): boolean
+): result of (Deadline, Fs.IoError);
+begin
+  const Now: uint64 := try Time.MonotonicMilliseconds();
+  return Ok(Deadline(Started := Now, TimeoutMs := TimeoutMs, Cancelled := Cancelled));
+end function;
+
+// Check Limit before a transfer or wait. Return the positive remaining milliseconds or the reason to stop.
+public function Remaining(Limit: Deadline): result of (uint64, Stop);
+ensures (Left: result of (uint64, Stop)): not Left.IsOk() or (Left.Unwrap() > 0);
+begin
+  if Limit.Cancelled() then
+    return Error(Stop.Cancelled);
+  end if;
+
+  case Time.MonotonicMilliseconds() of
+    when Error(const Cause: Fs.IoError):
+      return Error(Stop.Clock(Cause));
+    when Ok(const Now: uint64):
+      const Elapsed: uint64 := Now - Limit.Started;
+      if Elapsed >= Limit.TimeoutMs then
+        return Error(Stop.Timeout);
+      end if;
+
+      return Ok(Limit.TimeoutMs - Elapsed);
+  end case;
+end function;
+
+function InBounds(Size: int64; Offset: int64; Count: int64): boolean;
+begin
+  return (Offset >= 0) and (Offset <= Size) and (Count >= 0) and (Count <= Size - Offset);
+end function;
+
+// Borrow Input of type H for one Pull within Limit. Fill up to Count bytes of Buffer at Offset.
+// Return progress, end of stream, temporary unavailability or a failure preserving the adapter error E.
+public function Read of (H, E)(
+  Input: H;
+  var Buffer: array of uint8;
+  Offset: int64;
+  Count: int64;
+  Limit: Deadline;
+  Pull: function(
+    Input: H;
+    var Buffer: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (ReadStep, E)
+): result of (ReadStep, Failure of E);
+where E: Error;
+begin
+  if (Count = 0) or not InBounds(Buffer.Length(), Offset, Count) then
+    return Error(Failure.InvalidRange);
+  end if;
+
+  case Remaining(Limit) of
+    when Error(const Reason: Stop):
+      return Error(Failure.Stopped(0, Reason));
+    when Ok(const WaitMs: uint64):
+      case Pull(Input, var Buffer, Offset, Count, WaitMs) of
+        when Error(const Cause: E):
+          return Error(Failure.Failed(0, Cause));
+        when Ok(const Step: ReadStep):
+          case Step of
+            when ReadStep.Data(const Used: int64):
+              if (Used <= 0) or (Used > Count) then
+                return Error(Failure.InvalidCount(0));
+              end if;
+            when ReadStep.EndOfStream, ReadStep.WouldBlock:
+              null;
+          end case;
+
+          return Ok(Step);
+      end case;
+  end case;
+end function;
+
+function Send of (H, E)(
+  Output: H;
+  Buffer: array of uint8;
+  Offset: int64;
+  Count: int64;
+  Limit: Deadline;
+  Push: function(
+    Output: H;
+    Buffer: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (int64, E);
+  Complete: boolean
+): result of (int64, Failure of E);
+where E: Error;
+begin
+  if not InBounds(Buffer.Length(), Offset, Count) then
+    return Error(Failure.InvalidRange);
+  end if;
+
+  var Confirmed: int64 := 0;
+  while Confirmed < Count do
+    const Pending: int64 := Count - Confirmed;
+    case Remaining(Limit) of
+      when Error(const Reason: Stop):
+        return Error(Failure.Stopped(Confirmed, Reason));
+      when Ok(const WaitMs: uint64):
+        case Push(Output, Buffer, Offset + Confirmed, Pending, WaitMs) of
+          when Error(const Cause: E):
+            return Error(Failure.Failed(Confirmed, Cause));
+          when Ok(const Used: int64):
+            if Used = 0 then
+              return Error(Failure.NoProgress(Confirmed));
+            elsif (Used < 0) or (Used > Pending) then
+              return Error(Failure.InvalidCount(Confirmed));
+            end if;
+
+            Confirmed := Confirmed + Used;
+        end case;
+    end case;
+
+    if not Complete then
+      break;
+    end if;
+  end while;
+
+  return Ok(Confirmed);
+end function;
+
+// Borrow Output of type H for at most one Push within Limit. Offer Count bytes of Buffer at Offset.
+// Return the accepted count or a failure preserving the adapter error E.
+public function Write of (H, E)(
+  Output: H;
+  Buffer: array of uint8;
+  Offset: int64;
+  Count: int64;
+  Limit: Deadline;
+  Push: function(
+    Output: H;
+    Buffer: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (int64, E)
+): result of (int64, Failure of E);
+where E: Error;
+ensures (Sent: result of (int64, Failure of E)): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
+  and (Sent.Unwrap() <= Count));
+begin
+  return Send(Output, Buffer, Offset, Count, Limit, Push, false);
+end function;
+
+// Borrow Output of type H and Push the remaining suffix of Count bytes of Buffer at Offset within Limit.
+// Return Count or a failure with the confirmed prefix length and any adapter error E.
+public function WriteAll of (H, E)(
+  Output: H;
+  Buffer: array of uint8;
+  Offset: int64;
+  Count: int64;
+  Limit: Deadline;
+  Push: function(
+    Output: H;
+    Buffer: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (int64, E)
+): result of (int64, Failure of E);
+where E: Error;
+ensures (Sent: result of (int64, Failure of E)): not Sent.IsOk() or (Sent.Unwrap() = Count);
+begin
+  return Send(Output, Buffer, Offset, Count, Limit, Push, true);
+end function;
+
+// Borrow Output of type H for one Drain within Limit. Keep the handle open.
+// Return whether Drain flushed pending output or a failure preserving the adapter error E.
+public function Flush of (H, E)(
+  Output: H;
+  Limit: Deadline;
+  Drain: function(Output: H; WaitMs: uint64): result of (boolean, E)
+): result of (boolean, Failure of E);
+where E: Error;
+begin
+  case Remaining(Limit) of
+    when Error(const Reason: Stop):
+      return Error(Failure.Stopped(0, Reason));
+    when Ok(const WaitMs: uint64):
+      case Drain(Output, WaitMs) of
+        when Error(const Cause: E):
+          return Error(Failure.Failed(0, Cause));
+        when Ok(const Flushed: boolean):
+          return Ok(Flushed);
+      end case;
+  end case;
+end function;
+
+end unit;
+

@@ -14,7 +14,9 @@ public const Groups: array of string := [
   'wire',
   'pure',
   'collections',
+  'collections-snapshots',
   'callbacks',
+  'functional',
   'strings',
   'values',
   'unicode',
@@ -25,6 +27,8 @@ public const Groups: array of string := [
   'gzip',
   'archives',
   'pipes',
+  'io-transfer',
+  'io-copy',
   'search',
   'fpasm',
   'casts',
@@ -336,8 +340,19 @@ begin
     return ['tui', 'tui-clip', 'tui-encode', 'tui-layout', 'tui-diff', 'tui-editor'];
   elsif Name = 'collections' then
     return ['collections', 'tree-map', 'list-set', 'list-history', 'priority-queue', 'list-large'];
+  elsif Name = 'collections-snapshots' then
+    return ['snapshot-tree', 'snapshot-path', 'snapshot-array', 'snapshot-list'];
   elsif Name = 'callbacks' then
     return ['fold-direct', 'fold-local', 'fold-imported', 'fold-copy'];
+  elsif Name = 'io-transfer' then
+    return ['transfer-direct', 'transfer-constraint', 'transfer-callback', 'transfer-checked'];
+  elsif Name = 'io-copy' then
+    return ['copy-memory-direct', 'copy-memory', 'copy-file-direct', 'copy-file'];
+  elsif Name = 'functional' then
+    return [
+      'result-loop', 'result-traverse', 'result-eager',
+      'result-loop-error', 'result-traverse-error', 'result-eager-error'
+    ];
   elsif Name = 'schema' then
     return ['schema', 'schema-unique'];
   elsif Name = 'json' then

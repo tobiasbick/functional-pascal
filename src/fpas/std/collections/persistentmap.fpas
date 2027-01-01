@@ -1,0 +1,267 @@
+// [Documentation](../../../../docs/pascal/std/collections/persistentmap.md)
+
+unit Std.Collections.PersistentMap;
+
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.LinkedList as List;
+uses Std.Collections.TreeMap as Tree;
+
+type Node of (K, V) where K: Comparable = record
+  Pair: Tree.Entry of (K, V);
+  Left: option of Node of (K, V) := None;
+  Right: option of Node of (K, V) := None;
+  Height: int64 := 1;
+end record;
+
+type Traversal of (K, V) where K: Comparable = record
+  Current: option of Node of (K, V);
+  Pending: List.List of Node of (K, V) := List.Empty();
+end record;
+
+// An immutable ordered map from Comparable keys K to non-owning values V.
+public type Table of (K, V) where K: Comparable = record is Iterators.Iterable of Tree.Entry of (K, V)
+  Root: option of Node of (K, V) := None;
+  Count: int64 := 0;
+
+  // Return a cursor over the entries of Self in ascending key order.
+  public function Iterate(Self: Table of (K, V)): Iterators.Cursor of Tree.Entry of (K, V);
+  begin
+    return Iterators.Cursor.Start(
+      Traversal(Current := Self.Root),
+      function(var State: Traversal of (K, V)): option of Tree.Entry of (K, V) begin
+        while State.Current is Some(_) do
+          const Branch: Node of (K, V) := State.Current.Unwrap();
+          List.AddFirst(var State.Pending, Branch);
+          State.Current := Branch.Left;
+        end while;
+
+        const Next: Node of (K, V) := try List.RemoveFirst(var State.Pending);
+        State.Current := Next.Right;
+        return Some(Next.Pair);
+      end function
+    );
+  end function;
+end record;
+
+// Return an empty map with Comparable keys K and values V.
+public function Empty of (K, V)(): Table of (K, V);
+where K: Comparable;
+ensures (Items: Table of (K, V)): Items.Count = 0;
+begin
+  return Table();
+end function;
+
+// Return the number of K-to-V entries in Items.
+public function Length of (K, V)(Items: Table of (K, V)): int64;
+where K: Comparable;
+ensures (Count: int64): Count >= 0;
+begin
+  return Items.Count;
+end function;
+
+// Return the V for Key of type K in Items, or None if absent.
+public function TryGet of (K, V)(Items: Table of (K, V); Key: K): option of V;
+where K: Comparable;
+ensures (Found: option of V): (Items.Count > 0) or (Found is None);
+begin
+  var Pending: option of Node of (K, V) := Items.Root;
+  while Pending is Some(_) do
+    const Current: Node of (K, V) := Pending.Unwrap();
+    if Key < Current.Pair.Key then
+      Pending := Current.Left;
+    elsif Current.Pair.Key < Key then
+      Pending := Current.Right;
+    else
+      return Some(Current.Pair.Value);
+    end if;
+  end while;
+
+  return None;
+end function;
+
+// Return whether Items associates Key of type K with a value of type V.
+public function Contains of (K, V)(Items: Table of (K, V); Key: K): boolean;
+where K: Comparable;
+ensures (Found: boolean): (Items.Count > 0) or not Found;
+begin
+  return TryGet(Items, Key) is Some(_);
+end function;
+
+function Height of (K, V)(Root: option of Node of (K, V)): int64;
+where K: Comparable;
+begin
+  return case Root of
+    when Some(const Current: Node of (K, V)): Current.Height;
+    when None: 0;
+  end case;
+end function;
+
+function Join of (K, V)(
+  Pair: Tree.Entry of (K, V);
+  Left: option of Node of (K, V);
+  Right: option of Node of (K, V)
+): option of Node of (K, V);
+where K: Comparable;
+begin
+  const A: int64 := Height(Left);
+  const B: int64 := Height(Right);
+  const Tallest: int64 := if A > B then
+    A
+  else
+    B
+  end if;
+  return Some(Node(Pair := Pair, Left := Left, Right := Right, Height := Tallest + 1));
+end function;
+
+// Rebuild the local AVL root once. A double rotation promotes the inner grandchild.
+function Balance of (K, V)(
+  Pair: Tree.Entry of (K, V);
+  Left: option of Node of (K, V);
+  Right: option of Node of (K, V)
+): option of Node of (K, V);
+where K: Comparable;
+begin
+  const Delta: int64 := Height(Left) - Height(Right);
+  if Delta > 1 then
+    const L: Node of (K, V) := Left.Unwrap();
+    if Height(L.Left) >= Height(L.Right) then
+      return Join(L.Pair, L.Left, Join(Pair, L.Right, Right));
+    end if;
+
+    const Mid: Node of (K, V) := L.Right.Unwrap();
+    return Join(Mid.Pair, Join(L.Pair, L.Left, Mid.Left), Join(Pair, Mid.Right, Right));
+  elsif Delta < -1 then
+    const R: Node of (K, V) := Right.Unwrap();
+    if Height(R.Right) >= Height(R.Left) then
+      return Join(R.Pair, Join(Pair, Left, R.Left), R.Right);
+    end if;
+
+    const Mid: Node of (K, V) := R.Left.Unwrap();
+    return Join(Mid.Pair, Join(Pair, Left, Mid.Left), Join(R.Pair, Mid.Right, R.Right));
+  end if;
+
+  return Join(Pair, Left, Right);
+end function;
+
+function Insert of (K, V)(
+  Root: option of Node of (K, V);
+  Pair: Tree.Entry of (K, V);
+  var Added: boolean
+): option of Node of (K, V);
+where K: Comparable;
+begin
+  if Root is None then
+    Added := true;
+    return Some(Node(Pair := Pair));
+  end if;
+
+  const Current: Node of (K, V) := Root.Unwrap();
+  if Pair.Key < Current.Pair.Key then
+    const Left: option of Node of (K, V) := Insert(Current.Left, Pair, var Added);
+    if Added then
+      return Balance(Current.Pair, Left, Current.Right);
+    end if;
+
+    return Some(
+      Current with
+        Left := Left;
+      end with
+    );
+  elsif Current.Pair.Key < Pair.Key then
+    const Right: option of Node of (K, V) := Insert(Current.Right, Pair, var Added);
+    if Added then
+      return Balance(Current.Pair, Current.Left, Right);
+    end if;
+
+    return Some(
+      Current with
+        Right := Right;
+      end with
+    );
+  end if;
+
+  return Some(
+    Current with
+      Pair := Pair;
+    end with
+  );
+end function;
+
+// Return a version of Items mapping Key of type K to Value of type V. Keep the original unchanged.
+public function Set of (K, V)(Items: Table of (K, V); Key: K; Value: V): Table of (K, V);
+where K: Comparable;
+ensures (Updated: Table of (K, V)): (Updated.Count = Items.Count) or (Updated.Count = Items.Count +
+  1);
+begin
+  var Added: boolean := false;
+  const Root: option of Node of (K, V) := Insert(
+    Items.Root,
+    Tree.Entry(Key := Key, Value := Value),
+    var Added
+  );
+  const Count: int64 := if Added then
+    Items.Count + 1
+  else
+    Items.Count
+  end if;
+  return Table(Root := Root, Count := Count);
+end function;
+
+function Delete of (K, V)(
+  Root: option of Node of (K, V);
+  Key: K;
+  var Removed: boolean
+): option of Node of (K, V);
+where K: Comparable;
+begin
+  if Root is None then
+    return None;
+  end if;
+
+  const Current: Node of (K, V) := Root.Unwrap();
+  if Key < Current.Pair.Key then
+    const Left: option of Node of (K, V) := Delete(Current.Left, Key, var Removed);
+    if Removed then
+      return Balance(Current.Pair, Left, Current.Right);
+    end if;
+  elsif Current.Pair.Key < Key then
+    const Right: option of Node of (K, V) := Delete(Current.Right, Key, var Removed);
+    if Removed then
+      return Balance(Current.Pair, Current.Left, Right);
+    end if;
+  else
+    Removed := true;
+    if Current.Left is None then
+      return Current.Right;
+    elsif Current.Right is None then
+      return Current.Left;
+    end if;
+
+    var Next: Node of (K, V) := Current.Right.Unwrap();
+    while Next.Left is Some(_) do
+      Next := Next.Left.Unwrap();
+    end while;
+    const Rest: option of Node of (K, V) := Delete(Current.Right, Next.Pair.Key, var Removed);
+    return Balance(Next.Pair, Current.Left, Rest);
+  end if;
+
+  return Root;
+end function;
+
+// Return a version of Items without Key of type K and its V. Reuse Items if Key is absent.
+public function Remove of (K, V)(Items: Table of (K, V); Key: K): Table of (K, V);
+where K: Comparable;
+ensures (Updated: Table of (K, V)): (Updated.Count = Items.Count) or (Updated.Count = Items.Count -
+  1);
+begin
+  var Removed: boolean := false;
+  const Root: option of Node of (K, V) := Delete(Items.Root, Key, var Removed);
+  if not Removed then
+    return Items;
+  end if;
+
+  return Table(Root := Root, Count := Items.Count - 1);
+end function;
+
+end unit;
+

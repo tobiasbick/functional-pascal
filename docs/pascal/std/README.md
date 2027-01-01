@@ -11,8 +11,11 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Task | Start here |
 | --- | --- |
 | Select a collection or traverse a snapshot | [Collections](collections/README.md), [iterators](collections/iterators.md) |
+| Compose functions or reuse a computed value by key | [Functions](functional/functions.md), [memoization](functional/memo.md) |
+| Stop a transformation at the first absence or failure | [Options](functional/options.md), [results](functional/results.md) |
 | Mix sound effects or stream a WAV, MP3 or FLAC file | [Device playback](audio/device.md), [WAV decoder](audio/wav.md), [MP3 decoder](audio/mp3.md), [FLAC decoder](audio/flac.md), [file streaming](audio/session.md#stream-an-audio-file) |
 | Read a file and parse its contents | [File](io/fs/file.md), [JSON](text/json.md), [numeric parsing](text/parse.md) |
+| Process a compressed download | [Stream transformations](compress/streams.md), [CSV rows and JSON Lines](compress/streams.md#records) |
 | Connect programs with a pipeline | [Anonymous streams](io/pipes.md#anonymous-streams), [child stream redirection](process/child.md#stream-redirection) |
 | Fetch data from a web server | [HTTP](net/http.md), [URI references](net/uri.md) |
 | Chat with a local model or embed text | [OpenAI-compatible client](ai/openai.md) |
@@ -66,6 +69,8 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
 | [Std.Compress.Deflate](compress/deflate.md) | Compress and decompress raw RFC 1951 DEFLATE streams in chunks |
 | [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |
+| [Std.Compress.Streams](compress/streams.md) | Transform bytes or publish a verified file |
+| [Std.Compress.Streams.Records](compress/streams.md#records) | Read CSV rows or JSON Lines from compressed input |
 | [Std.Compress.Zlib](compress/zlib.md) | Compress and decompress RFC 1950 zlib streams with Adler-32 checks |
 | [Std.Compress.Zstd](compress/zstd.md) | Compress and decompress RFC 8878 Zstandard frames in chunks |
 | [Std.Console](console.md) | Standard text output and interactive terminal sessions |
@@ -94,6 +99,10 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |
 | [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
 | [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
+| [Std.Functional.Functions](functional/functions.md) | Compose two unary functions in call order |
+| [Std.Functional.Memo](functional/memo.md) | Store successful results in a caller-owned dictionary |
+| [Std.Functional.Options](functional/options.md) | Chain optional values and collect present items |
+| [Std.Functional.Results](functional/results.md) | Chain results, convert causes and collect successes |
 | [Std.Game](game.md) | Advance fixed ticks or explicit turns, [restore checkpoints](game.md#save-a-step) and replay ordered effects |
 | [Std.Game.Animation](game/animation.md) | Select repeating or one-shot atlas frames by tick |
 | [Std.Game.Camera2D](game/camera2d.md) | Follow a target, scroll layers and map pointer coordinates back to the world |
@@ -122,6 +131,11 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Io.Fs.Temp](io/fs/temp.md) | Create temporary files and directories with scoped cleanup |
 | [Std.Io.Fs.Watch](io/fs/watch.md) | Watch a directory or compare snapshots of its tree |
 | [Std.Io.Streams](io/streams.md) | Open standard streams and read UTF-8 lines from files or pipes |
+| [Std.Io.Streams.Delimited](io/streams/delimited.md) | Split fields and byte lines across blocks |
+| [Std.Io.Streams.Memory](io/streams/memory.md) | Read a memory range or collect bounded output |
+| [Std.Io.Streams.Readers](io/streams/readers.md) | Read exact lengths, limit input and copy bytes |
+| [Std.Io.Streams.Transfer](io/streams/transfer.md) | Read and write byte ranges with synchronous callbacks and one deadline |
+| [Std.Io.Streams.Writers](io/streams/writers.md) | Buffer output and retry pending bytes |
 | [Std.Io.Pipes](io/pipes.md) | Transfer bytes between local processes |
 | [Std.Math](math.md) | Calculate with real numbers |
 | [Std.Math.BigInteger](math/biginteger.md) | Arbitrary-precision signed integers with bounded resource limits |

@@ -1,0 +1,55 @@
+// [Documentation](../../../../docs/pascal/std/functional/functions.md)
+
+unit Tests.Fpas.Std.Functional.Functions;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Functional.Functions as Functions;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function MakeCheck(
+  Prefix: string;
+  Expected: string;
+  Calls: Atomics.I64
+): function(Item: int64): boolean;
+begin
+  return Functions.Compose(
+    function(Item: int64): string begin
+      Assert.Equal(0, Atomics.FetchAddI64(Calls, 1) mod 2);
+      return Prefix + string.FromCodePoint(Item);
+    end function,
+    function(Text: string): boolean begin
+      Assert.Equal(1, Atomics.FetchAddI64(Calls, 1) mod 2);
+      return Text = Expected;
+    end function
+  );
+end function;
+
+@Test.Fact
+procedure CapturesOutliveFactoryAndRunInOrderOncePerCall();
+begin
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Accept: function(Item: int64): boolean := MakeCheck('name-', 'name-B', Calls);
+  Assert.Equal(0, Atomics.LoadI64(Calls));
+  Assert.IsFalse(Accept(65));
+  Assert.IsTrue(Accept(66));
+  Assert.Equal(4, Atomics.LoadI64(Calls));
+end procedure;
+
+@Test.Fact
+procedure NamedArgumentsKeepCompositionOrder();
+begin
+  const Offset: int64 := 3;
+  const Compute: function(Item: int64): int64 := Functions.Compose(
+    Second := function(Item: int64): int64 begin
+      return Item * 2;
+    end function,
+    First := function(Item: int64): int64 begin
+      return Item + Offset;
+    end function
+  );
+  Assert.Equal(14, Compute(4));
+end procedure;
+
+end unit;
+

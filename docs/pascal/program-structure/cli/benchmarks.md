@@ -121,7 +121,9 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `wire` | [wire.fpasproj](../../../../benchmarks/bootstrap/wire.fpasproj), [wire.fpas](../../../../benchmarks/bootstrap/wire.fpas) | Encode and verify 131,072 compiler cache rows with mixed integer widths, flags and repeated names. Quick mode uses 4,096 rows. The benchmark reports FNV-1a over the encoded rows so that a change to the archive checksum does not affect the result. |
 | `pure` | [pure.fpasproj](../../../../benchmarks/language/pure/pure.fpasproj), [pure.fpas](../../../../benchmarks/language/pure/pure.fpas) | `pure` repeats scalar calls with varying inputs. `pure-constants` counts the set bits in a fixed mask. Quick mode uses 2,048 and 16,384 rounds respectively. |
 | `collections` | [collections.fpasproj](../../../../benchmarks/std/collections/collections.fpasproj), [collections.fpas](../../../../benchmarks/std/collections/collections.fpas) | List edits, array views, map updates and ranges, sets, queues, dictionaries, and cursor traversal |
+| `collections-snapshots` | [snapshots.fpasproj](../../../../benchmarks/std/collections/snapshots.fpasproj), [snapshots.fpas](../../../../benchmarks/std/collections/snapshots.fpas) | [Retain versions](#retained-snapshots) of an ordered map or indexed sequence after each edit |
 | `callbacks` | [callbacks.fpasproj](../../../../benchmarks/std/callbacks/callbacks.fpasproj), [callbacks.fpas](../../../../benchmarks/std/callbacks/callbacks.fpas) | Compare a direct loop, a local fold and `Std.Collections.Arrays.Fold`. The copy control changes one element of a shared array in each callback. |
+| `functional` | [functional.fpasproj](../../../../benchmarks/std/functional/functional.fpasproj), [functional.fpas](../../../../benchmarks/std/functional/functional.fpas) | Compare an explicit result loop, `Results.Traverse` and eager `Arrays.Map` followed by `Results.Collect`. Each runs on 16,384 integers with and without a failure at item three. |
 | `strings` | [strings.fpasproj](../../../../benchmarks/std/text/strings.fpasproj), [strings.fpas](../../../../benchmarks/std/text/strings.fpas) | `Builder`, `Json.Quote`, `Json.Parse`, `Utf8.Decode`, `Utf8.DecodeAt`, and string scanning |
 | `values` | [values.fpasproj](../../../../benchmarks/runtime/values.fpasproj), [values.fpas](../../../../benchmarks/runtime/values.fpas) | [Collection values](#collection-values), snapshots and traversal |
 | `unicode` | [unicode.fpasproj](../../../../benchmarks/std/text/unicode.fpasproj), [unicode.fpas](../../../../benchmarks/std/text/unicode.fpas) | Normalization, case folding, grapheme counts and UTF-8 decoding for ASCII and mixed scripts |
@@ -132,6 +134,8 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `gzip` | [gzip.fpasproj](../../../../benchmarks/std/compress/gzip.fpasproj), [gzip.fpas](../../../../benchmarks/std/compress/gzip.fpas) | Measure compression and decompression on repeated and mixed-entropy JSON inputs, plus streaming chunks |
 | `archives` | [archives.fpasproj](../../../../benchmarks/std/compress/archives.fpasproj), [archives.fpas](../../../../benchmarks/std/compress/archives.fpas) | Measure separate encode, decode, write, and read paths for DEFLATE, zlib, Zstandard, ZIP, and TAR |
 | `pipes` | [pipes.fpasproj](../../../../benchmarks/std/io/pipes.fpasproj), [pipes.fpas](../../../../benchmarks/std/io/pipes.fpas) | Read 4 KiB writes with one `Pipes.ReadExactly` call and verify each byte |
+| `io-transfer` | [transfer.fpasproj](../../../../benchmarks/std/io/transfer.fpasproj), [transfer.fpas](../../../../benchmarks/std/io/transfer.fpas) | Compare [transfer callbacks](#transfer-callbacks) with direct calls and a generic constraint |
+| `io-copy` | [copy.fpasproj](../../../../benchmarks/std/io/copy.fpasproj), [copy.fpas](../../../../benchmarks/std/io/copy.fpas) | Compare [bounded copies](#bounded-copies) with direct reads and writes |
 | `search` | [search.fpasproj](../../../../benchmarks/std/text/search.fpasproj), [search.fpas](../../../../benchmarks/std/text/search.fpas) | Byte and substring membership, `Strings.IndexOf` with absent and trailing ASCII separators, replacement and trimming |
 | `returns` | [returns.fpasproj](../../../../benchmarks/runtime/returns.fpasproj), [returns.fpas](../../../../benchmarks/runtime/returns.fpas) | Return a new record for three inputs out of four. Return an existing record for the fourth input. |
 | `membership` | [membership.fpasproj](../../../../benchmarks/runtime/membership.fpasproj), [membership.fpas](../../../../benchmarks/runtime/membership.fpas) | Test 17 constant enum values and integers. Each group of 24 lookups has 17 hits and 7 misses. |
@@ -325,6 +329,55 @@ retaining intermediate versions. A [dictionary snapshot](../compiler/native-comp
 can share the original entries and index. Check both the number of allocations
 and their total size. Many small updates can allocate fewer bytes than a full copy.
 Compare peak heap and peak RSS to measure how much memory stays in use during the run.
+
+## Bounded copies
+
+Run `--only io-copy` to copy 1 MiB in 4 KiB blocks. Quick mode copies 32 KiB.
+`copy-memory-direct` calls the memory adapters directly. `copy-file-direct` uses `File.ReadChunk` and `File.WriteAll`.
+`copy-memory` and `copy-file` use [Readers.Copy](../../std/io/streams/readers.md#copy-with-a-limit).
+Each case verifies the output bytes and reports the number of bytes copied.
+
+Build the project in Release mode and run it with `--summary`.
+The program excludes setup and verification from its internal copy times.
+It alternates case order for five rounds after one warm-up.
+Use `copy-file --large --summary` for 10 MiB at the same buffer capacity.
+
+## Transfer callbacks
+
+Run `--only io-transfer` for 1,024 file reads and 1,024 local pipe exchanges per case.
+Each read fills the same 64-byte target. The host still allocates a source array per read.
+Quick mode uses 64 blocks. A normal case returns checksum 217088.
+
+| Case | Read operation |
+| --- | --- |
+| `transfer-direct` | Call the concrete reader directly. |
+| `transfer-constraint` | Pass a record that implements the generic reader constraint. |
+| `transfer-callback` | Pass a synchronous function and the borrowed handle separately. |
+| `transfer-checked` | Use [Transfer.Read](../../std/io/streams/transfer.md) with range, deadline, cancellation and result checks. |
+
+Build the project in Release mode and pass `--summary` to its executable to exclude setup and process startup.
+The program warms each case once and alternates the order over five measured rounds.
+It prints file and pipe times in nanoseconds. The pipe time includes writing each block to the peer.
+
+## Retained snapshots
+
+Use `--only collections-snapshots` to compare `snapshot-tree` (TreeMap) with `snapshot-path` (PersistentMap)
+and `snapshot-array` (array) with `snapshot-list` (ArrayList).
+Each case starts with 4,095 integers. It changes one value per edit and keeps all 1,025 versions.
+The program then checks each changed key before and after the edit. The checksum is 4,717,056.
+Quick mode starts with 255 integers and makes 64 edits.
+
+The runner measures the whole process. To measure only the edits, checks and release of the history,
+build the project in Release mode and run the executable with a case name followed by `--summary`.
+It prints the median and median absolute deviation in nanoseconds for five samples after one warm-up.
+Use `--seed` instead to profile construction alone. Subtract its recursive insert count from the full
+profile to count the nodes visited during replacement.
+
+To sample the live heap, choose a fresh file prefix `P` in an existing directory.
+Set `FPAS_NATIVE_ARC_STRESS=1`, `FPAS_PROFILE_OUTPUT=P.json` and `FPAS_PROFILE_STOP=P.stop`.
+Pass `snapshot-path --held P` to the executable. It saves the live profile as `P.live.json`
+before the final report replaces `P.json`. Repeat with a new prefix and `--dropped` to keep only
+the initial and final versions. Compare `liveHeapBytes`. Run timing tests without these variables.
 
 ## JSON report schema
 

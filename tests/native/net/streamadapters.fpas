@@ -1,0 +1,175 @@
+// [Documentation](../../../docs/pascal/std/net/http.md#stream-adapters)
+
+unit Tests.Native.Net.StreamAdapters;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Streams.Delimited as Fields;
+uses Std.Io.Streams.Memory as Memory;
+uses Std.Io.Streams.Readers as Readers;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+
+function NeverCancelled(): boolean;
+begin
+  return false;
+end function;
+
+function Deadline(): Transfer.Deadline;
+begin
+  return Transfer.Start(10000, NeverCancelled).Unwrap();
+end function;
+
+function Loopback(Port: uint16): Net.Endpoint;
+begin
+  return Net.Endpoint(Address := '127.0.0.1', Port := Port);
+end function;
+
+@Test.Fact
+procedure TcpStopsAtTheSectionAndKeepsEofSeparateFromTimeout();
+begin
+  using const Server: Net.TcpListener := Net.ListenTcp(Loopback(0)).Unwrap();
+  using const Client: Net.TcpStream := Net.ConnectTcp(
+    Loopback(Net.LocalPort(Server).Unwrap()),
+    5000
+  ).Unwrap();
+  using const Peer: Net.TcpStream := Net.Accept(Server, 5000).Unwrap();
+  const Limit: Transfer.Deadline := Deadline();
+  var Data: array of uint8 := [0, 0, 0];
+  var State: Readers.Reader of (Net.TcpStream, Net.SocketError) := Readers.Create(
+    1,
+    Some(2),
+    Net.PullTcp
+  ).Unwrap();
+  Assert.IsTrue(
+    Readers.Read(
+      var State,
+      Peer,
+      var Data,
+      0,
+      1,
+      Transfer.Start(50, NeverCancelled).Unwrap()
+    ) is Error(Transfer.Failure.Failed(0, Net.SocketError.Timeout))
+  );
+  Assert.Equal(3, Transfer.WriteAll(Client, [9, 1, 2, 3], 1, 3, Limit, Net.PushTcp).Unwrap());
+  discard Net.ShutdownWrite(Client).Unwrap();
+  Assert.IsTrue(
+    Readers.ReadExactly(var State, Peer, var Data, 0, 3, Limit) is Ok(Readers.Exact.EarlyEnd(2))
+  );
+  Assert.IsTrue(
+    Transfer.Read(Peer, var Data, 2, 1, Limit, Net.PullTcp) is Ok(Transfer.ReadStep.Data(1))
+  );
+  Assert.IsTrue(Data = [1, 2, 3]);
+  Assert.IsTrue(
+    Transfer.Read(Peer, var Data, 0, 1, Limit, Net.PullTcp) is Ok(Transfer.ReadStep.EndOfStream)
+  );
+end procedure;
+
+function Serve(Channel: Net.ListenerChannel): result of (boolean, Net.SocketError);
+begin
+  using const Peer: Net.TcpStream := try Channel.Accept(5000);
+  const Limit: Transfer.Deadline := Deadline();
+  var State: Readers.Reader of (Net.TcpStream, Net.SocketError) := Readers.Create(
+    31,
+    None,
+    Net.PullTcp
+  ).Unwrap();
+  var Head: Fields.Scanner := Fields.Create([13, 10, 13, 10], 4096).Unwrap();
+  Assert.IsTrue(Fields.Next(var Head, var State, Peer, Limit) is Ok(Fields.Step.Field(_, true)));
+  var Body: array of uint8 := [0, 0, 0];
+  Assert.IsTrue(
+    Readers.ReadExactly(var State, Peer, var Body, 0, 3, Limit) is Ok(Readers.Exact.Complete)
+  );
+  Assert.IsTrue(Body = [1, 2, 3]);
+  const Reply: array of uint8 := 'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10#13#10'2'#13#10'ab'#13#10'1'#13#10'c'#13#10'0'#13#10#13#10.ToUtf8Bytes();
+  discard Transfer.WriteAll(Peer, Reply, 0, Reply.Length(), Limit, Net.PushTcp).Unwrap();
+  return Ok(true);
+end function;
+
+function RoundTrip(Scope: Tasks.Scope; Budget: int64): result of (boolean, Net.SocketError);
+begin
+  using const Listener: Net.TcpListener := try Net.ListenTcp(Loopback(0));
+  const Channel: Net.ListenerChannel := try Net.ShareListener(Listener);
+  const Port: uint16 := try Net.LocalPort(Listener);
+  const Worker: Tasks.Handle of (boolean, Net.SocketError) := Tasks.Start(
+    Scope, function(): result of (boolean, Net.SocketError) begin
+      return Serve(Channel);
+    end function
+  );
+  const Source: Memory.Source := Memory.Open([0, 1, 2, 3, 4], 1, 4).Unwrap();
+  const Sink: Memory.Sink := Memory.Create(Budget).Unwrap();
+  const Url: string := 'http://127.0.0.1:' + Format.UInt64(
+    cast Port as uint64,
+    Format.Radix.Decimal
+  ) + '/';
+  const Reply: result of (Http.ResponseHead, Http.StreamError of (Fs.IoError, Fs.IoError)) := Http.ExchangeStreams(
+    Http.Request(Url := Url, Method := 'POST'),
+    Http.BodyMode.Fixed(3),
+    Source,
+    Memory.Pull,
+    Sink,
+    Memory.Push,
+    Http.Options(),
+    Deadline()
+  );
+  discard try Tasks.Join(Worker).Unwrap();
+  var Next: array of uint8 := [0];
+  discard Transfer.Read(Source, var Next, 0, 1, Deadline(), Memory.Pull).Unwrap();
+  Assert.Equal(cast 4 as uint8, Next[0]);
+  if Budget = 3 then
+    Assert.Equal(cast 200 as uint16, Reply.Unwrap().Status);
+    Assert.IsTrue(Memory.Snapshot(Sink).Unwrap() = 'abc'.ToUtf8Bytes());
+  else
+    Assert.IsTrue(
+      Reply is Error(Http.StreamError.Download(0, Transfer.Failure.Failed(0, Fs.IoError.Limit)))
+    );
+    Assert.Equal(0, Memory.Snapshot(Sink).Unwrap().Length());
+  end if;
+
+  return Ok(true);
+end function;
+
+@Test.Theory
+@Test.InlineData(3)
+@Test.InlineData(0)
+procedure HttpUsesBoundedUploadAndForwardsDecodedChunks(Budget: int64);
+begin
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Net.SocketError) begin
+        return RoundTrip(Scope, Budget);
+      end function, 1
+    ).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure HttpChecksCancellationBeforeConnecting();
+begin
+  const Source: Memory.Source := Memory.Open([], 0, 0).Unwrap();
+  const Sink: Memory.Sink := Memory.Create(0).Unwrap();
+  const Cancelled: Transfer.Deadline := Transfer.Start(
+    1000, function(): boolean begin
+      return true;
+    end function
+  ).Unwrap();
+  Assert.IsTrue(
+    Http.ExchangeStreams(
+      Http.Request(Url := ''),
+      Http.BodyMode.NoBody,
+      Source,
+      Memory.Pull,
+      Sink,
+      Memory.Push,
+      Http.Options(),
+      Cancelled
+    ) is Error(Http.StreamError.Stopped(Transfer.Stop.Cancelled))
+  );
+end procedure;
+
+end unit;
+

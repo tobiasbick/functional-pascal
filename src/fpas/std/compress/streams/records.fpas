@@ -1,0 +1,150 @@
+// [Documentation](../../../../../docs/pascal/std/compress/streams.md#records)
+
+unit Std.Compress.Streams.Records;
+
+uses Std.Compress.Streams as Streams;
+uses Std.Encoding.Csv as Csv;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Lines as Lines;
+
+// Failure to consume records from a source with error E.
+public type Failure of E where E: Error = error
+  // Input, deadline or codec failure.
+  ReadFailed(Cause: Streams.ReadFailure of E);
+  // CSV syntax or row limit failure.
+  CsvFailed(Cause: Csv.CsvError);
+  // JSON syntax or line limit failure.
+  JsonFailed(Cause: Lines.LineError);
+  // The consumer stopped early.
+  Rejected;
+  // Time or cancellation prevented the next callback.
+  Stopped(Reason: Transfer.Stop);
+end error;
+
+// Feed decoded bytes from S and Input (handle H, error E) through Pull to Parser under Limit.
+// Call Visit once per provisional row. Return true at verified end or false to resume after a pause.
+// Discard both states on failure or if Visit rejects a record.
+public function CsvRows of (H, E)(
+  var S: Streams.Stream;
+  Input: H;
+  var Parser: Csv.Reader;
+  Limit: Transfer.Deadline;
+  Pull: function(
+    Input: H;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E);
+  Visit: function(Item: array of string): boolean
+): result of (boolean, Failure of E);
+where E: Error;
+begin
+  while true do
+    var Final: boolean := false;
+    case Streams.Fill(var S, Input, Limit, Pull) of
+      when Error(const Cause: Streams.ReadFailure of E):
+        return Error(Failure.ReadFailed(Cause));
+      when Ok(Transfer.ReadStep.WouldBlock):
+        return Ok(false);
+      when Ok(Transfer.ReadStep.EndOfStream):
+        Final := true;
+      when Ok(Transfer.ReadStep.Data(_)):
+        null;
+    end case;
+    const Rows: result of (array of array of string, Csv.CsvError) := if Final then
+      Csv.Finish(var Parser)
+    else
+      Csv.Feed(var Parser, Streams.Take(var S))
+    end if;
+    case Rows of
+      when Error(const Cause: Csv.CsvError):
+        return Error(Failure.CsvFailed(Cause));
+      when Ok(const Batch: array of array of string):
+        for Row: array of string in Batch do
+          case Transfer.Remaining(Limit) of
+            when Error(const Reason: Transfer.Stop):
+              return Error(Failure.Stopped(Reason));
+            when Ok(_):
+              if not Visit(Row) then
+                return Error(Failure.Rejected);
+              end if;
+          end case;
+        end for;
+    end case;
+
+    if Final then
+      return Ok(true);
+    end if;
+  end while;
+end function;
+
+// Feed decoded bytes from S and Input (handle H, error E) through Pull to Parser under Limit.
+// Call Visit once per provisional document. Return true at verified end or false to resume after a pause.
+// Discard both states on failure or if Visit rejects a record.
+public function JsonLines of (H, E)(
+  var S: Streams.Stream;
+  Input: H;
+  var Parser: Lines.Reader;
+  Limit: Transfer.Deadline;
+  Pull: function(
+    Input: H;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E);
+  Visit: function(Item: Json.JsonDocument): boolean
+): result of (boolean, Failure of E);
+where E: Error;
+begin
+  while true do
+    var Final: boolean := false;
+    case Streams.Fill(var S, Input, Limit, Pull) of
+      when Error(const Cause: Streams.ReadFailure of E):
+        return Error(Failure.ReadFailed(Cause));
+      when Ok(Transfer.ReadStep.WouldBlock):
+        return Ok(false);
+      when Ok(Transfer.ReadStep.EndOfStream):
+        Final := true;
+      when Ok(Transfer.ReadStep.Data(_)):
+        null;
+    end case;
+    const Data: array of uint8 := Streams.Take(var S);
+    var Cursor: int64 := 0;
+    while Final or (Cursor < Data.Length()) do
+      const Parsed: result of (option of Json.JsonDocument, Lines.LineError) := if Final then
+        Lines.Finish(var Parser)
+      else
+        Lines.Feed(var Parser, Data, var Cursor)
+      end if;
+      case Parsed of
+        when Error(const Cause: Lines.LineError):
+          return Error(Failure.JsonFailed(Cause));
+        when Ok(None):
+          break;
+        when Ok(Some(const Doc: Json.JsonDocument)):
+          case Transfer.Remaining(Limit) of
+            when Error(const Reason: Transfer.Stop):
+              return Error(Failure.Stopped(Reason));
+            when Ok(_):
+              if not Visit(Doc) then
+                return Error(Failure.Rejected);
+              end if;
+          end case;
+      end case;
+
+      if Final then
+        break;
+      end if;
+    end while;
+
+    if Final then
+      return Ok(true);
+    end if;
+  end while;
+end function;
+
+end unit;
+

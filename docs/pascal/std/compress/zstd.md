@@ -31,14 +31,14 @@ end program;
 
 ```
 
-## Streaming decoding and encoding
+## Streaming decoder
 
 Start an incremental decoder with `StartDecoder(Options)`. Feed compressed
 chunks with `DecodeStep(var State, Input)`. Each call returns a `StepResult`
 containing `Status`, `Consumed`, and `Output`. Call `FinishDecoder(var State)`
 after the last chunk to confirm that the final frame ended cleanly.
 
-The decoder supports:
+The decoder supports these features.
 
 - Frame magic `$FD2FB528` and skippable frames `$184D2A50..$184D2A5F`.
 - Raw (`0`), RLE (`1`), and compressed (`2`) blocks.
@@ -52,6 +52,24 @@ The decoder treats advertised `Frame_Content_Size` values as untrusted claims.
 It never pre-allocates `Frame_Content_Size` bytes and checks the decoded frame
 size at frame end. It rejects unknown dictionary identifiers immediately
 before emitting output from that frame.
+
+## Dictionaries
+
+Use `PrepareDictionary(Data, MaxBytes)` to validate a formatted [RFC 8878 dictionary](https://www.rfc-editor.org/rfc/rfc8878.html#section-5).
+The [dictionary reader](../../../../src/fpas/std/compress/zstd/dictionary.fpas) checks the byte limit before parsing.
+It checks the magic number, nonzero identifier, Huffman and FSE tables, repeat distances and history.
+Use `DecoderOptions(Dictionary := Some(Item))` or pass the same item to the [stream adapter](streams.md).
+You can share a prepared item across decoders.
+
+Each frame with a matching nonzero identifier starts with a fresh copy of the dictionary state.
+The decoder excludes this history from plaintext length and checksum calculations.
+Frames without an identifier or with identifier zero start independently.
+The decoder does not accept raw history dictionaries.
+Use a trusted dictionary source. The identifier selects a dictionary and provides no integrity check.
+
+## Streaming encoder
+
+The encoder writes independent frames. It does not train or apply dictionaries.
 
 Start an incremental encoder with `StartEncoder(Options)`. Feed plaintext
 chunks with `EncodeChunk(var State, Input)` and close with
@@ -87,7 +105,10 @@ compression does not shrink the block.
 | `InvalidMagic` | The frame magic number is invalid or skippable frames are disabled |
 | `InvalidHeader` | The frame header is malformed |
 | `ReservedBit` | A reserved header or sequence mode bit is non-zero |
-| `DictionaryUnsupported(Id)` | The frame requires an unsupported dictionary ID |
+| `DictionaryUnsupported(Id)` | The frame requires a dictionary and the caller supplied none |
+| `DictionaryMismatch(Expected, Actual)` | The frame and dictionary have different identifiers |
+| `InvalidDictionary` | The dictionary header, tables, repeat distances or history are invalid |
+| `DictionaryLimit` | The dictionary exceeds `MaxBytes` |
 | `InvalidBlock` | A block header, type, or regenerated size is invalid |
 | `InvalidLiterals` | The literals section header, tree, or stream is invalid |
 | `InvalidSequences` | The sequences header, FSE table, or bitstream is invalid |
@@ -109,6 +130,12 @@ The [Zstandard unit tests](../../../../tests/fpas/std/compress/zstd.fpas)
 cover XXH64 vectors, FSE and Huffman round trips, raw, RLE, skippable,
 concatenated, and treeless frames, security limits, truncation prefixes, and
 compression ratios on repetitive, mixed, and incompressible payloads.
+
+The synthetic dictionary fixture uses libzstd 1.5.7. It has the same license as the tests.
+Train a 512-byte dictionary with `ZDICT_trainFromBuffer` on 256 UTF-8 samples without line endings.
+For `I` from 0 through 255, use `record={I} name=archive-item group={I mod 7} value={I mod 5} field=measurement`.
+Compress sample zero at level 7 with `ZSTD_compress_usingDict`.
+The tests store both outputs as Base64 and run without libzstd.
 
 ## Source
 

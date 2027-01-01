@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "collection-snapshots",
+  "kind": "program",
+  "entry": "snapshots.fpas",
+  "output": "../../../build/benchmarks/collection-snapshots"
+}

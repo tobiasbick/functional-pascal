@@ -1,0 +1,26 @@
+// [Documentation](../../../../docs/pascal/std/functional/memo.md)
+
+unit Std.Functional.Memo;
+
+// Return the V stored for the Equatable Key of type K in Table.
+// On a miss call the deterministic Compute once. Store only successes and propagate failures of type E.
+public function GetOrCompute of (K, V, E)(
+  var Table: dict of K to V;
+  Key: K;
+  Compute: function(Key: K): result of (V, E)
+): result of (V, E);
+where K: Equatable;
+where E: Error;
+ensures (Output: result of (V, E)): not Output.IsOk() or (Key in Table);
+begin
+  if Key in Table then
+    return Ok(Table[Key]);
+  end if;
+
+  const Value: V := try Compute(Key);
+  Table[Key] := Value;
+  return Ok(Value);
+end function;
+
+end unit;
+

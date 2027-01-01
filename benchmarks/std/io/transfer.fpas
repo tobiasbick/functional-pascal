@@ -1,0 +1,229 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#transfer-callbacks)
+
+program CompareTransfers;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+type Source of H = constraint
+  function Read(Self: Source of H; Input: H; var Target: array of uint8): int64;
+end constraint;
+
+function CopyBlock(
+  Data: array of uint8;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64
+): int64;
+begin
+  if Data.Length() <> Count then
+    panic('Incomplete block');
+  end if;
+
+  for I: int64 := 0 to Data.Length() - 1 do
+    Target[Offset + I] := Data[I];
+  end for;
+
+  return Data.Length();
+end function;
+
+function FromFile(Input: File.Reader; var Target: array of uint8): int64;
+begin
+  const Count: int64 := Target.Length();
+  return CopyBlock(
+    File.ReadChunk(Input, cast Count as uint64).Unwrap(),
+    var Target,
+    0,
+    Count
+  );
+end function;
+
+function FromPipe(Input: Pipes.Handle; var Target: array of uint8): int64;
+begin
+  const Count: int64 := Target.Length();
+  return CopyBlock(
+    Pipes.Read(Input, cast Count as uint64, 5000).Unwrap(),
+    var Target,
+    0,
+    Count
+  );
+end function;
+
+type FileOps = record is Source of File.Reader
+  // Borrow Input, fill Target and return the byte count for this implementation of Source.
+  public function Read(Self: FileOps; Input: File.Reader; var Target: array of uint8): int64;
+  begin
+    return FromFile(Input, var Target);
+  end function;
+end record;
+
+type PipeOps = record is Source of Pipes.Handle
+  // Borrow Input, fill Target and return the byte count for this implementation of Source.
+  public function Read(Self: PipeOps; Input: Pipes.Handle; var Target: array of uint8): int64;
+  begin
+    return FromPipe(Input, var Target);
+  end function;
+end record;
+
+function Constrained of (H, R)(Input: H; var Target: array of uint8; Ops: R): int64;
+where R: Source of H;
+begin
+  return Ops.Read(Input, var Target);
+end function;
+
+function Callback of H(
+  Input: H;
+  var Target: array of uint8;
+  Read: function(Input: H; var Target: array of uint8): int64
+): int64;
+begin
+  return Read(Input, var Target);
+end function;
+
+function NeverCancelled(): boolean;
+begin
+  return false;
+end function;
+
+function PullFile(
+  Input: File.Reader;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, Fs.IoError);
+begin
+  const Data: array of uint8 := try File.ReadChunk(Input, cast Count as uint64);
+  return Ok(Transfer.ReadStep.Data(CopyBlock(Data, var Target, Offset, Count)));
+end function;
+
+function PullPipe(
+  Input: Pipes.Handle;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, Fs.IoError);
+begin
+  const Data: array of uint8 := try Pipes.Read(Input, cast Count as uint64, WaitMs);
+  return Ok(Transfer.ReadStep.Data(CopyBlock(Data, var Target, Offset, Count)));
+end function;
+
+function Received(Step: Transfer.ReadStep): int64;
+begin
+  return case Step of
+    when Transfer.ReadStep.Data(const Used: int64): Used;
+    when Transfer.ReadStep.EndOfStream, Transfer.ReadStep.WouldBlock: 0;
+  end case;
+end function;
+
+const Cases: array of string := [
+  'transfer-direct',
+  'transfer-constraint',
+  'transfer-callback',
+  'transfer-checked'
+];
+const Width: int64 := 64;
+
+function Run(
+  Mode: int64;
+  N: int64;
+  Path: string;
+  Client: Pipes.Handle;
+  Server: Pipes.Handle;
+  Summary: boolean
+): int64;
+begin
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+  const Data: array of uint8 := array.CreateFilled(Width, cast 42 as uint8);
+  var Target: array of uint8 := array.CreateFilled(Width, cast 0 as uint8);
+  var Sum: int64 := 0;
+  const Limit: Transfer.Deadline := Transfer.Start(30000, NeverCancelled).Unwrap();
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 1 to N do
+    const Read: int64 := case Mode of
+      when 0: FromFile(Input, var Target);
+      when 1: Constrained(Input, var Target, FileOps());
+      when 2: Callback(Input, var Target, FromFile);
+      else Received(Transfer.Read(Input, var Target, 0, Width, Limit, PullFile).Unwrap());
+    end case;
+    Sum := Sum + Read + cast Target[0] as int64;
+  end for;
+  const Next: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for I: int64 := 1 to N do
+    discard Pipes.WriteAll(Client, Data, 5000).Unwrap();
+    const Read: int64 := case Mode of
+      when 0: FromPipe(Server, var Target);
+      when 1: Constrained(Server, var Target, PipeOps());
+      when 2: Callback(Server, var Target, FromPipe);
+      else Received(Transfer.Read(Server, var Target, 0, Width, Limit, PullPipe).Unwrap());
+    end case;
+    Sum := Sum + Read + cast Target[Width - 1] as int64;
+  end for;
+  const Stop: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if Sum <> N * 2 * (Width + 42) then
+    panic('Incorrect transfer checksum');
+  end if;
+
+  if Summary then
+    Console.WriteLn($"{Cases[Mode]} fileNs={Next - Start} pipeNs={Stop - Next}");
+  end if;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const N: int64 := if '--quick' in Args then
+    64
+  else
+    1024
+  end if;
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'compare-').Unwrap();
+  const Root: string := Temp.Path(Scratch).Unwrap();
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Address: string := if Style = Paths.Style.Posix then
+    Root + '/pipe'
+  else
+    Paths.Name(Root, Style)
+  end if;
+  const Path: string := Root + '/data';
+  discard File.WriteBytes(Path, array.CreateFilled(N * Width, cast 42 as uint8)).Unwrap();
+  using const Server: Pipes.Handle := Pipes.Listen(Address).Unwrap();
+  using const Client: Pipes.Handle := Pipes.Connect(Address, 5000).Unwrap();
+  var Sum: int64 := 0;
+  if '--summary' in Args then
+    for Round: int64 := 0 to 5 do
+      for I: int64 := 0 to Cases.Length() - 1 do
+        const Mode: int64 := if Round mod 2 = 0 then
+          I
+        else
+          Cases.Length() - 1 - I
+        end if;
+        Sum := Sum + Run(Mode, N, Path, Client, Server, Round > 0);
+      end for;
+    end for;
+  else
+    for Mode: int64 := 0 to Cases.Length() - 1 do
+      if (Cases[Mode] in Args) or (Args.Length() = 0) or (Args = ['--quick']) then
+        Sum := Sum + Run(Mode, N, Path, Client, Server, false);
+      end if;
+    end for;
+  end if;
+
+  if Sum = 0 then
+    panic('Unknown transfer case');
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

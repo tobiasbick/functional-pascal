@@ -1,0 +1,357 @@
+// [Documentation](../../../docs/pascal/std/compress/streams.md)
+
+unit Tests.Native.Io.Transforms;
+
+uses Std.Compress.Gzip as Gzip;
+uses Std.Compress.Streams as Streams;
+uses Std.Compress.Streams.Records as Records;
+uses Std.Encoding.Csv as Csv;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Streams.Memory as Memory;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Lines as Lines;
+
+function Active(): boolean;
+begin
+  return false;
+end function;
+
+function Limit(): Transfer.Deadline;
+begin
+  return Transfer.Start(30000, Active).Unwrap();
+end function;
+
+function Source(Data: array of uint8): Memory.Source;
+begin
+  return Memory.Open(Data, 0, Data.Length()).Unwrap();
+end function;
+
+function Run(
+  Kind: Streams.Format;
+  Mode: Streams.Direction;
+  Data: array of uint8;
+  Config: Streams.Options
+): array of uint8;
+begin
+  var State: Streams.Stream := Streams.Create(Kind, Mode, Config).Unwrap();
+  const Output: Memory.Sink := Memory.Create(1048576).Unwrap();
+  Assert.IsTrue(
+    Streams.Copy(var State, Source(Data), Output, Limit(), Memory.Pull, Memory.Push).Unwrap()
+  );
+  return Memory.Snapshot(Output).Unwrap();
+end function;
+
+type SlowSink = record
+  Data: Memory.Sink;
+  Calls: Atomics.I64;
+end record;
+
+function Short(
+  Output: SlowSink;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, Fs.IoError);
+begin
+  if Atomics.FetchAddI64(Output.Calls, 1) = 1 then
+    return Error(Fs.IoError.Busy);
+  end if;
+
+  return Memory.Push(Output.Data, Data, Offset, 1, WaitMs);
+end function;
+
+function Pause(
+  Input: Memory.Source;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, Fs.IoError);
+begin
+  return Ok(Transfer.ReadStep.WouldBlock);
+end function;
+
+@Test.Fact
+procedure CodecContract();
+begin
+  const Data: array of uint8 := 'first row and next'.ToUtf8Bytes();
+  const One: Streams.Options := Streams.Options(BlockBytes := 1);
+  for Kind: Streams.Format in [
+    Streams.Format.Deflate,
+    Streams.Format.Gzip,
+    Streams.Format.Zlib,
+    Streams.Format.Zstd
+  ] do
+    const Wire: array of uint8 := Run(Kind, Streams.Direction.Encode, Data, One);
+    const Exact: Streams.Options := Streams.Options(
+      BlockBytes := 1,
+      MaxEncodedBytes := cast Wire.Length() as uint64,
+      MaxDecodedBytes := cast Data.Length() as uint64
+    );
+    Assert.Equal(Data, Run(Kind, Streams.Direction.Decode, Wire, Exact));
+    const Input: Memory.Source := Source(Data);
+    const Output: SlowSink := SlowSink(
+      Data := Memory.Create(4096).Unwrap(),
+      Calls := Atomics.NewI64(0)
+    );
+    var S: Streams.Stream := Streams.Create(Kind, Streams.Direction.Encode, One).Unwrap();
+    Assert.IsTrue(Streams.Copy(var S, Input, Output, Limit(), Pause, Short) is Ok(false));
+    Assert.IsTrue(
+      Streams.Copy(
+        var S,
+        Input,
+        Output,
+        Transfer.Start(0, Active).Unwrap(),
+        Memory.Pull,
+        Short
+      ) is
+      Error(Streams.CopyFailure.ReadFailed(Streams.ReadFailure.InputFailed(Transfer.Failure.Stopped(0, Transfer.Stop.Timeout))))
+    );
+    const Cancelled: Transfer.Deadline := Transfer.Start(
+      10000, function(): boolean begin
+        return true;
+      end function
+    ).Unwrap();
+    Assert.IsTrue(
+      Streams.Copy(
+        var S,
+        Input,
+        Output,
+        Cancelled,
+        Memory.Pull,
+        Short
+      ) is
+      Error(Streams.CopyFailure.ReadFailed(Streams.ReadFailure.InputFailed(Transfer.Failure.Stopped(0, Transfer.Stop.Cancelled))))
+    );
+    Assert.Equal(0, Atomics.LoadI64(Output.Calls));
+    Assert.IsTrue(
+      Streams.Copy(
+        var S,
+        Input,
+        Output,
+        Limit(),
+        Memory.Pull,
+        Short
+      ) is Error(Streams.CopyFailure.WriteFailed(Transfer.Failure.Failed(0, Fs.IoError.Busy)))
+    );
+    const Held: int64 := Streams.Pending(S);
+    Assert.IsTrue(Held > 0);
+    Assert.IsTrue(
+      Streams.Fill(var S, Input, Limit(), Pause) is Ok(Transfer.ReadStep.Data(_))
+    );
+    Assert.Equal(Held, Streams.Pending(S));
+    Assert.IsTrue(Streams.Copy(var S, Input, Output, Limit(), Memory.Pull, Short).Unwrap());
+    Assert.Equal(Wire, Memory.Snapshot(Output.Data).Unwrap());
+
+    var Broken: Streams.Stream := Streams.Create(Kind, Streams.Direction.Decode, One).Unwrap();
+    Assert.IsTrue(
+      Streams.Copy(
+        var Broken,
+        Source(Wire[0..Wire.Length() - 2]),
+        Memory.Create(1024).Unwrap(),
+        Limit(),
+        Memory.Pull,
+        Memory.Push
+      ) is Error(Streams.CopyFailure.ReadFailed(Streams.ReadFailure.TransformFailed(_)))
+    );
+    Assert.IsTrue(
+      Streams.Create(
+        Kind,
+        Streams.Direction.Decode,
+        Streams.Options(MaxWorkingBytes := 1)
+      ) is Error(Streams.Failure.WorkingLimit)
+    );
+    var Small: Streams.Stream := Streams.Create(
+      Kind,
+      Streams.Direction.Decode,
+      Streams.Options(MaxDecodedBytes := cast Data.Length() as uint64 - 1)
+    ).Unwrap();
+    Assert.IsTrue(
+      Streams.Copy(
+        var Small,
+        Source(Wire),
+        Memory.Create(1024).Unwrap(),
+        Limit(),
+        Memory.Pull,
+        Memory.Push
+      ) is
+      Error(Streams.CopyFailure.ReadFailed(Streams.ReadFailure.TransformFailed(Streams.Failure.DecodedLimit)))
+    );
+    var Limited: Streams.Stream := Streams.Create(
+      Kind,
+      Streams.Direction.Decode,
+      Streams.Options(MaxEncodedBytes := cast Wire.Length() as uint64 - 1)
+    ).Unwrap();
+    Assert.IsTrue(
+      Streams.Copy(
+        var Limited,
+        Source(Wire),
+        Memory.Create(1024).Unwrap(),
+        Limit(),
+        Memory.Pull,
+        Memory.Push
+      ) is
+      Error(Streams.CopyFailure.ReadFailed(Streams.ReadFailure.TransformFailed(Streams.Failure.EncodedLimit)))
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure BoundedExpansionAndDrain();
+begin
+  const Data: array of uint8 := array.CreateFilled(270000, cast 65 as uint8);
+  for Kind: Streams.Format in [
+    Streams.Format.Gzip,
+    Streams.Format.Deflate,
+    Streams.Format.Zlib,
+    Streams.Format.Zstd
+  ] do
+    const Config: Streams.Options := Streams.Options(BlockBytes := 65536);
+    const Wire: array of uint8 := Run(Kind, Streams.Direction.Encode, Data, Config);
+    var State: Streams.Stream := Streams.Create(Kind, Streams.Direction.Decode, Config).Unwrap();
+    const Input: Memory.Source := Source(Wire);
+    var Seen: int64 := 0;
+    const Deadline: Transfer.Deadline := Limit();
+    while Streams.Fill(
+      var State,
+      Input,
+      Deadline,
+      Memory.Pull
+    ).Unwrap() is Transfer.ReadStep.Data(_) do
+      const Part: array of uint8 := Streams.Take(var State);
+      Assert.IsTrue((Part.Length() > 0) and (Part.Length() <= 131072));
+      Assert.Equal(Data[Seen..Seen + Part.Length() - 1], Part);
+      Seen := Seen + Part.Length();
+    end while;
+
+    Assert.Equal(Data.Length(), Seen);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RowsBeforeBadChecksumNeverPublish();
+begin
+  using const Folder: Temp.Entry := Temp.CreateDirectory('', 'rows-').Unwrap();
+  const Root: string := Temp.Path(Folder).Unwrap();
+  const Target: string := Root + '/rows.csv';
+  const Data: array of uint8 := 'a,b'.ToUtf8Bytes() + [
+    cast 10 as uint8
+  ] + 'c,d'.ToUtf8Bytes() + [cast 10 as uint8];
+  const Wire: array of uint8 := Gzip.Compress(Data).Unwrap();
+  var Bad: array of uint8 := Wire;
+  Bad[Bad.Length() - 8] := Bad[Bad.Length() - 8] xor 1;
+  const Config: Streams.Options := Streams.Options(BlockBytes := 1);
+  var State: Streams.Stream := Streams.Create(
+    Streams.Format.Gzip,
+    Streams.Direction.Decode,
+    Config
+  ).Unwrap();
+  var Parser: Csv.Reader := Csv.NewReader(Csv.ReadOptions()).Unwrap();
+  const Seen: Atomics.I64 := Atomics.NewI64(0);
+  Assert.IsTrue(
+    Records.CsvRows(
+      var State,
+      Source(Bad),
+      var Parser,
+      Limit(),
+      Memory.Pull,
+      function(Row: array of string): boolean begin
+        discard Atomics.FetchAddI64(Seen, 1);
+        return Row.Length() = 2;
+      end function
+    ) is
+    Error(Records.Failure.ReadFailed(Streams.ReadFailure.TransformFailed(Streams.Failure.GzipFailed(Gzip.GzipError.InvalidChecksum))))
+  );
+  Assert.Equal(2, Atomics.LoadI64(Seen));
+
+  Assert.IsTrue(
+    Streams.Publish(
+      Source(Bad),
+      Target,
+      Streams.Format.Gzip,
+      Streams.Direction.Decode,
+      Config,
+      Limit(),
+      Memory.Pull
+    ) is Error(Streams.PublishFailure.TransferFailed(_))
+  );
+  Assert.Equal(0, Dir.List(Root).Unwrap().Length());
+  Assert.IsTrue(
+    Streams.Publish(
+      Source(Wire),
+      Target,
+      Streams.Format.Gzip,
+      Streams.Direction.Decode,
+      Config,
+      Limit(),
+      Pause
+    ) is Error(Streams.PublishFailure.WouldBlock)
+  );
+  Assert.Equal(0, Dir.List(Root).Unwrap().Length());
+  Assert.IsTrue(
+    Streams.Publish(
+      Source(Wire),
+      Target,
+      Streams.Format.Gzip,
+      Streams.Direction.Decode,
+      Config,
+      Limit(),
+      Memory.Pull
+    ).Unwrap()
+  );
+  Assert.IsTrue(
+    Streams.Publish(
+      Source(Wire),
+      Target,
+      Streams.Format.Gzip,
+      Streams.Direction.Encode,
+      Config,
+      Limit(),
+      Memory.Pull
+    ) is Error(Streams.PublishFailure.FileFailed(_))
+  );
+  Assert.Equal(1, Dir.List(Root).Unwrap().Length());
+  Assert.Equal(Data, File.ReadBytes(Target).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure LinesAcrossChunksAndFinalRecord();
+begin
+  const Data: array of uint8 := '"ä"'.ToUtf8Bytes() + [cast 13 as uint8, 10, 49];
+  const Wire: array of uint8 := Gzip.Compress(Data).Unwrap();
+  var State: Streams.Stream := Streams.Create(
+    Streams.Format.Gzip,
+    Streams.Direction.Decode,
+    Streams.Options(BlockBytes := 1)
+  ).Unwrap();
+  var Parser: Lines.Reader := Lines.Reader(Limit := 8);
+  const Seen: Atomics.I64 := Atomics.NewI64(0);
+  Assert.IsTrue(
+    Records.JsonLines(
+      var State,
+      Source(Wire),
+      var Parser,
+      Limit(),
+      Memory.Pull,
+      function(Doc: Json.JsonDocument): boolean begin
+        return Json.Serialize(Doc) = (if Atomics.FetchAddI64(Seen, 1) = 0 then
+          '"ä"'
+        else
+          '1'
+        end if);
+      end function
+    ).Unwrap()
+  );
+  Assert.Equal(2, Atomics.LoadI64(Seen));
+end procedure;
+
+end unit;
+

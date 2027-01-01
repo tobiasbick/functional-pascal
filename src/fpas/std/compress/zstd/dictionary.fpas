@@ -1,0 +1,109 @@
+// [Documentation](../../../../../docs/pascal/std/compress/zstd.md#dictionaries)
+
+unit Std.Compress.Zstd.Dictionary;
+
+uses Std.Bytes.Binary.Codec as Codec;
+uses Std.Compress.Zstd.Fse as Fse;
+uses Std.Compress.Zstd.Huffman as Huffman;
+
+// Validated frame seeds from one formatted Zstandard dictionary.
+public type Seeds = record
+  // Nonzero identifier in the dictionary header.
+  public Id: uint32;
+  // Initial literal decoding table.
+  public Literals: Huffman.DTable;
+  // Repeat-mode table for offset codes.
+  public Offsets: Fse.DTable;
+  // Repeat-mode table for match lengths.
+  public Matches: Fse.DTable;
+  // Repeat-mode table for literal lengths.
+  public Lengths: Fse.DTable;
+  // Three initial distances, most recent first.
+  public Repeats: array of uint64;
+  // Plaintext preceding the frame, excluded from its size and checksum.
+  public History: array of uint8;
+end record;
+
+function Table(
+  Data: array of uint8;
+  var Pos: int64;
+  MaxSymbol: int64;
+  MaxLog: int64
+): option of Fse.DTable;
+begin
+  case Fse.ReadNCount(Data, Pos, Data.Length(), MaxSymbol, MaxLog) of
+    when Error(_):
+      return None;
+    when Ok(const Header: Fse.NCountHeader):
+      Pos := Pos + Header.BytesConsumed;
+      case Fse.BuildDTable(Header.Norm, Header.AccuracyLog, 65536) of
+        when Ok(const Built: Fse.DTable):
+          return Some(Built);
+        when Error(_):
+          return None;
+      end case;
+  end case;
+end function;
+
+// Parse the RFC 8878 dictionary in Data. Return None if any table, distance or field is invalid.
+public function Parse(Data: array of uint8): option of Seeds;
+begin
+  if (Data.Length() < 24) or (Codec.DecodeU32(
+    Data,
+    0,
+    Codec.ByteOrder.LittleEndian
+  ) <> $EC30A437)
+  then
+    return None;
+  end if;
+  const Id: uint32 := Codec.DecodeU32(Data, 4, Codec.ByteOrder.LittleEndian);
+  if Id = 0 then
+    return None;
+  end if;
+  var Pos: int64 := 8;
+  var Literals: Huffman.DTable := Huffman.DTable();
+  case Huffman.ReadTable(Data, Pos, Data.Length(), 65536) of
+    when Error(_):
+      return None;
+    when Ok(const Parsed: Huffman.ParsedTable):
+      Literals := Parsed.Table;
+      Pos := Pos + Parsed.BytesConsumed;
+  end case;
+
+  const Offsets: Fse.DTable := try Table(Data, var Pos, 31, 8);
+  const Matches: Fse.DTable := try Table(Data, var Pos, 52, 9);
+  const Lengths: Fse.DTable := try Table(Data, var Pos, 35, 9);
+  if Data.Length() - Pos < 13 then
+    return None;
+  end if;
+  const Size: int64 := Data.Length() - Pos - 12;
+  var Repeats: array of uint64 := [];
+  for I: int64 := 0 to 2 do
+    const Distance: uint64 := cast Codec.DecodeU32(
+      Data,
+      Pos,
+      Codec.ByteOrder.LittleEndian
+    ) as uint64;
+    if (Distance = 0) or (Distance > cast Size as uint64) then
+      return None;
+    end if;
+
+    Repeats := Repeats + [Distance];
+    Pos := Pos + 4;
+  end for;
+
+  return Some(
+    Seeds(
+      Id := Id,
+      Literals := Literals,
+      Offsets := Offsets,
+      Matches := Matches,
+      Lengths := Lengths,
+      Repeats := Repeats,
+      History := Data[Pos..Data.Length() - 1]
+    )
+  );
+end function;
+
+end unit;
+

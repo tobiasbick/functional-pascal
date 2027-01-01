@@ -1,0 +1,340 @@
+// [Documentation](../../../../docs/pascal/std/compress/streams.md)
+
+unit Std.Compress.Streams;
+
+uses Std.Compress.Streams.Codecs as Codecs;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Streams.Ranges as Ranges;
+uses Std.Io.Streams.Transfer as Transfer;
+
+// Compressed representation of the wire bytes.
+public type Format = Codecs.Format;
+
+// Select compression or decompression.
+public type Direction = Codecs.Direction;
+
+// Input block size, byte budgets and optional Zstandard dictionary.
+public type Options = Codecs.Options;
+
+// Codec or limit failure.
+public type Failure = Codecs.Failure;
+
+// State of one transformation. Keep it with the same input and destination.
+public type Stream = record
+  Codec: Codecs.State;
+  Mode: Direction;
+  InputLeft: uint64;
+  OutputLeft: uint64;
+  Buffer: array of uint8;
+  First: int64 := 0;
+  Last: int64 := 0;
+  Drain: boolean := false;
+  Finished: boolean := false;
+  Failed: boolean := false;
+  Pending: array of uint8 := [];
+  Sent: int64 := 0;
+end record;
+
+// Input failure with adapter error E, or a terminal transformation error.
+public type ReadFailure of E where E: Error = error
+  // Input or deadline failure.
+  InputFailed(Cause: Transfer.Failure of E);
+  // Discard all provisional output.
+  TransformFailed(Cause: Failure);
+end error;
+
+// Copy failure for input error E and output error F.
+public type CopyFailure of (E, F) where E: Error where F: Error = error
+  // The input or codec failed.
+  ReadFailed(Cause: ReadFailure of E);
+  // The remaining output stays buffered for retry.
+  WriteFailed(Cause: Transfer.Failure of F);
+end error;
+
+// Create a stream for Kind and Mode within Config. Return a configuration failure before reading.
+public function Create(Kind: Format; Mode: Direction; Config: Options): result of (Stream, Failure);
+begin
+  const Codec: Codecs.State := try Codecs.Start(Kind, Mode, Config);
+  const Decode: boolean := Mode = Direction.Decode;
+  return Ok(
+    Stream(
+      Codec := Codec, Mode := Mode,
+      InputLeft := if Decode then
+        Config.MaxEncodedBytes
+      else
+        Config.MaxDecodedBytes
+      end if,
+      OutputLeft := if Decode then
+        Config.MaxDecodedBytes
+      else
+        Config.MaxEncodedBytes
+      end if,
+      Buffer := array.CreateFilled(Config.BlockBytes, cast 0 as uint8)
+    )
+  );
+end function;
+
+// Return the count of bytes waiting for the consumer of S.
+public function Pending(S: Stream): int64;
+ensures (N: int64): N >= 0;
+begin
+  return S.Pending.Length() - S.Sent;
+end function;
+
+// Take all pending bytes from S. Output is provisional until Fill reports EndOfStream.
+public function Take(var S: Stream): array of uint8;
+ensures Pending(S) = 0;
+begin
+  const Data: array of uint8 := Ranges.Part(S.Pending, S.Sent, Pending(S));
+  S.Pending := [];
+  S.Sent := 0;
+  return Data;
+end function;
+
+function Apply(var S: Stream; Final: boolean): result of (int64, Failure);
+begin
+  const Input: array of uint8 := Ranges.Part(S.Buffer, S.First, S.Last - S.First);
+  const Step: Codecs.Part := try Codecs.Advance(var S.Codec, Input, Final);
+  const N: uint64 := cast Step.Data.Length() as uint64;
+  if N > S.OutputLeft then
+    if S.Mode = Direction.Encode then
+      return Error(Failure.EncodedLimit);
+    end if;
+
+    return Error(Failure.DecodedLimit);
+  end if;
+
+  S.First := S.First + Step.Used;
+  S.Drain := Step.Drain;
+  S.Finished := Final;
+  S.OutputLeft := S.OutputLeft - N;
+  S.Pending := Step.Data;
+  S.Sent := 0;
+  return Ok(Step.Data.Length());
+end function;
+
+// Fill S through Pull on borrowed Input of type H under Limit. Return the pending byte count,
+// temporary unavailability, verified end or an error preserving adapter error E.
+public function Fill of (H, E)(
+  var S: Stream;
+  Input: H;
+  Limit: Transfer.Deadline;
+  Pull: function(
+    Input: H;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E)
+): result of (Transfer.ReadStep, ReadFailure of E);
+where E: Error;
+begin
+  if S.Failed then
+    return Error(ReadFailure.TransformFailed(Failure.InvalidState));
+  end if;
+
+  while Pending(S) = 0 do
+    if S.Finished then
+      return Ok(Transfer.ReadStep.EndOfStream);
+    end if;
+    var Final: boolean := false;
+    if (S.First = S.Last) and not S.Drain then
+      // Probe at most one byte beyond the limit to distinguish exact end from excess.
+      const Count: int64 := if S.InputLeft < cast S.Buffer.Length() as uint64 then
+        cast S.InputLeft as int64 + 1
+      else
+        S.Buffer.Length()
+      end if;
+      case Transfer.Read(Input, var S.Buffer, 0, Count, Limit, Pull) of
+        when Error(const Cause: Transfer.Failure of E):
+          return Error(ReadFailure.InputFailed(Cause));
+        when Ok(Transfer.ReadStep.WouldBlock):
+          return Ok(Transfer.ReadStep.WouldBlock);
+        when Ok(Transfer.ReadStep.EndOfStream):
+          Final := true;
+        when Ok(Transfer.ReadStep.Data(const N: int64)):
+          if cast N as uint64 > S.InputLeft then
+            S.Failed := true;
+            if S.Mode = Direction.Decode then
+              return Error(ReadFailure.TransformFailed(Failure.EncodedLimit));
+            end if;
+
+            return Error(ReadFailure.TransformFailed(Failure.DecodedLimit));
+          end if;
+
+          S.First := 0;
+          S.Last := N;
+          S.InputLeft := S.InputLeft - cast N as uint64;
+      end case;
+    end if;
+
+    case Transfer.Remaining(Limit) of
+      when Error(const Reason: Transfer.Stop):
+        return Error(ReadFailure.InputFailed(Transfer.Failure.Stopped(0, Reason)));
+      when Ok(_):
+        null;
+    end case;
+
+    case Apply(var S, Final) of
+      when Error(const Cause: Failure):
+        S.Failed := true;
+        return Error(ReadFailure.TransformFailed(Cause));
+      when Ok(_):
+        null;
+    end case;
+  end while;
+
+  return Ok(Transfer.ReadStep.Data(Pending(S)));
+end function;
+
+// Transform Input (H, error E) into Output (D, error F) through Pull and Push with one Limit.
+// Return true on verified end or false on temporary input unavailability. Retry with the same S.
+public function Copy of (H, E, D, F)(
+  var S: Stream;
+  Input: H;
+  Output: D;
+  Limit: Transfer.Deadline;
+  Pull: function(
+    Input: H;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E);
+  Push: function(
+    Output: D;
+    Data: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (int64, F)
+): result of (boolean, CopyFailure of (E, F));
+where E: Error;
+where F: Error;
+begin
+  while true do
+    case Fill(var S, Input, Limit, Pull) of
+      when Error(const Cause: ReadFailure of E):
+        return Error(CopyFailure.ReadFailed(Cause));
+      when Ok(Transfer.ReadStep.WouldBlock):
+        return Ok(false);
+      when Ok(Transfer.ReadStep.EndOfStream):
+        return Ok(true);
+      when Ok(Transfer.ReadStep.Data(const N: int64)):
+        case Transfer.Write(Output, S.Pending, S.Sent, N, Limit, Push) of
+          when Error(const Cause: Transfer.Failure of F):
+            return Error(CopyFailure.WriteFailed(Cause));
+          when Ok(const Accepted: int64):
+            S.Sent := S.Sent + Accepted;
+            if S.Sent = S.Pending.Length() then
+              S.Pending := [];
+              S.Sent := 0;
+            end if;
+        end case;
+    end case;
+  end while;
+end function;
+
+// Failure during staged publication from a source with adapter error E.
+public type PublishFailure of E where E: Error = error
+  // Invalid codec configuration.
+  Configuration(Cause: Failure);
+  // The source paused before verified end.
+  WouldBlock;
+  // A read, transform or write failed.
+  TransferFailed(Cause: CopyFailure of (E, Fs.IoError));
+  // Time or cancellation prevented publication.
+  Stopped(Reason: Transfer.Stop);
+  // A staging file operation failed.
+  FileFailed(Cause: Fs.IoError);
+end error;
+
+function Stage of (H, E)(
+  var S: Stream;
+  Input: H;
+  Destination: string;
+  Limit: Transfer.Deadline;
+  Pull: function(
+    Input: H;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E)
+): result of (option of PublishFailure of E, Fs.IoError);
+where E: Error;
+begin
+  const Parent: string := Paths.Parent(Destination, Paths.NativeStyle());
+  using const Entry: Temp.Entry := try Temp.CreateFile(
+    if Parent = '' then
+      '.'
+    else
+      Parent
+    end if, '.fpas-'
+  );
+  const Path: string := try Temp.Path(Entry);
+  begin
+    using const Output: File.Writer := try File.OpenWrite(
+      Path,
+      File.WriteMode.Truncate,
+      File.LinkPolicy.Reject
+    );
+    case Copy(var S, Input, Output, Limit, Pull, File.Push) of
+      when Error(const Cause: CopyFailure of (E, Fs.IoError)):
+        return Ok(Some(PublishFailure.TransferFailed(Cause)));
+      when Ok(const Complete: boolean):
+        if not Complete then
+          return Ok(Some(PublishFailure.WouldBlock));
+        end if;
+    end case;
+
+    discard try File.Sync(Output);
+  end;
+
+  case Transfer.Remaining(Limit) of
+    when Error(const Reason: Transfer.Stop):
+      return Ok(Some(PublishFailure.Stopped(Reason)));
+    when Ok(_):
+      discard try Temp.Publish(Entry, Destination);
+      return Ok(None);
+  end case;
+end function;
+
+// Transform borrowed Input (handle H, error E) through Pull using Kind, Mode and Config under Limit.
+// Return true after publishing to an unused Destination. On failure discard the staged file.
+public function Publish of (H, E)(
+  Input: H;
+  Destination: string;
+  Kind: Format;
+  Mode: Direction;
+  Config: Options;
+  Limit: Transfer.Deadline;
+  Pull: function(
+    Input: H;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E)
+): result of (boolean, PublishFailure of E);
+where E: Error;
+ensures (Done: result of (boolean, PublishFailure of E)): not Done.IsOk() or Done.Unwrap();
+begin
+  case Create(Kind, Mode, Config) of
+    when Error(const Cause: Failure):
+      return Error(PublishFailure.Configuration(Cause));
+    when Ok(const Initial: Stream):
+      var S: Stream := Initial;
+      return case Stage(var S, Input, Destination, Limit, Pull) of
+        when Error(const Cause: Fs.IoError): Error(PublishFailure.FileFailed(Cause));
+        when Ok(Some(const Cause: PublishFailure of E)): Error(Cause);
+        when Ok(None): Ok(true);
+      end case;
+  end case;
+end function;
+
+end unit;
+

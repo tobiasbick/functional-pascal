@@ -1,0 +1,273 @@
+// [Documentation](../../../docs/pascal/std/io/streams/readers.md)
+
+unit Tests.Native.Io.Buffered;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Io.Streams.Memory as Memory;
+uses Std.Io.Streams.Readers as Readers;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Io.Streams.Writers as Writers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function NeverCancelled(): boolean;
+begin
+  return false;
+end function;
+
+function Limit(): Transfer.Deadline;
+begin
+  return Transfer.Start(10000, NeverCancelled).Unwrap();
+end function;
+
+type InputState = Readers.Reader of (Memory.Source, Fs.IoError);
+
+type OutputState = Writers.Writer of (Memory.Sink, Fs.IoError);
+
+@Test.Fact
+procedure InvalidRangesDoNotAllocateOrConsume();
+begin
+  Assert.IsTrue(Memory.Open([1], 1, 1) is Error(Fs.IoError.Limit));
+  Assert.IsTrue(Memory.Create(-1) is Error(Fs.IoError.Limit));
+  Assert.IsTrue(Readers.Create(0, None, Memory.Pull) is Error(Fs.IoError.Limit));
+  Assert.IsTrue(Readers.Create(2, Some(-1), Memory.Pull) is Error(Fs.IoError.Limit));
+  Assert.IsTrue(Writers.Create(65537, Memory.Push) is Error(Fs.IoError.Limit));
+  const Input: Memory.Source := Memory.Open([1, 2], 0, 2).Unwrap();
+  const Output: Memory.Sink := Memory.Create(1).Unwrap();
+  var State: InputState := Readers.Create(4, None, Memory.Pull).Unwrap();
+  var Data: array of uint8 := [9];
+  Assert.IsTrue(
+    Readers.ReadExactly(
+      var State,
+      Input,
+      var Data,
+      1,
+      1,
+      Limit()
+    ) is Error(Transfer.Failure.InvalidRange)
+  );
+  Assert.IsTrue(
+    Readers.Copy(
+      var State,
+      Input,
+      Output,
+      -1,
+      Limit(),
+      Memory.Push
+    ) is Error(Readers.CopyFailure.InvalidLimit)
+  );
+  Assert.IsTrue(
+    Readers.Copy(
+      var State,
+      Input,
+      Output,
+      0,
+      Limit(),
+      Memory.Push
+    ).Unwrap().Reason is Readers.Stop.Limit
+  );
+  Assert.IsTrue(
+    Transfer.Read(Input, var Data, 0, 1, Limit(), Memory.Pull) is Ok(Transfer.ReadStep.Data(1))
+  );
+  Assert.IsTrue(Data = [1]);
+  Assert.IsTrue(
+    Transfer.WriteAll(
+      Output,
+      [1, 2],
+      0,
+      2,
+      Limit(),
+      Memory.Push
+    ) is Error(Transfer.Failure.Failed(0, Fs.IoError.Limit))
+  );
+  Assert.Equal(0, Memory.Snapshot(Output).Unwrap().Length());
+end procedure;
+
+// Exercise the same limited and exact read contract with each source.
+procedure CheckSection of (H, E)(
+  Input: H;
+  Pull: escaping function(
+    Input: H;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E)
+);
+where E: Error;
+begin
+  const Deadline: Transfer.Deadline := Limit();
+  var State: Readers.Reader of (H, E) := Readers.Create(8, Some(3), Pull).Unwrap();
+  var Target: array of uint8 := [9, 9, 9, 9, 9];
+  Assert.IsTrue(
+    Readers.ReadExactly(var State, Input, var Target, 5, 0, Deadline) is Ok(Readers.Exact.Complete)
+  );
+  Assert.IsTrue(
+    Readers.Read(var State, Input, var Target, 1, 1, Deadline) is Ok(Transfer.ReadStep.Data(1))
+  );
+  Assert.Equal(2, Readers.Available(State));
+  Assert.Equal(cast 2 as uint8, Readers.Peek(State, 0));
+  Assert.IsTrue(
+    Readers.ReadExactly(
+      var State,
+      Input,
+      var Target,
+      2,
+      3,
+      Deadline
+    ) is Ok(Readers.Exact.EarlyEnd(2))
+  );
+  Assert.IsTrue(Target = [9, 1, 2, 3, 9]);
+  Assert.IsTrue(
+    Transfer.Read(Input, var Target, 0, 1, Deadline, Pull) is Ok(Transfer.ReadStep.Data(1))
+  );
+  Assert.Equal(cast 4 as uint8, Target[0]);
+end procedure;
+
+@Test.Fact
+procedure MemoryRangeStopsBeforeFollowingField();
+begin
+  const Input: Memory.Source := Memory.Open([0, 1, 2, 3, 4, 5], 1, 4).Unwrap();
+  CheckSection(Input, Memory.Pull);
+  var Data: array of uint8 := [7];
+  Assert.IsTrue(
+    Transfer.Read(Input, var Data, 0, 1, Limit(), Memory.Pull) is Ok(Transfer.ReadStep.EndOfStream)
+  );
+end procedure;
+
+@Test.Fact
+procedure RegularFileSupportsTheSameSection();
+begin
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'section-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  discard File.WriteBytes(Path, [1, 2, 3, 4]).Unwrap();
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+  CheckSection(Input, File.Pull);
+end procedure;
+
+@Test.Fact
+procedure StandardByteHandlesSupportTheSameSection();
+begin
+  using const Pair: Pipes.StreamPipe := Pipes.OpenStream().Unwrap();
+  discard Transfer.WriteAll(Pair.Write, [1, 2, 3, 4], 0, 4, Limit(), File.Push).Unwrap();
+  CheckSection(Pair.Read, File.Pull);
+end procedure;
+
+@Test.Fact
+procedure CopyStopsExactlyAtBoundaryAndCanContinue();
+begin
+  const Input: Memory.Source := Memory.Open([1, 2, 3, 4, 5], 0, 5).Unwrap();
+  const Output: Memory.Sink := Memory.Create(5).Unwrap();
+  var State: InputState := Readers.Create(8, None, Memory.Pull).Unwrap();
+  const First: Readers.Progress := Readers.Copy(
+    var State,
+    Input,
+    Output,
+    3,
+    Limit(),
+    Memory.Push
+  ).Unwrap();
+  Assert.IsTrue(First.Reason is Readers.Stop.Limit);
+  Assert.Equal(3, First.Transferred);
+  Assert.Equal(0, Readers.Available(State));
+  const Saved: array of uint8 := Memory.Snapshot(Output).Unwrap();
+  const Last: Readers.Progress := Readers.Copy(
+    var State,
+    Input,
+    Output,
+    10,
+    Limit(),
+    Memory.Push
+  ).Unwrap();
+  Assert.IsTrue(Last.Reason is Readers.Stop.EndOfStream);
+  Assert.Equal(2, Last.Transferred);
+  Assert.IsTrue(Memory.Snapshot(Output).Unwrap() = [1, 2, 3, 4, 5]);
+  Assert.IsTrue(Saved = [1, 2, 3]);
+end procedure;
+
+type SlowSink = record
+  Data: Memory.Sink;
+  Calls: Atomics.I64;
+end record;
+
+function Short(
+  Output: SlowSink;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, Fs.IoError);
+begin
+  if Atomics.FetchAddI64(Output.Calls, 1) = 1 then
+    return Error(Fs.IoError.Busy);
+  end if;
+
+  return Memory.Push(Output.Data, Data, Offset, 1, WaitMs);
+end function;
+
+@Test.Fact
+procedure FailedCopyKeepsUnreadSuffixAndPausesSource();
+begin
+  const Input: Memory.Source := Memory.Open([1, 2, 3, 4, 5], 0, 5).Unwrap();
+  const Output: SlowSink := SlowSink(Data := Memory.Create(5).Unwrap(), Calls := Atomics.NewI64(0));
+  var State: InputState := Readers.Create(3, None, Memory.Pull).Unwrap();
+  Assert.IsTrue(
+    Readers.Copy(
+      var State,
+      Input,
+      Output,
+      5,
+      Limit(),
+      Short
+    ) is Error(Readers.CopyFailure.WriteFailed(1, Transfer.Failure.Failed(0, Fs.IoError.Busy)))
+  );
+  Assert.Equal(2, Readers.Available(State));
+  Assert.IsTrue(Readers.Fill(var State, Input, Limit()) is Ok(Transfer.ReadStep.Data(2)));
+  Assert.Equal(cast 2 as uint8, Readers.Peek(State, 0));
+  Assert.Equal(4, Readers.Copy(var State, Input, Output, 4, Limit(), Short).Unwrap().Transferred);
+  Assert.IsTrue(Memory.Snapshot(Output.Data).Unwrap() = [1, 2, 3, 4, 5]);
+end procedure;
+
+@Test.Fact
+procedure FlushRetriesOnlyUnsentBytes();
+begin
+  const Output: SlowSink := SlowSink(Data := Memory.Create(5).Unwrap(), Calls := Atomics.NewI64(0));
+  var State: Writers.Writer of (SlowSink, Fs.IoError) := Writers.Create(3, Short).Unwrap();
+  Assert.Equal(3, Writers.Write(var State, Output, [9, 1, 2, 3, 4], 1, 4, Limit()).Unwrap());
+  Assert.Equal(0, Atomics.LoadI64(Output.Calls));
+  Assert.IsTrue(
+    Writers.Flush(var State, Output, Limit()) is Error(Transfer.Failure.Failed(1, Fs.IoError.Busy))
+  );
+  Assert.Equal(2, Writers.Pending(State));
+  Assert.Equal(2, Writers.Flush(var State, Output, Limit()).Unwrap());
+  Assert.Equal(0, Writers.Flush(var State, Output, Limit()).Unwrap());
+  Assert.Equal(4, Atomics.LoadI64(Output.Calls));
+  Assert.IsTrue(Memory.Snapshot(Output.Data).Unwrap() = [1, 2, 3]);
+end procedure;
+
+@Test.Fact
+procedure FullBufferDrainsBeforeAcceptingMore();
+begin
+  const Output: Memory.Sink := Memory.Create(3).Unwrap();
+  var State: OutputState := Writers.Create(2, Memory.Push).Unwrap();
+  Assert.Equal(2, Writers.Write(var State, Output, [1, 2], 0, 2, Limit()).Unwrap());
+  Assert.Equal(1, Writers.Write(var State, Output, [3], 0, 1, Limit()).Unwrap());
+  Assert.IsTrue(Memory.Snapshot(Output).Unwrap() = [1, 2]);
+  Assert.IsTrue(
+    Writers.Flush(
+      var State,
+      Output,
+      Transfer.Start(0, NeverCancelled).Unwrap()
+    ) is Error(Transfer.Failure.Stopped(0, Transfer.Stop.Timeout))
+  );
+  Assert.Equal(1, Writers.Pending(State));
+  Assert.Equal(1, Writers.Flush(var State, Output, Limit()).Unwrap());
+  Assert.IsTrue(Memory.Snapshot(Output).Unwrap() = [1, 2, 3]);
+end procedure;
+
+end unit;
+

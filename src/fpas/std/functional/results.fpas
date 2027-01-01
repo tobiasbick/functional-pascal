@@ -1,0 +1,113 @@
+// [Documentation](../../../../docs/pascal/std/functional/results.md)
+
+unit Std.Functional.Results;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Iterators as Iterators;
+uses Std.Collections.Sequences as Sequences;
+
+// Transform the T in Source to U on success. Return the original error of type E on failure.
+public function Map of (T, U, E)(
+  Source: result of (T, E);
+  Transform: function(Item: T): U
+): result of (U, E);
+where E: Error;
+ensures (Output: result of (U, E)): Output.IsOk() = Source.IsOk();
+begin
+  const Item: T := try Source;
+  return Ok(Transform(Item));
+end function;
+
+// Transform a failure of type E in Source to F. Preserve the success value of type T.
+public function MapError of (T, E, F)(
+  Source: result of (T, E);
+  Transform: function(Cause: E): F
+): result of (T, F);
+where E: Error;
+where F: Error;
+ensures (Output: result of (T, F)): Output.IsOk() = Source.IsOk();
+begin
+  case Source of
+    when Ok(const Item: T):
+      return Ok(Item);
+    when Error(const Cause: E):
+      return Error(Transform(Cause));
+  end case;
+end function;
+
+// Apply Next to the T in Source to obtain a result of U. Propagate the original E on failure.
+public function AndThen of (T, U, E)(
+  Source: result of (T, E);
+  Next: function(Item: T): result of (U, E)
+): result of (U, E);
+where E: Error;
+ensures (Output: result of (U, E)): Source.IsOk() or not Output.IsOk();
+begin
+  const Item: T := try Source;
+  return Next(Item);
+end function;
+
+// Preserve a successful T in Source. On failure pass its E to Fallback, which can fail with F.
+public function OrElse of (T, E, F)(
+  Source: result of (T, E);
+  Fallback: function(Cause: E): result of (T, F)
+): result of (T, F);
+where E: Error;
+where F: Error;
+ensures (Output: result of (T, F)): not Source.IsOk() or Output.IsOk();
+begin
+  case Source of
+    when Ok(const Item: T):
+      return Ok(Item);
+    when Error(const Cause: E):
+      return Fallback(Cause);
+  end case;
+end function;
+
+// Pair the T in Left with the U in Right. Return the first error of type E, preferring Left.
+public function Zip of (T, U, E)(
+  Left: result of (T, E);
+  Right: result of (U, E)
+): result of (Sequences.Pair of (T, U), E);
+where E: Error;
+ensures (Output: result of (Sequences.Pair of (T, U), E)): Output.IsOk() = (Left.IsOk()
+  and Right.IsOk());
+begin
+  const A: T := try Left;
+  const B: U := try Right;
+  return Ok(Sequences.Pair(Left := A, Right := B));
+end function;
+
+// Read a copy of Source. Return all T values in order or stop at the first error of type E.
+public function Collect of (T, E)(
+  Source: Iterators.Cursor of result of (T, E)
+): result of (array of T, E);
+where E: Error;
+begin
+  var Items: List.Buffer of T := List.Empty();
+  for Wrapped: result of (T, E) in Source do
+    const Item: T := try Wrapped;
+    List.Append(var Items, Item);
+  end for;
+
+  return Ok(List.Finish(Items));
+end function;
+
+// Apply Transform to each T from a copy of Source. Return the U values in order or the first E.
+public function Traverse of (T, U, E)(
+  Source: Iterators.Cursor of T;
+  Transform: function(Item: T): result of (U, E)
+): result of (array of U, E);
+where E: Error;
+begin
+  var Items: List.Buffer of U := List.Empty();
+  for Item: T in Source do
+    const Value: U := try Transform(Item);
+    List.Append(var Items, Value);
+  end for;
+
+  return Ok(List.Finish(Items));
+end function;
+
+end unit;
+

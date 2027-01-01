@@ -2,6 +2,19 @@
 
 Remove each item when its checks pass. Keep test instructions in the [compiler documentation](../pascal/program-structure/compiler/web.md#test-the-browser-host).
 
+## Memory streams
+
+- [Memory streams](../pascal/std/io/streams/memory.md) use shared atomic positions and mailbox storage.
+  WASI rejects those native operations with `FP3095`. Check range reads, bounded writes and shared state
+  when these operations become available. Buffered standard handles already work on WASI.
+
+## Dictionary lookup
+
+- Implement `Op.DictTryGet` for WebAssembly. A `wasi-wasm32` Release build that calls
+  [Dictionaries.TryGet](../pascal/std/collections/dictionaries.md) reports `FP3301` for operation 79.
+  Check present and absent keys and a stored `None`. Then use the single lookup in
+  [Memo.GetOrCompute](../pascal/std/functional/memo.md) and run its example on both native hosts and WASI.
+
 ## Widgets and grid editors
 
 - Compare [specialized controls](../pascal/program-structure/compiler/web-widgets.md#operate-specialized-controls) with the desktop for actions that lack paired assertions.

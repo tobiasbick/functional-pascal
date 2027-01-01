@@ -8,6 +8,8 @@ uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Native as Bytes;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Io.Pipes.Native as Native;
+uses Std.Io.Streams.Ranges as Ranges;
+uses Std.Io.Streams.Transfer as Transfer;
 uses Std.Process.Native as Clock;
 
 // Own both endpoints for the lifetime of the pair.
@@ -337,6 +339,39 @@ public function ShareStream(Endpoint: File.Reader): result of (StreamChannel, Fs
 ensures (View: result of (StreamChannel, Fs.IoError)): not View.IsOk() or View.Unwrap().Token <> 0;
 begin
   return Ok(StreamChannel(Token := try Bytes.ShareStream(Endpoint)));
+end function;
+
+// Borrow Input and read up to Count bytes into Target at Offset. Wait at most WaitMs milliseconds.
+// Return progress, end of stream or the original read error.
+public function Pull(
+  Input: Handle;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, Fs.IoError);
+requires (Count > 0) and Ranges.Fits(Target.Length(), Offset, Count);
+begin
+  const Data: array of uint8 := try Read(Input, cast Ranges.Min(Count, 65536) as uint64, WaitMs);
+  return Ok(Ranges.Store(Data, var Target, Offset));
+end function;
+
+// Offer Count bytes of Data at Offset to Output. Wait at most WaitMs milliseconds.
+// Return the accepted prefix length or the original write error.
+public function Push(
+  Output: Handle;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, Fs.IoError);
+requires Ranges.Fits(Data.Length(), Offset, Count);
+ensures (Sent: result of (int64, Fs.IoError)): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
+  and (Sent.Unwrap() <= Count));
+begin
+  const N: int64 := Ranges.Min(Count, 65536);
+  const Used: uint64 := try Write(Output, Ranges.Part(Data, Offset, N), WaitMs);
+  return Ok(cast Used as int64);
 end function;
 
 end unit;

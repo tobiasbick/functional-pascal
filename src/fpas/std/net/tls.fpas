@@ -2,6 +2,8 @@
 
 unit Std.Net.Tls;
 
+uses Std.Io.Streams.Ranges as Ranges;
+uses Std.Io.Streams.Transfer as Transfer;
 uses Std.Net.Sockets as Sockets;
 uses Std.Net.Tls.Native as Native;
 
@@ -100,6 +102,39 @@ public function Share(Stream: TlsStream): result of (TlsChannel, TlsError);
 ensures (View: result of (TlsChannel, TlsError)): not View.IsOk() or View.Unwrap().Token <> 0;
 begin
   return Ok(TlsChannel(Token := try Native.ShareTls(Stream)));
+end function;
+
+// Borrow Input and read up to Count bytes into Target at Offset. Wait at most WaitMs milliseconds.
+// Return progress, end of stream or the original read error.
+public function Pull(
+  Input: TlsStream;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, TlsError);
+requires (Count > 0) and Ranges.Fits(Target.Length(), Offset, Count);
+begin
+  const Data: array of uint8 := try Read(Input, cast Ranges.Min(Count, 65536) as uint64, WaitMs);
+  return Ok(Ranges.Store(Data, var Target, Offset));
+end function;
+
+// Offer Count bytes of Data at Offset to Output. Wait at most WaitMs milliseconds.
+// Return the accepted prefix length or the original write error.
+public function Push(
+  Output: TlsStream;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, TlsError);
+requires Ranges.Fits(Data.Length(), Offset, Count);
+ensures (Sent: result of (int64, TlsError)): not Sent.IsOk() or ((Sent.Unwrap() >= 0)
+  and (Sent.Unwrap() <= Count));
+begin
+  const N: int64 := Ranges.Min(Count, 65536);
+  const Used: uint64 := try Write(Output, Ranges.Part(Data, Offset, N), WaitMs);
+  return Ok(cast Used as int64);
 end function;
 
 end unit;

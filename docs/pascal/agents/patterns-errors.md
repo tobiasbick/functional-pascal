@@ -27,6 +27,8 @@ label list (`when Shape.Circle(const R: float64) if R > 0:`).
 
 ## `option`, `result`, `try` and `panic`
 
+- Use [Options](../std/functional/options.md) or [Results](../std/functional/results.md) for `Map`, `AndThen`, deferred `OrElse`, `Zip`, `Collect` and `Traverse`.
+  `Results.MapError` converts an error family. Match a fresh owned result directly to transfer its success.
 - `option of T`: `Some(Value)` (infers `T` or uses expected type) and `None`
   (needs expected type). `Opt.Unwrap(): T` returns the value or panics on `None`.
 - `result of (T, E)`: `Ok(Value)` and `Error(Err)` (need expected type).

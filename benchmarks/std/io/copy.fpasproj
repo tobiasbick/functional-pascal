@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-copy",
+  "kind": "program",
+  "entry": "copy.fpas",
+  "output": "../../../build/benchmarks/bench-copy"
+}

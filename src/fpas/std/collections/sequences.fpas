@@ -13,6 +13,14 @@ public type Pair of (T, U) = record
   public Right: U;
 end record;
 
+// The two groups of T values that Partition produces in source order.
+public type PartitionResult of T = record
+  // Items for which the predicate returned true.
+  public Matched: array of T;
+  // Items for which the predicate returned false.
+  public Rejected: array of T;
+end record;
+
 type BoundState of T = record
   Input: Iterators.Cursor of T;
   Remaining: int64;
@@ -28,6 +36,81 @@ type DistinctState of T where T: Equatable = record
   Seen: dict of T to boolean := [:];
 end record;
 
+type FlatState of (T, U) = record
+  Outer: Iterators.Cursor of T;
+  Inner: Iterators.Cursor of U;
+end record;
+
+type WindowState of T = record
+  Input: Iterators.Cursor of T;
+  Items: array of T := [];
+end record;
+
+type ScanState of (T, A) = record
+  Input: Iterators.Cursor of T;
+  Value: A;
+end record;
+
+// Yield each T from a copy of Source for which Match returns true.
+public function Filter of T(
+  Source: Iterators.Cursor of T;
+  Match: escaping function(Item: T): boolean
+): Iterators.Cursor of T;
+begin
+  return Iterators.Cursor.Start(
+    Source, function(var Pending: Iterators.Cursor of T): option of T begin
+      while true do
+        const Item: T := try Iterators.Cursor.Next(var Pending);
+        if Match(Item) then
+          return Some(Item);
+        end if;
+      end while;
+    end function
+  );
+end function;
+
+// Apply Transform to each T from a copy of Source. Yield only present U values.
+public function FilterMap of (T, U)(
+  Source: Iterators.Cursor of T;
+  Transform: escaping function(Item: T): option of U
+): Iterators.Cursor of U;
+begin
+  return Iterators.Cursor.Start(
+    Source, function(var Pending: Iterators.Cursor of T): option of U begin
+      while true do
+        const Item: T := try Iterators.Cursor.Next(var Pending);
+        const Output: option of U := Transform(Item);
+        if Output is Some(_) then
+          return Output;
+        end if;
+      end while;
+    end function
+  );
+end function;
+
+// Apply Transform to each T from a copy of Source. Drain each cursor of U in order.
+public function FlatMap of (T, U)(
+  Source: Iterators.Cursor of T;
+  Transform: escaping function(Item: T): Iterators.Cursor of U
+): Iterators.Cursor of U;
+begin
+  const Empty: Iterators.Cursor of U := Iterators.Cursor.Linked(None);
+  return Iterators.Cursor.Start(
+    FlatState(Outer := Source, Inner := Empty),
+    function(var State: FlatState of (T, U)): option of U begin
+      while true do
+        const Output: option of U := Iterators.Cursor.Next(var State.Inner);
+        if Output is Some(_) then
+          return Output;
+        end if;
+
+        const Item: T := try Iterators.Cursor.Next(var State.Outer);
+        State.Inner := Transform(Item);
+      end while;
+    end function
+  );
+end function;
+
 // Read at most Count elements of type T from a copy of Source.
 public function Take of T(Source: Iterators.Cursor of T; Count: int64): Iterators.Cursor of T;
 requires Count >= 0;
@@ -41,6 +124,24 @@ begin
 
       State.Remaining := State.Remaining - 1;
       return Iterators.Cursor.Next(var State.Input);
+    end function
+  );
+end function;
+
+// Yield the prefix of T values from a copy of Source until Match first returns false.
+public function TakeWhile of T(
+  Source: Iterators.Cursor of T;
+  Match: escaping function(Item: T): boolean
+): Iterators.Cursor of T;
+begin
+  return Iterators.Cursor.Start(
+    Source, function(var Pending: Iterators.Cursor of T): option of T begin
+      const Item: T := try Iterators.Cursor.Next(var Pending);
+      if Match(Item) then
+        return Some(Item);
+      end if;
+
+      return None;
     end function
   );
 end function;
@@ -61,6 +162,91 @@ begin
       end while;
 
       return Iterators.Cursor.Next(var State.Input);
+    end function
+  );
+end function;
+
+function ReadBatch of T(var Input: Iterators.Cursor of T; Size: int64): array of T;
+begin
+  var Items: ArrayList.Buffer of T := ArrayList.Empty();
+  while Items.Count < Size do
+    case Iterators.Cursor.Next(var Input) of
+      when Some(const Item: T):
+        ArrayList.Append(var Items, Item);
+      when None:
+        break;
+    end case;
+  end while;
+
+  return ArrayList.Finish(Items);
+end function;
+
+// Yield disjoint arrays of Size items of type T from a copy of Source. Keep a short final array.
+public function Chunk of T(
+  Source: Iterators.Cursor of T;
+  Size: int64
+): Iterators.Cursor of array of T;
+requires Size > 0;
+begin
+  return Iterators.Cursor.Start(
+    Source, function(var Pending: Iterators.Cursor of T): option of array of T begin
+      const Items: array of T := ReadBatch(var Pending, Size);
+      if Items.Length() = 0 then
+        return None;
+      end if;
+
+      return Some(Items);
+    end function
+  );
+end function;
+
+// Yield full arrays of Width items of type T from a copy of Source. Advance by one item per array.
+public function Window of T(
+  Source: Iterators.Cursor of T;
+  Width: int64
+): Iterators.Cursor of array of T;
+requires Width > 0;
+begin
+  return Iterators.Cursor.Start(
+    WindowState(Input := Source),
+    function(var State: WindowState of T): option of array of T begin
+      if State.Items.Length() = 0 then
+        State.Items := ReadBatch(var State.Input, Width);
+        if State.Items.Length() < Width then
+          return None;
+        end if;
+      else
+        const Last: T := try Iterators.Cursor.Next(var State.Input);
+        const Previous: array of T := State.Items;
+        State.Items := array.Generate(
+          Width, function(Index: int64): T begin
+            if Index = Width - 1 then
+              return Last;
+            end if;
+
+            return Previous[Index + 1];
+          end function
+        );
+      end if;
+
+      return Some(State.Items);
+    end function
+  );
+end function;
+
+// Start at Initial and yield the updated A after Combine reads each T from a copy of Source.
+public function Scan of (T, A)(
+  Source: Iterators.Cursor of T;
+  Initial: A;
+  Combine: escaping function(State: A; Item: T): A
+): Iterators.Cursor of A;
+begin
+  return Iterators.Cursor.Start(
+    ScanState(Input := Source, Value := Initial),
+    function(var State: ScanState of (T, A)): option of A begin
+      const Item: T := try Iterators.Cursor.Next(var State.Input);
+      State.Value := Combine(State.Value, Item);
+      return Some(State.Value);
     end function
   );
 end function;
@@ -96,6 +282,43 @@ begin
         end if;
       end while;
     end function
+  );
+end function;
+
+// Return the final A after Combine processes each remaining T in Source order, starting at Initial.
+public function Fold of (T, A)(
+  Source: Iterators.Cursor of T;
+  Initial: A;
+  Combine: function(State: A; Item: T): A
+): A;
+begin
+  var State: A := Initial;
+  for Item: T in Source do
+    State := Combine(State, Item);
+  end for;
+
+  return State;
+end function;
+
+// Apply Match once to each remaining T in Source. Return both groups in source order.
+public function Partition of T(
+  Source: Iterators.Cursor of T;
+  Match: function(Item: T): boolean
+): PartitionResult of T;
+begin
+  var Matched: ArrayList.Buffer of T := ArrayList.Empty();
+  var Rejected: ArrayList.Buffer of T := ArrayList.Empty();
+  for Item: T in Source do
+    if Match(Item) then
+      ArrayList.Append(var Matched, Item);
+    else
+      ArrayList.Append(var Rejected, Item);
+    end if;
+  end for;
+
+  return PartitionResult(
+    Matched := ArrayList.Finish(Matched),
+    Rejected := ArrayList.Finish(Rejected)
   );
 end function;
 

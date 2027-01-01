@@ -3,6 +3,13 @@
 Import with `uses Std.Io.Streams as Streams;`. Open the program's standard
 streams for byte I/O. Use a line state to read UTF-8 from an open file,
 a local pipe, or standard input.
+Use [Std.Io.Streams.Transfer](streams/transfer.md) for byte ranges, short writes and cancellation checks.
+Use [Readers](streams/readers.md) for exact reads, sections and copies. Use [Writers](streams/writers.md)
+to buffer small writes. [Delimited](streams/delimited.md) splits fields and byte lines across input blocks.
+[Memory](streams/memory.md) selects input ranges and limits output growth.
+
+Pass `File.Pull` for standard input or `File.Push` for standard output and standard error.
+Keep the owner open until the last read or buffered flush completes.
 
 | Routine | Result |
 | --- | --- |

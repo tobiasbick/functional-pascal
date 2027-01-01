@@ -1,0 +1,173 @@
+// [Documentation](../../../../../docs/pascal/std/io/streams/delimited.md)
+
+unit Std.Io.Streams.Delimited;
+
+uses Std.Bytes as Bytes;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Streams.Readers as Readers;
+uses Std.Io.Streams.Transfer as Transfer;
+
+// State for one delimiter and a bounded field. Keep it across temporary stops.
+public type Scanner = record
+  Separator: array of uint8;
+  Prefix: array of int64;
+  Maximum: int64;
+  Line: boolean := false;
+  CR: boolean := false;
+  Matched: int64 := 0;
+  Partial: Bytes.Buffer := Bytes.Empty();
+  Skipping: boolean := false;
+end record;
+
+// Outcome of a scan. Field bytes exclude the delimiter.
+public type Step = enum
+  // Data holds the next field. Terminated is false for a final field without a delimiter.
+  Field(Data: array of uint8; Terminated: boolean);
+  // No bytes remain.
+  EndOfStream;
+  // Continue with the same scanner and reader when input becomes ready.
+  WouldBlock;
+  // The field exceeded the budget. The scanner consumed it through its delimiter or end of input.
+  TooLong;
+end enum;
+
+// Prepare a scanner for Separator and at most MaxBytes per field.
+// Return Limit for an empty or oversized separator or an invalid field budget.
+public function Create(Separator: array of uint8; MaxBytes: int64): result of (Scanner, Fs.IoError);
+begin
+  if (Separator.Length() = 0) or (Separator.Length() > 65536) or (MaxBytes < 0) or (MaxBytes >
+    Bytes.MaxLength)
+  then
+    return Error(Fs.IoError.Limit);
+  end if;
+  var Prefix: array of int64 := array.CreateFilled(Separator.Length(), 0);
+  var Matched: int64 := 0;
+  for I: int64 := 1 to Separator.Length() - 1 do
+    while (Matched > 0) and (Separator[I] <> Separator[Matched]) do
+      Matched := Prefix[Matched - 1];
+    end while;
+
+    if Separator[I] = Separator[Matched] then
+      Matched := Matched + 1;
+    end if;
+
+    Prefix[I] := Matched;
+  end for;
+
+  return Ok(Scanner(Separator := Separator, Prefix := Prefix, Maximum := MaxBytes));
+end function;
+
+// Prepare a byte line scanner for LF and CRLF. Exclude terminators from MaxBytes.
+// Return Limit for an invalid budget.
+public function Lines(MaxBytes: int64): result of (Scanner, Fs.IoError);
+begin
+  var State: Scanner := try Create([10], MaxBytes);
+  State.Line := true;
+  return Ok(State);
+end function;
+
+procedure Append(var State: Scanner; Item: uint8);
+begin
+  if State.Skipping then
+    return;
+  end if;
+
+  if Bytes.Length(State.Partial) = State.Maximum then
+    State.Partial := Bytes.Empty();
+    State.Skipping := true;
+    return;
+  end if;
+
+  Bytes.Append(var State.Partial, Item);
+end procedure;
+
+// A partial separator is represented by its prefix length, even across a block boundary.
+function Accept(var State: Scanner; Item: uint8): boolean;
+begin
+  while (State.Matched > 0) and (Item <> State.Separator[State.Matched]) do
+    const Keep: int64 := State.Prefix[State.Matched - 1];
+    for I: int64 := 0 to State.Matched - Keep - 1 do
+      const Pending: uint8 := State.Separator[I];
+      Append(var State, Pending);
+    end for;
+
+    State.Matched := Keep;
+  end while;
+
+  if Item = State.Separator[State.Matched] then
+    State.Matched := State.Matched + 1;
+    return State.Matched = State.Separator.Length();
+  end if;
+
+  if State.CR then
+    Append(var State, 13);
+  end if;
+
+  State.CR := State.Line and (Item = 13);
+  if not State.CR then
+    Append(var State, Item);
+  end if;
+
+  return false;
+end function;
+
+function Finish(var State: Scanner; Terminated: boolean): Step;
+begin
+  if not Terminated then
+    if State.CR then
+      Append(var State, 13);
+    end if;
+
+    for I: int64 := 0 to State.Matched - 1 do
+      const Pending: uint8 := State.Separator[I];
+      Append(var State, Pending);
+    end for;
+  end if;
+
+  State.Matched := 0;
+  State.CR := false;
+  if State.Skipping then
+    State.Skipping := false;
+    return Step.TooLong;
+  end if;
+
+  if not Terminated and (Bytes.Length(State.Partial) = 0) then
+    return Step.EndOfStream;
+  end if;
+  const Data: array of uint8 := Bytes.Finish(State.Partial);
+  State.Partial := Bytes.Empty();
+  return Step.Field(Data, Terminated);
+end function;
+
+// Scan Input of type H through Reader under Limit. State keeps partial matches and field bytes.
+// Return the next step or adapter error E. Leave all bytes after a match in Reader.
+public function Next of (H, E)(
+  var State: Scanner;
+  var Reader: Readers.Reader of (H, E);
+  Input: H;
+  Limit: Transfer.Deadline
+): result of (Step, Transfer.Failure of E);
+where E: Error;
+begin
+  while true do
+    const Read: Transfer.ReadStep := try Readers.Fill(var Reader, Input, Limit);
+    case Read of
+      when Transfer.ReadStep.WouldBlock:
+        return Ok(Step.WouldBlock);
+      when Transfer.ReadStep.EndOfStream:
+        return Ok(Finish(var State, false));
+      when Transfer.ReadStep.Data(const Count: int64):
+        for I: int64 := 0 to Count - 1 do
+          if Accept(var State, Readers.Peek(Reader, I)) then
+            Readers.Advance(var Reader, I + 1);
+            return Ok(Finish(var State, true));
+          end if;
+        end for;
+
+        Readers.Advance(var Reader, Count);
+    end case;
+  end while;
+end function;
+
+end unit;
+

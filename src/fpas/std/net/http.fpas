@@ -3,7 +3,11 @@
 unit Std.Net.Http;
 
 uses Std.Collections.Arrays as Arrays;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Streams.Ranges as Ranges;
+uses Std.Io.Streams.Transfer as Transfer;
 uses Std.Net.Http.Exchange as ExchangeImpl;
 uses Std.Net.Http.Headers as Headers;
 uses Std.Net.Http.Model as Model;
@@ -108,6 +112,108 @@ begin
     None, Metadata, Limits, Frame, false, Source, None, Destination, Hooks
   );
   return Ok(Answer.Head);
+end function;
+
+// Failure of a streaming exchange with source error E and destination error F.
+public type StreamError of (E, F) where E: Error where F: Error = error
+  // The transfer deadline stopped the exchange before it started.
+  Stopped(Reason: Transfer.Stop);
+  // A nonblocking producer had no data ready.
+  WouldBlock;
+  // The upload source returned Cause.
+  Upload(Cause: Transfer.Failure of E);
+  // The response destination returned Cause. Before counts earlier complete chunks.
+  Download(Before: uint64; Cause: Transfer.Failure of F);
+  // HTTP framing, transport or policy returned Cause.
+  Protocol(Cause: HttpError);
+end error;
+
+// Exchange Metadata with framing Frame under Limits and one shared Deadline.
+// Borrow Source of type A for Pull and Destination of type B for Push. Keep both open.
+// Return the final head or a protocol, source E or destination F failure.
+public function ExchangeStreams of (A, E, B, F)(
+  Metadata: Request;
+  Frame: BodyMode;
+  Source: A;
+  Pull: escaping function(
+    Input: A;
+    var Target: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (Transfer.ReadStep, E);
+  Destination: B;
+  Push: escaping function(
+    Output: B;
+    Data: array of uint8;
+    Offset: int64;
+    Count: int64;
+    WaitMs: uint64
+  ): result of (int64, F);
+  Limits: Options;
+  Deadline: Transfer.Deadline
+): result of (ResponseHead, StreamError of (E, F));
+where E: Error;
+where F: Error;
+begin
+  var Policy: Options := Limits;
+  case Transfer.Remaining(Deadline) of
+    when Error(const Reason: Transfer.Stop):
+      return Error(StreamError.Stopped(Reason));
+    when Ok(const Left: uint64):
+      if (Policy.TotalTimeoutMs is None) or (Policy.TotalTimeoutMs.Unwrap() > Left) then
+        Policy.TotalTimeoutMs := Some(Left);
+      end if;
+  end case;
+
+  // Exchange delivers both callbacks synchronously. Keep the typed cause outside its HTTP error family.
+  const Errors: Boxes.Mailbox of StreamError of (E, F) := Boxes.Open(1);
+  const Received: Atomics.U64 := Atomics.NewU64(0);
+  const Reply: result of (ResponseHead, HttpError) := Exchange(
+    Metadata, Frame, Source,
+    function(Input: A; Offset: uint64; Maximum: uint64): result of (array of uint8, HttpError) begin
+      const Count: int64 := cast Maximum as int64;
+      var Block: array of uint8 := array.CreateFilled(Count, cast 0 as uint8);
+      case Transfer.Read(Input, var Block, 0, Count, Deadline, Pull) of
+        when Ok(Transfer.ReadStep.Data(const Used: int64)):
+          return Ok(Ranges.Part(Block, 0, Used));
+        when Ok(Transfer.ReadStep.EndOfStream):
+          return Ok([]);
+        when Ok(Transfer.ReadStep.WouldBlock):
+          discard Boxes.Offer(Errors, StreamError.WouldBlock);
+        when Error(const Cause: Transfer.Failure of E):
+          discard Boxes.Offer(Errors, StreamError.Upload(Cause));
+      end case;
+
+      return Error(HttpError.UploadLength);
+    end function,
+    Destination,
+    function(
+      Output: B;
+      Info: ResponseHead;
+      Data: array of uint8
+    ): result of (boolean, HttpError) begin
+      case Transfer.WriteAll(Output, Data, 0, Data.Length(), Deadline, Push) of
+        when Ok(const Sent: int64):
+          discard Atomics.FetchAddU64(Received, cast Sent as uint64);
+          return Ok(true);
+        when Error(const Cause: Transfer.Failure of F):
+          discard Boxes.Offer(Errors, StreamError.Download(Atomics.LoadU64(Received), Cause));
+          return Error(HttpError.ConsumerStopped);
+      end case;
+    end function, Policy
+  );
+  case Reply of
+    when Ok(const Head: ResponseHead):
+      return Ok(Head);
+    when Error(const Cause: HttpError):
+      case Boxes.Receive(Errors, 0) of
+        when Boxes.Delivery.Received(const Failure: StreamError of (E, F)):
+          return Error(Failure);
+        when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut:
+          return Error(StreamError.Protocol(Cause));
+      end case;
+  end case;
 end function;
 
 // Send Metadata with a replayable streaming upload. ResetSource prepares Source before each retry.

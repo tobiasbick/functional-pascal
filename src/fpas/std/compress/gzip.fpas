@@ -113,19 +113,23 @@ begin
   end if;
 end procedure;
 
-// Feed one chunk of gzip bytes and return any decoded plaintext produced so far.
-public function DecodeChunk(
+// Decode Input from Pos, advance Pos and return at most MaxBytes of plaintext.
+// Retry even at the end of Input until the result is empty before reading more bytes.
+public function DecodeStep(
   var State: Decoder;
-  Input: array of uint8
+  Input: array of uint8;
+  var Pos: int64;
+  MaxBytes: int64
 ): result of (array of uint8, GzipError);
+requires (Pos >= 0) and (Pos <= Input.Length()) and (MaxBytes > 0);
+ensures (Part: result of (array of uint8, GzipError)): (Pos <= Input.Length())
+  and (not Part.IsOk() or (Part.Unwrap().Length() <= MaxBytes));
 begin
   if (State.Phase = MemberPhase.Finished) or (State.Phase = MemberPhase.Failed) then
     return Error(GzipError.InvalidState);
   end if;
 
-  var Output: ByteBuf.Buffer := ByteBuf.Empty();
-  var Pos: int64 := 0;
-  while Pos < Input.Length() do
+  while (Pos < Input.Length()) or (State.Phase = MemberPhase.Payload) do
     case State.Phase of
       when MemberPhase.BetweenMembers:
         State.HeaderBuf := [];
@@ -206,19 +210,22 @@ begin
           when Some(const MaxOut: uint64): MaxOut - State.TotalOut;
           when None: 18446744073709551615;
         end case;
-        case Inflate.Feed(var State.DeflateState, Input, var Pos, var Plain, Limit) of
-          when Ok(const Completed: boolean):
+        case Inflate.FeedStep(var State.DeflateState, Input, var Pos, var Plain, Limit, MaxBytes) of
+          when Ok(const Outcome: Inflate.StepOutcome):
             if Plain.Length() > 0 then
               State.TotalOut := State.TotalOut + cast Plain.Length() as uint64;
               State.MemberCrc := Crc32.Update(State.MemberCrc, Plain);
               State.MemberSize := cast ((cast State.MemberSize as uint64 +
                 cast Plain.Length() as uint64) and $FFFFFFFF) as uint32;
-              ByteBuf.AppendBytes(var Output, Plain);
             end if;
 
-            if Completed then
+            if Outcome = Inflate.StepOutcome.Complete then
               State.TrailerBuf := [];
               State.Phase := MemberPhase.Trailer;
+            end if;
+
+            if (Plain.Length() > 0) or (Outcome = Inflate.StepOutcome.NeedInput) then
+              return Ok(Plain);
             end if;
           when Error(Inflate.StepError.InvalidStream), Error(Inflate.StepError.MemoryLimit):
             return Fail(var State, GzipError.InvalidStream);
@@ -256,6 +263,26 @@ begin
       when MemberPhase.Finished, MemberPhase.Failed:
         return Error(GzipError.InvalidState);
     end case;
+  end while;
+
+  return Ok([]);
+end function;
+
+// Feed Input to State and return all available plaintext.
+public function DecodeChunk(
+  var State: Decoder;
+  Input: array of uint8
+): result of (array of uint8, GzipError);
+begin
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  var Pos: int64 := 0;
+  while true do
+    const Plain: array of uint8 := try DecodeStep(var State, Input, var Pos, 65536);
+    if Plain.Length() = 0 then
+      break;
+    end if;
+
+    ByteBuf.AppendBytes(var Output, Plain);
   end while;
 
   return Ok(ByteBuf.Finish(Output));

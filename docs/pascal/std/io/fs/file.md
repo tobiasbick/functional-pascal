@@ -3,6 +3,10 @@
 Import as `uses Std.Io.Fs.File as File;`. Operations return a `result` with
 [`Fs.IoError`](../fs.md).
 
+Use `File.Pull` and `File.Push` as [byte transfer callbacks](../streams/transfer.md#choose-callbacks)
+for files and standard handles. File operations can finish after the transfer deadline.
+Flush a [buffered writer](../streams/writers.md) before calling `Sync` on a regular file.
+
 | Function | Behavior |
 | --- | --- |
 | `OpenRead(Path)` | Open a regular file for reads and return a `Reader` |

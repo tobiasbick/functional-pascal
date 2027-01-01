@@ -1,0 +1,239 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#retained-snapshots)
+
+program CollectionSnapshots;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.PersistentMap as Map;
+uses Std.Collections.TreeMap as Tree;
+uses Std.Console as Console;
+uses Std.Diagnostics.Benchmark as Bench;
+uses Std.Execution.Timers as Timers;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+function ReplacePath(
+  Source: Map.Table of (int64, int64);
+  Key: int64;
+  Value: int64
+): Map.Table of (int64, int64);
+begin
+  return Map.Set(Source, Key, Value);
+end function;
+
+function ReadPath(Source: Map.Table of (int64, int64); Key: int64): int64;
+begin
+  return Map.TryGet(Source, Key).Unwrap();
+end function;
+
+function ReplaceTree(
+  Source: Tree.Table of (int64, int64);
+  Key: int64;
+  Value: int64
+): Tree.Table of (int64, int64);
+begin
+  var Updated: Tree.Table of (int64, int64) := Source;
+  Tree.Set(var Updated, Key, Value);
+  return Updated;
+end function;
+
+function ReadTree(Source: Tree.Table of (int64, int64); Key: int64): int64;
+begin
+  return Tree.TryGet(Source, Key).Unwrap();
+end function;
+
+function ReplaceList(Source: List.Buffer of int64; Key: int64; Value: int64): List.Buffer of int64;
+begin
+  var Updated: List.Buffer of int64 := Source;
+  List.Set(var Updated, Key, Value);
+  return Updated;
+end function;
+
+function ReplaceArray(Source: array of int64; Key: int64; Value: int64): array of int64;
+begin
+  var Updated: array of int64 := Source;
+  Updated[Key] := Value;
+  return Updated;
+end function;
+
+function ReadArray(Source: array of int64; Key: int64): int64;
+begin
+  return Source[Key];
+end function;
+
+// Preserve the profiler's live snapshot before normal shutdown writes the final report.
+procedure Sample(Prefix: string);
+begin
+  const Output: string := Prefix + '.json';
+  const Stop: string := Prefix + '.stop';
+  const Done: string := Output + '.snap';
+  if Fs.Exists(Stop).Unwrap() or Fs.Exists(Done).Unwrap() then
+    panic('Choose a fresh snapshot prefix');
+  end if;
+
+  discard File.WriteText(Stop, '').Unwrap();
+  for Attempt: int64 := 1 to 500 do
+    if Fs.Exists(Done).Unwrap() then
+      discard File.Copy(Output, Prefix + '.live.json').Unwrap();
+      return;
+    end if;
+
+    discard Timers.Sleep(Time.FromMilliseconds(10)).Unwrap();
+    discard Attempt;
+  end for;
+
+  panic('Missing profiler snapshot');
+end procedure;
+
+function History of S(
+  Initial: S;
+  Count: int64;
+  Writes: int64;
+  Update: function(Source: S; Key: int64; Value: int64): S;
+  Read: function(Source: S; Key: int64): int64;
+  Args: array of string
+): int64;
+begin
+  var Versions: array of S := array.CreateFilled(Writes + 1, Initial);
+  for I: int64 := 0 to Writes - 1 do
+    const Key: int64 := (I * 173) mod Count;
+    Versions[I + 1] := Update(Versions[I], Key, Count + I);
+  end for;
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Writes - 1 do
+    const Key: int64 := (I * 173) mod Count;
+    const Value: int64 := Read(Versions[I + 1], Key);
+    if (Value <> Count + I) or (Read(Versions[I], Key) <> Key) then
+      panic('Incorrect retained version');
+    end if;
+
+    Sum := Sum + Value;
+  end for;
+
+  if ('--held' in Args) or ('--dropped' in Args) then
+    if '--dropped' in Args then
+      Versions := [Versions[Writes]];
+    end if;
+
+    Sample(Args[2]);
+    if (Read(Versions[Versions.Length() - 1], 0) <> Count) or (Read(Initial, 0) <> 0) then
+      panic('Incorrect endpoint');
+    end if;
+  end if;
+
+  return Sum;
+end function;
+
+function Measure of S(
+  Initial: S;
+  Count: int64;
+  Writes: int64;
+  Update: function(Source: S; Key: int64; Value: int64): S;
+  Read: function(Source: S; Key: int64): int64;
+  Args: array of string
+): int64;
+begin
+  if '--seed' in Args then
+    return Read(Initial, Count - 1);
+  end if;
+  const Sum: int64 := History(Initial, Count, Writes, Update, Read, Args);
+  if '--summary' in Args then
+    var Samples: array of uint64 := [];
+    for I: int64 := 1 to 5 do
+      const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      const Check: int64 := History(Initial, Count, Writes, Update, Read, Args);
+      Samples := Samples + [Time.MonotonicNanoseconds().Unwrap() - Start];
+      if Check <> Sum then
+        panic('Inconsistent checksum');
+      end if;
+
+      discard I;
+    end for;
+    const Stats: Bench.TimingSummary := Bench.SummarizeTimings(Samples);
+    Console.WriteLn($"medianNs={Stats.MedianNs} madNs={Stats.MadNs}");
+  end if;
+
+  return Sum;
+end function;
+
+function ReadList(Source: List.Buffer of int64; Key: int64): int64;
+begin
+  return List.Get(Source, Key);
+end function;
+
+function RunCase(Name: string; Args: array of string): int64;
+begin
+  const Count: int64 := if '--quick' in Args then
+    255
+  else
+    4095
+  end if;
+  const Writes: int64 := if '--quick' in Args then
+    64
+  else
+    1024
+  end if;
+  if Name = 'snapshot-path' then
+    var Items: Map.Table of (int64, int64) := Map.Empty();
+    for I: int64 := 0 to Count - 1 do
+      Items := Map.Set(Items, I, I);
+    end for;
+
+    return Measure(Items, Count, Writes, ReplacePath, ReadPath, Args);
+  elsif Name = 'snapshot-tree' then
+    var Items: Tree.Table of (int64, int64) := Tree.Empty();
+    for I: int64 := 0 to Count - 1 do
+      Tree.Set(var Items, I, I);
+    end for;
+
+    return Measure(Items, Count, Writes, ReplaceTree, ReadTree, Args);
+  elsif Name = 'snapshot-list' then
+    var Items: List.Buffer of int64 := List.Empty();
+    for I: int64 := 0 to Count - 1 do
+      List.Append(var Items, I);
+    end for;
+
+    return Measure(Items, Count, Writes, ReplaceList, ReadList, Args);
+  elsif Name = 'snapshot-array' then
+    const Items: array of int64 := array.Generate(
+      Count, function(I: int64): int64 begin
+        return I;
+      end function
+    );
+    return Measure(Items, Count, Writes, ReplaceArray, ReadArray, Args);
+  end if;
+
+  panic('Unknown snapshot case');
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Names: array of string := [
+    'snapshot-tree',
+    'snapshot-path',
+    'snapshot-array',
+    'snapshot-list'
+  ];
+  const Sampling: boolean := ('--held' in Args) or ('--dropped' in Args);
+  if Sampling and ((Args.Length() <> 3) or not (Args[0] in Names)
+    or not (Args[1] in ['--held', '--dropped']))
+  then
+    panic('Expected a case, a snapshot mode and a fresh file prefix');
+  end if;
+
+  var Sum: int64 := 0;
+  if (Args.Length() > 0) and (Args[0] in Names) then
+    Sum := RunCase(Args[0], Args);
+  else
+    for Name: string in Names do
+      Sum := Sum + RunCase(Name, Args);
+    end for;
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

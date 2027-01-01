@@ -5,6 +5,7 @@ unit Std.Compress.Zstd.Decode;
 uses Std.Bytes as ByteBuf;
 uses Std.Bytes.Binary.Codec as Codec;
 uses Std.Bytes.Xxh64 as Xxh64;
+uses Std.Compress.Zstd.Dictionary as Dictionaries;
 uses Std.Compress.Zstd.Fse as Fse;
 uses Std.Compress.Zstd.Huffman as Huffman;
 
@@ -26,6 +27,12 @@ public type ZstdError = error
   ReservedBit = 'A reserved bit in the Zstandard stream is non-zero';
   // The frame requires a dictionary that is not available.
   DictionaryUnsupported(Id: uint32) = 'The Zstandard frame requires an unsupported dictionary';
+  // The supplied dictionary has a different identifier.
+  DictionaryMismatch(Expected: uint32; Actual: uint32);
+  // The dictionary is malformed or lacks a nonzero identifier.
+  InvalidDictionary;
+  // The formatted dictionary exceeds its input budget.
+  DictionaryLimit;
   // A block header, block type, or regenerated block size is invalid.
   InvalidBlock = 'The Zstandard block is invalid';
   // The literals section header, Huffman tree, or literal stream is invalid.
@@ -62,8 +69,42 @@ public type CompressionMode = enum
   Raw;
 end enum;
 
+// Immutable tables and history for frames that declare the matching identifier.
+public type Dictionary = record
+  Tables: Dictionaries.Seeds;
+end record;
+
+// Validate Data once within MaxBytes. Return a reusable dictionary or a format or size error.
+public function PrepareDictionary(
+  Data: array of uint8;
+  MaxBytes: uint64
+): result of (Dictionary, ZstdError);
+ensures (Prepared: result of (Dictionary, ZstdError)): not Prepared.IsOk()
+  or (cast Data.Length() as uint64 <= MaxBytes);
+begin
+  if cast Data.Length() as uint64 > MaxBytes then
+    return Error(ZstdError.DictionaryLimit);
+  end if;
+
+  case Dictionaries.Parse(Data) of
+    when None:
+      return Error(ZstdError.InvalidDictionary);
+    when Some(const Tables: Dictionaries.Seeds):
+      return Ok(Dictionary(Tables := Tables));
+  end case;
+end function;
+
+// Return the number of history bytes retained by Item.
+public function HistoryBytes(Item: Dictionary): int64;
+ensures (Size: int64): Size > 0;
+begin
+  return Item.Tables.History.Length();
+end function;
+
 // Limits and compatibility settings for Zstandard decoding.
 public type DecoderOptions = record
+  // Optional formatted dictionary. Independent frames ignore it.
+  public Dictionary: option of Dictionary := None;
   // Maximum frame window size in bytes (default 8 MiB).
   public MaxWindowBytes: uint64 := 8388608;
   // Maximum number of Zstandard frames decoded in one stream.
@@ -410,6 +451,7 @@ begin
   else
     cast MaxWin as int64
   end if;
+  State.EffectiveWindow := State.EffectiveWindow + State.HistLen;
   State.Scratch := [];
   State.Phase := Phase.BlockHeader;
   return Ok(true);
@@ -970,7 +1012,11 @@ begin
       LitPos := LitPos + LitLen;
     end if;
 
-    if (Offset = 0) or (Offset > State.FrameWindowSize) or (Offset > cast HistLen as uint64) then
+    const Produced: uint64 := State.FrameProduced + cast LitLen as uint64;
+    const FromDictionary: boolean := (Produced <= State.FrameWindowSize) and (Offset > Produced);
+    if (Offset = 0) or ((Offset > State.FrameWindowSize) and not FromDictionary) or (Offset >
+      cast HistLen as uint64)
+    then
       return Error(ZstdError.InvalidDistance);
     end if;
 
@@ -1059,10 +1105,11 @@ begin
   return Outcome;
 end function;
 
-// Feed one chunk of Zstandard input bytes into State and return decoded output produced so far.
+// Decode Input in State. With SingleBlock, stop after the first block that yields output.
 public function DecodeStep(
   var State: Decoder;
-  Input: array of uint8
+  Input: array of uint8;
+  SingleBlock: boolean
 ): result of (StepResult, ZstdError);
 begin
   if (State.Phase = Phase.Finished) or (State.Phase = Phase.Failed) then
@@ -1077,7 +1124,7 @@ begin
   var Pos: int64 := 0;
   const Len: int64 := Input.Length();
 
-  while Pos < Len do
+  while (Pos < Len) and (not SingleBlock or (ByteBuf.Length(Output) = 0)) do
     case State.Phase of
       when Phase.BetweenFrames:
         if (State.FramesDone > 0) and (not State.Options.AllowConcatenated) then
@@ -1214,7 +1261,27 @@ begin
 
           State.Scratch := [];
           if Did <> 0 then
-            return Fail(var State, ZstdError.DictionaryUnsupported(Did));
+            if State.Options.Dictionary is None then
+              return Fail(var State, ZstdError.DictionaryUnsupported(Did));
+            end if;
+            const Seed: Dictionaries.Seeds := State.Options.Dictionary.Unwrap().Tables;
+            if Seed.Id <> Did then
+              return Fail(var State, ZstdError.DictionaryMismatch(Did, Seed.Id));
+            end if;
+
+            State.HasHuff := true;
+            State.PrevHuff := Seed.Literals;
+            State.HasOf := true;
+            State.PrevOf := Seed.Offsets;
+            State.HasLl := true;
+            State.PrevLl := Seed.Lengths;
+            State.HasMl := true;
+            State.PrevMl := Seed.Matches;
+            State.Rep0 := Seed.Repeats[0];
+            State.Rep1 := Seed.Repeats[1];
+            State.Rep2 := Seed.Repeats[2];
+            State.HistData := Seed.History;
+            State.HistLen := Seed.History.Length();
           end if;
 
           if State.FcsBytes > 0 then
@@ -1402,7 +1469,11 @@ begin
 
   return Ok(
     StepResult(
-      Status := StepStatus.NeedInput,
+      Status := if Pos < Len then
+        StepStatus.NeedOutput
+      else
+        StepStatus.NeedInput
+      end if,
       Consumed := Pos,
       Output := ByteBuf.Finish(Output)
     )

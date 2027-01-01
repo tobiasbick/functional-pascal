@@ -13,6 +13,9 @@ default trust paths. Windows uses Schannel and the Windows certificate
 stores. The client negotiates TLS 1.2 or 1.3, subject to provider and
 system policy.
 
+Use `Tls.Pull` and `Tls.Push` as [byte transfer callbacks](../io/streams/transfer.md#choose-callbacks)
+on a borrowed `TlsStream`. A clean shutdown ends input. A truncated shutdown returns `TlsError.Truncated`.
+
 | Routine | Result |
 | --- | --- |
 | `Connect(At, ServerName, TimeoutMs)` | An owned, authenticated `TlsStream` |

@@ -35,6 +35,11 @@ plaintext bytes decoded so far using a bounded 32 KiB sliding window.
 Call `FinishDecoder(var State)` after the final input chunk to verify the
 member trailer and confirm that no partial member remains.
 
+Use `DecodeStep(var State, Input, var Pos, MaxBytes)` to limit each output block.
+Start `Pos` at zero for each input chunk. Each call updates `Pos` and returns at most `MaxBytes` plaintext bytes.
+Pass a positive limit. Repeat with the same chunk until the result is empty, even when `Pos = Input.Length()`.
+The [stream adapter](streams.md) follows this rule and drains output before it reads another block.
+
 `Decoder` supports stored, fixed Huffman, and dynamic Huffman DEFLATE blocks.
 An empty dynamic block can use a single one-bit end-of-block code.
 If the distance alphabet contains one symbol, its code must use one bit.

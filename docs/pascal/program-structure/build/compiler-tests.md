@@ -51,6 +51,7 @@ Language rules, checks, and lowering.
 | [Lexical rules](../../../../tests/fpas/compiler/conformance/language/lexical.fpas) | Keywords and identifiers |
 | [Ownership](../../../../tests/fpas/compiler/conformance/language/ownership.fpas) | Scoped resources and borrow checks |
 | [Owned results](../../../../tests/fpas/compiler/conformance/language/ownedresults.fpas) | Success transfers, postcondition borrows and release counts |
+| [Option and result composition](../../../../tests/fpas/compiler/conformance/language/composition.fpas) | Generic error constraints, fresh success transfers and rejection of owned collection elements |
 | [Parallel bindings](../../../../tests/fpas/compiler/conformance/language/parallelblocks.fpas) | Binding dependencies, capture checks, and effects |
 | [Patterns](../../../../tests/fpas/compiler/conformance/language/patterns.fpas) | Variant names, payload fields, and coverage |
 | [Reflection](../../../../tests/fpas/compiler/conformance/language/reflection.fpas) | Annotation validation and reflection operations |

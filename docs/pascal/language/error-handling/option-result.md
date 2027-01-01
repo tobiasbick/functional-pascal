@@ -1,5 +1,8 @@
 # `option`, `result`, `try`, and `panic`
 
+Use [Std.Functional.Options](../../std/functional/options.md) and [Std.Functional.Results](../../std/functional/results.md)
+to chain callbacks, defer a fallback or collect values until the first absence or failure.
+
 ## `option of T`
 
 - `Some(Value)` or `Some(Value := Expr)` constructs a present value (infers `T`

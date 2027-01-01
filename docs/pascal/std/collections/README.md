@@ -15,8 +15,10 @@ These [standard library](../README.md) units extend the built-in
 | [Std.Collections.LinkedHashMap](linkedhashmap.md) | Update a map that preserves insertion order |
 | [Std.Collections.LinkedHashSet](linkedhashset.md) | Store distinct values in insertion order |
 | [Std.Collections.LinkedList](linkedlist.md) | Prepend and remove elements from a linked sequence |
+| [Std.Collections.PersistentMap](persistentmap.md) | Keep versions of an ordered map |
+| [Std.Collections.PersistentSet](persistentset.md) | Keep versions of an ordered set |
 | [Std.Collections.PriorityQueue](priorityqueue.md) | Remove values in priority order |
-| [Std.Collections.Sequences](sequences.md) | Limit, combine, and group cursor values |
+| [Std.Collections.Sequences](sequences.md) | Filter, combine, window, fold and group cursor values |
 | [Std.Collections.Tree](tree.md) | Build and traverse a binary tree |
 | [Std.Collections.TreeMap](treemap.md) | Update entries ordered by key |
 | [Std.Collections.TreeSet](treeset.md) | Store distinct values in ascending order |

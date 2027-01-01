@@ -1,0 +1,157 @@
+// [Documentation](../../../docs/pascal/std/io/streams/delimited.md)
+
+unit Tests.Native.Io.Delimited;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Streams.Delimited as Fields;
+uses Std.Io.Streams.Memory as Memory;
+uses Std.Io.Streams.Readers as Readers;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function NeverCancelled(): boolean;
+begin
+  return false;
+end function;
+
+type Reader = Readers.Reader of (Memory.Source, Fs.IoError);
+
+procedure CheckField(Item: Fields.Step; Expected: string; Terminated: boolean);
+begin
+  Assert.IsTrue(Item = Fields.Step.Field(Expected.ToUtf8Bytes(), Terminated));
+end procedure;
+
+@Test.Fact
+procedure EveryBlockSizePreservesOverlappingPrefixesAndTail();
+begin
+  const Data: array of uint8 := 'xaaabcaabcaab'.ToUtf8Bytes();
+  const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
+  for Size: int64 := 1 to Data.Length() do
+    const Input: Memory.Source := Memory.Open(Data, 0, Data.Length()).Unwrap();
+    var State: Reader := Readers.Create(Size, None, Memory.Pull).Unwrap();
+    var Scan: Fields.Scanner := Fields.Create('aabc'.ToUtf8Bytes(), 3).Unwrap();
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'xa', true);
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), '', true);
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'aab', false);
+    Assert.IsTrue(Fields.Next(var Scan, var State, Input, Limit) is Ok(Fields.Step.EndOfStream));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure LinesStripOnlyTheTerminatorAndSkipOneOversizeField();
+begin
+  const Data: array of uint8 := ('ab'#13#10#10'abc'#10'x'#13#13#10'z'#13).ToUtf8Bytes();
+  const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
+  for Size: int64 := 1 to Data.Length() do
+    const Input: Memory.Source := Memory.Open(Data, 0, Data.Length()).Unwrap();
+    var State: Reader := Readers.Create(Size, None, Memory.Pull).Unwrap();
+    var Scan: Fields.Scanner := Fields.Lines(2).Unwrap();
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'ab', true);
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), '', true);
+    Assert.IsTrue(Fields.Next(var Scan, var State, Input, Limit) is Ok(Fields.Step.TooLong));
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'x'#13, true);
+    CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), 'z'#13, false);
+    Assert.IsTrue(Fields.Next(var Scan, var State, Input, Limit) is Ok(Fields.Step.EndOfStream));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure EmptyAndOversizeFieldsAtZeroBudget();
+begin
+  Assert.IsTrue(Fields.Create([], 4) is Error(Fs.IoError.Limit));
+  Assert.IsTrue(Fields.Lines(-1) is Error(Fs.IoError.Limit));
+  const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
+  const Input: Memory.Source := Memory.Open([13, 10, 9], 0, 3).Unwrap();
+  var State: Reader := Readers.Create(4, None, Memory.Pull).Unwrap();
+  var Scan: Fields.Scanner := Fields.Lines(0).Unwrap();
+  CheckField(Fields.Next(var Scan, var State, Input, Limit).Unwrap(), '', true);
+  Assert.Equal(1, Readers.Available(State));
+  Assert.IsTrue(Fields.Next(var Scan, var State, Input, Limit) is Ok(Fields.Step.TooLong));
+  Assert.IsTrue(Fields.Next(var Scan, var State, Input, Limit) is Ok(Fields.Step.EndOfStream));
+end procedure;
+
+function Interrupted(
+  Calls: Atomics.I64;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, Fs.IoError);
+begin
+  const I: int64 := Atomics.FetchAddI64(Calls, 1);
+  if I = 2 then
+    return Ok(Transfer.ReadStep.WouldBlock);
+  elsif I = 3 then
+    return Error(Fs.IoError.Timeout);
+  elsif I > 4 then
+    return Ok(Transfer.ReadStep.EndOfStream);
+  end if;
+
+  Target[Offset] := if I = 0 then
+    cast 65 as uint8
+  elsif I = 1 then
+    cast 13 as uint8
+  else
+    cast 10 as uint8
+  end if;
+  return Ok(Transfer.ReadStep.Data(1));
+end function;
+
+@Test.Fact
+procedure AStopInsideTheDelimiterCanResume();
+begin
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
+  var State: Readers.Reader of (Atomics.I64, Fs.IoError) := Readers.Create(
+    1,
+    None,
+    Interrupted
+  ).Unwrap();
+  var Scan: Fields.Scanner := Fields.Create([13, 10], 1).Unwrap();
+  Assert.IsTrue(Fields.Next(var Scan, var State, Calls, Limit) is Ok(Fields.Step.WouldBlock));
+  Assert.IsTrue(
+    Fields.Next(
+      var Scan,
+      var State,
+      Calls,
+      Limit
+    ) is Error(Transfer.Failure.Failed(0, Fs.IoError.Timeout))
+  );
+  CheckField(Fields.Next(var Scan, var State, Calls, Limit).Unwrap(), 'A', true);
+  Assert.IsTrue(Fields.Next(var Scan, var State, Calls, Limit) is Ok(Fields.Step.EndOfStream));
+end procedure;
+
+@Test.Fact
+procedure ExactReadCountsOnlyBytesBeforeEachStop();
+begin
+  const Calls: Atomics.I64 := Atomics.NewI64(0);
+  const Limit: Transfer.Deadline := Transfer.Start(5000, NeverCancelled).Unwrap();
+  var State: Readers.Reader of (Atomics.I64, Fs.IoError) := Readers.Create(
+    1,
+    None,
+    Interrupted
+  ).Unwrap();
+  var Data: array of uint8 := [0, 0, 0];
+  Assert.IsTrue(
+    Readers.ReadExactly(var State, Calls, var Data, 0, 3, Limit) is Ok(Readers.Exact.WouldBlock(2))
+  );
+  Assert.IsTrue(
+    Readers.ReadExactly(
+      var State,
+      Calls,
+      var Data,
+      2,
+      1,
+      Limit
+    ) is Error(Transfer.Failure.Failed(0, Fs.IoError.Timeout))
+  );
+  Assert.IsTrue(
+    Readers.ReadExactly(var State, Calls, var Data, 2, 1, Limit) is Ok(Readers.Exact.Complete)
+  );
+  Assert.IsTrue(Data = [65, 13, 10]);
+end procedure;
+
+end unit;
+

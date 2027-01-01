@@ -5,6 +5,8 @@ program TlsClientFixture;
 uses Std.Console as Console;
 uses Std.Execution.Tasks as Tasks;
 uses Std.Execution.Timers as Timers;
+uses Std.Io.Streams.Readers as Readers;
+uses Std.Io.Streams.Transfer as Transfer;
 uses Std.Net.Http as Http;
 uses Std.Net.Sockets as Net;
 uses Std.Net.Tls as Tls;
@@ -124,25 +126,54 @@ procedure CheckTruncation(At: Net.Endpoint; Identity: string);
 begin
   using const Stream: Tls.TlsStream := Tls.Connect(At, Identity, 5000).Unwrap();
   const Message: array of uint8 := 'ping'#10.ToUtf8Bytes();
-  if Tls.Write(Stream, Message, 5000).Unwrap() <> cast Message.Length() as uint64 then
+  const Deadline: Transfer.Deadline := Transfer.Start(
+    5000, function(): boolean begin
+      return false;
+    end function
+  ).Unwrap();
+  if Transfer.WriteAll(
+    Stream,
+    Message,
+    0,
+    Message.Length(),
+    Deadline,
+    Tls.Push
+  ).Unwrap() <> Message.Length()
+  then
     panic('Incomplete request');
   end if;
-  var Received: array of uint8 := [];
-  while Received.Length() < 5 do
-    const Chunk: array of uint8 := Tls.Read(Stream, 5, 5000).Unwrap();
-    if Chunk.Length() = 0 then
-      panic('Missing server response');
-    end if;
-
-    Received := Received + Chunk;
-  end while;
+  var Received: array of uint8 := [0, 0, 0, 0, 0];
+  var Reader: Readers.Reader of (Tls.TlsStream, Tls.TlsError) := Readers.Create(
+    1,
+    None,
+    Tls.Pull
+  ).Unwrap();
+  if not (Readers.ReadExactly(
+    var Reader,
+    Stream,
+    var Received,
+    0,
+    5,
+    Deadline
+  ) is Ok(Readers.Exact.Complete))
+  then
+    panic('Missing server response');
+  end if;
 
   if Utf8.Decode(Received).Unwrap() <> 'gnip'#10 then
     panic('Unexpected server response');
   end if;
 
   Console.WriteLn('READY');
-  if not (Tls.Read(Stream, 5, 5000) is Error(Tls.TlsError.Truncated)) then
+  if not (Readers.Read(
+    var Reader,
+    Stream,
+    var Received,
+    0,
+    1,
+    Deadline
+  ) is Error(Transfer.Failure.Failed(0, Tls.TlsError.Truncated)))
+  then
     panic('Expected unclean transport EOF');
   end if;
 

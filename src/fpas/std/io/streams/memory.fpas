@@ -1,0 +1,130 @@
+// [Documentation](../../../../../docs/pascal/std/io/streams/memory.md)
+
+unit Std.Io.Streams.Memory;
+
+uses Std.Bytes as Bytes;
+uses Std.Bytes.Chunks as Chunks;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Streams.Ranges as Ranges;
+uses Std.Io.Streams.Transfer as Transfer;
+
+// A selected byte range. Copies share the next position.
+public type Source = record
+  Data: array of uint8;
+  Position: Atomics.I64;
+  Last: int64;
+end record;
+
+// Select Count bytes at Offset in Data. Return Limit for an invalid range.
+public function Open(
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64
+): result of (Source, Fs.IoError);
+begin
+  if not Ranges.Fits(Data.Length(), Offset, Count) then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  return Ok(Source(Data := Data, Position := Atomics.NewI64(Offset), Last := Offset + Count));
+end function;
+
+// Read at most Count bytes from Input into Target at Offset. WaitMs is unused.
+// Return the number of bytes, end of the range or Busy on a conflicting read.
+public function Pull(
+  Input: Source;
+  var Target: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (Transfer.ReadStep, Fs.IoError);
+requires (Count > 0) and Ranges.Fits(Target.Length(), Offset, Count);
+begin
+  const Start: int64 := Atomics.LoadI64(Input.Position);
+  const N: int64 := Ranges.Min(Count, Input.Last - Start);
+  if N = 0 then
+    return Ok(Transfer.ReadStep.EndOfStream);
+  end if;
+
+  if Atomics.CompareExchangeI64(Input.Position, Start, Start + N) <> Start then
+    return Error(Fs.IoError.Busy);
+  end if;
+
+  return Ok(Ranges.Store(Ranges.Part(Input.Data, Start, N), var Target, Offset));
+end function;
+
+type Accumulator = record
+  Parts: Chunks.Buffer := [];
+  Left: int64;
+end record;
+
+// Bounded memory output. Copies share the same accumulated bytes.
+public type Sink = record
+  Slot: Boxes.Mailbox of Accumulator;
+end record;
+
+procedure Put(Output: Sink; Value: Accumulator);
+begin
+  if Boxes.Offer(Output.Slot, Value) <> Boxes.Admission.Accepted then
+    panic('Missing exclusive access to memory output');
+  end if;
+end procedure;
+
+function Take(Output: Sink): result of (Accumulator, Fs.IoError);
+begin
+  return case Boxes.Receive(Output.Slot, 0) of
+    when Boxes.Delivery.Received(const Value: Accumulator): Ok(Value);
+    when Boxes.Delivery.Closed, Boxes.Delivery.TimedOut: Error(Fs.IoError.Busy);
+  end case;
+end function;
+
+// Create an empty sink with a budget of MaxBytes. Return Limit for an unsupported size.
+public function Create(MaxBytes: int64): result of (Sink, Fs.IoError);
+begin
+  if (MaxBytes < 0) or (MaxBytes > Bytes.MaxLength) then
+    return Error(Fs.IoError.Limit);
+  end if;
+  const Output: Sink := Sink(Slot := Boxes.Open(1));
+  Put(Output, Accumulator(Left := MaxBytes));
+  return Ok(Output);
+end function;
+
+// Append Count bytes of Data at Offset to Output without waiting. WaitMs is unused.
+// Return Count, Busy for concurrent access or Limit before growing past the budget.
+public function Push(
+  Output: Sink;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of (int64, Fs.IoError);
+requires Ranges.Fits(Data.Length(), Offset, Count);
+ensures (Sent: result of (int64, Fs.IoError)): not Sent.IsOk() or (Sent.Unwrap() = Count);
+begin
+  var State: Accumulator := try Take(Output);
+  if Count > State.Left then
+    Put(Output, State);
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  if Count > 0 then
+    Chunks.Append(var State.Parts, Ranges.Part(Data, Offset, Count));
+    State.Left := State.Left - Count;
+  end if;
+
+  Put(Output, State);
+  return Ok(Count);
+end function;
+
+// Return a snapshot of Output in write order or Busy for concurrent access.
+public function Snapshot(Output: Sink): result of (array of uint8, Fs.IoError);
+begin
+  const State: Accumulator := try Take(Output);
+  Put(Output, State);
+  return Ok(Chunks.Finish(State.Parts, []));
+end function;
+
+end unit;
+

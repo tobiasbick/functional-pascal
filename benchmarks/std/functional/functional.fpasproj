@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "functional-benchmarks",
+  "kind": "program",
+  "entry": "functional.fpas",
+  "output": "../../../build/benchmarks/functional-benchmarks",
+  "root": "../../.."
+}

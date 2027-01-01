@@ -5,6 +5,7 @@ unit Tests.Fpas.Std.Compress.Zstd;
 uses Std.Bytes as Bytes;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Compress.Zstd as Zstd;
+uses Std.Encoding.Base64 as Base64;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -428,6 +429,67 @@ begin
     Zstd.CompressWith('abcdef'.ToUtf8Bytes(), Zstd.EncoderOptions(MaxOutputBytes := Some(4))) is
     Error(Zstd.ZstdError.OutputLimit)
   );
+end procedure;
+
+// Synthetic libzstd 1.5.7 fixture. Train on 256 records, then encode record zero at level 7.
+function Fixture(Value: string): array of uint8;
+begin
+  return Base64.Decode(
+    Value.ToUtf8Bytes(),
+    Base64.Alphabet.Standard,
+    Base64.Padding.Required
+  ).Unwrap();
+end function;
+
+@Test.Fact
+procedure FormattedDictionary();
+begin
+  const Data: array of uint8 := Fixture(
+    'N6Qw7PmL1z0bEOBLHf////+D6KsyZ28ppUyJ/xkiIiIiIkICAwcAAACKAtQGAAAEAAAAgEhhCgBF' +
+    'AAAggWgsLgAAAACWDAEAAKBEAEYGAAAAAACUDzYHAAAAAAAAAAAAAAAAAAAAAQAAAAQAAAAIAAAA' +
+    'IGdyb3VwPTEgdmFsdWU9MCBmaWVsZD1tZWFzdXJlbWxkPW1lYXN1cmVtZW50cmVjb3JkPTE3MyBu' +
+    'YW1lPWFncm91cD0wIHZhbHVlPTQgZmllbGQ9bWVhc3VyZW1lbnRyZWNvcmQ9MTU1IG5hbWU9YWdy' +
+    'b3VwPTAgdmFsdWU9MCBmaWVsZD1tZWFzdXJlbWVudHJlY29yZD0xNDEgbmFtZT1hdXJlbWVudHJl' +
+    'Y29yZD0xMjkgbmFtZT1hcmNoaXZlLWl0ZW0gZ3JvdXA9MyB2YWx1ZT11cmVtZW50cmVjb3JkPTEx' +
+    'MCBuYW1lPWFyY2hpdmUtaXRlbSBncm91cD01IHZhbHVlPXJlY29yZD04OCBuYW1lPWFyY2hpdmUt' +
+    'aXRlbSBncm91cD00IHZhbHVlPTMgZmllbGQ9cmVjb3JkPTYyIG5hbWU9YXJjaGl2ZS1pdGVtIGdy' +
+    'b3VwPTYgdmFsdWU9MiBmaWVsZD1yZWNvcmQ9NDQgbmFtZT1hcmNoaXZlLWl0ZW0gZ3JvdXA9MiA='
+  );
+  const Wire: array of uint8 := Fixture('KLUv/SP5i9c9PF0AAAADfAA8Dm1+Lv0F');
+  const Row: array of uint8 := 'record=0 name=archive-item group=0 value=0 field=measurement'.ToUtf8Bytes();
+  Assert.IsTrue(Zstd.PrepareDictionary(Data, 511) is Error(Zstd.ZstdError.DictionaryLimit));
+  Assert.IsTrue(
+    Zstd.PrepareDictionary(Data[0..29], 512) is Error(Zstd.ZstdError.InvalidDictionary)
+  );
+  var Bad: array of uint8 := Data;
+  Bad[0] := 0;
+  Assert.IsTrue(Zstd.PrepareDictionary(Bad, 512) is Error(Zstd.ZstdError.InvalidDictionary));
+  Bad := Data;
+  for I: int64 := 4 to 7 do
+    Bad[I] := 0;
+  end for;
+
+  Assert.IsTrue(Zstd.PrepareDictionary(Bad, 512) is Error(Zstd.ZstdError.InvalidDictionary));
+
+  const Dict: Zstd.Dictionary := Zstd.PrepareDictionary(Data, 512).Unwrap();
+  const Options: Zstd.DecoderOptions := Zstd.DecoderOptions(Dictionary := Some(Dict));
+  Assert.IsTrue(Zstd.Decompress(Wire, 128) is Error(Zstd.ZstdError.DictionaryUnsupported(_)));
+  var Wrong: array of uint8 := Wire;
+  Wrong[5] := 1;
+  Assert.IsTrue(
+    Zstd.DecompressWith(Wrong, Options) is Error(Zstd.ZstdError.DictionaryMismatch(_, _))
+  );
+  const Mixed: array of uint8 := Wire + Zstd.Compress([10]).Unwrap() + Wire;
+  Assert.Equal(Row + [cast 10 as uint8] + Row, Zstd.DecompressWith(Mixed, Options).Unwrap());
+
+  var State: Zstd.Decoder := Zstd.StartDecoder(Options);
+  var Out: array of uint8 := [];
+  for B: uint8 in Wire do
+    Out := Out + Zstd.DecodeStep(var State, [B]).Unwrap().Output;
+  end for;
+
+  discard Zstd.FinishDecoder(var State).Unwrap();
+  Assert.Equal(Row, Out);
 end procedure;
 
 end unit;

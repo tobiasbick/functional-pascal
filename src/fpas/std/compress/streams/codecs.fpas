@@ -1,0 +1,334 @@
+// [Documentation](../../../../../docs/pascal/std/compress/streams.md)
+
+unit Std.Compress.Streams.Codecs;
+
+uses Std.Compress.Deflate as Deflate;
+uses Std.Compress.Gzip as Gzip;
+uses Std.Compress.Zlib as Zlib;
+uses Std.Compress.Zstd as Zstd;
+uses Std.Compress.Zstd.Decode as ZDecode;
+
+// Wire format for a transformation.
+public type Format = enum
+  // Raw DEFLATE, one stream.
+  Deflate;
+  // One or more gzip members.
+  Gzip;
+  // One zlib stream.
+  Zlib;
+  // One or more Zstandard frames.
+  Zstd;
+end enum;
+
+// Direction of the byte stream.
+public type Direction = enum
+  // Convert plaintext to wire bytes.
+  Encode;
+  // Convert wire bytes to plaintext.
+  Decode;
+end enum;
+
+// Independent limits for a single transformation.
+public type Options = record
+  // Maximum input bytes per pull, from 1 through 65536.
+  public BlockBytes: int64 := 4096;
+  // Cumulative wire bytes including framing.
+  public MaxEncodedBytes: uint64 := 16777216;
+  // Cumulative plaintext bytes.
+  public MaxDecodedBytes: uint64 := 16777216;
+  // Budget for codec workspace, history and transfer buffers.
+  public MaxWorkingBytes: int64 := 25165824;
+  // Optional prepared dictionary for Zstandard decoding only.
+  public Dictionary: option of Zstd.Dictionary := None;
+end record;
+
+// A configuration, limit or data error.
+public type Failure = error
+  // Unsupported block size or dictionary selection.
+  InvalidOption;
+  // The compressed byte count exceeds the limit.
+  EncodedLimit;
+  // The plaintext byte count exceeds the limit.
+  DecodedLimit;
+  // Insufficient workspace for the selected codec or window.
+  WorkingLimit;
+  // More bytes followed a single stream.
+  TrailingBytes;
+  // A failed transform cannot resume.
+  InvalidState;
+  // Original Deflate failure.
+  DeflateFailed(Cause: Deflate.DeflateError);
+  // Original Gzip failure.
+  GzipFailed(Cause: Gzip.GzipError);
+  // Original Zlib failure.
+  ZlibFailed(Cause: Zlib.ZlibError);
+  // Original Zstd failure.
+  ZstdFailed(Cause: Zstd.ZstdError);
+end error;
+
+// Incremental state of the selected codec.
+public type State = record
+  Kind: Format;
+  Mode: Direction;
+  Complete: boolean := false;
+  InDeflate: Deflate.Decoder := Deflate.Decoder();
+  OutDeflate: Deflate.Encoder := Deflate.Encoder();
+  InGzip: Gzip.Decoder := Gzip.Decoder();
+  OutGzip: Gzip.Encoder := Gzip.Encoder();
+  InZlib: Zlib.Decoder := Zlib.Decoder();
+  OutZlib: Zlib.Encoder := Zlib.Encoder();
+  InZstd: Zstd.Decoder := Zstd.Decoder();
+  OutZstd: Zstd.Encoder := Zstd.Encoder();
+end record;
+
+// Result of one bounded codec operation.
+public type Part = record
+  // Bytes consumed from the current input.
+  public Used: int64;
+  // Bytes to pass downstream before continuing.
+  public Data: array of uint8;
+  // Retry with the remaining input, even when empty.
+  public Drain: boolean := false;
+end record;
+
+// Reserve scratch space before allocating the transfer buffer. Zstandard decoding
+// uses the remaining budget for the frame window, capped at the codec default.
+function Window(Kind: Format; Mode: Direction; Config: Options): result of (uint64, Failure);
+begin
+  if (Config.BlockBytes < 1) or (Config.BlockBytes > 65536) then
+    return Error(Failure.InvalidOption);
+  end if;
+  var Reserved: int64 := 3 * Config.BlockBytes;
+  case Config.Dictionary of
+    when Some(const Item: Zstd.Dictionary):
+      if (Kind <> Format.Zstd) or (Mode <> Direction.Decode) then
+        return Error(Failure.InvalidOption);
+      end if;
+
+      Reserved := Reserved + 3 * ZDecode.HistoryBytes(Item) + 262144;
+    when None:
+      null;
+  end case;
+
+  if Kind <> Format.Zstd then
+    Reserved := Reserved + 524288;
+  elsif Mode = Direction.Encode then
+    Reserved := Reserved + 8388608;
+  else
+    Reserved := Reserved + 2097152;
+  end if;
+
+  if Config.MaxWorkingBytes < Reserved then
+    return Error(Failure.WorkingLimit);
+  end if;
+  // The old ring stays live until the replacement contains its history.
+  const Left: int64 := (Config.MaxWorkingBytes - Reserved) div 2;
+  return Ok(
+    if Left > 8388608 then
+      8388608
+    else
+      cast Left as uint64
+    end if
+  );
+end function;
+
+// Initialize Kind for Mode within Config. Reject invalid budgets before the first read.
+public function Start(Kind: Format; Mode: Direction; Config: Options): result of (State, Failure);
+begin
+  const MaxWindow: uint64 := try Window(Kind, Mode, Config);
+  var S: State := State(Kind := Kind, Mode := Mode);
+  if Mode = Direction.Encode then
+    case Kind of
+      when Format.Deflate:
+        S.OutDeflate := Deflate.StartEncoder(
+          Deflate.EncoderOptions(MaxOutputBytes := Some(Config.MaxEncodedBytes))
+        );
+      when Format.Gzip:
+        S.OutGzip := Gzip.StartEncoder();
+      when Format.Zlib:
+        S.OutZlib := Zlib.StartEncoder(
+          Zlib.EncoderOptions(MaxOutputBytes := Some(Config.MaxEncodedBytes))
+        );
+      when Format.Zstd:
+        S.OutZstd := Zstd.StartEncoder(
+          Zstd.EncoderOptions(MaxOutputBytes := Some(Config.MaxEncodedBytes))
+        );
+    end case;
+  else
+    const MaxOut: option of uint64 := Some(Config.MaxDecodedBytes);
+    case Kind of
+      when Format.Deflate:
+        case Deflate.StartDecoder(Deflate.DecoderOptions(MaxOutputBytes := MaxOut)) of
+          when Ok(const D: Deflate.Decoder):
+            S.InDeflate := D;
+          when Error(const Cause: Deflate.DeflateError):
+            return Error(Failure.DeflateFailed(Cause));
+        end case;
+      when Format.Zlib:
+        case Zlib.StartDecoder(Zlib.DecoderOptions(MaxOutputBytes := MaxOut)) of
+          when Ok(const D: Zlib.Decoder):
+            S.InZlib := D;
+          when Error(const Cause: Zlib.ZlibError):
+            return Error(Failure.ZlibFailed(Cause));
+        end case;
+      when Format.Gzip:
+        S.InGzip := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := MaxOut));
+      when Format.Zstd:
+        S.InZstd := Zstd.StartDecoder(
+          Zstd.DecoderOptions(
+            MaxOutputBytes := MaxOut,
+            MaxWindowBytes := MaxWindow,
+            Dictionary := Config.Dictionary
+          )
+        );
+    end case;
+  end if;
+
+  return Ok(S);
+end function;
+
+function Encode(var S: State; Data: array of uint8; Final: boolean): result of (Part, Failure);
+begin
+  case S.Kind of
+    when Format.Deflate:
+      const Chunk: result of (array of uint8, Deflate.DeflateError) := if Final then
+        Deflate.FinishEncoder(var S.OutDeflate)
+      else
+        Deflate.EncodeChunk(var S.OutDeflate, Data)
+      end if;
+      return case Chunk of
+        when Ok(const Bytes: array of uint8): Ok(Part(Used := Data.Length(), Data := Bytes));
+        when Error(Deflate.DeflateError.OutputLimit): Error(Failure.EncodedLimit);
+        when Error(const Cause: Deflate.DeflateError): Error(Failure.DeflateFailed(Cause));
+      end case;
+    when Format.Gzip:
+      const Chunk: result of (array of uint8, Gzip.GzipError) := if Final then
+        Gzip.FinishEncoder(var S.OutGzip)
+      else
+        Gzip.EncodeChunk(var S.OutGzip, Data)
+      end if;
+      return case Chunk of
+        when Ok(const Bytes: array of uint8): Ok(Part(Used := Data.Length(), Data := Bytes));
+        when Error(const Cause: Gzip.GzipError): Error(Failure.GzipFailed(Cause));
+      end case;
+    when Format.Zlib:
+      const Chunk: result of (array of uint8, Zlib.ZlibError) := if Final then
+        Zlib.FinishEncoder(var S.OutZlib)
+      else
+        Zlib.EncodeChunk(var S.OutZlib, Data)
+      end if;
+      return case Chunk of
+        when Ok(const Bytes: array of uint8): Ok(Part(Used := Data.Length(), Data := Bytes));
+        when Error(Zlib.ZlibError.OutputLimit): Error(Failure.EncodedLimit);
+        when Error(const Cause: Zlib.ZlibError): Error(Failure.ZlibFailed(Cause));
+      end case;
+    when Format.Zstd:
+      const Chunk: result of (array of uint8, Zstd.ZstdError) := if Final then
+        Zstd.FinishEncoder(var S.OutZstd)
+      else
+        Zstd.EncodeChunk(var S.OutZstd, Data)
+      end if;
+      return case Chunk of
+        when Ok(const Bytes: array of uint8): Ok(Part(Used := Data.Length(), Data := Bytes));
+        when Error(Zstd.ZstdError.OutputLimit): Error(Failure.EncodedLimit);
+        when Error(const Cause: Zstd.ZstdError): Error(Failure.ZstdFailed(Cause));
+      end case;
+  end case;
+end function;
+
+function Finish(var S: State): result of (Part, Failure);
+begin
+  case S.Kind of
+    when Format.Deflate:
+      return case Deflate.FinishDecoder(var S.InDeflate) of
+        when Ok(const Tail: array of uint8): Ok(Part(Used := 0, Data := Tail));
+        when Error(const Cause: Deflate.DeflateError): Error(Failure.DeflateFailed(Cause));
+      end case;
+    when Format.Gzip:
+      return case Gzip.FinishDecoder(var S.InGzip) of
+        when Ok(const Tail: array of uint8): Ok(Part(Used := 0, Data := Tail));
+        when Error(const Cause: Gzip.GzipError): Error(Failure.GzipFailed(Cause));
+      end case;
+    when Format.Zlib:
+      return case Zlib.FinishDecoder(var S.InZlib) of
+        when Ok(const Tail: array of uint8): Ok(Part(Used := 0, Data := Tail));
+        when Error(const Cause: Zlib.ZlibError): Error(Failure.ZlibFailed(Cause));
+      end case;
+    when Format.Zstd:
+      return case Zstd.FinishDecoder(var S.InZstd) of
+        when Ok(const Tail: Zstd.StepResult): Ok(Part(Used := 0, Data := Tail.Output));
+        when Error(const Cause: Zstd.ZstdError): Error(Failure.ZstdFailed(Cause));
+      end case;
+  end case;
+end function;
+
+// Feed Data into S or finish once on normal end (Final). Return one bounded output part.
+public function Advance(
+  var S: State;
+  Data: array of uint8;
+  Final: boolean
+): result of (Part, Failure);
+requires not Final or (Data.Length() = 0);
+begin
+  if S.Mode = Direction.Encode then
+    return Encode(var S, Data, Final);
+  elsif Final then
+    return Finish(var S);
+  elsif S.Complete then
+    return Error(Failure.TrailingBytes);
+  end if;
+
+  case S.Kind of
+    when Format.Deflate:
+      case Deflate.DecodeStep(var S.InDeflate, Data) of
+        when Ok(const Step: Deflate.StepResult):
+          S.Complete := Step.Status = Deflate.StepStatus.Completed;
+          return Ok(
+            Part(
+              Used := Step.Consumed,
+              Data := Step.Output,
+              Drain := Step.Status = Deflate.StepStatus.NeedOutput
+            )
+          );
+        when Error(Deflate.DeflateError.OutputLimit):
+          return Error(Failure.DecodedLimit);
+        when Error(const Cause: Deflate.DeflateError):
+          return Error(Failure.DeflateFailed(Cause));
+      end case;
+    when Format.Zlib:
+      case Zlib.DecodeStep(var S.InZlib, Data) of
+        when Ok(const Step: Deflate.StepResult):
+          S.Complete := Step.Status = Deflate.StepStatus.Completed;
+          return Ok(
+            Part(
+              Used := Step.Consumed,
+              Data := Step.Output,
+              Drain := Step.Status = Deflate.StepStatus.NeedOutput
+            )
+          );
+        when Error(Zlib.ZlibError.OutputLimit):
+          return Error(Failure.DecodedLimit);
+        when Error(const Cause: Zlib.ZlibError):
+          return Error(Failure.ZlibFailed(Cause));
+      end case;
+    when Format.Gzip:
+      var Pos: int64 := 0;
+      return case Gzip.DecodeStep(var S.InGzip, Data, var Pos, 65536) of
+        when Ok(const Bytes: array of uint8): Ok(
+          Part(Used := Pos, Data := Bytes, Drain := Bytes.Length() > 0)
+        );
+        when Error(Gzip.GzipError.OutputLimit): Error(Failure.DecodedLimit);
+        when Error(const Cause: Gzip.GzipError): Error(Failure.GzipFailed(Cause));
+      end case;
+    when Format.Zstd:
+      return case ZDecode.DecodeStep(var S.InZstd, Data, true) of
+        when Ok(const Step: Zstd.StepResult): Ok(Part(Used := Step.Consumed, Data := Step.Output));
+        when Error(Zstd.ZstdError.OutputLimit): Error(Failure.DecodedLimit);
+        when Error(Zstd.ZstdError.WindowLimit): Error(Failure.WorkingLimit);
+        when Error(const Cause: Zstd.ZstdError): Error(Failure.ZstdFailed(Cause));
+      end case;
+  end case;
+end function;
+
+end unit;
+

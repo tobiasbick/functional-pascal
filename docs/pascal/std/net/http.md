@@ -45,6 +45,26 @@ requires a particular status. Use `HeaderValues` for case-insensitive
 field lookup. It returns repeated values in wire order. Header values
 use code points 0 through 255 to represent individual bytes.
 
+## Stream adapters
+
+Use `ExchangeStreams(Metadata, Frame, Source, Pull, Destination, Push, Limits, Deadline)`
+to connect [transfer callbacks](../io/streams/transfer.md#choose-callbacks) to a fresh HTTP exchange.
+It borrows both handles and returns the final `ResponseHead` on success.
+The source supplies successive blocks according to `Frame`. The client sends each decoded response chunk to `Push`.
+It retries only the unwritten suffix before accepting another chunk.
+The transfer deadline caps the total HTTP timeout. Cancellation checks run before the exchange and each callback.
+An in-progress host call can still finish. Configure the HTTP idle and connection timeouts as well.
+
+`StreamError` preserves the error family for each direction.
+`Upload` carries the source failure. `Download(Before, Cause)` counts complete earlier chunks in `Before`.
+Add the confirmed prefix from `Cause` for the latest chunk.
+`Protocol` carries the HTTP error. `Stopped` indicates an initial deadline failure.
+`WouldBlock` stops the exchange when an upload source has no bytes ready. It does not signal a normal end.
+Keep the source and destination alive. The exchange does not rewind either handle or roll back earlier output.
+
+The [adapter tests](../../../../tests/native/net/streamadapters.fpas) exercise a fixed upload, chunked response,
+output budget and cancellation on local connections.
+
 ## Streaming requests and responses
 
 Call `Exchange(Request, Frame, Source, Produce, Destination, Consume, Options)`.

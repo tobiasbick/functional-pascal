@@ -358,7 +358,7 @@ end procedure;
 procedure CheckValue(Quantity: string; Expected: float64; Actual: float64);
 begin
   if (Actual <> Expected) or (Math.SignBit(Actual) <> Math.SignBit(Expected)) then
-    Assert.Fail($"{Quantity} changed from {Expected} to {Actual} during the text round trip");
+    Assert.Fail($'{Quantity} changed from {Expected} to {Actual} during the text round trip');
   end if;
 end procedure;
 

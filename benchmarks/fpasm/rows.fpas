@@ -66,7 +66,7 @@ begin
   var Labels: array of string := [];
   for Filter: string in ['none', 'up'] do
     for Size: int64 in Sizes do
-      Labels := Labels + [$"{Filter},{Size},{Count(Size)}"];
+      Labels := Labels + [$'{Filter},{Size},{Count(Size)}'];
     end for;
   end for;
 

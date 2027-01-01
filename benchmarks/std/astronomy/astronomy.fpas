@@ -95,13 +95,13 @@ end function;
 procedure ReportPhase(Name: string; Summary: PhaseSummary);
 begin
   const Ms: float64 := (cast Summary.ElapsedNs as float64) / 1000000.0;
-  Console.WriteLn($"phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}");
+  Console.WriteLn($'phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}');
 end procedure;
 
 procedure ReportError(Name: string; Value: float64);
 begin
   const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
-  Console.WriteLn($"error={Name} max={Formatted}");
+  Console.WriteLn($'error={Name} max={Formatted}');
 end procedure;
 
 function MakeDateSample(
@@ -352,7 +352,7 @@ begin
     );
     const Err: float64 := Math.Sqrt(DX * DX + DY * DY + DZ * DZ);
     if (R > 0.0) and ((Err / R) > 1.0e-12) then
-      panic($"frames_spherical_batch spherical round-trip failed for {Sample.Name}");
+      panic($'frames_spherical_batch spherical round-trip failed for {Sample.Name}');
     end if;
 
     const Ecl: Astro.CartesianState := Astro.EquatorialToEclipticState(Sample.State).Unwrap();
@@ -362,7 +362,7 @@ begin
     const EZ: float64 := Back.Position.Z().ToMeters() - Sample.State.Position.Z().ToMeters();
     const EclErr: float64 := Math.Sqrt(EX * EX + EY * EY + EZ * EZ);
     if (R > 0.0) and ((EclErr / R) > 1.0e-12) then
-      panic($"frames_spherical_batch ecliptic round-trip failed for {Sample.Name}");
+      panic($'frames_spherical_batch ecliptic round-trip failed for {Sample.Name}');
     end if;
   end for;
 
@@ -426,7 +426,7 @@ begin
     ).Unwrap();
     const E1: float64 := Astro.SpecificOrbitalEnergy(Prop, Orbit.GravitationalParameter).Unwrap();
     if (Math.Abs(E1 - E0) / Math.Abs(E0)) > 1.0e-11 then
-      panic($"kepler_analytic_batch energy conservation failed for {Orbit.Name}");
+      panic($'kepler_analytic_batch energy conservation failed for {Orbit.Name}');
     end if;
   end for;
 
@@ -668,20 +668,20 @@ begin
   Check := AddChecksumInt(Check, FrameRes.Checksum);
   Check := AddChecksumInt(Check, KeplerRes.Checksum);
   Check := AddChecksumInt(Check, OdeRes.Phase.Checksum);
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 
   if Detail then
     const TotalNs: uint64 := TimescaleRes.ElapsedNs + FrameRes.ElapsedNs + KeplerRes.ElapsedNs +
       OdeRes.Phase.ElapsedNs;
     const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
-    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    Console.WriteLn($'elapsed_ms={TotalMs:F4}');
     ReportPhase('timescales_era_batch', TimescaleRes);
     ReportPhase('frames_spherical_batch', FrameRes);
     ReportPhase('kepler_analytic_batch', KeplerRes);
     ReportPhase('orbit_ode_batch', OdeRes.Phase);
     ReportError('rk4_energy_drift', OdeRes.MaxRk4EnergyDrift);
     ReportError('rk45_energy_drift', OdeRes.MaxRk45EnergyDrift);
-    Console.WriteLn($"steps=rk4:{OdeRes.TotalRk4Steps} rk45:{OdeRes.TotalRk45Steps}");
+    Console.WriteLn($'steps=rk4:{OdeRes.TotalRk4Steps} rk45:{OdeRes.TotalRk45Steps}');
   end if;
 end;
 

@@ -136,7 +136,7 @@ begin
   WaitMs(55);
   var Actual: Point := Point();
   Check(Cursor(var Actual) <> 0, 'cursor position');
-  Check(Actual = P, $"Pointer moved during test: {Actual.X - P.X}, {Actual.Y - P.Y}");
+  Check(Actual = P, $'Pointer moved during test: {Actual.X - P.X}, {Actual.Y - P.Y}');
   Check(
     AtPoint((cast P.X as int64 and $ffffffff) or (cast P.Y as int64 shl 32)) = Id,
     'Gallery obscured'
@@ -245,10 +245,10 @@ begin
   Hover(Id, Caption);
   WaitMs(450);
   const After: Point := Selection(Id);
-  Console.WriteLn($"DPI {Dpi(Id)} sidebar {Before.X}/{Before.Y} -> {After.X}/{After.Y}");
+  Console.WriteLn($'DPI {Dpi(Id)} sidebar {Before.X}/{Before.Y} -> {After.X}/{After.Y}');
   Click(Id, Max, false);
   const Enlarged: boolean := Zoomed(Id) <> 0;
-  Console.WriteLn($"maximize {Enlarged}");
+  Console.WriteLn($'maximize {Enlarged}');
   if Enlarged then
     Click(Id, Position(Id, -69, 20), false);
     Check(Zoomed(Id) = 0, 'restore button');

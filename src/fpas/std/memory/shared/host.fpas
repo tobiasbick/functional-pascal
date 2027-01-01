@@ -360,7 +360,7 @@ end function;
 
 function ObjectName(Name: string): string;
 begin
-  return $"/fpas-shm-{PosixGetUid()}-{Name}";
+  return $'/fpas-shm-{PosixGetUid()}-{Name}';
 end function;
 
 function MapPosixError(Code: int32): Layout.SharedError;

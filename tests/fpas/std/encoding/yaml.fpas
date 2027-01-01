@@ -17,8 +17,8 @@ begin
     when Ok(const Doc: Yaml.YamlDocument):
       return Doc;
     when Error(Yaml.YamlError.Failure(const Offset: int64, const Line: int64, const Column: int64, const Path: string, const Message: string)):
-      Assert.Equal('', $"offset={Offset} line={Line} col={Column} path={Path}: {Message}");
-      panic($"Unexpected YAML parse failure at offset={Offset} line={Line} col={Column} path={Path}: {Message}");
+      Assert.Equal('', $'offset={Offset} line={Line} col={Column} path={Path}: {Message}');
+      panic($'Unexpected YAML parse failure at offset={Offset} line={Line} col={Column} path={Path}: {Message}');
   end case;
 end function;
 

@@ -91,9 +91,9 @@ begin
   const Rate: string := if CaseName = 'early' then
     ''
   else
-    $"{Throughput}"
+    $'{Throughput}'
   end if;
-  Console.WriteLn($"{Engine},{Size},{CaseName},{Count},{Ps},{Spread},{Rate}");
+  Console.WriteLn($'{Engine},{Size},{CaseName},{Count},{Ps},{Spread},{Rate}');
 end procedure;
 
 procedure Compare(Size: int64; CaseName: string; Expected: int64);

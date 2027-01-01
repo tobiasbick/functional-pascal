@@ -76,7 +76,7 @@ begin
   end if;
 
   if (Size.X > cast AvailableWidth as int64) or (Size.Y > cast AvailableHeight as int64) then
-    Assert.Fail($"{Spec.Id} needs {Size.X}x{Size.Y} in {Item.Box.Width}x{Item.Box.Height}");
+    Assert.Fail($'{Spec.Id} needs {Size.X}x{Size.Y} in {Item.Box.Width}x{Item.Box.Height}');
   end if;
 
   if Spec.Kind in [Ui.Kind.Dialog, Ui.Kind.Window] then

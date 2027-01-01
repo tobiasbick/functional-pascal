@@ -56,9 +56,9 @@ begin
           null;
         when A.Event.Ended(const Done: A.Completion):
           if Done.Id = Music then
-            Console.WriteLn($"Music · {Done.Position.Frame} source frames");
+            Console.WriteLn($'Music · {Done.Position.Frame} source frames');
           else
-            Console.WriteLn($"Effect ended at frame {Done.OutputFrame}");
+            Console.WriteLn($'Effect ended at frame {Done.OutputFrame}');
           end if;
 
           Ended := Ended + 1;
@@ -72,7 +72,7 @@ begin
     end if;
   end while;
 
-  Console.WriteLn($"Simulated stereo output · {Missing} starved frames");
+  Console.WriteLn($'Simulated stereo output · {Missing} starved frames');
   return Ok(Ended);
 end function;
 
@@ -89,7 +89,7 @@ begin
       2
     ) of
       when Ok(const Count: int64):
-        Console.WriteLn($"{Count} voices ended");
+        Console.WriteLn($'{Count} voices ended');
       when Error(const Problem: A.AudioError):
         Console.WriteErrorLn(Problem);
         Process.SetExitCode(1);

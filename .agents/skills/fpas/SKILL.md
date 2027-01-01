@@ -54,7 +54,7 @@ begin
   const Values: array of int64 := [3, 8, 4];
   case Arrays.Find(Values, IsEven) of
     when Some(const Found: int64):
-      Console.WriteLn($"first={Found}");
+      Console.WriteLn($'first={Found}');
     when None:
       Console.WriteLn('no match');
   end case;
@@ -78,7 +78,7 @@ On Windows, run `fpas build main.fpas app.exe` and `.\app.exe`.
 
 ## Values and control flow
 
-- Write `//` comments. Use `'it''s'` for an embedded quote and `$"total={Total:F2}"` for interpolation. Double literal braces inside interpolated strings.
+- Write `//` comments. Use `'it''s'` for an embedded quote and `$'total={Total:F2}'` for interpolation. Double literal braces inside interpolated strings.
 - Bind values after `begin`. Keep local names distinct from visible types, aliases, routines and other bindings.
 - Integer literals default to `int64` and fractions to `float64`. Match operand types. Use `cast N as uint64` only after checking the range.
 - Use `div` and `mod` for integers. Use `/` for floats and decimals. Overflow raises a runtime diagnostic. See `fpas doc Std.Math.Integer` for checked and wrapping operations.

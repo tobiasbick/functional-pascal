@@ -90,7 +90,7 @@ begin
       const Sequence: int64 := 63 - I div 4;
       Assert.Equal(
         G.Admission.Accepted,
-        G.QueueAction(var State, Item(Target, Sequence, $"{Target}/{Sequence}"))
+        G.QueueAction(var State, Item(Target, Sequence, $'{Target}/{Sequence}'))
       );
     end for;
 
@@ -107,7 +107,7 @@ begin
       const Sequence: int64 := I mod 64;
       Assert.Equal(Target, Batch.Effects[I].Step);
       Assert.Equal(Sequence, Batch.Effects[I].Sequence);
-      Assert.Equal($"{Target}/{Sequence}", Batch.Effects[I].Value);
+      Assert.Equal($'{Target}/{Sequence}', Batch.Effects[I].Value);
     end for;
 
     Assert.Equal(0, State.Pending());

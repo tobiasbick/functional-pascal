@@ -55,7 +55,7 @@ begin
       panic('Unknown serial lifetime workload');
   end case;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

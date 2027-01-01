@@ -132,7 +132,7 @@ begin
     '  const Kept: Astro.CartesianState := Astro.PropagateKepler(Eq, Period, Astro.EarthGravitationalParameter).Unwrap();'#10
     '  const Rk45: Astro.PropagationResult := Astro.PropagateRk45(Eq, Period, Astro.EarthGravitationalParameter, 1.0e-12, 1.0e-9, 5000).Unwrap();'#10
     '  Console.WriteLn('#10
-    '    $"tt={Tt.JulianDate():F6} era={Era.ToRadians():F12} ez={Ecl.Velocity.Z().ToMetersPerSecond():F3} kx={Kept.Position.X().ToMeters():F1} rx={Rk45.FinalState.Position.X().ToMeters():F1}"'#10
+    '    $''tt={Tt.JulianDate():F6} era={Era.ToRadians():F12} ez={Ecl.Velocity.Z().ToMetersPerSecond():F3} kx={Kept.Position.X().ToMeters():F1} rx={Rk45.FinalState.Position.X().ToMeters():F1}'''#10
     '  );'#10
     'end;'#10
     'end program;'#10

@@ -27,7 +27,7 @@ begin
       when Ok(_):
         Console.WriteLn('opened');
       when Error(Window.WindowError.Native(const Operation: string, const Code: int64)):
-        panic($"{Operation} {Code}");
+        panic($'{Operation} {Code}');
       when Error(_):
         panic('Window initialization failed');
     end case;

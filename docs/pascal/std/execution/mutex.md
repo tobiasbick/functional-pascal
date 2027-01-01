@@ -67,7 +67,7 @@ begin
 end function;
 
 begin
-  Console.WriteLn($"count={Tasks.Run(Run, 2).Unwrap()}");
+  Console.WriteLn($'count={Tasks.Run(Run, 2).Unwrap()}');
 end;
 
 end program;

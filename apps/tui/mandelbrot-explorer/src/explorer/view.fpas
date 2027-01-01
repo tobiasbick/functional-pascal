@@ -134,7 +134,7 @@ begin
         Width,
         'Iterations',
         'PgUp/PgDn',
-        $"{Scene.Iterations} / {Model.MaxIterations}",
+        $'{Scene.Iterations} / {Model.MaxIterations}',
         (cast Scene.Iterations as float64) / (cast Model.MaxIterations as float64),
         Blue
       ),

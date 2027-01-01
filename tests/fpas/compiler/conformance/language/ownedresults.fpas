@@ -38,9 +38,9 @@ begin
     '  discard try Convert(true); return Ok(H.Id); end function; '#10
     'begin '#10
     '  begin using const H: Handle := Convert(false).Unwrap(); '#10
-    '    Console.WriteLn($"{H.Id} {Releases}"); end; '#10
+    '    Console.WriteLn($''{H.Id} {Releases}''); end; '#10
     '  if Early() is Error(OutputError.Failed(InputError.Missing)) then '#10
-    '    Console.WriteLn($"{Releases}"); end if; '#10
+    '    Console.WriteLn($''{Releases}''); end if; '#10
     'end; end program;'
   );
 

@@ -23,13 +23,13 @@ begin
     else
       1
     end if;
-    Lines := Lines + [$"    %c{J}: uint64 := u64.add {Prior}, {Step}"];
-    Prior := $"%c{J}";
+    Lines := Lines + [$'    %c{J}: uint64 := u64.add {Prior}, {Step}'];
+    Prior := $'%c{J}';
   end for;
 
   return Strings.Join(
     Lines + [
-      $"    %ok: boolean := u64.ne {Prior}, 0",
+      $'    %ok: boolean := u64.ne {Prior}, 0',
       '    branch %ok, missing, tail_test(0)'
     ], #10
   );
@@ -63,7 +63,7 @@ begin
   var Driver: array of string := [
     'unit Batches;',
     'uses Copies as Copies;',
-    $"public const Slots: int64 := {Slots};",
+    $'public const Slots: int64 := {Slots};',
     'public function Run(Id: int64; Data: array of uint8; Count: int64): int64;',
     'begin',
     '  var Sum: int64 := 0;',
@@ -71,11 +71,11 @@ begin
   ];
   for I: int64 := 0 to Slots - 1 do
     const Entry: string := Strings.Replace(Template, 'jump tail_test(0)', EmptyPath(I mod 8));
-    Kernels := Kernels + [Strings.Replace(Entry, 'IndexOfByte', $"Scan{I}")];
+    Kernels := Kernels + [Strings.Replace(Entry, 'IndexOfByte', $'Scan{I}')];
     Driver := Driver + [
-      $"    when {I}:",
+      $'    when {I}:',
       '      for J: int64 := 1 to Count do',
-      $"        Sum := Sum + Copies.Scan{I}(Data, 255);",
+      $'        Sum := Sum + Copies.Scan{I}(Data, 255);',
       '      end for;'
     ];
   end for;

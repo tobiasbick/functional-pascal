@@ -9,16 +9,16 @@ uses Std.Units as Units;
 function FormatError(Cause: Dense.DenseError): string;
 begin
   return case Cause of
-    when Dense.DenseError.InvalidShape(const Rows: int64, const Columns: int64): $"InvalidShape({Rows}, {Columns})";
-    when Dense.DenseError.LengthMismatch(const Expected: int64, const Actual: int64): $"LengthMismatch({Expected}, {Actual})";
-    when Dense.DenseError.DimensionMismatch(const LeftRows: int64, const LeftColumns: int64, const RightRows: int64, const RightColumns: int64): $"DimensionMismatch({LeftRows}x{LeftColumns}, {RightRows}x{RightColumns})";
+    when Dense.DenseError.InvalidShape(const Rows: int64, const Columns: int64): $'InvalidShape({Rows}, {Columns})';
+    when Dense.DenseError.LengthMismatch(const Expected: int64, const Actual: int64): $'LengthMismatch({Expected}, {Actual})';
+    when Dense.DenseError.DimensionMismatch(const LeftRows: int64, const LeftColumns: int64, const RightRows: int64, const RightColumns: int64): $'DimensionMismatch({LeftRows}x{LeftColumns}, {RightRows}x{RightColumns})';
     when Dense.DenseError.EmptyInput: 'EmptyInput';
-    when Dense.DenseError.NotSquare(const Rows: int64, const Columns: int64): $"NotSquare({Rows}, {Columns})";
-    when Dense.DenseError.Underdetermined(const Rows: int64, const Columns: int64): $"Underdetermined({Rows}, {Columns})";
-    when Dense.DenseError.Asymmetric(const Row: int64, const Column: int64): $"Asymmetric({Row}, {Column})";
-    when Dense.DenseError.NotPositiveDefinite(const Index: int64): $"NotPositiveDefinite({Index})";
-    when Dense.DenseError.Singular(const Step: int64): $"Singular({Step})";
-    when Dense.DenseError.RankDeficient(const Column: int64): $"RankDeficient({Column})";
+    when Dense.DenseError.NotSquare(const Rows: int64, const Columns: int64): $'NotSquare({Rows}, {Columns})';
+    when Dense.DenseError.Underdetermined(const Rows: int64, const Columns: int64): $'Underdetermined({Rows}, {Columns})';
+    when Dense.DenseError.Asymmetric(const Row: int64, const Column: int64): $'Asymmetric({Row}, {Column})';
+    when Dense.DenseError.NotPositiveDefinite(const Index: int64): $'NotPositiveDefinite({Index})';
+    when Dense.DenseError.Singular(const Step: int64): $'Singular({Step})';
+    when Dense.DenseError.RankDeficient(const Column: int64): $'RankDeficient({Column})';
   end case;
 end function;
 
@@ -67,17 +67,17 @@ begin
   const Disp1: Units.Length := Units.Length.FromMeters(Displacements.Get(0));
   const Disp2: Units.Length := Units.Length.FromMeters(Displacements.Get(1));
 
-  Console.WriteLn($"lu swaps = {Lu.RowExchangeCount()}");
+  Console.WriteLn($'lu swaps = {Lu.RowExchangeCount()}');
   Console.WriteLn(
-    $"lu sol1 = [{Sol1.Get(0):F1}, {Sol1.Get(1):F1}] (scaled residual = {ScaledRes1:F1})"
+    $'lu sol1 = [{Sol1.Get(0):F1}, {Sol1.Get(1):F1}] (scaled residual = {ScaledRes1:F1})'
   );
-  Console.WriteLn($"lu sol2 = [{Sol2.Get(0):F1}, {Sol2.Get(1):F1}]");
-  Console.WriteLn($"singular = {SingularReport}");
+  Console.WriteLn($'lu sol2 = [{Sol2.Get(0):F1}, {Sol2.Get(1):F1}]');
+  Console.WriteLn($'singular = {SingularReport}');
   Console.WriteLn(
-    $"qr fit = [{Fit.Get(0):F1}, {Fit.Get(1):F1}] (orthogonal = {OrthoNorm < 1.0e-12})"
+    $'qr fit = [{Fit.Get(0):F1}, {Fit.Get(1):F1}] (orthogonal = {OrthoNorm < 1.0e-12})'
   );
   Console.WriteLn(
-    $"spring = [{Disp1.ToMillimeters().Unwrap():F1} mm, {Disp2.ToMillimeters().Unwrap():F1} mm]"
+    $'spring = [{Disp1.ToMillimeters().Unwrap():F1} mm, {Disp2.ToMillimeters().Unwrap():F1} mm]'
   );
 end;
 

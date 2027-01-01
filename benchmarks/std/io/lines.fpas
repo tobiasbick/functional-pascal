@@ -50,7 +50,7 @@ end function;
 begin
   const Args: array of string := Process.Arguments();
   if 'lines-fragmented' in Args then
-    Console.WriteLn($"checksum={Fragmented('--quick' in Args)}");
+    Console.WriteLn($'checksum={Fragmented('--quick' in Args)}');
     return;
   end if;
 
@@ -85,7 +85,7 @@ begin
     panic('Unexpected decoded length');
   end if;
 
-  Console.WriteLn($"checksum={Total}");
+  Console.WriteLn($'checksum={Total}');
 end;
 
 end program;

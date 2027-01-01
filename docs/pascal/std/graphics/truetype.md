@@ -37,7 +37,7 @@ begin
   case Page(Args[0]) of
     when Ok(const Atlas: T.Atlas):
       const A: T.Glyph := Atlas.Glyphs[Atlas.Scalars[65]];
-      Console.WriteLn($"glyph={A.Id} width={A.Source.Width} advance={A.Advance}");
+      Console.WriteLn($'glyph={A.Id} width={A.Source.Width} advance={A.Advance}');
     when Error(_):
       Console.WriteErrorLn('Cannot load the font or bake the page.');
       Process.SetExitCode(1);

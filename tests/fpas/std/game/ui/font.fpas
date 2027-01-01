@@ -110,7 +110,7 @@ begin
   const Labels: array of U.Control := array.Generate(
     128, function(Index: int64): U.Control begin
       return U.Control(
-        Id := $"line{Index}",
+        Id := $'line{Index}',
         Kind := U.Kind.Label,
         Box := F.Box(0, 0, 768, 8),
         Text := Caption

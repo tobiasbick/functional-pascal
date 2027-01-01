@@ -23,7 +23,7 @@ begin
   const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
   const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
   if Result.Status <> Child.ExitStatus.Exited(0) then
-    Assert.Fail($"Unexpected exit status for {Exe}: stdout={Out} stderr={Err}");
+    Assert.Fail($'Unexpected exit status for {Exe}: stdout={Out} stderr={Err}');
   end if;
 
   Assert.Equal('', Err);
@@ -231,7 +231,7 @@ begin
     '    panic(''Unexpected rational result'');'#10
     '  end if;'#10
     '  Console.WriteLn('#10
-    '    $"ok prod={Prod.ToDecimal().Unwrap()} q={Parts.Quotient.ToDecimal().Unwrap()} r={Parts.Remainder.ToDecimal().Unwrap()} gcd={G.ToDecimal().Unwrap()} i128={RoundI128} sum={Sum.ToCanonicalString().Unwrap()} mul={Mul.ToCanonicalString().Unwrap()} quot={Quot.ToCanonicalString().Unwrap()} narrow={Narrow.Numerator()}/{Narrow.Denominator()}"'#10
+    '    $''ok prod={Prod.ToDecimal().Unwrap()} q={Parts.Quotient.ToDecimal().Unwrap()} r={Parts.Remainder.ToDecimal().Unwrap()} gcd={G.ToDecimal().Unwrap()} i128={RoundI128} sum={Sum.ToCanonicalString().Unwrap()} mul={Mul.ToCanonicalString().Unwrap()} quot={Quot.ToCanonicalString().Unwrap()} narrow={Narrow.Numerator()}/{Narrow.Denominator()}'''#10
     '  );'#10
     'end;'#10
     'end program;'#10

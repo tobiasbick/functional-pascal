@@ -124,7 +124,7 @@ begin
   end if;
 
   Console.WriteLn(
-    $"rate={SourceRate} tone={Tone} bin={Bin} linear={Linear:F8} sinc={Sinc:F8} setup_ns={Setup} mono_ns={Median}"
+    $'rate={SourceRate} tone={Tone} bin={Bin} linear={Linear:F8} sinc={Sinc:F8} setup_ns={Setup} mono_ns={Median}'
   );
 end procedure;
 

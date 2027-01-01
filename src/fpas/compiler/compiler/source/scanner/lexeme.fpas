@@ -131,7 +131,7 @@ begin
           return Ok(true);
         end if;
       elsif Code = 36 then
-        if Source[At + 1] = 34 then
+        if Source[At + 1] = 39 then
           return Ok(true);
         end if;
       elsif not Identifiers.IsDigit(cast Code as int64) then
@@ -486,32 +486,44 @@ begin
   end while;
 end function;
 
-// Find the closing quote, line break or EOF of a single-line interpolated string.
+// Find the closing apostrophe, line break or EOF of an interpolation in Bytes at Start.
 public function InterpolationEnd(Bytes: array of uint8; Start: int64): int64;
 begin
   var At: int64 := Start + 2;
   var Field: boolean := false;
-  var Quoted: boolean := false;
+  var Quote: int64 := -1;
   while (At < Bytes.Length()) and (Bytes[At] <> 10) and (Bytes[At] <> 13) do
     const Ch: uint8 := Bytes[At];
-    if Field and (Ch = 39) then
-      Quoted := not Quoted;
-    elsif not Quoted and ((Ch = 34) or (Ch = 123)) then
+    if Field then
+      // Inside an expression, braces in ordinary strings are data.
+      if Ch = 39 then
+        Quote := if Quote < 0 then
+          At
+        else
+          -1
+        end if;
+      elsif (Quote < 0) and (Ch = 125) then
+        Field := false;
+      end if;
+    elsif (Ch = 39) or (Ch = 123) then
       if (At + 1 < Bytes.Length()) and (Bytes[At + 1] = Ch) then
         At := At + 1;
-      elsif Ch = 34 then
-        break;
+      elsif Ch = 39 then
+        return At;
       else
         Field := true;
       end if;
-    elsif not Quoted and (Ch = 125) then
-      Field := false;
     end if;
 
     At := At + 1;
   end while;
 
-  return At;
+  // Recover the outer terminator so the parser can diagnose a missing field closer.
+  return if Quote >= 0 then
+    Quote
+  else
+    At
+  end if;
 end function;
 
 end unit;

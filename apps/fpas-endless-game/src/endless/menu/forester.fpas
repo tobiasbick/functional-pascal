@@ -80,7 +80,7 @@ end function;
 
 function Seedling(Index: int32; Count: int32): array of Ui.Control;
 begin
-  const Parent: string := $"seed-{Index}";
+  const Parent: string := $'seed-{Index}';
   const Box: G.Rect := G.Rect(X := 0, Y := 0, Width := 62, Height := 54);
   var Slot: array of Ui.Control := [
     Ui.Control(
@@ -109,7 +109,7 @@ begin
   if Index < Count then
     Slot := Slot + [
       Ui.Control(
-        Id := $"sprout-{Index}", Kind := Ui.Kind.Label,
+        Id := $'sprout-{Index}', Kind := Ui.Kind.Label,
         Parent := Parent, Box := Box, Art := Some(Art.Tool(10, 48, false))
       )
     ];
@@ -136,7 +136,7 @@ begin
     end if;
   end for;
 
-  return $"{Text(De, 'Revier', 'District')}: {Trees} / {Count}";
+  return $'{Text(De, 'Revier', 'District')}: {Trees} / {Count}';
 end function;
 
 function Panel(Current: M.Model; De: boolean): array of Ui.Control;
@@ -209,9 +209,9 @@ begin
     Text(De, 'Fips · Förster', 'Fips · Forester')
   end if;
   const Note: string := if Marking then
-    $"{Agent.Draft.Length()} {Text(De, 'Felder markiert', 'tiles marked')}"
+    $'{Agent.Draft.Length()} {Text(De, 'Felder markiert', 'tiles marked')}'
   else
-    $"{Text(De, 'Setzlinge', 'Saplings')}: {Agent.Stock} / {F.Capacity}"
+    $'{Text(De, 'Setzlinge', 'Saplings')}: {Agent.Stock} / {F.Capacity}'
   end if;
   const Items: array of Ui.Control := [
     Ui.Control(

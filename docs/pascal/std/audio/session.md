@@ -32,7 +32,7 @@ begin
   discard try Audio.Control(Id, A.Change.Pan(-1.0));
 
   const Block: A.Block := try Audio.Advance(3);
-  Console.WriteLn($"Left {Block.Samples[0]} right {Block.Samples[1]}");
+  Console.WriteLn($'Left {Block.Samples[0]} right {Block.Samples[1]}');
   return Ok(Block.Frames());
 end function;
 

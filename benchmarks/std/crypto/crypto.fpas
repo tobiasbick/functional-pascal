@@ -33,7 +33,7 @@ begin
     Sum := Sum + (cast Digest[I mod 32] as uint64) + (cast Tag[I mod 32] as uint64);
   end for;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

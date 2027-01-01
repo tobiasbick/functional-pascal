@@ -207,7 +207,7 @@ begin
   discard try Storage.Save(Work + 'pending', S.Join(Changes, ';'));
   case Apply(Changes, Files, Next) of
     when Ok(_):
-      Console.WriteErrorLn($"-- Published {Changes.Length()} SDK files to bin");
+      Console.WriteErrorLn($'-- Published {Changes.Length()} SDK files to bin');
       discard try Storage.Clear('.bootstrap/install');
       return Ok(true);
     when Error(const Message: string):

@@ -57,7 +57,7 @@ begin
         if not Actual.IsOk() or (Actual.Unwrap() <> Expected) then
           return Property.Verdict.Fail(
             'partition',
-            $"Input length {Input.Length()}, split mask {Mask}"
+            $'Input length {Input.Length()}, split mask {Mask}'
           );
         end if;
 
@@ -183,7 +183,7 @@ begin
           if ReadCsv(Data, Step) <> Expected then
             return Property.Verdict.Fail(
               'csv-chunk-valid',
-              $"CSV round trip failed for chunk size {Step}"
+              $'CSV round trip failed for chunk size {Step}'
             );
           end if;
         end for;

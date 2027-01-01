@@ -358,17 +358,17 @@ begin
         Displayed := Result.View;
         Dirty := false;
         const View: G.Viewport := Displayed.Unwrap();
-        var Title: string := $"FPAS · {Current.Width}×{Current.Height} · scale {View.Scale} · zoom {View.Camera.Zoom} · camera {View.Camera.X},{View.Camera.Y}";
+        var Title: string := $'FPAS · {Current.Width}×{Current.Height} · scale {View.Scale} · zoom {View.Camera.Zoom} · camera {View.Camera.X},{View.Camera.Y}';
         const Selection: option of G.Point := Mvu.Model(State).Selection;
         if Selection is Some(_) then
           const P: G.Point := Selection.Unwrap();
-          Title := Title + $" · selected {P.X},{P.Y}";
+          Title := Title + $' · selected {P.X},{P.Y}';
         end if;
 
         discard try Checked(Window.SetTitle(Owner, Title));
         if Once then
           Console.WriteLn(
-            Title + $" · draws {Result.DrawCalls} · uploaded {Result.UploadedBytes} bytes"
+            Title + $' · draws {Result.DrawCalls} · uploaded {Result.UploadedBytes} bytes'
           );
           return Ok(true);
         end if;

@@ -1,7 +1,7 @@
 # String interpolation
 
-Write `$"Hello, {Name}!"` to insert a value into a string. The dollar sign
-must touch the opening double quote. Keep the whole expression on one line.
+Write `$'Hello, {Name}!'` to insert a value into a string. The dollar sign
+must touch the opening apostrophe. Keep the whole expression on one line.
 Ordinary [single-quoted strings](comments.md#string-literals-and-character-codes)
 leave braces unchanged.
 
@@ -13,7 +13,7 @@ uses Std.Console as Console;
 begin
   const Name: string := 'Ada';
   const Price: float64 := 12.5;
-  Console.WriteLn($"Hello, {Name}! Two cost {Price * 2.0:F2} EUR.");
+  Console.WriteLn($'Hello, {Name}! Two cost {Price * 2.0:F2} EUR.');
 end;
 
 end program;
@@ -37,11 +37,13 @@ booleans, numeric values and [complex numbers](../../std/math/complex.md) work d
 | `{Name,-12}` | Align left in at least twelve Unicode scalars |
 | `{Price,8:F2}` | Align the formatted number right in at least eight scalars |
 
-Write `{{` and `}}` for literal braces and `""` for one double quote.
-For example, `$"{{{7:D3}}}"` produces `{007}`. Keep nested interpolations
-in separate bindings.
+Write `{{` and `}}` for literal braces. For example, `$'{{{7:D3}}}'` produces `{007}`.
+Write `''` for an apostrophe in the text. Double quotes need no escape.
+For example, `$'It''s "{Name}"'` produces `It's "Ada"` when `Name` is `'Ada'`.
+Inside a field, use ordinary string literals as in `$'Result: {Choose('yes', 'no')}'`.
+Keep nested interpolations in separate bindings.
 
-The compiler translates `$"Price: {Price:F2} EUR"` into the equivalent of
+The compiler translates `$'Price: {Price:F2} EUR'` into the equivalent of
 `Format.Text('Price: {0:F2} EUR', [Price])`. It resolves
 [Std.Text.Format](../../std/text/format.md#composite-formatting) automatically.
 The same format codes and limits apply. Missing expressions and unmatched

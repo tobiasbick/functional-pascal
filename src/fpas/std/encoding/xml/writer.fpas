@@ -248,7 +248,7 @@ begin
     discard try ValidateValue(W, Decl.Uri, 'Namespace URI byte limit exceeded');
     discard try Names.ValidateNamespaceDecl(Decl.Prefix, Decl.Uri, OutOffset, 1, 1);
     if LinkedHashMap.Contains(SeenDecls, Decl.Prefix) then
-      return Error(WriteErrorAt(W, $"Duplicate namespace declaration: {Decl.Prefix}"));
+      return Error(WriteErrorAt(W, $'Duplicate namespace declaration: {Decl.Prefix}'));
     end if;
 
     LinkedHashMap.Set(var SeenDecls, Decl.Prefix, true);
@@ -275,7 +275,7 @@ begin
 
   const Binding: option of string := LinkedHashMap.TryGet(NextNs, Prefix);
   if (Prefix <> '') and (Binding = None) then
-    return Error(WriteErrorAt(W, $"Undeclared element namespace prefix: {Prefix}"));
+    return Error(WriteErrorAt(W, $'Undeclared element namespace prefix: {Prefix}'));
   end if;
   const ElementUri: string := case Binding of
     when Some(const Uri: string): Uri;
@@ -319,7 +319,7 @@ begin
     end if;
 
     if LinkedHashMap.Contains(SeenRaw, AttrRawName) then
-      return Error(WriteErrorAt(W, $"Duplicate attribute: {AttrRawName}"));
+      return Error(WriteErrorAt(W, $'Duplicate attribute: {AttrRawName}'));
     end if;
 
     LinkedHashMap.Set(var SeenRaw, AttrRawName, true);
@@ -330,20 +330,20 @@ begin
           BoundUri := U;
         when None:
           return Error(
-            WriteErrorAt(W, $"Undeclared attribute namespace prefix: {Attr.Name.Prefix}")
+            WriteErrorAt(W, $'Undeclared attribute namespace prefix: {Attr.Name.Prefix}')
           );
       end case;
     end if;
 
     if (Attr.Name.NamespaceUri <> '') and (Attr.Name.NamespaceUri <> BoundUri) then
       return Error(
-        WriteErrorAt(W, $"Attribute namespace URI does not match bound prefix: {AttrRawName}")
+        WriteErrorAt(W, $'Attribute namespace URI does not match bound prefix: {AttrRawName}')
       );
     end if;
 
     const ExpKey: string := Names.ExpandedKey(BoundUri, Attr.Name.LocalName);
     if LinkedHashMap.Contains(SeenExpanded, ExpKey) then
-      return Error(WriteErrorAt(W, $"Duplicate expanded attribute name: {Attr.Name.LocalName}"));
+      return Error(WriteErrorAt(W, $'Duplicate expanded attribute name: {Attr.Name.LocalName}'));
     end if;
 
     LinkedHashMap.Set(var SeenExpanded, ExpKey, true);

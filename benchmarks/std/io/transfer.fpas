@@ -173,7 +173,7 @@ begin
   end if;
 
   if Summary then
-    Console.WriteLn($"{Cases[Mode]} fileNs={Next - Start} pipeNs={Stop - Next}");
+    Console.WriteLn($'{Cases[Mode]} fileNs={Next - Start} pipeNs={Stop - Next}');
   end if;
 
   return Sum;
@@ -222,7 +222,7 @@ begin
     panic('Unknown transfer case');
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

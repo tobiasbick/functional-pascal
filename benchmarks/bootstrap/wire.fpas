@@ -54,7 +54,7 @@ begin
   end if;
 
   // Keep the workload checksum independent of the cache trailer format.
-  Console.WriteLn($"checksum={Wire.ImageChecksum(Data, 0, Data.Length())}");
+  Console.WriteLn($'checksum={Wire.ImageChecksum(Data, 0, Data.Length())}');
 end;
 
 end program;

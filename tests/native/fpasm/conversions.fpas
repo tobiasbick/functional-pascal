@@ -59,7 +59,7 @@ begin
     '0'
   end if;
   Checks := Checks + [
-    $"  if (N.{Name}(42) <> 42) or (N.{Name}(0) <> 0) or (N.{Name}({Top}) <> {Top}) or (N.{Name}({Bottom}) <> {Bottom}) then panic('{Name}'); end if;"
+    $'  if (N.{Name}(42) <> 42) or (N.{Name}(0) <> 0) or (N.{Name}({Top}) <> {Top}) or (N.{Name}({Bottom}) <> {Bottom}) then panic(''{Name}''); end if;'
   ];
 
   if J >= 8 then
@@ -93,9 +93,9 @@ begin
       const Name: string := 'To' + Prefix[J] + 'From' + Prefix[I];
       const Operation: string := Prefix[J] + '.cast_' + Prefix[I];
       Routines := Routines + [
-        $"public function {Name}(X: {Types[I]}): {Types[J]};",
+        $'public function {Name}(X: {Types[I]}): {Types[J]};',
         'begin', '  block entry:',
-        $"    %y: {Types[J]} := {Operation} X",
+        $'    %y: {Types[J]} := {Operation} X',
         '    return %y', 'end function;'
       ];
       Cases(I, J, Name, var Checks, var Traps);
@@ -108,7 +108,7 @@ begin
     '  if Args.Length() > 0 then', '    case Args[0] of'
   ];
   for Key: string in Traps do
-    Main := Main + [$"      when '{Key}': discard N.{Traps[Key]};"];
+    Main := Main + [$'      when ''{Key}'': discard N.{Traps[Key]};'];
   end for;
 
   Main := Main + ['      else panic(''Unknown cast'');', '    end case;', '  end if;'];

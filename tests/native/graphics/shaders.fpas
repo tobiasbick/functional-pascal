@@ -11,7 +11,7 @@ begin
   var Changed: S.Words := Code;
   Changed[At] := Value;
   if S.Valid(Changed, Kind) then
-    panic($"Accepted a broken shader at word {At}");
+    panic($'Accepted a broken shader at word {At}');
   end if;
 end procedure;
 
@@ -32,7 +32,7 @@ begin
     At := At + (Word shr 16);
   end while;
 
-  panic($"Missing instruction {Opcode}");
+  panic($'Missing instruction {Opcode}');
 end function;
 
 procedure Check(Code: S.Words; Kind: S.Stage);

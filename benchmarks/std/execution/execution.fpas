@@ -221,7 +221,7 @@ begin
     panic('Unknown execution benchmark case: ' + Name);
   end if;
 
-  Console.WriteLn($"checksum={Checksum}");
+  Console.WriteLn($'checksum={Checksum}');
 end;
 
 end program;

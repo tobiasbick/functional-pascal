@@ -87,7 +87,7 @@ begin
     end if;
 
     if Trial > 0 then
-      Report := Report + $"{Size},{Parts.Length()},{Trial},{Elapsed}" + #10;
+      Report := Report + $'{Size},{Parts.Length()},{Trial},{Elapsed}' + #10;
     end if;
   end for;
 end procedure;

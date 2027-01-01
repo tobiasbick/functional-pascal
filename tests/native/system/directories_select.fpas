@@ -15,7 +15,7 @@ end procedure;
 procedure RequireEqual(Expected: string; Actual: string; Message: string);
 begin
   if Expected <> Actual then
-    panic($"{Message}: expected='{Expected}' actual='{Actual}'");
+    panic($'{Message}: expected=''{Expected}'' actual=''{Actual}''');
   end if;
 end procedure;
 

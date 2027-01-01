@@ -41,7 +41,7 @@ begin
     Sum := Sum + Current.Index + Current.Value;
   end for;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

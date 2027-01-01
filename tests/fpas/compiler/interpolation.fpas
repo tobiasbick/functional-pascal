@@ -19,27 +19,35 @@ begin
   const Name: string := 'Ada';
   const Price: float64 := 12.5;
   const Color: int64 := $FF;
-  if $"Hello, {Name}! {Price:F2} #{Color:X6}" <> 'Hello, Ada! 12.50 #0000FF' then
+  if $'Hello, {Name}! {Price:F2} #{Color:X6}' <> 'Hello, Ada! 12.50 #0000FF' then
     panic('Mixed values');
   end if;
 
-  if $"{{{Add(1, 2):D3}}} ""Hello"" {Name,-4}!" <> '{003} "Hello" Ada !' then
+  if $'{{{Add(1, 2):D3}}} "Hello" {Name,-4}!' <> '{003} "Hello" Ada !' then
     panic('Escapes and alignment');
   end if;
 
-  if $"".Length() <> 0 then
+  if $''.Length() <> 0 then
     panic('Empty string');
   end if;
 
-  if $"It's {'okay'} ☀" <> 'It''s okay ☀' then
+  if $'It''s {'okay'} ☀' <> 'It''s okay ☀' then
     panic('Unicode and literals');
   end if;
 
-  if $"{'"'} {'}'}" <> '" }' then
+  if $'{'"'} {'}'}' <> '" }' then
     panic('Quoted delimiters');
   end if;
 
-  if $"{Next()}{Next()}{Next() + 1}" <> '124' then
+  if $'''{Name}'' said "" and {'it''s }'}' <> '''Ada'' said "" and it''s }' then
+    panic('Literal quotes and braces inside a field');
+  end if;
+
+  if $'{''}{{$FF}} = {$FF}' <> '{$FF} = 255' then
+    panic('Empty field string, escaped braces and hexadecimal literal');
+  end if;
+
+  if $'{Next()}{Next()}{Next() + 1}' <> '124' then
     panic('Evaluation order');
   end if;
 end;

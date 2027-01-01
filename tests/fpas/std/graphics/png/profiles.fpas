@@ -171,7 +171,7 @@ begin
     if (Image.Pixels <> Expected) or (Image.Space <> G.Encoding.Srgb)
       or (Image.Width <> cast W as int32) or (Image.Height <> cast H as int32)
     then
-      panic($"PNG type {P.Kind} depth {P.Depth} mode {Mode} size {W}x{H}");
+      panic($'PNG type {P.Kind} depth {P.Depth} mode {Mode} size {W}x{H}');
     end if;
   end for;
 end procedure;

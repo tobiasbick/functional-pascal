@@ -41,7 +41,7 @@ begin
       Acc := Acc + (cast I as uint64 xor Population($010305070F0F3333));
     end for;
 
-    Console.WriteLn($"checksum={Acc}");
+    Console.WriteLn($'checksum={Acc}');
     return;
   end if;
 
@@ -65,7 +65,7 @@ begin
     Acc := IntMath.WrappingAdd(Acc, R1 + R2 + R3 + cast (Leap1 + Leap2) as uint64);
   end for;
 
-  Console.WriteLn($"checksum={Acc}");
+  Console.WriteLn($'checksum={Acc}');
 end;
 
 end program;

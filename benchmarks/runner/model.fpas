@@ -318,14 +318,14 @@ end function;
 public function FormatU64(Value: uint64): string;
 ensures (Digits: string): Digits.Length() > 0;
 begin
-  return $"{Value}";
+  return $'{Value}';
 end function;
 
 // Format signed `Value` as base-10 ASCII digits.
 public function FormatI64(Value: int64): string;
 ensures (Digits: string): Digits.Length() > 0;
 begin
-  return $"{Value}";
+  return $'{Value}';
 end function;
 
 // Return the row names for one compiled workload Name.

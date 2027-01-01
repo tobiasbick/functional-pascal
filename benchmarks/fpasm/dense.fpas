@@ -14,10 +14,10 @@ begin
   for I: int64 := 0 to 299 do
     const Distance: int64 := I mod 61 + 1;
     const Salt: int64 := I + 23;
-    Console.WriteLn($"  X := Bits.RotateLeft(X, {Distance}) xor Bits.ReverseBytes(X) xor {Salt};");
+    Console.WriteLn($'  X := Bits.RotateLeft(X, {Distance}) xor Bits.ReverseBytes(X) xor {Salt};');
   end for;
 
-  Console.WriteLn('  Console.WriteLn($"{X}");');
+  Console.WriteLn('  Console.WriteLn($''{X}'');');
   Console.WriteLn('end;');
   Console.WriteLn('end program;');
 end;

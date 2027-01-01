@@ -241,7 +241,7 @@ begin
     RunCoverage(Font, Codes, Quick)
   end if;
 
-  Console.WriteLn($"checksum={Checksum}");
+  Console.WriteLn($'checksum={Checksum}');
 end;
 
 end program;

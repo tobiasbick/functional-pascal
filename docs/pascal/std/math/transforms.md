@@ -32,12 +32,12 @@ begin
   ).Unwrap();
   const NonPow2Ok: boolean := not Transforms.FftPlan.Create(6).IsOk();
 
-  Console.WriteLn($"parseval: time={EnergyT:F1} freq={EnergyF:F1}");
+  Console.WriteLn($'parseval: time={EnergyT:F1} freq={EnergyF:F1}');
   Console.WriteLn(
-    $"bins: nyquist={NyquistRatio:F2} neg6={NegRatio:F2} is_nyq={Transforms.IsNyquistBin(4, 8)} is_neg={Transforms.IsNegativeBin(6, 8)}"
+    $'bins: nyquist={NyquistRatio:F2} neg6={NegRatio:F2} is_nyq={Transforms.IsNyquistBin(4, 8)} is_neg={Transforms.IsNegativeBin(6, 8)}'
   );
   Console.WriteLn(
-    $"roundtrip_err={RoundTripErr:E2} dft5_dc={OddDft.Real[0]:F1} reject6={NonPow2Ok}"
+    $'roundtrip_err={RoundTripErr:E2} dft5_dc={OddDft.Real[0]:F1} reject6={NonPow2Ok}'
   );
 end;
 

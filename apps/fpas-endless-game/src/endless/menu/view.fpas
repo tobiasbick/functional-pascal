@@ -64,9 +64,9 @@ begin
   var Rows: array of string := [];
   for Slot: M.SaveSlot in Slots do
     const Text: string := if Slot.Occupied then
-      $"{Slot.Name} - {Pick(Lang, 'Tag', 'Day')} {Slot.Day}"
+      $'{Slot.Name} - {Pick(Lang, 'Tag', 'Day')} {Slot.Day}'
     else
-      $"{Slot.Name} - {Pick(Lang, 'Leer', 'Empty')}"
+      $'{Slot.Name} - {Pick(Lang, 'Leer', 'Empty')}'
     end if;
     Rows := Rows + [Text];
   end for;
@@ -292,7 +292,7 @@ begin
       Kind := Ui.Kind.Label,
       Parent := 'row-music',
       Box := G.Rect(X := 6, Y := 0, Width := 250, Height := 40),
-      Text := $"{Pick(Lang, 'Musik', 'Music')}: {Cfg.MusicVolume}%"
+      Text := $'{Pick(Lang, 'Musik', 'Music')}: {Cfg.MusicVolume}%'
     ),
     Ui.Control(
       Id := BtnMusicDown,
@@ -323,7 +323,7 @@ begin
       Kind := Ui.Kind.Label,
       Parent := 'row-effects',
       Box := G.Rect(X := 6, Y := 0, Width := 250, Height := 40),
-      Text := $"{Pick(Lang, 'Effekte', 'Effects')}: {Cfg.EffectsVolume}%"
+      Text := $'{Pick(Lang, 'Effekte', 'Effects')}: {Cfg.EffectsVolume}%'
     ),
     Ui.Control(
       Id := BtnEffectsDown,
@@ -344,28 +344,28 @@ begin
       Kind := Ui.Kind.Button,
       Parent := DialogSettings,
       Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
-      Text := $"VSync: {OnOff(Lang, Cfg.VSync)}"
+      Text := $'VSync: {OnOff(Lang, Cfg.VSync)}'
     ),
     Ui.Control(
       Id := BtnToggleGrid,
       Kind := Ui.Kind.Button,
       Parent := DialogSettings,
       Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
-      Text := $"{Pick(Lang, 'Hex-Raster', 'Hex Grid')}: {OnOff(Lang, Cfg.ShowHexGrid)}"
+      Text := $'{Pick(Lang, 'Hex-Raster', 'Hex Grid')}: {OnOff(Lang, Cfg.ShowHexGrid)}'
     ),
     Ui.Control(
       Id := BtnWater,
       Kind := Ui.Kind.Button,
       Parent := DialogSettings,
       Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
-      Text := $"{Pick(Lang, 'Nächste Insel', 'Next island')} · {Cfg.WaterPercent}% {Pick(Lang, 'Wasser', 'water')}"
+      Text := $'{Pick(Lang, 'Nächste Insel', 'Next island')} · {Cfg.WaterPercent}% {Pick(Lang, 'Wasser', 'water')}'
     ),
     Ui.Control(
       Id := BtnToggleLang,
       Kind := Ui.Kind.Button,
       Parent := DialogSettings,
       Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
-      Text := $"{Pick(Lang, 'Sprache', 'Language')}: {Pick(Lang, 'Deutsch', 'English')}"
+      Text := $'{Pick(Lang, 'Sprache', 'Language')}: {Pick(Lang, 'Deutsch', 'English')}'
     ),
     Ui.Control(
       Id := BtnDialogClose,

@@ -533,7 +533,7 @@ function UniqueRegionName(): string;
 begin
   const Wall: uint64 := Time.MonotonicNanoseconds().Unwrap();
   const Unix: uint64 := Time.UnixSeconds().Unwrap();
-  return $"fpas_bench_shm_{Unix}_{Wall}";
+  return $'fpas_bench_shm_{Unix}_{Wall}';
 end function;
 
 function RunShmTurn(Rounds: int64): uint64;
@@ -663,7 +663,7 @@ procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: u
 begin
   const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
   Console.WriteLn(
-    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+    $'{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}'
   );
 end procedure;
 
@@ -702,7 +702,7 @@ begin
       const AvgCpuNs: uint64 := TotalCpuNs div cast Rounds as uint64;
       const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(Samples);
       Console.WriteLn(
-        $"{Spec.Name}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms cpu_ms={FormatMs(AvgCpuNs)} wall_ms={FormatMs(LastIdle.WallNs)} checksum={LastIdle.Checksum}"
+        $'{Spec.Name}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms cpu_ms={FormatMs(AvgCpuNs)} wall_ms={FormatMs(LastIdle.WallNs)} checksum={LastIdle.Checksum}'
       );
       Total := Mix(Total, LastIdle.Checksum);
     else
@@ -761,7 +761,7 @@ begin
     RunCase(Selected, Files, Quick)
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

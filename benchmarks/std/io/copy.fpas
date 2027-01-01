@@ -184,7 +184,7 @@ begin
           OnDisk(Index = 2, Size)
         end if;
         if Summary and (Round > 0) then
-          Console.WriteLn($"{Name} ns={Took}");
+          Console.WriteLn($'{Name} ns={Took}');
         end if;
 
         Sum := Sum + Size;
@@ -196,7 +196,7 @@ begin
     panic('Select a copy case');
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

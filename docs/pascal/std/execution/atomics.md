@@ -42,7 +42,7 @@ end function;
 
 begin
   const Count: uint64 := Threads.Run(Issue, 1).Unwrap();
-  Console.WriteLn($"tickets={Count}");
+  Console.WriteLn($'tickets={Count}');
 end;
 
 end program;

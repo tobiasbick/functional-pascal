@@ -114,7 +114,7 @@ public function IndexPath(Base: string; Index: int64): string;
 requires (Base <> '') and (Index >= 0);
 ensures (Result: string): Result <> '';
 begin
-  return Base + '[' + $"{Index}" + ']';
+  return Base + '[' + $'{Index}' + ']';
 end function;
 
 // Parse UTF-8 JSON `Bytes` into a `JsonDocument`, mapping syntax errors to `ErrorKind.ParseFailure`.

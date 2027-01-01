@@ -145,10 +145,34 @@ begin
 end function;
 
 @Test.Fact
+procedure OnlyActiveInterpolationImportsFormat();
+begin
+  const Prefix: string := 'program Demo; begin'#10 +
+    '  // $''{ignored}'''#10 +
+    '  discard ''$''; discard ''$''''{text}'''''';'#10 +
+    '  discard ';
+  const Tail: string := '; end; end program;';
+  const Plain: Directives.Document := Directives.Prepare(
+    'plain.fpas', (Prefix + '$FF' + Tail).ToUtf8Bytes()
+  );
+  Assert.Equal(-1, Plain.Interpolation);
+  Assert.Equal(0, Parser.ParseFile(Plain).Heading.UsesItems.Length());
+
+  const Code: string := Prefix + '$''value = {$FF}''' + Tail;
+  const Active: Directives.Document := Directives.Prepare('active.fpas', Code.ToUtf8Bytes());
+  Assert.Equal(Prefix.ToUtf8Bytes().Length(), Active.Interpolation);
+  const Parsed: Pool.SyntaxFile := Parser.ParseFile(Active);
+  Assert.Equal(0, Parsed.ParseDiagnostics.Length());
+  Assert.Equal(1, Parsed.Heading.UsesItems.Length());
+  Assert.IsTrue(Parsed.Heading.UsesItems[0].Implicit);
+  Assert.Equal('Std.Text.Format', Parsed.Heading.UsesItems[0].UnitName);
+end procedure;
+
+@Test.Fact
 procedure ResumedLookaheadPreservesTokensAndDiagnostics();
 begin
   const Prefix: string := 'program Example; uses Std.Console as Console; '#10
-    'begin Console.WriteLn($"Wert {1 + 2}"); discard ';
+    'begin Console.WriteLn($''Wert {1 + 2}''); discard ';
   for Tail: string in ['3 * 4', 'true && false'] do
     const Code: string := Prefix + Tail + '; end; end program;';
     const Source: Directives.Document := Directives.Prepare('resume.fpas', Code.ToUtf8Bytes());

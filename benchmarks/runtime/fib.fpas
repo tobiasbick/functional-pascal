@@ -21,7 +21,7 @@ begin
   else
     47
   end if;
-  Console.WriteLn($"checksum={Fib(N)}");
+  Console.WriteLn($'checksum={Fib(N)}');
 end;
 
 end program;

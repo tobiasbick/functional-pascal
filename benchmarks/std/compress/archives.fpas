@@ -500,14 +500,14 @@ procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: u
 begin
   const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
   Console.WriteLn(
-    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+    $'{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}'
   );
 end procedure;
 
 procedure PrintZstdSizeRow(Label: string; RawLen: int64; EncodedLen: int64);
 begin
   Console.WriteLn(
-    $"{Label}: raw={RawLen}B encoded={EncodedLen}B ratio={FormatRatio(EncodedLen, RawLen)}"
+    $'{Label}: raw={RawLen}B encoded={EncodedLen}B ratio={FormatRatio(EncodedLen, RawLen)}'
   );
 end procedure;
 
@@ -684,7 +684,7 @@ begin
     RunSingleCase(SelectedCase(Args), Scale)
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

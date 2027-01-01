@@ -36,7 +36,7 @@ begin
   const Text: string := if State.Total() = 6 then
     'ALL DELIVERED'
   else
-    $"Delivered  {State.Total()} / 6"
+    $'Delivered  {State.Total()} / 6'
   end if;
   return [
     U.Control(Id := 'bar', Kind := U.Kind.Panel, Box := Box(0, 0, Port.Crop.Width, 28)),
@@ -65,7 +65,7 @@ begin
       Kind := U.Kind.Button,
       Box := Box(10, 10, 68, 20),
       Vertical := U.Align.EndEdge,
-      Text := $"Zoom  {State.Zoom}x",
+      Text := $'Zoom  {State.Zoom}x',
       Tip := 'Center on the active island'
     )
   ];
@@ -94,7 +94,7 @@ begin
     Items := Items + [
       U.Control(
         Id := Name, Parent := 'crates', Kind := U.Kind.Item,
-        Box := Box(0, 0, 45, 24), Text := Name + #10 + $"x{State.Stock[Index]}",
+        Box := Box(0, 0, 45, 24), Text := Name + #10 + $'x{State.Stock[Index]}',
         Highlight := Chosen = Index, Enabled := State.Stock[Index] > 0, Tip := 'Pick up ' + Name
       )
     ];
@@ -103,7 +103,7 @@ begin
   const Rows: array of string := array.Generate(
     3, function(I: int64): string begin
       const Port: string := M.Island(I);
-      return $"{I+1} {Port}  {M.Goods(State.Need(I))}";
+      return $'{I+1} {Port}  {M.Goods(State.Need(I))}';
     end function
   );
   const Dock: int64 := State.Port;
@@ -119,7 +119,7 @@ begin
   elsif Local.IsOpen('reject') then
     'Check the pier order.'
   else
-    $"{Destination}   {State.Delivered[Dock]} / 2"
+    $'{Destination}   {State.Delivered[Dock]} / 2'
   end if;
   return Items + [
     Label('orders-title', 'hold', 11, 77, 'PIER ORDERS', true),
@@ -194,7 +194,7 @@ begin
     for Index: int64 := 0 to Lines.Length() - 1 do
       Items := Items + [
         U.Control(
-          Id := $"line{Index}", Kind := U.Kind.Label, Parent := 'pages',
+          Id := $'line{Index}', Kind := U.Kind.Label, Parent := 'pages',
           Box := Box(0, 0, 206, 10), Text := Lines[Index], Highlight := Index mod 2 = 0
         )
       ];

@@ -44,18 +44,18 @@ begin
     Vectors.Velocity3.FromMetersPerSecond(1.5, 2.0, 0.0)
   );
 
-  Console.WriteLn($"speed = {Vel.Speed().ToMetersPerSecond():F1} m/s ({SpeedKmh})");
+  Console.WriteLn($'speed = {Vel.Speed().ToMetersPerSecond():F1} m/s ({SpeedKmh})');
   Console.WriteLn(
-    $"rotated = ({TurnedVel.X().ToMetersPerSecond():F1}, {TurnedVel.Y().ToMetersPerSecond():F1}) m/s"
+    $'rotated = ({TurnedVel.X().ToMetersPerSecond():F1}, {TurnedVel.Y().ToMetersPerSecond():F1}) m/s'
   );
   Console.WriteLn(
-    $"torque = ({Torque.X().ToNewtonMeters():F1}, {Torque.Y().ToNewtonMeters():F1}, {Torque.Z().ToNewtonMeters():F1}) N·m"
+    $'torque = ({Torque.X().ToNewtonMeters():F1}, {Torque.Y().ToNewtonMeters():F1}, {Torque.Z().ToNewtonMeters():F1}) N·m'
   );
   Console.WriteLn(
-    $"point = ({MovedPoint.X().ToMeters():F1}, {MovedPoint.Y().ToMeters():F1}, {MovedPoint.Z().ToMeters():F1}) m"
+    $'point = ({MovedPoint.X().ToMeters():F1}, {MovedPoint.Y().ToMeters():F1}, {MovedPoint.Z().ToMeters():F1}) m'
   );
   Console.WriteLn(
-    $"velocity = ({SameVel.X().ToMetersPerSecond():F1}, {SameVel.Y().ToMetersPerSecond():F1}, {SameVel.Z().ToMetersPerSecond():F1}) m/s"
+    $'velocity = ({SameVel.X().ToMetersPerSecond():F1}, {SameVel.Y().ToMetersPerSecond():F1}, {SameVel.Z().ToMetersPerSecond():F1}) m/s'
   );
 end;
 

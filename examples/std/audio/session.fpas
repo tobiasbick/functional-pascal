@@ -19,14 +19,14 @@ begin
 
     case Next.Unwrap() of
       when A.Event.Started(_, const At: int64):
-        Console.WriteLn($"Started at frame {At}");
+        Console.WriteLn($'Started at frame {At}');
       when A.Event.Ended(const Done: A.Completion):
         const Side: string := if Done.Id = Left then
           'Left'
         else
           'Right'
         end if;
-        Console.WriteLn($"{Side} ended at frame {Done.OutputFrame}");
+        Console.WriteLn($'{Side} ended at frame {Done.OutputFrame}');
         Count := Count + 1;
       when A.Event.OutputFailed(const Problem: A.AudioError, _), A.Event.Failed(_, const Problem: A.AudioError, _), A.Event.Rejected(_, _, const Problem: A.AudioError, _):
         return Error(Problem);
@@ -55,14 +55,14 @@ begin
   const Ended: int64 := try Report(Audio, Left);
   const Frames: int64 := First.Frames() + Both.Frames() + Last.Frames();
   const Clipped: int64 := First.Clipped + Both.Clipped + Last.Clipped;
-  Console.WriteLn($"Simulated stereo output · {Frames} frames · clipped {Clipped}");
+  Console.WriteLn($'Simulated stereo output · {Frames} frames · clipped {Clipped}');
   return Ok(Ended);
 end function;
 
 begin
   case Threads.Run(Play, 1) of
     when Ok(const Count: int64):
-      Console.WriteLn($"{Count} voices ended");
+      Console.WriteLn($'{Count} voices ended');
     when Error(const Problem: A.AudioError):
       Console.WriteErrorLn(Problem);
       Process.SetExitCode(1);

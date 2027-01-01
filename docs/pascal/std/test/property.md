@@ -202,7 +202,7 @@ begin
     CheckNonNegativeSquare
   );
   if Report.Status = Property.RunStatus.Passed then
-    Console.WriteLn($"passed={Report.PassedCases}");
+    Console.WriteLn($'passed={Report.PassedCases}');
   else
     Console.WriteLn('failed');
   end if;

@@ -96,7 +96,7 @@ begin
   end for;
 
   if Details then
-    Console.WriteLn($"expired={Count} pressureMiB={Batches}");
+    Console.WriteLn($'expired={Count} pressureMiB={Batches}');
     Observations.Report(Samples);
   end if;
 

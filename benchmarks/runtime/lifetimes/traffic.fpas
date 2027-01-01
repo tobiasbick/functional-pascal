@@ -160,7 +160,7 @@ begin
 
   Mailboxes.Close(Team.Queue);
   if Team.Details then
-    Console.WriteLn($"producers={Ids.Length()} full={Full}");
+    Console.WriteLn($'producers={Ids.Length()} full={Full}');
     Observations.Report(Samples);
   end if;
 

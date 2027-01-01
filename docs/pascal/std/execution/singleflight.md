@@ -44,7 +44,7 @@ begin
       return Ok(42);
     end function
   );
-  Console.WriteLn($"ok={Result is SingleFlight.Outcome.Value(42)}");
+  Console.WriteLn($'ok={Result is SingleFlight.Outcome.Value(42)}');
 end;
 
 end program;

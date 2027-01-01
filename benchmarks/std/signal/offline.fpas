@@ -64,7 +64,7 @@ begin
     const WallNs: uint64 := Arrays.Sort(Wall)[Mid];
     const DispatchNs: float64 := Arrays.Sort(Dispatch)[Mid];
     Console.WriteLn(
-      $"samples={Count} cpu_ns={CpuNs} vulkan_ns={WallNs} dispatch_ns={DispatchNs:F0}"
+      $'samples={Count} cpu_ns={CpuNs} vulkan_ns={WallNs} dispatch_ns={DispatchNs:F0}'
     );
   end for;
 

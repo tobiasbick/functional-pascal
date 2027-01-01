@@ -47,9 +47,9 @@ begin
     Units.Speed.FromMetersPerSecond(30.0)
   ).Unwrap();
 
-  Console.WriteLn($"P={Pressure.ToPascals():F1} Pa R_par={Shorted.ToOhms():F1} Ohm");
-  Console.WriteLn($"gauge={Gauge.ToPascals():F1} Pa tir={IsTir}");
-  Console.WriteLn($"c={Sound.ToMetersPerSecond():F2} m/s f_obs={Heard.ToHertz():F2} Hz");
+  Console.WriteLn($'P={Pressure.ToPascals():F1} Pa R_par={Shorted.ToOhms():F1} Ohm');
+  Console.WriteLn($'gauge={Gauge.ToPascals():F1} Pa tir={IsTir}');
+  Console.WriteLn($'c={Sound.ToMetersPerSecond():F2} m/s f_obs={Heard.ToHertz():F2} Hz');
 end;
 
 end program;

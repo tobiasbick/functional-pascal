@@ -204,9 +204,9 @@ begin
       if not Near(R, Expected.R, Limit) or not Near(Green, Expected.G, Limit)
         or not Near(B, Expected.B, Limit) or not Near(A, Expected.A, Limit)
       then
-        Console.WriteLn($"scene {Number} capacity={Capacity}");
-        Console.WriteLn($"sample {X},{Y} of {Width}x{Height} got {R},{Green},{B},{A}");
-        panic($"expected {Expected.R},{Expected.G},{Expected.B},{Expected.A}");
+        Console.WriteLn($'scene {Number} capacity={Capacity}');
+        Console.WriteLn($'sample {X},{Y} of {Width}x{Height} got {R},{Green},{B},{A}');
+        panic($'expected {Expected.R},{Expected.G},{Expected.B},{Expected.A}');
       end if;
     end for;
   end for;
@@ -219,7 +219,7 @@ begin
 
     Baseline := Baseline + [Actual];
   elsif Actual <> Baseline[Number] then
-    panic($"scene {Number} capacity={Capacity} differs from the reference strip");
+    panic($'scene {Number} capacity={Capacity} differs from the reference strip');
   end if;
 
   Comparisons := Comparisons + 1;
@@ -290,7 +290,7 @@ begin
     Context.Data.Draws
   ) <> Expected) or (C.Load(Context.Data.Sprites) <> Scene.Visible)
   then
-    panic($"scene {Number} capacity={Capacity} expected {Expected} draws for {Scene.Visible} sprites");
+    panic($'scene {Number} capacity={Capacity} expected {Expected} draws for {Scene.Visible} sprites');
   end if;
 
   Readback(Data, Target, Width, Height);
@@ -483,7 +483,7 @@ begin
     Window.Options(Title := 'FPAS offscreen pixels', Width := 320, Height := 180)
   ).Unwrap();
   discard Scope.Run(Owner, V.Options(), Exercise).Unwrap();
-  Console.WriteLn($"{Comparisons} offscreen pixel comparisons passed");
+  Console.WriteLn($'{Comparisons} offscreen pixel comparisons passed');
 end;
 
 end program;

@@ -66,7 +66,7 @@ begin
     end for;
   end for;
 
-  Console.WriteLn($"position_m={MaxPosition} velocity_m_s={MaxSpeed}");
+  Console.WriteLn($'position_m={MaxPosition} velocity_m_s={MaxSpeed}');
   if (MaxPosition > 1.0) or (MaxSpeed > 1.0e-6) then
     panic('Unexpected ephemeris');
   end if;
@@ -102,7 +102,7 @@ begin
     MaxDelta := Math.Max(MaxDelta, Math.Abs(Entries[I] - Expected[I]));
   end for;
 
-  Console.WriteLn($"matrix_max_error={MaxDelta}");
+  Console.WriteLn($'matrix_max_error={MaxDelta}');
   if MaxDelta > 1.0e-11 then
     panic('Unexpected nutation series');
   end if;
@@ -128,7 +128,7 @@ begin
       File.ReadText(Root + 'finals.all').Unwrap(),
       51544
     ).Unwrap();
-    Console.WriteLn($"TAI-UTC={Offset} UT1-UTC={Row.Ut1MinusUtc}");
+    Console.WriteLn($'TAI-UTC={Offset} UT1-UTC={Row.Ut1MinusUtc}');
     if (Offset <> 32) or (Math.Abs(Row.Ut1MinusUtc - 0.3554779) > 1.0e-5) then
       panic('Unexpected time table');
     end if;

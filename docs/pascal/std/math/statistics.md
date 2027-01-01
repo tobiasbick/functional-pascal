@@ -42,11 +42,11 @@ begin
   ).Unwrap();
 
   Console.WriteLn(
-    $"mean={Summary.Mean:F1} median={Median:F1} pop={Summary.PopulationVariance:F2} samp={SampleVar:F4}"
+    $'mean={Summary.Mean:F1} median={Median:F1} pop={Summary.PopulationVariance:F2} samp={SampleVar:F4}'
   );
-  Console.WriteLn($"fit={Fit.Intercept:F2}+{Fit.Slope:F2}x r2={Fit.RSquared:F4}");
+  Console.WriteLn($'fit={Fit.Intercept:F2}+{Fit.Slope:F2}x r2={Fit.RSquared:F4}');
   Console.WriteLn(
-    $"indep_u={Indep.StandardUncertainty:F1} diff_u={DiffUnc.StandardUncertainty:F1}"
+    $'indep_u={Indep.StandardUncertainty:F1} diff_u={DiffUnc.StandardUncertainty:F1}'
   );
 end;
 

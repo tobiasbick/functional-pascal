@@ -287,10 +287,10 @@ begin
       const Result: G.Report := try G.Draw(Renderer, Frame);
       if Result.Status = G.Status.Presented then
         Dirty := false;
-        const Title: string := $"FPAS · Sunset Harbor · {Result.Sprites} sprites · {Result.DrawCalls} draws";
+        const Title: string := $'FPAS · Sunset Harbor · {Result.Sprites} sprites · {Result.DrawCalls} draws';
         discard try Checked(Window.SetTitle(Owner, Title));
         if Once then
-          Console.WriteLn(Title + $" · {Result.UploadedBytes} bytes");
+          Console.WriteLn(Title + $' · {Result.UploadedBytes} bytes');
           return Ok(true);
         end if;
       else

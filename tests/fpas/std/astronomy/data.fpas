@@ -223,7 +223,7 @@ begin
     else
       '0'
     end if;
-    Builder.Append(var Out, $"{I} 0 {Coefficient} 0 0 0 0 0 0 0 0 0 0 0 0 0 0" + #10);
+    Builder.Append(var Out, $'{I} 0 {Coefficient} 0 0 0 0 0 0 0 0 0 0 0 0 0 0' + #10);
   end for;
 
   return Builder.Finish(Out);

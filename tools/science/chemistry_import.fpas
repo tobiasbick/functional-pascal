@@ -22,7 +22,7 @@ begin
   end for;
 
   if Digest <> Expected then
-    panic($"Unexpected SHA-256 for {Path}, got {Digest}");
+    panic($'Unexpected SHA-256 for {Path}, got {Digest}');
   end if;
 
   return Path;
@@ -74,7 +74,7 @@ begin
 
   const Digits: int64 := Strings.Split(Parts[0], '.')[1].Length();
   const Units: int64 := Integer(Strings.Slice(Parts[1], 0, Parts[1].Length() - 1));
-  return [Parts[0], $"{Units}.0e-{Digits}"];
+  return [Parts[0], $'{Units}.0e-{Digits}'];
 end function;
 
 procedure VerifyWeights(Path: string);
@@ -88,7 +88,7 @@ begin
     const Cells: array of string := Strings.Split(Table[Z - 1], '</td>');
     const Element: Elements.Element := Elements.ByAtomicNumber(Z).Unwrap();
     if (Integer(Cell(Cells[0])) <> Z) or (Cell(Cells[1]) <> Element.Symbol) then
-      panic($"Invalid element key at Z={Z}");
+      panic($'Invalid element key at Z={Z}');
     end if;
 
     const Field: string := Cell(Cells[3]);
@@ -109,7 +109,7 @@ begin
     end case;
 
     if not Match then
-      panic($"Weight mismatch for Z={Z} in {Field}");
+      panic($'Weight mismatch for Z={Z} in {Field}');
     end if;
   end for;
 end procedure;
@@ -132,7 +132,7 @@ begin
     ) = A) and (Integer(Strings.Slice(Line, ProtonColumn, 5)) = Z)
     then
       if (Result <> '') or (Strings.Trim(Strings.Slice(Line, SymbolColumn, 3)) <> Symbol) then
-        panic($"Duplicate or invalid AME key for {A}{Symbol}");
+        panic($'Duplicate or invalid AME key for {A}{Symbol}');
       end if;
       const Whole: string := Strings.Trim(Strings.Slice(Line, WholeColumn, 3));
       const Fraction: string := Strings.Trim(
@@ -149,7 +149,7 @@ begin
         6
       )) or (Parse.Float64(Daltons).Unwrap() <= 0.0) or (Parse.Float64(ErrorText).Unwrap() < 0.0)
       then
-        panic($"Invalid AME mass for {A}{Symbol}");
+        panic($'Invalid AME mass for {A}{Symbol}');
       end if;
 
       Result := Daltons + ', ' + ErrorText + 'e-6';
@@ -157,7 +157,7 @@ begin
   end for;
 
   if Result = '' then
-    panic($"Missing AME mass for {A}{Symbol}");
+    panic($'Missing AME mass for {A}{Symbol}');
   end if;
 
   return Result;
@@ -186,7 +186,7 @@ function Row(Lines: array of string; Z: int64; A: int64; Kind: string): string;
 begin
   const Symbol: string := Elements.ByAtomicNumber(Z).Unwrap().Symbol;
   const Measured: string := Mass(Lines, Z, A, Symbol);
-  return $"MakeIsotope({Z}, '{Symbol}', {A}, {Measured}, IsotopeAbundance.{Kind})";
+  return $'MakeIsotope({Z}, ''{Symbol}'', {A}, {Measured}, IsotopeAbundance.{Kind})';
 end function;
 
 procedure ImportIsotopes(Path: string; Lines: array of string);
@@ -208,13 +208,13 @@ begin
           Entries := Entries + [Row(Lines, Z, LastA + 1, 'SyntheticOrTrace')];
         end if;
 
-        Console.WriteLn($"when {Z}: [" + Strings.Join(Entries, ', ') + '];');
+        Console.WriteLn($'when {Z}: [' + Strings.Join(Entries, ', ') + '];');
         Count := Count + Entries.Length();
         Entries := [];
       end if;
       const NextZ: int64 := Integer(Cell(Cells[0]));
       if (NextZ <= Z) or (Elements.ByAtomicNumber(NextZ).Unwrap().Symbol <> Cell(Cells[1])) then
-        panic($"Invalid abundance key at Z={NextZ}");
+        panic($'Invalid abundance key at Z={NextZ}');
       end if;
 
       Z := NextZ;
@@ -227,7 +227,7 @@ begin
     elsif (Z <= 20) or (Z = 26) or (Z = 29) or (Z = 83) then
       const A: int64 := Integer(Cell(Cells[Offset]));
       if (A < Z) or (A <= LastA) then
-        panic($"Invalid isotope key Z={Z}, A={A}");
+        panic($'Invalid isotope key Z={Z}, A={A}');
       end if;
 
       LastA := A;
@@ -236,7 +236,7 @@ begin
   end for;
 
   if (Z <> 92) or (Count <> 57) then
-    panic($"Unexpected catalogue size {Count} or final atomic number {Z}");
+    panic($'Unexpected catalogue size {Count} or final atomic number {Z}');
   end if;
 end procedure;
 

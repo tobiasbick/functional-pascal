@@ -27,7 +27,7 @@ begin
   const P95: uint64 := Data[(N * 95 - 1) div 100];
   const P99: uint64 := Data[(N * 99 - 1) div 100];
 
-  Console.WriteLn($"events={N} p50ns={Median} p95ns={P95} p99ns={P99} maxns={Data[N - 1]}");
+  Console.WriteLn($'events={N} p50ns={Median} p95ns={P95} p99ns={P99} maxns={Data[N - 1]}');
 end procedure;
 
 end unit;

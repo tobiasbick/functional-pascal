@@ -22,9 +22,9 @@ begin
   for Point: C.Value in [C.Create(-1.0, 0.0), C.Create(1.0, 0.0), C.Create(0.5, 0.5)] do
     case EscapeTime(Point, 100) of
       when Some(const Step: int64):
-        Console.WriteLn($"{Point:F1} escaped at step {Step}");
+        Console.WriteLn($'{Point:F1} escaped at step {Step}');
       when None:
-        Console.WriteLn($"{Point:F1} stayed within radius 2 for 100 steps");
+        Console.WriteLn($'{Point:F1} stayed within radius 2 for 100 steps');
     end case;
   end for;
 end;

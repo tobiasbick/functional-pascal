@@ -71,7 +71,7 @@ begin
         -1
       end if;
       if (Id <> Screen.Hit(PX, PY)) or (Row <> Screen.RowAt('menu', PX, PY)) then
-        Assert.Fail($"Hit at {PX},{PY} in {Width} by {Height} must select [{Id}] row {Row}");
+        Assert.Fail($'Hit at {PX},{PY} in {Width} by {Height} must select [{Id}] row {Row}');
       end if;
     end for;
   end for;

@@ -33,7 +33,7 @@ begin
   var Part: array of int64 := Items[1..2];
   Part[0] := 99;
   for N: int64 in Items[1..2] do
-    Console.WriteLn($"{N}");
+    Console.WriteLn($'{N}');
   end for;
 end;
 

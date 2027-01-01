@@ -33,7 +33,7 @@ begin
   const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
   const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
   if Result.Status <> Child.ExitStatus.Exited(0) then
-    Assert.Fail($"Unexpected exit status for {Exe} simd={Simd}: stdout={Out} stderr={Err}");
+    Assert.Fail($'Unexpected exit status for {Exe} simd={Simd}: stdout={Out} stderr={Err}');
   end if;
 
   Assert.Equal('', Err);
@@ -256,7 +256,7 @@ begin
     '    panic(''Unexpected phase 6 result'');'#10
     '  end if;'#10
     '  Console.WriteLn('#10
-    '    $"ok pv={PopVar:F6} sv={SampVar:F6} m={Simple.Slope:F6} u={Indep.StandardUncertainty:F1} sub={SelfSub.StandardUncertainty:F1} t8={Tail8:E6} bp={BinomPmf:F6} rng=({Us:F6},{Ns:F6},{Bs})" '#10
+    '    $''ok pv={PopVar:F6} sv={SampVar:F6} m={Simple.Slope:F6} u={Indep.StandardUncertainty:F1} sub={SelfSub.StandardUncertainty:F1} t8={Tail8:E6} bp={BinomPmf:F6} rng=({Us:F6},{Ns:F6},{Bs})'' '#10
     '  );'#10
     'end;'#10
     'end program;'#10

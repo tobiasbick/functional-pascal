@@ -11,9 +11,9 @@ procedure RejectsSharedVariantsWithoutABase();
 begin
   var Declarations: string := '';
   for Index: int64 := 0 to 31 do
-    const Child: string := $"L{(Index + 1) mod 32}";
+    const Child: string := $'L{(Index + 1) mod 32}';
     Declarations := Declarations +
-      $"type L{Index} = enum A(X: {Child}); B(Y: {Child}); end enum;" + #10;
+      $'type L{Index} = enum A(X: {Child}); B(Y: {Child}); end enum;' + #10;
   end for;
 
   Harness.RejectDeclarations(Declarations, ['FP3024: Recursive type L0 has no finite value']);
@@ -62,7 +62,7 @@ begin
   // Both fields of each branch use the same type. The empty value needs no tree of data.
   var Layers: string := 'type Layer0 = Link of int64;'#10;
   for Index: int64 := 1 to 24 do
-    Layers := Layers + $"type Layer{Index} = Fork of Layer{Index - 1};" + #10;
+    Layers := Layers + $'type Layer{Index} = Fork of Layer{Index - 1};' + #10;
   end for;
 
   Harness.RunSource(

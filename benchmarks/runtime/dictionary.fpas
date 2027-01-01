@@ -17,7 +17,7 @@ begin
   var Keys: array of string := [];
   var Source: dict of string to string := [:];
   for I: int64 := 0 to 511 do
-    const Key: string := $"item-{I}";
+    const Key: string := $'item-{I}';
     Keys := Keys + [Key];
     Source[Key] := Key;
   end for;
@@ -56,7 +56,7 @@ begin
   const Args: array of string := Process.Arguments();
   if 'dict-versions' in Args then
     const Total: int64 := RetainedVersions('--quick' in Args);
-    Console.WriteLn($"checksum={Total}");
+    Console.WriteLn($'checksum={Total}');
     return;
   end if;
   const Count: int64 := if '--quick' in Args then
@@ -115,7 +115,7 @@ begin
       panic('Unknown dictionary case');
   end case;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

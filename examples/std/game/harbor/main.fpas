@@ -69,14 +69,14 @@ procedure Report(Result: D.Report of M.Model; Args: array of string);
 begin
   const Stats: D.Statistics := Result.Counters;
   Console.WriteLn(
-    $"Tick {Result.Step} delivered {Result.Model.Total()} chart clicks {Result.Model.Clicks}"
+    $'Tick {Result.Step} delivered {Result.Model.Total()} chart clicks {Result.Model.Clicks}'
   );
   Console.WriteLn(
-    $"UI actions {Stats.Commands} frames {Stats.Frames} uploads {Stats.Uploads} draws {Stats.PeakDrawCalls}"
+    $'UI actions {Stats.Commands} frames {Stats.Frames} uploads {Stats.Uploads} draws {Stats.PeakDrawCalls}'
   );
   if Stats.Interface is Some(_) then
     const Local: string := Stats.Interface.Unwrap().Modal;
-    Console.WriteLn($"Modal [{Local}] zoom {Result.Model.Zoom}");
+    Console.WriteLn($'Modal [{Local}] zoom {Result.Model.Zoom}');
   end if;
 
   if ('--once' in Args) and ((Stats.Controls is None) or (Stats.Interface is None)

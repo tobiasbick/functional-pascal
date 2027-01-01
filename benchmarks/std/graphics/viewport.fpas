@@ -211,14 +211,14 @@ begin
   );
   const UiRun: Measurement := MeasureWindowsUi(UiWarmup, UiIterations);
   const TotalChecksum: uint64 := Fit.Checksum + Cover.Checksum + UiRun.Checksum;
-  Console.WriteLn($"checksum={TotalChecksum}");
+  Console.WriteLn($'checksum={TotalChecksum}');
   Console.WriteLn(
-    $"viewport fit   pick+project: {Fit.NsPerOp} ns/op ({TransformIterations} iters)"
+    $'viewport fit   pick+project: {Fit.NsPerOp} ns/op ({TransformIterations} iters)'
   );
   Console.WriteLn(
-    $"viewport cover pick+project: {Cover.NsPerOp} ns/op ({TransformIterations} iters)"
+    $'viewport cover pick+project: {Cover.NsPerOp} ns/op ({TransformIterations} iters)'
   );
-  Console.WriteLn($"ui 3-window    arrange+draw: {UiRun.NsPerOp} ns/op ({UiIterations} iters)");
+  Console.WriteLn($'ui 3-window    arrange+draw: {UiRun.NsPerOp} ns/op ({UiIterations} iters)');
 end;
 
 end program;

@@ -92,19 +92,19 @@ procedure AssertInvalidSyntaxAt(Text: string; ExpectedOffset: int64);
 begin
   case BigInt.BigInt.Parse(Text) of
     when Ok(_):
-      Assert.Fail($"expected InvalidSyntax for '{Text}'");
+      Assert.Fail($'expected InvalidSyntax for ''{Text}''');
     when Error(const Cause: BigInt.BigIntError):
       case Cause of
         when BigInt.BigIntError.InvalidSyntax(const Offset: int64):
           Assert.Equal(ExpectedOffset, Offset);
         when BigInt.BigIntError.InvalidLimit:
-          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}''');
         when BigInt.BigIntError.DivisionByZero:
-          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}''');
         when BigInt.BigIntError.OutOfRange:
-          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}''');
         when BigInt.BigIntError.LimitExceeded:
-          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}''');
       end case;
   end case;
 end procedure;

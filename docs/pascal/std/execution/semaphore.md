@@ -39,7 +39,7 @@ uses Std.Execution.Semaphore as Semaphore;
 begin
   const Pool: Semaphore.Semaphore := Semaphore.Open(3);
   using const Permits: Semaphore.Permit := Semaphore.Acquire(Pool, 2).Unwrap();
-  Console.WriteLn($"left={Semaphore.Available(Pool)}");
+  Console.WriteLn($'left={Semaphore.Available(Pool)}');
 end;
 
 end program;

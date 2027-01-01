@@ -124,7 +124,7 @@ begin
     '    Units.Frequency.FromHertz(440.0)'#10
     '  ).Unwrap().ToMeters();'#10
     '  Console.WriteLn('#10
-    '    $"c={Light:F0} v={Vel:F1} o={Orbit:F1} q={Heat:F0} i={Current:F1} p={Gauge:F1} d={Image:F2} l={Wave:F4}"'#10
+    '    $''c={Light:F0} v={Vel:F1} o={Orbit:F1} q={Heat:F0} i={Current:F1} p={Gauge:F1} d={Image:F2} l={Wave:F4}'''#10
     '  );'#10
     'end;'#10
     'end program;'#10

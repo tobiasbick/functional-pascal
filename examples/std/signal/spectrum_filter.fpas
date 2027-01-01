@@ -134,15 +134,15 @@ begin
   ).Unwrap();
   const Wavelength: Units.Length := Acoustics.Wavelength(SoundSpeed, PosMetrics.Frequency).Unwrap();
 
-  Console.WriteLn($"block: {FftSize} frames at {SampleRateHz:F0} Hz ({BlockTimeMs:F3} ms)");
+  Console.WriteLn($'block: {FftSize} frames at {SampleRateHz:F0} Hz ({BlockTimeMs:F3} ms)');
   Console.WriteLn(
-    $"tone: bin={PosBin} f={PosMetrics.Frequency.ToHertz():F1} Hz amp={PosMetrics.Amplitude:F3} conj_bin={ConjBin} conj_f={ConjMetrics.SignedFrequencyHertz:F1} Hz conj_neg={ConjMetrics.IsNegativeFrequency}"
+    $'tone: bin={PosBin} f={PosMetrics.Frequency.ToHertz():F1} Hz amp={PosMetrics.Amplitude:F3} conj_bin={ConjBin} conj_f={ConjMetrics.SignedFrequencyHertz:F1} Hz conj_neg={ConjMetrics.IsNegativeFrequency}'
   );
   Console.WriteLn(
-    $"parseval: time={EnergyTime:F2} freq={EnergyFreq:F2} diff={ParsevalDiff:E2}"
+    $'parseval: time={EnergyTime:F2} freq={EnergyFreq:F2} diff={ParsevalDiff:E2}'
   );
   Console.WriteLn(
-    $"acoustics: c={SoundSpeed.ToMetersPerSecond():F2} m/s wavelength={Wavelength.ToMeters():F4} m"
+    $'acoustics: c={SoundSpeed.ToMetersPerSecond():F2} m/s wavelength={Wavelength.ToMeters():F4} m'
   );
 
   // 2. Compare Rectangular and periodic Hann sidelobe leakage on an off-bin 1523.4375 Hz tone.
@@ -160,7 +160,7 @@ begin
   const RectSideDb: float64 := MaxSidelobeRatioDb(RectSpec, 32, 8);
   const HannSideDb: float64 := MaxSidelobeRatioDb(HannSpec, 32, 8);
   Console.WriteLn(
-    $"leakage ({OffBinHz:F4} Hz, |bin-32|>=8): rect={RectSideDb:F2} dB hann={HannSideDb:F2} dB"
+    $'leakage ({OffBinHz:F4} Hz, |bin-32|>=8): rect={RectSideDb:F2} dB hann={HannSideDb:F2} dB'
   );
 
   // 3. Verify streaming stereo BiquadFilter + FirFilter equivalence across irregular chunks.
@@ -242,7 +242,7 @@ begin
   end for;
 
   Console.WriteLn(
-    $"streaming stereo: frames={TotalFrames} tail={TailFrames} max_diff={MaxDiff:F1}"
+    $'streaming stereo: frames={TotalFrames} tail={TailFrames} max_diff={MaxDiff:F1}'
   );
 end;
 

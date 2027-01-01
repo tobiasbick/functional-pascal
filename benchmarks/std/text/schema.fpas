@@ -15,7 +15,7 @@ begin
   ).Unwrap();
   var Text: string := '[0';
   for I: int64 := 1 to Size - 1 do
-    Text := Text + $",{I}.00";
+    Text := Text + $',{I}.00';
   end for;
   const Good: Json.JsonDocument := Json.Parse((Text + ']').ToUtf8Bytes()).Unwrap();
   const Bad: Json.JsonDocument := Json.Parse((Text + ',10e-1]').ToUtf8Bytes()).Unwrap();
@@ -39,7 +39,7 @@ begin
     else
       UniqueNumbers(128, 4)
     end if;
-    Console.WriteLn($"checksum={SumUnique}");
+    Console.WriteLn($'checksum={SumUnique}');
     return;
   end if;
   const Count: int64 := if '--quick' in Process.Arguments() then
@@ -71,7 +71,7 @@ begin
     Sum := Sum + I;
   end for;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

@@ -117,18 +117,18 @@ begin
     when T.Shape.Flat: 'flat';
   end case;
   Console.WriteLn(
-    $"{Backend} {Style} zoom {State.Zoom} built {State.Built} removed {State.Removed}"
+    $'{Backend} {Style} zoom {State.Zoom} built {State.Built} removed {State.Removed}'
   );
   if State.Trip() is Some(_) then
     const Trip: Travel.Journey := State.Trip().Unwrap();
     const Here: T.Cell := Trip.Area.Start();
     Console.WriteLn(
-      $"Traveler {Here.X},{Here.Y} paid {Trip.Paid} remaining {Trip.Area.Budget()} cells {Trip.Area.Entries().Length()}"
+      $'Traveler {Here.X},{Here.Y} paid {Trip.Paid} remaining {Trip.Area.Budget()} cells {Trip.Area.Entries().Length()}'
     );
   end if;
 
   Console.WriteLn(
-    $"Frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls}"
+    $'Frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls}'
   );
 end procedure;
 

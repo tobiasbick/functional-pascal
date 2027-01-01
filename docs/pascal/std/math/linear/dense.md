@@ -33,10 +33,10 @@ begin
   const Samples: Dense.Vector := Dense.Vector.FromArray([1.0, 2.0, 4.0, 5.0]).Unwrap();
   const Fit: Dense.Vector := Dense.SolveLeastSquaresQr(Design, Samples).Unwrap();
 
-  Console.WriteLn($"swaps={Lu.RowExchangeCount()} x1=[{Sol1.Get(0):F1}, {Sol1.Get(1):F1}]");
-  Console.WriteLn($"x2=[{Sol2.Get(0):F1}, {Sol2.Get(1):F1}] res={ScaledRes:F1}");
-  Console.WriteLn($"singular at step 1={RejectedAtStep1}");
-  Console.WriteLn($"qr fit=[{Fit.Get(0):F1}, {Fit.Get(1):F1}]");
+  Console.WriteLn($'swaps={Lu.RowExchangeCount()} x1=[{Sol1.Get(0):F1}, {Sol1.Get(1):F1}]');
+  Console.WriteLn($'x2=[{Sol2.Get(0):F1}, {Sol2.Get(1):F1}] res={ScaledRes:F1}');
+  Console.WriteLn($'singular at step 1={RejectedAtStep1}');
+  Console.WriteLn($'qr fit=[{Fit.Get(0):F1}, {Fit.Get(1):F1}]');
 end;
 
 end program;

@@ -60,13 +60,13 @@ end function;
 procedure ReportPhase(Name: string; Summary: PhaseSummary);
 begin
   const Ms: float64 := (cast Summary.ElapsedNs as float64) / 1000000.0;
-  Console.WriteLn($"phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}");
+  Console.WriteLn($'phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}');
 end procedure;
 
 procedure ReportError(Name: string; Value: float64);
 begin
   const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
-  Console.WriteLn($"error={Name} max={Formatted}");
+  Console.WriteLn($'error={Name} max={Formatted}');
 end procedure;
 
 function BearingRadiansOrZero(Bearing: Geo.BearingResult): float64;
@@ -126,7 +126,7 @@ begin
     when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
       InitBearing := Azimuth;
     when Geo.BearingResult.Undefined(_):
-      panic($"direct route {Pair.Name} has undefined initial bearing");
+      panic($'direct route {Pair.Name} has undefined initial bearing');
   end case;
 
   return DirectRoute(
@@ -314,7 +314,7 @@ begin
   end for;
 
   if MaxPosErr > 1.0e-3 then
-    panic($"geodesic_direct_batch round-trip position error too large: {MaxPosErr}");
+    panic($'geodesic_direct_batch round-trip position error too large: {MaxPosErr}');
   end if;
 
   const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
@@ -468,13 +468,13 @@ begin
   Check := AddChecksumInt(Check, InverseRes.Checksum);
   Check := AddChecksumInt(Check, DirectRes.Phase.Checksum);
   Check := AddChecksumInt(Check, EcefRes.Checksum);
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 
   if Detail then
     const TotalNs: uint64 := SphereRes.ElapsedNs + InverseRes.ElapsedNs +
       DirectRes.Phase.ElapsedNs + EcefRes.ElapsedNs;
     const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
-    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    Console.WriteLn($'elapsed_ms={TotalMs:F4}');
     ReportPhase('spherical_batch', SphereRes);
     ReportPhase('geodesic_inverse_batch', InverseRes);
     ReportPhase('geodesic_direct_batch', DirectRes.Phase);

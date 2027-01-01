@@ -479,7 +479,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Consumer as Api; uses Std.Console as Console; '#10
-    'begin Console.WriteLn($"value={Api.Read()}"); end; end program;'
+    'begin Console.WriteLn($''value={Api.Read()}''); end; end program;'
   );
   Harness.Write(
     Home, 'app.fpasproj',
@@ -607,7 +607,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program ObjDemo; uses Consumer as Api; uses Std.Console as Console; '#10
-    'begin Console.WriteLn($"v={Api.Read()}"); end; end program;'
+    'begin Console.WriteLn($''v={Api.Read()}''); end; end program;'
   );
   Harness.Write(
     Home, 'app.fpasproj',
@@ -687,7 +687,7 @@ begin
 
   // Both anonymous routines have the same generated name and signature. Only one is live per build.
   const Main: string := 'program Demo; uses Lib as Api; uses Std.Console as Console;'#10
-    'begin Console.WriteLn($"v={Api.Value()}"); end; end program;';
+    'begin Console.WriteLn($''v={Api.Value()}''); end; end program;';
   const Build: array of string := ['build', '--cache-dir', 'cache', 'app.fpasproj', 'demo.exe'];
   Harness.Write(Home, 'main.fpas', Main);
   discard Harness.Compiler(Home, Build, 0);
@@ -724,7 +724,7 @@ begin
   // Value is a cross-routine tail call in serial builds. Add can run in either mode.
   const Main: string := 'program Demo; uses Lib as Api; uses Std.Console as Console; begin '#10
     'const A: int64 := 1; const B: int64 := 2;'#10
-    'Console.WriteLn($"v={Api.Value() + Api.Add(A) + B}"); end; end program;';
+    'Console.WriteLn($''v={Api.Value() + Api.Add(A) + B}''); end; end program;';
   const Worker: string := Strings.Replace(
     Main, 'const A: int64 := 1; const B: int64 := 2;',
     'parallel const A: int64 := 3; const B: int64 := 4; end parallel;'
@@ -896,7 +896,7 @@ begin
     '  var A: Outer := Outer(Box := Inner(Text := ''init''));'#10
     '  const S: Outer := A;'#10
     '  SetOuter(var A, ''changed'');'#10
-    '  Console.WriteLn($"s={S.Box.Text} a={A.Box.Text}");'#10
+    '  Console.WriteLn($''s={S.Box.Text} a={A.Box.Text}'');'#10
     'end; end program;'#10
   );
   discard Harness.Compiler(Home, ['build', '--cache-max-mb', '0', 'snap.fpas', 'snap.exe'], 0);
@@ -940,7 +940,7 @@ begin
     '  Bump(var Counter, 2);'#10
     '  const Fn: function(): int64 := function(): int64 begin return LocalAdd(Counter); end function;'#10
     '  const Score: int64 := Fn() + Wrap(Tag, 4);'#10
-    '  Console.WriteLn($"{Tag}={Score}");'#10
+    '  Console.WriteLn($''{Tag}={Score}'');'#10
     'end procedure;'#10
     'end unit;'#10
   );
@@ -992,7 +992,7 @@ begin
     '  Bump(var Counter, 2);'#10
     '  const Fn: function(): int64 := function(): int64 begin return LocalAdd(Counter); end function;'#10
     '  const Score: int64 := Fn() + Wrap(Tag, 4);'#10
-    '  Console.WriteLn($"{Tag}={Score}");'#10
+    '  Console.WriteLn($''{Tag}={Score}'');'#10
     'end procedure;'#10
     'end unit;'#10
   );
@@ -1258,7 +1258,7 @@ begin
     '    end case;'#10
     '    if UseForeign then discard ExtPing(); end if;'#10
     '  end;'#10
-    '  Console.WriteLn($"{Tag}:{ReleasedCount}");'#10
+    '  Console.WriteLn($''{Tag}:{ReleasedCount}'');'#10
     'end procedure;'#10
     'end unit;'#10
   );
@@ -1350,7 +1350,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Std.Console as Console; uses Mid as M;'#10
-    'begin Console.WriteLn($"{M.Run(3)}"); end; end program;'#10
+    'begin Console.WriteLn($''{M.Run(3)}''); end; end program;'#10
   );
 
   discard Harness.Compiler(
@@ -1448,7 +1448,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Std.Console as Console; uses UnitB as B;'#10
-    'begin Console.WriteLn($"main:{B.GetB()}"); end; end program;'#10
+    'begin Console.WriteLn($''main:{B.GetB()}''); end; end program;'#10
   );
 
   discard Harness.Compiler(
@@ -1521,7 +1521,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Client as C; uses Std.Console as Console;'#10
-    'begin Console.WriteLn($"{C.Get()}"); end; end program;'#10
+    'begin Console.WriteLn($''{C.Get()}''); end; end program;'#10
   );
 
   for Output: string in ['cold.exe', 'warm.exe'] do
@@ -1641,7 +1641,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Std.Console as Console; uses Bridge as B;'#10
-    'begin Console.WriteLn($"{B.Call()}"); end; end program;'#10
+    'begin Console.WriteLn($''{B.Call()}''); end; end program;'#10
   );
 
   discard Harness.Compiler(
@@ -1700,7 +1700,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Std.Console as Console; uses Middle as M;'#10
-    'begin Console.WriteLn($"{M.Compute()}"); end; end program;'#10
+    'begin Console.WriteLn($''{M.Compute()}''); end; end program;'#10
   );
 
   discard Harness.Compiler(
@@ -1831,7 +1831,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Std.Console as Console; uses AtomBox as A;'#10
-    'begin Console.WriteLn($"{A.ReadBack(11)}"); end; end program;'#10
+    'begin Console.WriteLn($''{A.ReadBack(11)}''); end; end program;'#10
   );
 
   discard Harness.Compiler(
@@ -1904,7 +1904,7 @@ begin
   Harness.Write(
     Home, 'main.fpas',
     'program Demo; uses Std.Console as Console; uses UnitA as A;'#10
-    'begin Console.WriteLn($"{A.Top()}"); end; end program;'#10
+    'begin Console.WriteLn($''{A.Top()}''); end; end program;'#10
   );
 
   discard Harness.Compiler(

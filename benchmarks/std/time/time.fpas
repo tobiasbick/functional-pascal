@@ -214,7 +214,7 @@ begin
     panic('Unknown time benchmark case: ' + Name);
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

@@ -127,7 +127,7 @@ begin
     '      Count := Count + 1;'#10
     '    end if;'#10
     '  end for;'#10
-    '  Console.WriteLn($"ok={Count}");'#10
+    '  Console.WriteLn($''ok={Count}'');'#10
     'end;'#10
     'end program;'#10
   );
@@ -174,7 +174,7 @@ begin
     '      Count := Count + 1;'#10
     '    end if;'#10
     '  end for;'#10
-    '  Console.WriteLn($"ok={Count}");'#10
+    '  Console.WriteLn($''ok={Count}'');'#10
     'end;'#10
     'end program;'#10
   );
@@ -498,7 +498,7 @@ begin
     '    Vec.Force3.FromNewtons(4.0, -5.0, 6.0)'#10
     '  ).Unwrap();'#10
     '  Console.WriteLn('#10
-    '    $"ok w3={Work3Val.ToJoules():F1} t3=({Torque3Val.X().ToNewtonMeters():F1},{Torque3Val.Y().ToNewtonMeters():F1},{Torque3Val.Z().ToNewtonMeters():F1})"'#10
+    '    $''ok w3={Work3Val.ToJoules():F1} t3=({Torque3Val.X().ToNewtonMeters():F1},{Torque3Val.Y().ToNewtonMeters():F1},{Torque3Val.Z().ToNewtonMeters():F1})'''#10
     '  );'#10
     'end;'#10
     'end program;'#10

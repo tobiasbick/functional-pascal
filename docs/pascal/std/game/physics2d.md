@@ -27,13 +27,13 @@ begin
 
   const Landing: P.Motion := World.Step(Start).Unwrap();
   var Actor: P.Body := Landing.Body;
-  Console.WriteLn($"Landed at {Actor.Bounds.X},{Actor.Bounds.Y}");
+  Console.WriteLn($'Landed at {Actor.Bounds.X},{Actor.Bounds.Y}');
   if Landing.Touches(P.Side.Floor) then
     Actor.Velocity.Y := -8;
   end if;
 
   const Next: P.Motion := World.Step(Actor).Unwrap();
-  Console.WriteLn($"Jumped to {Next.Body.Bounds.X},{Next.Body.Bounds.Y}");
+  Console.WriteLn($'Jumped to {Next.Body.Bounds.X},{Next.Body.Bounds.Y}');
 end;
 
 end program;
@@ -155,7 +155,7 @@ begin
     Bounds := P.Box(X := -8, Y := 4, Width := 4, Height := 8), Velocity := P.Vector(X := 64)
   );
   const Stop: P.Motion := World.Step(Actor).Unwrap();
-  Console.WriteLn($"Left {Stop.Body.Bounds.X} right {Stop.Body.Bounds.Right()}");
+  Console.WriteLn($'Left {Stop.Body.Bounds.X} right {Stop.Body.Bounds.Right()}');
 end;
 
 end program;

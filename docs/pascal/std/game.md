@@ -133,7 +133,7 @@ end function;
 function View(Previous: int64; Current: int64; Fraction: float64): string;
 requires Fraction = 1.0;
 begin
-  return $"Player {Current}";
+  return $'Player {Current}';
 end function;
 
 begin

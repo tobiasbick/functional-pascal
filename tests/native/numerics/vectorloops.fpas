@@ -37,7 +37,7 @@ begin
   const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
   const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
   if Result.Status <> Child.ExitStatus.Exited(ExpectedExit) then
-    Assert.Fail($"Unexpected exit status for simd={Simd}: stdout={Out} stderr={Err}");
+    Assert.Fail($'Unexpected exit status for simd={Simd}: stdout={Out} stderr={Err}');
   end if;
 
   return Harness.Execution(Output := Out, Diagnostic := Err);

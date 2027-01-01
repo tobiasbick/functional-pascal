@@ -151,7 +151,7 @@ begin
     discard Host.Send(var State, Request).Unwrap();
     const Pass: Batch := Host.Pump(var State, 0).Unwrap();
     for Item: Game.Effect of string in Host.TakeLive(var Cursor, Pass) do
-      Console.WriteLn($"{Item.Step}/{Item.Sequence} {Item.Value}");
+      Console.WriteLn($'{Item.Step}/{Item.Sequence} {Item.Value}');
     end for;
   end for;
 

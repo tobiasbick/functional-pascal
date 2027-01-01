@@ -25,10 +25,10 @@ begin
   ) is Error(Stoichiometry.ChemistryError.ImpossibleEquation);
 
   Console.WriteLn(
-    $"reactants=[{Eq.ReactantCoefficients[0]}, {Eq.ReactantCoefficients[1]}] products=[{Eq.ProductCoefficients[0]}, {Eq.ProductCoefficients[1]}]"
+    $'reactants=[{Eq.ReactantCoefficients[0]}, {Eq.ReactantCoefficients[1]}] products=[{Eq.ProductCoefficients[0]}, {Eq.ProductCoefficients[1]}]'
   );
   Console.WriteLn(
-    $"checks={Eq.ElementChecks.Length()} ambiguous={Ambiguous} impossible={Impossible}"
+    $'checks={Eq.ElementChecks.Length()} ambiguous={Ambiguous} impossible={Impossible}'
   );
 end;
 

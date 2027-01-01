@@ -99,9 +99,9 @@ begin
     '  var Snap1: dict of string to array of string := [:];'#10 +
     '  var Snap2: dict of string to ManagedRec := [:];'#10 +
     '  for I: int64 := 0 to 120 do'#10 +
-    '    const K: string := $"key-{I}";'#10 +
-    '    DictArr[K] := [$"v-{I}", $"w-{I}"];'#10 +
-    '    DictRec[K] := ManagedRec(Name := $"rec-{I}", Items := [I, I * 2]);'#10 +
+    '    const K: string := $''key-{I}'';'#10 +
+    '    DictArr[K] := [$''v-{I}'', $''w-{I}''];'#10 +
+    '    DictRec[K] := ManagedRec(Name := $''rec-{I}'', Items := [I, I * 2]);'#10 +
     '    if I = 15 then Snap1 := DictArr; elsif I = 35 then Snap2 := DictRec; end if;'#10 +
     '  end for;'#10 +
     '  DictArr[''key-15''] := [''mutated-15''];'#10 +
@@ -119,15 +119,15 @@ begin
     'end procedure;'#10 +
     'function MakeClosurePin(Id: int64): C.Pinned of VisitFn;'#10 +
     'begin'#10 +
-    '  const Tag: string := $"pin-{Id}";'#10 +
-    '  const Fn: VisitFn := function(Index: int64): string begin return $"{Tag}:{Index}"; end function;'#10 +
+    '  const Tag: string := $''pin-{Id}'';'#10 +
+    '  const Fn: VisitFn := function(Index: int64): string begin return $''{Tag}:{Index}''; end function;'#10 +
     '  return C.Pin(Fn);'#10 +
     'end function;'#10 +
     'procedure CheckPinList(Handles: array of cpointer of C.Untyped; BaseId: int64);'#10 +
     'begin'#10 +
     '  for I: int64 := 0 to Handles.Length() - 1 do'#10 +
     '    const Recalled: VisitFn := C.Recall(Handles[I]);'#10 +
-    '    if Recalled(I) <> $"{''pin''}-{BaseId + I}:{I}" then panic(''pin recall mismatch''); end if;'#10 +
+    '    if Recalled(I) <> $''{''pin''}-{BaseId + I}:{I}'' then panic(''pin recall mismatch''); end if;'#10 +
     '  end for;'#10 +
     'end procedure;'#10 +
     'procedure WithPins(Index: int64; Count: int64; BaseId: int64; var Handles: array of cpointer of C.Untyped; CheckAlso: array of cpointer of C.Untyped; AlsoBase: int64);'#10 +
@@ -162,10 +162,10 @@ begin
     '          for Round: int64 := 0 to 15 do'#10 +
     '            using const P: C.Pinned of VisitFn := MakeClosurePin(W * 1000 + Round);'#10 +
     '            const Fn: VisitFn := C.Recall(P.Handle());'#10 +
-    '            if Fn(Round) <> $"pin-{W * 1000 + Round}:{Round}" then return Ok(false); end if;'#10 +
+    '            if Fn(Round) <> $''pin-{W * 1000 + Round}:{Round}'' then return Ok(false); end if;'#10 +
     '          end for;'#10 +
     '          return Ok(true);'#10 +
-    '        end function, Threads.Options(Name := $"pin-{W}"))];'#10 +
+    '        end function, Threads.Options(Name := $''pin-{W}''))];'#10 +
     '      end for;'#10 +
     '      for H: Threads.Handle of (boolean, ProbeErr) in Handles do'#10 +
     '        if Threads.Join(H) <> Some(Ok(true)) then return Ok(false); end if;'#10 +
@@ -204,11 +204,11 @@ begin
     '  const I64Zero: int64 := 0; const I64Neg1: int64 := -1;'#10 +
     '  const I64Min: int64 := -9223372036854775808; const U64Max: uint64 := 18446744073709551615;'#10 +
     '  const F32Sci: float32 := 1.25e-10; const F64Large: float64 := 1.7976931348623157e308;'#10 +
-    '  if ($"{I8Min}" <> ''-128'') or ($"{U8Max}" <> ''255'') then panic(''8-bit display''); end if;'#10 +
-    '  if ($"{I16Min}" <> ''-32768'') or ($"{U16Max}" <> ''65535'') then panic(''16-bit display''); end if;'#10 +
-    '  if ($"{I32Min}" <> ''-2147483648'') or ($"{U32Max}" <> ''4294967295'') then panic(''32-bit display''); end if;'#10 +
-    '  if ($"{I64Zero}" <> ''0'') or ($"{I64Neg1}" <> ''-1'') or ($"{I64Min}" <> ''-9223372036854775808'') or ($"{U64Max}" <> ''18446744073709551615'') then panic(''64-bit display''); end if;'#10 +
-    '  if ($"{F32Sci}" <> ''1.25e-10'') or ($"{F64Large}" <> ''1.7976931348623157e+308'') then panic(''float display''); end if;'#10 +
+    '  if ($''{I8Min}'' <> ''-128'') or ($''{U8Max}'' <> ''255'') then panic(''8-bit display''); end if;'#10 +
+    '  if ($''{I16Min}'' <> ''-32768'') or ($''{U16Max}'' <> ''65535'') then panic(''16-bit display''); end if;'#10 +
+    '  if ($''{I32Min}'' <> ''-2147483648'') or ($''{U32Max}'' <> ''4294967295'') then panic(''32-bit display''); end if;'#10 +
+    '  if ($''{I64Zero}'' <> ''0'') or ($''{I64Neg1}'' <> ''-1'') or ($''{I64Min}'' <> ''-9223372036854775808'') or ($''{U64Max}'' <> ''18446744073709551615'') then panic(''64-bit display''); end if;'#10 +
+    '  if ($''{F32Sci}'' <> ''1.25e-10'') or ($''{F64Large}'' <> ''1.7976931348623157e+308'') then panic(''float display''); end if;'#10 +
     'end procedure;'#10 +
     'begin'#10 +
     '  if ''global-conflict'' in Process.Arguments() then'#10 +
@@ -272,7 +272,7 @@ begin
     '            if Random.RandomBytes(64).Unwrap().Length() <> 64 then return Ok(false); end if;'#10 +
     '          end for;'#10 +
     '          return Ok(true);'#10 +
-    '        end function, Threads.Options(Name := $"w-{W}"))];'#10 +
+    '        end function, Threads.Options(Name := $''w-{W}''))];'#10 +
     '      end for;'#10 +
     '      for H: Threads.Handle of (boolean, Err) in Handles do'#10 +
     '        if Threads.Join(H) <> Some(Ok(true)) then return Ok(false); end if;'#10 +

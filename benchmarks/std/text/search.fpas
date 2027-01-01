@@ -85,7 +85,7 @@ begin
       panic('Unknown search case');
   end case;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

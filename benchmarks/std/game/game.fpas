@@ -272,7 +272,7 @@ function MakeMultiWindowPage(): Ui.Page;
 begin
   var Controls: array of Ui.Control := [];
   for WIdx: int64 := 0 to 5 do
-    const WinId: string := $"win-{WIdx}";
+    const WinId: string := $'win-{WIdx}';
     const X: int32 := cast (16 + (WIdx mod 3) * 380) as int32;
     const Y: int32 := cast (20 + (WIdx div 3) * 320) as int32;
     Controls := Controls + [
@@ -280,26 +280,26 @@ begin
         Id := WinId,
         Kind := Ui.Kind.Window,
         Box := G.Rect(X := X, Y := Y, Width := 340, Height := 280),
-        Text := $"Window {WIdx}",
+        Text := $'Window {WIdx}',
         Draggable := true,
         Closable := true
       ),
       Ui.Control(
-        Id := $"{WinId}-lbl",
+        Id := $'{WinId}-lbl',
         Kind := Ui.Kind.Label,
         Parent := WinId,
         Box := G.Rect(X := 10, Y := 8, Width := 300, Height := 20),
-        Text := $"Status panel #{WIdx}"
+        Text := $'Status panel #{WIdx}'
       ),
       Ui.Control(
-        Id := $"{WinId}-btn",
+        Id := $'{WinId}-btn',
         Kind := Ui.Kind.Button,
         Parent := WinId,
         Box := G.Rect(X := 10, Y := 36, Width := 160, Height := 28),
         Text := 'Apply'
       ),
       Ui.Control(
-        Id := $"{WinId}-list",
+        Id := $'{WinId}-list',
         Kind := Ui.Kind.List,
         Parent := WinId,
         Box := G.Rect(X := 10, Y := 72, Width := 300, Height := 160),
@@ -381,7 +381,7 @@ begin
     RunNav(Quick)
   end if;
 
-  Console.WriteLn($"checksum={Checksum}");
+  Console.WriteLn($'checksum={Checksum}');
 end;
 
 end program;

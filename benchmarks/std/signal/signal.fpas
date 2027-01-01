@@ -215,7 +215,7 @@ begin
   end for;
 
   if (ParsevalRelErr > 1.0e-12) or (MaxErr > 1.0e-12) then
-    panic($"FFT accuracy check failed: parseval={ParsevalRelErr} max_err={MaxErr}");
+    panic($'FFT accuracy check failed: parseval={ParsevalRelErr} max_err={MaxErr}');
   end if;
 
   var Check: int64 := 0;
@@ -264,7 +264,7 @@ begin
 
   const MeanAmp: float64 := AmpAcc / (cast Iterations as float64);
   if Math.Abs(MeanAmp - 0.375) > 1.0e-3 then
-    panic($"window_analysis bin {ToneBin} amplitude mismatch: {MeanAmp}");
+    panic($'window_analysis bin {ToneBin} amplitude mismatch: {MeanAmp}');
   end if;
 
   var Check: int64 := 0;
@@ -384,14 +384,14 @@ end function;
 procedure ReportThroughput(Name: string; Iters: int64; ElapsedNs: uint64);
 begin
   const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
-  Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+  Console.WriteLn($'phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}');
 end procedure;
 
 procedure ReportStreaming(Name: string; Res: StreamingResult);
 begin
   const Ms: float64 := (cast Res.ElapsedNs as float64) / 1000000.0;
   Console.WriteLn(
-    $"phase={Name} ms={Ms:F4} ns={Res.ElapsedNs} blocks={Res.BlockCount} median_ns={Res.MedianNs} p99_ns={Res.P99Ns} max_ns={Res.MaxNs} late={Res.LateCount}"
+    $'phase={Name} ms={Ms:F4} ns={Res.ElapsedNs} blocks={Res.BlockCount} median_ns={Res.MedianNs} p99_ns={Res.P99Ns} max_ns={Res.MaxNs} late={Res.LateCount}'
   );
 end procedure;
 
@@ -406,10 +406,10 @@ begin
     Res.RoundTripMaxError,
     Format.RealStyle.Scientific(6)
   );
-  Console.WriteLn($"elapsed_ms={Ms:F4}");
+  Console.WriteLn($'elapsed_ms={Ms:F4}');
   ReportThroughput(Name, Res.Iterations, Res.ElapsedNs);
-  Console.WriteLn($"error=fft_parseval_rel max={ParsevalText}");
-  Console.WriteLn($"error=fft_roundtrip_max max={RoundTripText}");
+  Console.WriteLn($'error=fft_parseval_rel max={ParsevalText}');
+  Console.WriteLn($'error=fft_roundtrip_max max={RoundTripText}');
 end procedure;
 
 begin
@@ -430,7 +430,7 @@ begin
     const Plan16k: Transforms.FftPlan := Transforms.FftPlan.Create(Len16k).Unwrap();
     var Spec16k: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(Len16k).Unwrap();
     const Res: FftResult := RunFftRoundTrip(Plan16k, Input16k, Bin16k, var Spec16k, Iters);
-    Console.WriteLn($"checksum={Res.Checksum}");
+    Console.WriteLn($'checksum={Res.Checksum}');
     if Detail then
       PrintFftDetail('fft_16k_roundtrip', Res);
     end if;
@@ -459,9 +459,9 @@ begin
       var FirBlockTimes,
       FirBlocks
     );
-    Console.WriteLn($"checksum={Res.Checksum}");
+    Console.WriteLn($'checksum={Res.Checksum}');
     if Detail then
-      Console.WriteLn($"setup_ns={SetupNs} delay_bytes={FirTapCount * StereoChannels * 8}");
+      Console.WriteLn($'setup_ns={SetupNs} delay_bytes={FirTapCount * StereoChannels * 8}');
       ReportStreaming('fir_64tap_stereo_256', Res);
     end if;
 
@@ -502,9 +502,9 @@ begin
       var BiquadBlockTimes,
       BiquadBlocks
     );
-    Console.WriteLn($"checksum={Res.Checksum}");
+    Console.WriteLn($'checksum={Res.Checksum}');
     if Detail then
-      Console.WriteLn($"setup_ns={SetupNs} delay_bytes={2 * StereoChannels * 8}");
+      Console.WriteLn($'setup_ns={SetupNs} delay_bytes={2 * StereoChannels * 8}');
       ReportStreaming('biquad_stereo_256', Res);
     end if;
 
@@ -529,7 +529,7 @@ begin
       var ConvOutput,
       ConvIters
     );
-    Console.WriteLn($"checksum={Res.Checksum}");
+    Console.WriteLn($'checksum={Res.Checksum}');
     if Detail then
       ReportThroughput('direct_convolve_1024x64', Res.Iterations, Res.ElapsedNs);
     end if;
@@ -569,7 +569,7 @@ begin
   var Check: int64 := 0;
   Check := AddChecksumInt(Check, FftRes.Checksum);
   Check := AddChecksumInt(Check, WinRes.Checksum);
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 
   if Detail then
     PrintFftDetail('fft_1024_roundtrip', FftRes);

@@ -38,7 +38,7 @@ begin
   const Page: Ui.Page := Ui.Page(Controls := [Guide]);
   const Layout: Ui.Layout := Ui.Arrange(Page, View, Owner.Snapshot()).Unwrap();
   const Scene: S.Scene := Ui.Draw(S.Scene(), Layout, Owner.Snapshot()).Unwrap();
-  Console.WriteLn($"HUD sprites {Scene.Hud.Length()}");
+  Console.WriteLn($'HUD sprites {Scene.Hud.Length()}');
   const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View));
   if Ui.Present(var Owner, Layout, Report) then
     const Down: W.Event := W.Event(

@@ -52,7 +52,7 @@ begin
   const Gate: Barrier.Latch := Barrier.OpenLatch(2);
   discard Barrier.CountDown(Gate);
   const Opened: boolean := Barrier.CountDown(Gate);
-  Console.WriteLn($"opened={Opened}");
+  Console.WriteLn($'opened={Opened}');
 end;
 
 end program;

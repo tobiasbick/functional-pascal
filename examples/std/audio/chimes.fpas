@@ -173,7 +173,7 @@ begin
           Console.WriteErrorLn(Fs.Describe('create', Path, Problem));
           Process.SetExitCode(1);
         when Ok(const Written: uint64):
-          Console.WriteLn($"Harbor Chimes · {Beat * Melody.Length()} frames · {Written} bytes");
+          Console.WriteLn($'Harbor Chimes · {Beat * Melody.Length()} frames · {Written} bytes');
       end case;
   end case;
 end procedure;

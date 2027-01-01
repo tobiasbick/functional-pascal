@@ -130,7 +130,7 @@ begin
   const Median: uint64 := Arrays.Sort(Total)[Samples div 2];
   const Net: uint64 := Arrays.Sort(Work)[Samples div 2];
   Console.WriteLn(
-    $"sdf={Sdf} size={StartSize.Width}x{StartSize.Height} scale={Halves}/2 glyphs={Count} frame_ns={Median} work_ns={Net}"
+    $'sdf={Sdf} size={StartSize.Width}x{StartSize.Height} scale={Halves}/2 glyphs={Count} frame_ns={Median} work_ns={Net}'
   );
   discard try G.ReleaseTexture(Renderer, Key);
   return Ok(true);

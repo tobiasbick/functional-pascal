@@ -16,7 +16,7 @@ begin
   const Parts: BigInt.DivRemResult := A.DivRem(B).Unwrap();
   const Text: string := Parts.Quotient.ToDecimal().Unwrap();
   const RemText: string := Parts.Remainder.ToDecimal().Unwrap();
-  Console.WriteLn($"q={Text} r={RemText}");
+  Console.WriteLn($'q={Text} r={RemText}');
 end;
 
 end program;

@@ -137,7 +137,7 @@ begin
   if Process.Arguments().Length() = 0 then
     discard Threads.Run(Exercise, 1).Unwrap();
   else
-    Console.WriteLn($"{CurrentId()}");
+    Console.WriteLn($'{CurrentId()}');
     Sleep(20000);
   end if;
 end;

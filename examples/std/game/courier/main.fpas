@@ -234,25 +234,25 @@ procedure Print(Stats: Desktop.Statistics);
 begin
   const Audio: Desktop.AudioStatistics := Stats.Audio;
   Console.WriteLn(
-    $"Frames {Stats.Frames} retries {Stats.Retries} wakes {Stats.Wakes} live {Stats.Effects} history {Stats.Historical}"
+    $'Frames {Stats.Frames} retries {Stats.Retries} wakes {Stats.Wakes} live {Stats.Effects} history {Stats.Historical}'
   );
   Console.WriteLn(
-    $"Audio submitted {Audio.Submitted} started {Audio.Started} ended {Audio.Ended} muted {Audio.Muted} failures {Audio.Failures}"
+    $'Audio submitted {Audio.Submitted} started {Audio.Started} ended {Audio.Ended} muted {Audio.Muted} failures {Audio.Failures}'
   );
   Console.WriteLn(
-    $"Uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls} buffer {Stats.PeakBufferBytes} bytes"
+    $'Uploads {Stats.Uploads} peak sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls} buffer {Stats.PeakBufferBytes} bytes'
   );
-  Console.WriteLn($"Sound adjustments {Audio.Adjustments} dropped {Audio.Dropped}");
+  Console.WriteLn($'Sound adjustments {Audio.Adjustments} dropped {Audio.Dropped}');
   Console.WriteLn(
-    $"Update ns {Stats.UpdateNs} peak pass {Stats.PeakUpdateNs} draw ns {Stats.DrawNs} debt {Stats.PeakDebt} queue {Stats.PeakPending}"
+    $'Update ns {Stats.UpdateNs} peak pass {Stats.PeakUpdateNs} draw ns {Stats.DrawNs} debt {Stats.PeakDebt} queue {Stats.PeakPending}'
   );
   Console.WriteLn(
-    $"Single ticks {Stats.TickSamples} total ns {Stats.TickNs} peak ns {Stats.PeakTickNs}"
+    $'Single ticks {Stats.TickSamples} total ns {Stats.TickNs} peak ns {Stats.PeakTickNs}'
   );
-  Console.WriteLn($"Voices {Audio.Active} peak {Audio.PeakVoices} mixer blocks {Audio.MixBlocks}");
+  Console.WriteLn($'Voices {Audio.Active} peak {Audio.PeakVoices} mixer blocks {Audio.MixBlocks}');
   if Audio.Output is Some(_) then
     const Info: A.OutputInfo := Audio.Output.Unwrap();
-    Console.WriteLn($"Output {Client(Info.Endpoint.Id)} {Info.SampleRate} Hz");
+    Console.WriteLn($'Output {Client(Info.Endpoint.Id)} {Info.SampleRate} Hz');
   end if;
 
   if Audio.LastFailure is Some(_) then
@@ -320,9 +320,9 @@ begin
       const X: int32 := Course.Pixel(Model.Motion.Body.Bounds.X + 40);
       const Y: int32 := Course.Pixel(Model.Motion.Body.Bounds.Bottom());
       Console.WriteLn(
-        $"{Protocol(Answer.Counters.Desktop)} jump zoom {Zoom} steps {Answer.Step} position {X},{Y}"
+        $'{Protocol(Answer.Counters.Desktop)} jump zoom {Zoom} steps {Answer.Step} position {X},{Y}'
       );
-      Console.WriteLn($"Landings {Model.Landings} last {Model.Landed} delivered {Model.Delivered}");
+      Console.WriteLn($'Landings {Model.Landings} last {Model.Landed} delivered {Model.Delivered}');
       Print(Answer.Counters);
       if Once and not Jumps.Complete(Model) then
         Console.WriteErrorLn('The automatic delivery did not finish.');
@@ -346,7 +346,7 @@ begin
   case Desktop.Run(Demo, Options(Args, Once)) of
     when Ok(const Answer: Desktop.Report of Route.Walker):
       Console.WriteLn(
-        $"{Protocol(Answer.Counters.Desktop)} steps {Answer.Step} position {Answer.Model.X} contacts {Answer.Model.Steps}"
+        $'{Protocol(Answer.Counters.Desktop)} steps {Answer.Step} position {Answer.Model.X} contacts {Answer.Model.Steps}'
       );
       Print(Answer.Counters);
     when Error(const Problem: Desktop.DesktopError):

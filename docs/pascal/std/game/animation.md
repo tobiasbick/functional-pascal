@@ -49,7 +49,7 @@ begin
   ).Unwrap();
   for Tick: int64 := 0 to 3 do
     const Pose: A.Pose := Walk.Sample(Tick);
-    Console.WriteLn($"{Tick} frame {Pose.Index} at {Pose.Source.X}");
+    Console.WriteLn($'{Tick} frame {Pose.Index} at {Pose.Source.X}');
   end for;
 end;
 

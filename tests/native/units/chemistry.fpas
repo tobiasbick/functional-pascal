@@ -87,7 +87,7 @@ begin
     '    [''H2O'']'#10
     '  ).Unwrap();'#10
     '  Console.WriteLn('#10
-    '    $"z={Count} c={Carbon12.MassNumber} a={Water.TotalAtoms} mr={WaterMass.RelativeBounds.Lower():F5} m={Conc.ToMolesPerLiter().Unwrap():F2} s={Eq.ReactantCoefficients[0]}:{Eq.ReactantCoefficients[1]}:{Eq.ProductCoefficients[0]}"'#10
+    '    $''z={Count} c={Carbon12.MassNumber} a={Water.TotalAtoms} mr={WaterMass.RelativeBounds.Lower():F5} m={Conc.ToMolesPerLiter().Unwrap():F2} s={Eq.ReactantCoefficients[0]}:{Eq.ReactantCoefficients[1]}:{Eq.ProductCoefficients[0]}'''#10
     '  );'#10
     'end;'#10
     'end program;'#10

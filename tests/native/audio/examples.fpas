@@ -67,7 +67,7 @@ begin
     const Available: int64 := Frames - Chunk.Starved;
     for I: int64 := 0 to 2 * Available - 1 do
       if Samples[2 * Start + I] <> Chunk.Samples[I] then
-        panic($"Unexpected sample at {2 * Start + I}");
+        panic($'Unexpected sample at {2 * Start + I}');
       end if;
     end for;
 

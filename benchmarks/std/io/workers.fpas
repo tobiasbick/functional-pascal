@@ -42,7 +42,7 @@ begin
   using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'bench-workers-').Unwrap();
   const Path: string := Temp.Path(Scratch).Unwrap();
   for I: int64 := 1 to Entries do
-    discard File.WriteText($"{Path}/entry-{I}", '').Unwrap();
+    discard File.WriteText($'{Path}/entry-{I}', '').Unwrap();
   end for;
 
   discard Scan(Path, Entries, 1).Unwrap();
@@ -66,10 +66,10 @@ begin
   end if;
 
   if '--details' in Args then
-    Console.WriteLn($"wall_ns={Elapsed} entries={Entries} rounds={Rounds} workers=4");
+    Console.WriteLn($'wall_ns={Elapsed} entries={Entries} rounds={Rounds} workers=4');
   end if;
 
-  Console.WriteLn($"checksum={Total}");
+  Console.WriteLn($'checksum={Total}');
 end;
 
 end program;

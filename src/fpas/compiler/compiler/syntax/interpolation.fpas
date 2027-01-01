@@ -57,7 +57,7 @@ begin
   var Start: int64 := At;
   while At < Limit do
     const Ch: uint8 := Bytes[At];
-    if Ch = 34 then
+    if Ch = 39 then
       Builder.Append(var Output, Text.Decode(Bytes, Start, At + 1));
       At := At + 2;
       Start := At;

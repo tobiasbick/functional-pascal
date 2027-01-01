@@ -33,7 +33,7 @@ begin
   const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
   const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
   if Result.Status <> Child.ExitStatus.Exited(0) then
-    Assert.Fail($"Unexpected exit status for {Exe} simd={Simd}: stdout={Out} stderr={Err}");
+    Assert.Fail($'Unexpected exit status for {Exe} simd={Simd}: stdout={Out} stderr={Err}');
   end if;
 
   Assert.Equal('', Err);
@@ -214,7 +214,7 @@ begin
     '    panic(''Unexpected Cholesky solution'');'#10
     '  end if;'#10
     '  Console.WriteLn('#10
-    '    $"ok prod=({Prod.Get(0, 0):F1},{Prod.Get(1, 1):F1}) lu1=({X1.Get(0):F6},{X1.Get(1):F6}) lu2=({X2.Get(0):F6},{X2.Get(1):F6}) qr=({QrX.Get(0):F6},{QrX.Get(1):F6}) chol=({CholX.Get(0):F6},{CholX.Get(1):F6},{CholX.Get(2):F6})"'#10
+    '    $''ok prod=({Prod.Get(0, 0):F1},{Prod.Get(1, 1):F1}) lu1=({X1.Get(0):F6},{X1.Get(1):F6}) lu2=({X2.Get(0):F6},{X2.Get(1):F6}) qr=({QrX.Get(0):F6},{QrX.Get(1):F6}) chol=({CholX.Get(0):F6},{CholX.Get(1):F6},{CholX.Get(2):F6})'''#10
     '  );'#10
     'end;'#10
     'end program;'#10

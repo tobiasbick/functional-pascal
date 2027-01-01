@@ -260,7 +260,7 @@ begin
             R.RowStartOffset,
             R.RowStartLine,
             R.RowStartColumn,
-            $"Expected {Expected} fields, found {Actual}"
+            $'Expected {Expected} fields, found {Actual}'
           ),
           var R
         );
@@ -272,7 +272,7 @@ begin
             R.RowStartOffset,
             R.RowStartLine,
             R.RowStartColumn,
-            $"Expected at least {Expected} fields, found {Actual}"
+            $'Expected at least {Expected} fields, found {Actual}'
           ),
           var R
         );
@@ -284,7 +284,7 @@ begin
             R.RowStartOffset,
             R.RowStartLine,
             R.RowStartColumn,
-            $"Expected at most {Expected} fields, found {Actual}"
+            $'Expected at most {Expected} fields, found {Actual}'
           ),
           var R
         );
@@ -511,7 +511,7 @@ begin
             At.Offset,
             At.Line,
             At.Column,
-            $"Duplicate header column '{Name}'"
+            $'Duplicate header column ''{Name}'''
           ),
           var R
         );

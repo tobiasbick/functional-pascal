@@ -51,28 +51,28 @@ begin
   const Precise: Units.Duration := Text.ParseDuration('9007199.254740993 s').Unwrap();
   const Canonical: string := Text.SerializeDuration(Precise);
 
-  Console.WriteLn($"speed = {SpeedLabel}");
-  Console.WriteLn($"distance = {MilesLabel}");
-  Console.WriteLn($"temperature = {WarmedKelvin} ({WarmedFahrenheit})");
-  Console.WriteLn($"power = {Text.SerializePower(LowPower)} vs {Text.SerializePower(HighPower)}");
-  Console.WriteLn($"concentration = {MolarityLiter} ({MolarityCanonical})");
-  Console.WriteLn($"duration = {Canonical}");
+  Console.WriteLn($'speed = {SpeedLabel}');
+  Console.WriteLn($'distance = {MilesLabel}');
+  Console.WriteLn($'temperature = {WarmedKelvin} ({WarmedFahrenheit})');
+  Console.WriteLn($'power = {Text.SerializePower(LowPower)} vs {Text.SerializePower(HighPower)}');
+  Console.WriteLn($'concentration = {MolarityLiter} ({MolarityCanonical})');
+  Console.WriteLn($'duration = {Canonical}');
 
   case Text.ParseLength('5 kg') of
     when Ok(const Parsed: Units.Length):
       Console.WriteLn(Text.SerializeLength(Parsed));
     when Error(Text.UnitParseError.IncompatibleQuantity(const Offset: int64, const Symbol: string, const Expected: string, const Actual: string)):
       Console.WriteLn(
-        $"rejected '{Symbol}' at byte {Offset}: expected {Expected}, got {Actual}"
+        $'rejected ''{Symbol}'' at byte {Offset}: expected {Expected}, got {Actual}'
       );
     when Error(Text.UnitParseError.MalformedNumber(const Offset: int64, const Message: string)):
-      Console.WriteLn($"malformed at byte {Offset}: {Message}");
+      Console.WriteLn($'malformed at byte {Offset}: {Message}');
     when Error(Text.UnitParseError.UnknownUnit(const Offset: int64, const Symbol: string)):
-      Console.WriteLn($"unknown unit '{Symbol}' at byte {Offset}");
+      Console.WriteLn($'unknown unit ''{Symbol}'' at byte {Offset}');
     when Error(Text.UnitParseError.AmbiguousUnit(const Offset: int64, const Symbol: string)):
-      Console.WriteLn($"ambiguous unit '{Symbol}' at byte {Offset}");
+      Console.WriteLn($'ambiguous unit ''{Symbol}'' at byte {Offset}');
     when Error(Text.UnitParseError.OutOfRange(const Offset: int64)):
-      Console.WriteLn($"out of range at byte {Offset}");
+      Console.WriteLn($'out of range at byte {Offset}');
   end case;
 end;
 

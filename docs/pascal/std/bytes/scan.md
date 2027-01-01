@@ -26,7 +26,7 @@ begin
   const Cr: int64 := Scan.UntilEither(Data, 0, 13, 10);
   const Lf: int64 := Scan.UntilEither(Data, 2, 10, 10);
   const EndIndex: int64 := Scan.UntilEither(Data, 3, 13, 10);
-  Console.WriteLn($"{Cr} {Lf} {EndIndex}");
+  Console.WriteLn($'{Cr} {Lf} {EndIndex}');
 end;
 
 end program;

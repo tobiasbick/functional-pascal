@@ -53,7 +53,7 @@ requires Iters > 0;
 begin
   if Detail then
     const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
-    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+    Console.WriteLn($'phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}');
   end if;
 end procedure;
 
@@ -61,7 +61,7 @@ procedure ReportError(Name: string; Value: float64; Detail: boolean);
 begin
   if Detail then
     const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
-    Console.WriteLn($"error={Name} max={Formatted}");
+    Console.WriteLn($'error={Name} max={Formatted}');
   end if;
 end procedure;
 
@@ -199,11 +199,11 @@ begin
   );
 
   if (StreamMeanErr > 1.0e-3) or (StreamVarErr > 1.0e-2) then
-    panic($"RunningStats 1e12 error exceeded limit: mean={StreamMeanErr} var={StreamVarErr}");
+    panic($'RunningStats 1e12 error exceeded limit: mean={StreamMeanErr} var={StreamVarErr}');
   end if;
 
   if (TwoPassMeanErr > 1.0e-6) or (TwoPassVarErr > 1.0e-9) then
-    panic($"Summarize 1e12 error exceeded limit: mean={TwoPassMeanErr} var={TwoPassVarErr}");
+    panic($'Summarize 1e12 error exceeded limit: mean={TwoPassMeanErr} var={TwoPassVarErr}');
   end if;
 
   if (TwoPassLast.Minimum <> Data.ExactMin) or (TwoPassLast.Maximum <> Data.ExactMax) then
@@ -229,11 +229,11 @@ begin
   const NistTwoPassSdRel: float64 := Math.Abs(NistTwoPassSd - NistStdDevCert) / NistStdDevCert;
 
   if (NistStreamMeanRel > 1.0e-12) or (NistTwoPassMeanRel > 1.0e-12) then
-    panic($"NIST NumAcc4 mean rel error exceeded limit: stream={NistStreamMeanRel} two={NistTwoPassMeanRel}");
+    panic($'NIST NumAcc4 mean rel error exceeded limit: stream={NistStreamMeanRel} two={NistTwoPassMeanRel}');
   end if;
 
   if (NistStreamSdRel > 1.0e-5) or (NistTwoPassSdRel > 1.0e-5) then
-    panic($"NIST NumAcc4 stddev rel error exceeded limit: stream={NistStreamSdRel} two={NistTwoPassSdRel}");
+    panic($'NIST NumAcc4 stddev rel error exceeded limit: stream={NistStreamSdRel} two={NistTwoPassSdRel}');
   end if;
 
   ReportError('offset1e12_stream_mean', StreamMeanErr, Detail);
@@ -311,13 +311,13 @@ begin
   end for;
 
   if MaxDiff <> 0.0 then
-    panic($"Quantiles vs QuantileFromSorted mismatch: {MaxDiff}");
+    panic($'Quantiles vs QuantileFromSorted mismatch: {MaxDiff}');
   end if;
 
   // Median of symmetric permutation of [-128..127] around 1e12 is exactly 1e12 - 0.5.
   const MedianErr: float64 := Math.Abs(UnsortedLast[2] - Data.ExactMean);
   if MedianErr <> 0.0 then
-    panic($"Median mismatch on 1e12-offset dataset: {MedianErr}");
+    panic($'Median mismatch on 1e12-offset dataset: {MedianErr}');
   end if;
 
   ReportError('quantiles_sort_diff', MaxDiff, Detail);
@@ -412,7 +412,7 @@ begin
     Math.Max(RssDiff, MaxResidualDiff)
   );
   if MaxRegDiff > 1.0e-11 then
-    panic($"SimpleLinearRegression vs QR mismatch: {MaxRegDiff}");
+    panic($'SimpleLinearRegression vs QR mismatch: {MaxRegDiff}');
   end if;
 
   ReportError('regression_vs_qr', MaxRegDiff, Detail);
@@ -470,13 +470,13 @@ begin
   const NormalTailRef: float64 := NormalUpperTailReference(8.0);
   const NormalTailRelErr: float64 := Math.Abs(LastNormalTail - NormalTailRef) / NormalTailRef;
   if NormalTailRelErr > 1.0e-12 then
-    panic($"Normal.UpperTail(8.0) relative error exceeded 1e-12: {NormalTailRelErr}");
+    panic($'Normal.UpperTail(8.0) relative error exceeded 1e-12: {NormalTailRelErr}');
   end if;
 
   const BinomTailRef: float64 := Binomial100HalfTail80Reference();
   const BinomTailRelErr: float64 := Math.Abs(LastBinomTail - BinomTailRef) / BinomTailRef;
   if BinomTailRelErr > 1.0e-12 then
-    panic($"Binomial(100, 0.5).UpperTail(80) relative error exceeded 1e-12: {BinomTailRelErr}");
+    panic($'Binomial(100, 0.5).UpperTail(80) relative error exceeded 1e-12: {BinomTailRelErr}');
   end if;
 
   if Norm.Cdf(0.0) <> 0.5 then
@@ -486,12 +486,12 @@ begin
   const Binom4: Dist.Binomial := Dist.Binomial.Create(4, 0.5).Unwrap();
   const Binom4Err: float64 := Math.Abs(Binom4.Pmf(2) - 0.375);
   if Binom4Err > 1.0e-14 then
-    panic($"Binomial(4, 0.5).Pmf(2) error exceeded limit: {Binom4Err}");
+    panic($'Binomial(4, 0.5).Pmf(2) error exceeded limit: {Binom4Err}');
   end if;
 
   const UnifMidErr: float64 := Math.Abs((Unif.Cdf(4.0) - Unif.Cdf(0.0)) - 0.5);
   if UnifMidErr > 1.0e-15 then
-    panic($"Uniform middle-half probability error exceeded limit: {UnifMidErr}");
+    panic($'Uniform middle-half probability error exceeded limit: {UnifMidErr}');
   end if;
 
   ReportError('normal_tail8_rel', NormalTailRelErr, Detail);
@@ -582,7 +582,7 @@ begin
   const RefVar: float64 := RefVarAcc.Total();
   const UncErr: float64 := Math.Abs(LastRes.Variance - RefVar) / RefVar;
   if UncErr > 1.0e-12 then
-    panic($"PropagateUncertainty relative error exceeded 1e-12: {UncErr}");
+    panic($'PropagateUncertainty relative error exceeded 1e-12: {UncErr}');
   end if;
 
   // Verify Section 6.3 reference identities outside timed regions.
@@ -649,7 +649,7 @@ begin
   Check := AddChecksumInt(Check, RegRes.Checksum);
   Check := AddChecksumInt(Check, DistRes.Checksum);
   Check := AddChecksumInt(Check, UncRes.Checksum);
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 end;
 
 end program;

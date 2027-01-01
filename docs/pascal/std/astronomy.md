@@ -71,9 +71,9 @@ begin
   const Dy: float64 := Full.Position.Y().ToMeters();
   const ClosureM: float64 := Math.Sqrt(Dx * Dx + Dy * Dy);
 
-  Console.WriteLn($"j2000_tt={J2000Tt.JulianDate():F6} table_expired={Expired}");
-  Console.WriteLn($"era00_rad={Era.ToRadians():F12} north_is_pole={IsPole}");
-  Console.WriteLn($"leo_period={Period:F3} s closure={ClosureM:E3} m");
+  Console.WriteLn($'j2000_tt={J2000Tt.JulianDate():F6} table_expired={Expired}');
+  Console.WriteLn($'era00_rad={Era.ToRadians():F12} north_is_pole={IsPole}');
+  Console.WriteLn($'leo_period={Period:F3} s closure={ClosureM:E3} m');
 end;
 
 end program;

@@ -78,17 +78,17 @@ begin
   const NormDrawB: float64 := Normal.Sample(var RngB);
 
   Console.WriteLn(
-    $"summary: mean={Summary.Mean:F1} median={Median:F1} pop_var={Summary.PopulationVariance:F2} samp_var={SampleVar:F4}"
+    $'summary: mean={Summary.Mean:F1} median={Median:F1} pop_var={Summary.PopulationVariance:F2} samp_var={SampleVar:F4}'
   );
-  Console.WriteLn($"running offset: mean={Merged.Mean().Unwrap():F1} samp_var={MergedVar:F4}");
+  Console.WriteLn($'running offset: mean={Merged.Mean().Unwrap():F1} samp_var={MergedVar:F4}');
   Console.WriteLn(
-    $"regression: intercept={SimpleFit.Intercept:F2} slope={SimpleFit.Slope:F2} qr_match={(InterceptDiff < 1.0e-12) and (SlopeDiff < 1.0e-12)}"
-  );
-  Console.WriteLn(
-    $"uncertainty: indep={Indep.StandardUncertainty:F1} corr_diff={Correlated.StandardUncertainty:F1} interval=[{Interval.Lower():F2}, {Interval.Upper():F2}]"
+    $'regression: intercept={SimpleFit.Intercept:F2} slope={SimpleFit.Slope:F2} qr_match={(InterceptDiff < 1.0e-12) and (SlopeDiff < 1.0e-12)}'
   );
   Console.WriteLn(
-    $"distributions: normal_tail8={Tail:E4} binom_pmf={Mass:F3} binom_draw={DrawA} repeat={DrawA = DrawB} norm_repeat={NormDrawA = NormDrawB}"
+    $'uncertainty: indep={Indep.StandardUncertainty:F1} corr_diff={Correlated.StandardUncertainty:F1} interval=[{Interval.Lower():F2}, {Interval.Upper():F2}]'
+  );
+  Console.WriteLn(
+    $'distributions: normal_tail8={Tail:E4} binom_pmf={Mass:F3} binom_draw={DrawA} repeat={DrawA = DrawB} norm_repeat={NormDrawA = NormDrawB}'
   );
 end;
 

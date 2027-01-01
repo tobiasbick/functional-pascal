@@ -71,7 +71,7 @@ begin
   const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
   const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
   if Result.Status <> Child.ExitStatus.Exited(0) then
-    Assert.Fail($"Unexpected exit status for {Exe}: stdout={Out} stderr={Err}");
+    Assert.Fail($'Unexpected exit status for {Exe}: stdout={Out} stderr={Err}');
   end if;
 
   Assert.Equal('', Err);
@@ -190,7 +190,7 @@ begin
   const WriteHandle: int64 := Simulation.OpenWrite(var Model, 'sub/a.bin', true).Unwrap();
   const Written: int64 := Simulation.Write(var Model, WriteHandle, Payload).Unwrap();
   discard Simulation.Close(var Model, WriteHandle).Unwrap();
-  Log := Log + [$"write={Written}"];
+  Log := Log + [$'write={Written}'];
 
   const ReadHandle: int64 := Simulation.OpenRead(var Model, 'sub/a.bin').Unwrap();
   const ReadBack: array of uint8 := Simulation.Read(var Model, ReadHandle, 1048576).Unwrap();
@@ -200,7 +200,7 @@ begin
     Assert.Equal(Payload[I], ReadBack[I]);
   end for;
 
-  Log := Log + [$"read={ReadBack.Length()}"];
+  Log := Log + [$'read={ReadBack.Length()}'];
 
   const Renamed: boolean := Simulation.Rename(var Model, 'sub/a.bin', 'sub/b.bin').Unwrap();
   Log := Log + [
@@ -259,7 +259,7 @@ begin
   ];
 
   const Written: int64 := Ops.WriteFile('sub/a.bin', Payload).Unwrap();
-  Log := Log + [$"write={Written}"];
+  Log := Log + [$'write={Written}'];
 
   const ReadBack: array of uint8 := Ops.ReadFile('sub/a.bin').Unwrap();
   Assert.Equal(Payload.Length(), ReadBack.Length());
@@ -267,7 +267,7 @@ begin
     Assert.Equal(Payload[I], ReadBack[I]);
   end for;
 
-  Log := Log + [$"read={ReadBack.Length()}"];
+  Log := Log + [$'read={ReadBack.Length()}'];
 
   const Renamed: boolean := Ops.Rename('sub/a.bin', 'sub/b.bin').Unwrap();
   Log := Log + [
@@ -760,7 +760,7 @@ begin
     '  var Clock: Simulation.SimClock := Simulation.NewClock(1700000000000000000, 0);'#10
     '  discard Simulation.ScheduleTimer(var Clock, 250);'#10
     '  const Fired: array of int64 := Simulation.AdvanceToNextTimer(var Clock);'#10
-    '  Console.WriteLn($"ok label={Replayed.FailureLabel} choices={Parsed.Choices.Length()} fired={Fired.Length()} now={Simulation.NowMonotonicNs(Clock)}");'#10
+    '  Console.WriteLn($''ok label={Replayed.FailureLabel} choices={Parsed.Choices.Length()} fired={Fired.Length()} now={Simulation.NowMonotonicNs(Clock)}'');'#10
     'end;'#10
     'end program;'#10
   );

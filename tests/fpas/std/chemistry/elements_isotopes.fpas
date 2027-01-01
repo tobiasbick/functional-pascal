@@ -15,9 +15,9 @@ begin
       Assert.CloseTo(ExpectedLower, Lower, 1.0e-12);
       Assert.CloseTo(ExpectedUpper, Upper, 1.0e-12);
     when Elements.StandardAtomicWeight.ValueWithUncertainty(_, _):
-      Assert.Fail($"Expected interval weight for {Symbol}");
+      Assert.Fail($'Expected interval weight for {Symbol}');
     when Elements.StandardAtomicWeight.Missing:
-      Assert.Fail($"Expected interval weight for {Symbol}, got Missing");
+      Assert.Fail($'Expected interval weight for {Symbol}, got Missing');
   end case;
 end procedure;
 
@@ -33,9 +33,9 @@ begin
       Assert.CloseTo(ExpectedValue, Value, 1.0e-12);
       Assert.CloseTo(ExpectedUncertainty, Uncertainty, 1.0e-12);
     when Elements.StandardAtomicWeight.Interval(_, _):
-      Assert.Fail($"Expected ValueWithUncertainty for {Symbol}");
+      Assert.Fail($'Expected ValueWithUncertainty for {Symbol}');
     when Elements.StandardAtomicWeight.Missing:
-      Assert.Fail($"Expected ValueWithUncertainty for {Symbol}, got Missing");
+      Assert.Fail($'Expected ValueWithUncertainty for {Symbol}, got Missing');
   end case;
 end procedure;
 
@@ -47,9 +47,9 @@ begin
     when Elements.StandardAtomicWeight.Missing:
       null;
     when Elements.StandardAtomicWeight.ValueWithUncertainty(_, _):
-      Assert.Fail($"Expected Missing weight for {ExpectedSymbol}");
+      Assert.Fail($'Expected Missing weight for {ExpectedSymbol}');
     when Elements.StandardAtomicWeight.Interval(_, _):
-      Assert.Fail($"Expected Missing weight for {ExpectedSymbol}");
+      Assert.Fail($'Expected Missing weight for {ExpectedSymbol}');
   end case;
 end procedure;
 
@@ -64,7 +64,7 @@ begin
       Assert.CloseTo(ExpectedDaltons, Daltons, 1.0e-12);
       Assert.CloseTo(ExpectedUncertainty, Uncertainty, 1.0e-12);
     when Isotopes.IsotopeMass.Missing:
-      Assert.Fail($"Expected measured mass for {Item.MassNumber}{Item.Symbol}");
+      Assert.Fail($'Expected measured mass for {Item.MassNumber}{Item.Symbol}');
   end case;
 end procedure;
 

@@ -311,7 +311,7 @@ begin
     Dst[I] := Dst[I] + Src[I];
   end for;
 
-  Console.WriteLn($"{Dst[0]}");
+  Console.WriteLn($'{Dst[0]}');
 end procedure;
 
 procedure FailFloat64Intermediate(Lane: int64);
@@ -332,7 +332,7 @@ begin
     Dst[I] := (A[I] * B[I]) + 0.0;
   end for;
 
-  Console.WriteLn($"{Dst[0]}");
+  Console.WriteLn($'{Dst[0]}');
 end procedure;
 
 procedure FailFloat32Add(Lane: int64);
@@ -353,7 +353,7 @@ begin
     Dst[I] := Dst[I] + Src[I];
   end for;
 
-  Console.WriteLn($"{Dst[0]}");
+  Console.WriteLn($'{Dst[0]}');
 end procedure;
 
 function CheckDualSpillQuaternion64(N: int64): float64;
@@ -630,7 +630,7 @@ begin
     OutVelX[I] := VelX[I] + (TmpX[I] * Qw + (Qy * TmpZ[I] - Qz * TmpY[I]));
   end for;
 
-  Console.WriteLn($"{OutVelX[0]}");
+  Console.WriteLn($'{OutVelX[0]}');
 end procedure;
 
 procedure FailOutOfBounds();
@@ -641,7 +641,7 @@ begin
     Dst[I] := Dst[I] + Src[I];
   end for;
 
-  Console.WriteLn($"{Dst[0]}");
+  Console.WriteLn($'{Dst[0]}');
 end procedure;
 
 begin
@@ -683,7 +683,7 @@ begin
         NonComm := NonComm + CheckDualSpillNonCommutative(N);
       end for;
 
-      Console.WriteLn($"dual-spill q64={Quat64} q32={Quat32} noncomm={NonComm}");
+      Console.WriteLn($'dual-spill q64={Quat64} q32={Quat32} noncomm={NonComm}');
     elsif Mode = 'oob' then
       FailOutOfBounds();
     else
@@ -711,7 +711,7 @@ begin
   CheckSignedZerosAndSubnormals();
   CheckMemoryEdgeCases();
   Console.WriteLn(
-    $"ok f64={Total64} f32={Total32} while={TotalWhile} mix={TotalMix} dual={TotalDual}"
+    $'ok f64={Total64} f32={Total32} while={TotalWhile} mix={TotalMix} dual={TotalDual}'
   );
 end;
 

@@ -30,7 +30,7 @@ begin
       Index := Item.Name
     );
     var Value: Display.Output := Display.Output(
-      Id := Key, Name := $"Wayland output {Item.Name}",
+      Id := Key, Name := $'Wayland output {Item.Name}',
       Current := Item.Entered, Dpi := Item.Scale * 96, CanFullscreen := true, CanTarget := true
     );
     if (Item.Width > 0) and (Item.Height > 0) then

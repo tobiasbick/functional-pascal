@@ -36,7 +36,7 @@ begin
       '  end case; end function;'#10
       'begin'#10
       '  begin using const H: Handle := Open(Ok(42)).Unwrap();'#10
-      '    Console.WriteLn($"{H.Id} {Releases}"); end;'#10
+      '    Console.WriteLn($''{H.Id} {Releases}''); end;'#10
       '  if Open(Error(InputError.Missing)) is Error(OutputError.Failed(InputError.Missing)) then'#10
       '    Console.WriteLn(Releases); end if;'#10
       'end; end program;'

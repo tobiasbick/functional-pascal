@@ -83,7 +83,7 @@ end procedure;
 
 function Problem(Id: int64; Item: Allocation; Reason: string): string;
 begin
-  return $"object {Id}: {Reason} ({Item.Previous}, {Item.Last})";
+  return $'object {Id}: {Reason} ({Item.Previous}, {Item.Last})';
 end function;
 
 function CountSlots(State: Heap; Slots: array of int64; var Counts: array of int64): string;
@@ -149,7 +149,7 @@ begin
   for Id: int64 := 0 to Counts.Length() - 1 do
     const Item: Allocation := State.Objects[Id];
     if Item.Count <> Counts[Id] then
-      return Problem(Id, Item, $"count {Item.Count}, slots {Counts[Id]}");
+      return Problem(Id, Item, $'count {Item.Count}, slots {Counts[Id]}');
     elsif not Item.Released then
       if Item.Count = 0 then
         return Problem(Id, Item, 'pending release');

@@ -75,7 +75,7 @@ requires Iters > 0;
 begin
   if Detail then
     const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
-    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+    Console.WriteLn($'phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}');
   end if;
 end procedure;
 
@@ -83,7 +83,7 @@ procedure ReportError(Name: string; Value: float64; Detail: boolean);
 begin
   if Detail then
     const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
-    Console.WriteLn($"error={Name} max={Formatted}");
+    Console.WriteLn($'error={Name} max={Formatted}');
   end if;
 end procedure;
 
@@ -267,7 +267,7 @@ begin
     Math.Abs(F01.Y().ToNewtons() + F10.Y().ToNewtons()) +
     Math.Abs(F01.Z().ToNewtons() + F10.Z().ToNewtons());
   if SymErr > 1.0e-6 then
-    panic($"PointMassForce3D Newton third-law symmetry error: {SymErr}");
+    panic($'PointMassForce3D Newton third-law symmetry error: {SymErr}');
   end if;
 
   const InvScale: float64 := 1.0 / (cast (Repeats * ItemCount) as float64);
@@ -363,7 +363,7 @@ begin
   const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
 
   if Rk4Last.AcceptedSteps <> KeplerStepCount then
-    panic($"Kepler RK4 accepted steps mismatch: expected {KeplerStepCount}, got {Rk4Last.AcceptedSteps}");
+    panic($'Kepler RK4 accepted steps mismatch: expected {KeplerStepCount}, got {Rk4Last.AcceptedSteps}');
   end if;
 
   const Rk4FinalPos: Vec.Position3 := Vec.Position3.FromMeters(
@@ -401,7 +401,7 @@ begin
   const Rk45Drift: float64 := Math.Abs(Rk45Energy - InitialEnergy) / Math.Abs(InitialEnergy);
 
   if (Rk4Drift > 1.0e-6) or (Rk45Drift > 1.0e-6) then
-    panic($"Kepler orbital energy drift exceeded 1e-6: rk4={Rk4Drift} rk45={Rk45Drift}");
+    panic($'Kepler orbital energy drift exceeded 1e-6: rk4={Rk4Drift} rk45={Rk45Drift}');
   end if;
 
   var Check: int64 := 0;
@@ -635,7 +635,7 @@ begin
 
   // Verify CODATA constant sanity and optics branch coverage outside timed region.
   if (Constants.SpeedOfLight().ToMetersPerSecond() <> 299792458.0) or (TirCount = 0) then
-    panic($"domains_batch sanity check failed: tir={TirCount}");
+    panic($'domains_batch sanity check failed: tir={TirCount}');
   end if;
 
   const InvScale: float64 := 1.0 / (cast (Repeats * ItemCount) as float64);
@@ -661,21 +661,21 @@ begin
   Check := AddChecksumInt(Check, MechRes.Checksum);
   Check := AddChecksumInt(Check, OrbitRes.Checksum);
   Check := AddChecksumInt(Check, DomRes.Checksum);
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 
   if Detail then
     const TotalNs: uint64 := MechRes.ElapsedNs + OrbitRes.Rk4ElapsedNs +
       OrbitRes.Rk45ElapsedNs + DomRes.ElapsedNs;
     const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
-    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    Console.WriteLn($'elapsed_ms={TotalMs:F4}');
     ReportPhase('mechanics_gravity_batch', 1, MechRes.ElapsedNs, Detail);
     ReportPhase('kepler_orbit_rk4_1000_steps', OrbitRes.Rk4Steps, OrbitRes.Rk4ElapsedNs, Detail);
     ReportPhase('kepler_orbit_rk45', OrbitRes.Rk45Steps, OrbitRes.Rk45ElapsedNs, Detail);
     ReportPhase('domains_batch', 1, DomRes.ElapsedNs, Detail);
     ReportError('orbit_energy_drift_rk4', OrbitRes.Rk4EnergyDrift, Detail);
     ReportError('orbit_energy_drift_rk45', OrbitRes.Rk45EnergyDrift, Detail);
-    Console.WriteLn($"orbit_rk4_steps={OrbitRes.Rk4Steps} orbit_rk4_evals={OrbitRes.Rk4Evals}");
-    Console.WriteLn($"orbit_rk45_steps={OrbitRes.Rk45Steps} orbit_rk45_evals={OrbitRes.Rk45Evals}");
+    Console.WriteLn($'orbit_rk4_steps={OrbitRes.Rk4Steps} orbit_rk4_evals={OrbitRes.Rk4Evals}');
+    Console.WriteLn($'orbit_rk45_steps={OrbitRes.Rk45Steps} orbit_rk45_evals={OrbitRes.Rk45Evals}');
   end if;
 end;
 

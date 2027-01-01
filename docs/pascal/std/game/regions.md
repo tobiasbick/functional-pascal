@@ -91,13 +91,13 @@ begin
   const Site: T.Footprint := T.Footprint.At(West, [T.Cell(), T.Cell(X := 1)]).Unwrap();
   if Board.Preview(Site) is None then
     const House: T.Occupant := T.Place(var Board, Site, 9).Unwrap();
-    Console.WriteLn($"Building {House.Kind} covers {House.Area.Cells().Length()} cells");
+    Console.WriteLn($'Building {House.Kind} covers {House.Area.Cells().Length()} cells');
     const Saved: T.Region := T.Unload(var Board, West).Unwrap();
-    Console.WriteLn($"Resident {Board.Count()}");
+    Console.WriteLn($'Resident {Board.Count()}');
     discard T.Restore(var Board, Saved).Unwrap();
     discard T.Remove(var Board, T.Cell()).Unwrap();
     const Tile: T.Tile := Board.Read(West).Unwrap();
-    Console.WriteLn($"Terrain {Tile.Terrain} overlay {Tile.Overlay.Unwrap()}");
+    Console.WriteLn($'Terrain {Tile.Terrain} overlay {Tile.Overlay.Unwrap()}');
   end if;
 end;
 

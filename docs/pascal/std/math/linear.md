@@ -20,7 +20,7 @@ begin
   const Moved: L.Vector2 := L.Mat3TransformPoint2(Transform, L.Vec2(1.0, 0.0)).Unwrap();
   const Spin: L.Quaternion := L.QuatFromAxisAngle(L.Vec3UnitZ(), Math.Pi / 2.0).Unwrap();
   const Spun: L.Vector3 := L.QuatRotateVec3(Spin, L.Vec3(1.0, 2.0, 0.0));
-  Console.WriteLn($"({Moved.X:F1}, {Moved.Y:F1}) ({Spun.X:F1}, {Spun.Y:F1}, {Spun.Z:F1})");
+  Console.WriteLn($'({Moved.X:F1}, {Moved.Y:F1}) ({Spun.X:F1}, {Spun.Y:F1}, {Spun.Z:F1})');
 end;
 
 end program;

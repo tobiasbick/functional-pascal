@@ -242,7 +242,7 @@ begin
         const Name: string := Hdr.Names[Col];
         if Maps.Contains(Seen, Name) then
           return Error(
-            Lexer.CsvError.DuplicateHeader(0, 1, Col + 1, $"Duplicate header column '{Name}'")
+            Lexer.CsvError.DuplicateHeader(0, 1, Col + 1, $'Duplicate header column ''{Name}''')
           );
         end if;
 

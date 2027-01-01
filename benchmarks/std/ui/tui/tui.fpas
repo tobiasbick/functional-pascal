@@ -104,14 +104,14 @@ begin
   var NavItems: array of Views.View of int64 := [];
   for I: int64 := 0 to 11 do
     const Label: string := if (I mod 3) = 0 then
-      $"Overview 界 {I}"
+      $'Overview 界 {I}'
     elsif (I mod 3) = 1 then
-      'Metrics e'#769 + $" {I}"
+      'Metrics e'#769 + $' {I}'
     else
-      $"Logs 🙂 {I}"
+      $'Logs 🙂 {I}'
     end if;
     NavItems := NavItems + [
-      Views.MenuItem($"nav-{I}", Label, 28, I = (Round mod 12), I + Round, Accent)
+      Views.MenuItem($'nav-{I}', Label, 28, I = (Round mod 12), I + Round, Accent)
     ];
   end for;
   const Sidebar: Views.View of int64 := Views.ScrollPanel(
@@ -132,7 +132,7 @@ begin
   for R: int64 := 0 to 15 do
     const RowText: string := Views.TableRow(
       [
-        Views.ColumnValue(Text := $"svc-{R}", Width := 12),
+        Views.ColumnValue(Text := $'svc-{R}', Width := 12),
         Views.ColumnValue(
           Text := if (R mod 2) = 0 then
             '界 active'
@@ -140,7 +140,7 @@ begin
             'e'#769' ready'
           end if, Width := 16
         ),
-        Views.ColumnValue(Text := $"{(R * 7 + Round) mod 100}%", Width := 8),
+        Views.ColumnValue(Text := $'{(R * 7 + Round) mod 100}%', Width := 8),
         Views.ColumnValue(
           Text := Views.HorizontalBar(cast (R + 1) as float32, 16.0, 20),
           Width := 22
@@ -189,7 +189,7 @@ begin
     [
       Views.StatusItem(Key := 'q', Label := 'Quit'),
       Views.StatusItem(Key := 'Tab', Label := 'Focus'),
-      Views.StatusItem(Label := $"120x40 round {Round}", Right := true)
+      Views.StatusItem(Label := $'120x40 round {Round}', Right := true)
     ],
     BarInk,
     KeyInk
@@ -353,7 +353,7 @@ begin
     RunDefault(Quick)
   end if;
 
-  Console.WriteLn($"checksum={Checksum}");
+  Console.WriteLn($'checksum={Checksum}');
 end;
 
 end program;

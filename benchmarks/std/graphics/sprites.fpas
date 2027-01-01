@@ -217,7 +217,7 @@ begin
     'indexed'
   end if;
   Console.WriteLn(
-    $"{Path} {Mode} sprites={Picture.Quads.Length()} triangles={Picture.Triangles.Length()} draws={Draws} geometry={Geometry} buffer={BufferBytes} thread_ns={Cpu} work_ns={MedianWork} wait_ns={MedianWait} peak={Peak}"
+    $'{Path} {Mode} sprites={Picture.Quads.Length()} triangles={Picture.Triangles.Length()} draws={Draws} geometry={Geometry} buffer={BufferBytes} thread_ns={Cpu} work_ns={MedianWork} wait_ns={MedianWait} peak={Peak}'
   );
   discard try G.ReleaseTexture(Renderer, Second);
   discard try G.ReleaseTexture(Renderer, First);

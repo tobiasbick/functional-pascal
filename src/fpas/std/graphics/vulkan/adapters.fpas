@@ -218,7 +218,7 @@ begin
             Fallback := Some(Item);
           end if;
         when Error(Model.VulkanError.Unsupported(const Why: string)):
-          Reasons := Reasons + $"Device {I} rejected ({Why}). ";
+          Reasons := Reasons + $'Device {I} rejected ({Why}). ';
         when Error(const Problem: Model.VulkanError):
           return Error(Problem);
       end case;

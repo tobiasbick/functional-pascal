@@ -45,8 +45,8 @@ exponent        = ( 'e' | 'E' ) [ '+' | '-' ] decimal_digits ;
 (* ---- String Literals ------------------------------------------- *)
 
 string_literal  = string_element { string_element } ;
-interpolated_string = '$"' { interpolation_char | '""' | '{{' | '}}' | interpolation_field } '"' ;
-interpolation_char  = ? Unicode scalar other than double quote, braces, CR or LF ? ;
+interpolated_string = "$'" { interpolation_char | "''" | '{{' | '}}' | interpolation_field } "'" ;
+interpolation_char  = ? Unicode scalar other than apostrophe, braces, CR or LF ? ;
 interpolation_field = '{' expression [ ',' [ '-' ] digit { digit } ]
                       [ ':' letter { digit } ] '}' ;
 string_element  = quoted_string | char_code ;

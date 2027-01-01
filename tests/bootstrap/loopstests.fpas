@@ -24,14 +24,14 @@ function Limits(
 ): string;
 begin
   return 'begin'#10 +
-    $"var Ascending: array of {Kind} := [];" + #10 +
-    $"for Up: {Kind} := {BeforeMax} to {High} do" + #10 +
+    $'var Ascending: array of {Kind} := [];' + #10 +
+    $'for Up: {Kind} := {BeforeMax} to {High} do' + #10 +
     '  Ascending := Ascending + [Up];'#10'  continue;'#10'end for;'#10 +
-    $"var Descending: array of {Kind} := [];" + #10 +
-    $"for Down: {Kind} := {AfterMin} downto {Low} do" + #10 +
+    $'var Descending: array of {Kind} := [];' + #10 +
+    $'for Down: {Kind} := {AfterMin} downto {Low} do' + #10 +
     '  Descending := Descending + [Down];'#10'end for;'#10 +
-    $"if (Ascending <> [{BeforeMax}, {High}]) or (Descending <> [{AfterMin}, {Low}])" +
-    $" then panic('Incorrect {Kind} iteration order or count'); end if;" + #10'end;'#10;
+    $'if (Ascending <> [{BeforeMax}, {High}]) or (Descending <> [{AfterMin}, {Low}])' +
+    $' then panic(''Incorrect {Kind} iteration order or count''); end if;' + #10'end;'#10;
 end function;
 
 @Test.Fact

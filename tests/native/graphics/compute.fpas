@@ -37,7 +37,7 @@ begin
     At := At + (Word shr 16);
   end while;
 
-  panic($"Missing opcode {Opcode}");
+  panic($'Missing opcode {Opcode}');
 end function;
 
 procedure RejectWord(
@@ -212,11 +212,11 @@ begin
       Offset,
       64
     );
-    Require(Report.SentinelsIntact, $"Sentinel overwritten for count={N}");
-    Require(Report.Values.Length() = N, $"Output length mismatch for count={N}");
+    Require(Report.SentinelsIntact, $'Sentinel overwritten for count={N}');
+    Require(Report.Values.Length() = N, $'Output length mismatch for count={N}');
     for I: int64 := 0 to N - 1 do
       if Report.Values[I] <> (Input[I] + Offset) then
-        panic($"AddOffset mismatch at count={N} idx={I}");
+        panic($'AddOffset mismatch at count={N} idx={I}');
       end if;
     end for;
   end for;
@@ -311,7 +311,7 @@ begin
     if (Dpx > 0.0001) or (Dpy > 0.0001) or (Dvx > 0.0001) or (Dvy > 0.0001) or (Dlife > 0.0001)
       or (G.R <> CRef.R) or (G.G <> CRef.G) or (G.B <> CRef.B)
     then
-      panic($"Particle {I} diverged beyond 1e-4 (max={MaxDiff})");
+      panic($'Particle {I} diverged beyond 1e-4 (max={MaxDiff})');
     end if;
   end for;
 
@@ -332,7 +332,7 @@ begin
   Require(NonBlack > 100, 'Offscreen particle draw produced an empty frame');
   Require(
     PixelDiffs = 0,
-    $"Direct-draw pixels differed from CPU-upload pixels ({PixelDiffs} channels)"
+    $'Direct-draw pixels differed from CPU-upload pixels ({PixelDiffs} channels)'
   );
 
   // Compare Path 2 (GPU+Readback+Draw) against Path 3 (GPU+DirectDraw) from identical initial state.

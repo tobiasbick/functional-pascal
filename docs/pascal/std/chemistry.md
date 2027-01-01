@@ -39,12 +39,12 @@ begin
     Vol
   ).Unwrap();
 
-  Console.WriteLn($"edition={Elements.Edition} count={Elements.ElementCount}");
+  Console.WriteLn($'edition={Elements.Edition} count={Elements.ElementCount}');
   Console.WriteLn(
-    $"H2O: M_r={Mass.NominalRelativeMass:F4} interval={Mass.HasIntervalWeight} D2O={Heavy.NominalRelativeMass:F6}"
+    $'H2O: M_r={Mass.NominalRelativeMass:F4} interval={Mass.HasIntervalWeight} D2O={Heavy.NominalRelativeMass:F6}'
   );
   Console.WriteLn(
-    $"c1={Conc.ToMolesPerLiter().Unwrap():F2} mol/L c2={Diluted.ToMolesPerLiter().Unwrap():F2} mol/L rho={MassConc.ToGramsPerLiter().Unwrap():F1} g/L"
+    $'c1={Conc.ToMolesPerLiter().Unwrap():F2} mol/L c2={Diluted.ToMolesPerLiter().Unwrap():F2} mol/L rho={MassConc.ToGramsPerLiter().Unwrap():F1} g/L'
   );
 end;
 

@@ -101,7 +101,7 @@ begin
   var Source: string := 'program Fixture; begin'#10
     'const First: string := ''ä''#0''a'';'#10;
   for Index: int64 := 0 to 255 do
-    Source := Source + $"const Item{Index}: string := 'ä'#0'{Index}';" + #10;
+    Source := Source + $'const Item{Index}: string := ''ä''#0''{Index}'';' + #10;
   end for;
 
   Bootstrap.RunBoth(

@@ -28,7 +28,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'alias.fpas', 'program Demo; uses Std.Text.Format as F; ' +
-      'begin if $"{42}" <> F.Text(''{0}'', [42]) then panic(''alias''); end if; end; end program;'
+      'begin if $''{42}'' <> F.Text(''{0}'', [42]) then panic(''alias''); end if; end; end program;'
   );
   Both(Harness.Join(Work.Directory, 'alias.fpas'));
 end procedure;
@@ -46,16 +46,22 @@ begin
 end procedure;
 
 @Test.Fact
+procedure RejectsDoubleQuotedInterpolation();
+begin
+  Reject('$"value={42}"', '1:28: error FP1103: Use single quotes for interpolated strings.');
+end procedure;
+
+@Test.Fact
 procedure RejectsMalformedFields();
 begin
-  Reject('$"oops }"', 'Unexpected }');
-  Reject('$"{[1, 2]}"', 'Expected a primitive format argument');
-  Reject('$"{ ) }"', 'Expected an expression');
+  Reject('$''oops }''', 'Unexpected }');
+  Reject('$''{[1, 2]}''', 'Expected a primitive format argument');
+  Reject('$''{ ) }''', 'Expected an expression');
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory,
     'bad.fpas',
-    'program Bad; begin discard $"{ ] }"; end; end program;'
+    'program Bad; begin discard $''{ ] }''; end; end program;'
   );
   Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'FP3000: Expected an expression');
   Harness.Reject(Work.Directory, 'bad.fpas', ['Expected an expression']);
@@ -65,7 +71,11 @@ end procedure;
 procedure ReportsIncompleteFields();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"{}"; end; end program;');
+  Harness.Write(
+    Work.Directory,
+    'bad.fpas',
+    'program Bad; begin discard $''{}''; end; end program;'
+  );
   Bootstrap.Compile(
     Work.Directory,
     'bad.fpas',
@@ -73,25 +83,29 @@ begin
     'FP1300: Expected an expression after { in interpolated string.'
   );
   Harness.Reject(Work.Directory, 'bad.fpas', ['Expected an expression after {']);
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"{42"; end; end program;');
+  Harness.Write(
+    Work.Directory,
+    'bad.fpas',
+    'program Bad; begin discard $''{42''; end; end program;'
+  );
   Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Expected } after the interpolated expression');
   Harness.Reject(Work.Directory, 'bad.fpas', ['Expected } after the interpolated expression']);
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"{42');
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $''{42');
   Bootstrap.Compile(
     Work.Directory,
     'bad.fpas',
     1,
-    '1:28: error FP1103: Expected closing " for interpolated string'
+    '1:28: error FP1103: Expected closing apostrophe for interpolated string'
   );
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin'#13#10'discard $"é{42');
+  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin'#13#10'discard $''é{42');
   Bootstrap.Compile(
     Work.Directory,
     'bad.fpas',
     1,
-    '2:9: error FP1103: Expected closing " for interpolated string'
+    '2:9: error FP1103: Expected closing apostrophe for interpolated string'
   );
-  Harness.Write(Work.Directory, 'bad.fpas', 'program Bad; begin discard $"open; end; end program;');
-  Harness.Reject(Work.Directory, 'bad.fpas', ['Expected closing " for interpolated string']);
+  Reject('$''open', 'Expected closing apostrophe for interpolated string');
+  Reject('$''first'#10'second''', 'Expected closing apostrophe for interpolated string');
 end procedure;
 
 end unit;

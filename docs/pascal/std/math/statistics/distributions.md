@@ -27,9 +27,9 @@ begin
   const SampleA: int64 := Binom.Sample(var RngA);
   const SampleB: int64 := Binom.Sample(var RngB);
 
-  Console.WriteLn($"uniform_mid={MiddleHalf:F1}");
-  Console.WriteLn($"normal_cdf0={CenterCdf:F1} tail8={Tail:E4}");
-  Console.WriteLn($"binom_pmf2={Pmf2:F3} sample={SampleA} repeat={SampleA = SampleB}");
+  Console.WriteLn($'uniform_mid={MiddleHalf:F1}');
+  Console.WriteLn($'normal_cdf0={CenterCdf:F1} tail8={Tail:E4}');
+  Console.WriteLn($'binom_pmf2={Pmf2:F3} sample={SampleA} repeat={SampleA = SampleB}');
 end;
 
 end program;

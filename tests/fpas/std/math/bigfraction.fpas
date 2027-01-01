@@ -105,19 +105,19 @@ procedure AssertInvalidSyntaxAt(Text: string; ExpectedOffset: int64);
 begin
   case Rational.BigFraction.Parse(Text) of
     when Ok(_):
-      Assert.Fail($"expected InvalidSyntax for '{Text}'");
+      Assert.Fail($'expected InvalidSyntax for ''{Text}''');
     when Error(const Cause: Rational.BigRationalError):
       case Cause of
         when Rational.BigRationalError.InvalidSyntax(const Offset: int64):
           Assert.Equal(ExpectedOffset, Offset);
         when Rational.BigRationalError.ZeroDenominator:
-          Assert.Fail($"expected InvalidSyntax for '{Text}', got ZeroDenominator");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}'', got ZeroDenominator');
         when Rational.BigRationalError.OutOfRange:
-          Assert.Fail($"expected InvalidSyntax for '{Text}', got OutOfRange");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}'', got OutOfRange');
         when Rational.BigRationalError.InvalidLimit:
-          Assert.Fail($"expected InvalidSyntax for '{Text}', got InvalidLimit");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}'', got InvalidLimit');
         when Rational.BigRationalError.LimitExceeded:
-          Assert.Fail($"expected InvalidSyntax for '{Text}', got LimitExceeded");
+          Assert.Fail($'expected InvalidSyntax for ''{Text}'', got LimitExceeded');
       end case;
   end case;
 end procedure;

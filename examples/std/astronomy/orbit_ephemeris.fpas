@@ -48,12 +48,12 @@ begin
   const LeapSeconds: int64 := Astro.LeapSecondsAtUtc(J2000Utc).Unwrap();
   const UtcToTtSeconds: float64 := J2000Tt.DaysSinceJ2000() * Astro.JulianDaySeconds;
 
-  Console.WriteLn($"leap table: {Astro.LeapSecondTableEdition}");
-  Console.WriteLn($"j2000 utc->tai leap seconds: {LeapSeconds}");
+  Console.WriteLn($'leap table: {Astro.LeapSecondTableEdition}');
+  Console.WriteLn($'j2000 utc->tai leap seconds: {LeapSeconds}');
   Console.WriteLn(
-    $"j2000 tt: jd={J2000Tt.JulianDate():F6} offset_from_j2000={UtcToTtSeconds:E3} s"
+    $'j2000 tt: jd={J2000Tt.JulianDate():F6} offset_from_j2000={UtcToTtSeconds:E3} s'
   );
-  Console.WriteLn($"j2000 tai jd={J2000Tai.JulianDate():F6}");
+  Console.WriteLn($'j2000 tai jd={J2000Tai.JulianDate():F6}');
 
   // Check SOFA iauEra00 reference epoch at MJD 54388.0 (UT1).
   const SofaUt1: Astro.Epoch := Astro.Epoch.FromJulianDate(
@@ -63,7 +63,7 @@ begin
   ).Unwrap();
   const Era: Units.Angle := Astro.EarthRotationAngle(SofaUt1).Unwrap();
   Console.WriteLn(
-    $"era00 mjd=54388.0: {Era.ToRadians():F12} rad ({Era.ToDegrees().Unwrap():F9} deg)"
+    $'era00 mjd=54388.0: {Era.ToRadians():F12} rad ({Era.ToDegrees().Unwrap():F9} deg)'
   );
 
   // 2. Construct the J2000.0 Earth-Moon Barycenter state in EclipticJ2000 from Standish/JPL elements
@@ -89,13 +89,13 @@ begin
   ).Unwrap();
 
   Console.WriteLn(
-    $"emb ecliptic r (AU): ({EmbEcliptic.Position.X().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEcliptic.Position.Y().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEcliptic.Position.Z().ToMeters() / Astro.AstronomicalUnitMeters:F6})"
+    $'emb ecliptic r (AU): ({EmbEcliptic.Position.X().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEcliptic.Position.Y().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEcliptic.Position.Z().ToMeters() / Astro.AstronomicalUnitMeters:F6})'
   );
   Console.WriteLn(
-    $"emb icrs r (AU):     ({EmbEquatorial.Position.X().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEquatorial.Position.Y().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEquatorial.Position.Z().ToMeters() / Astro.AstronomicalUnitMeters:F6})"
+    $'emb icrs r (AU):     ({EmbEquatorial.Position.X().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEquatorial.Position.Y().ToMeters() / Astro.AstronomicalUnitMeters:F6}, {EmbEquatorial.Position.Z().ToMeters() / Astro.AstronomicalUnitMeters:F6})'
   );
   Console.WriteLn(
-    $"emb icrs v (m/s):    ({EmbEquatorial.Velocity.X().ToMetersPerSecond():F2}, {EmbEquatorial.Velocity.Y().ToMetersPerSecond():F2}, {EmbEquatorial.Velocity.Z().ToMetersPerSecond():F2})"
+    $'emb icrs v (m/s):    ({EmbEquatorial.Velocity.X().ToMetersPerSecond():F2}, {EmbEquatorial.Velocity.Y().ToMetersPerSecond():F2}, {EmbEquatorial.Velocity.Z().ToMetersPerSecond():F2})'
   );
 
   // 3. Propagate 90 days forward with Kepler, fixed-step RK4, and adaptive RK45.
@@ -126,10 +126,10 @@ begin
   const Rk45VelErr: float64 := VelocityDiffMps(Rk45Run.FinalState.Velocity, Kepler90.Velocity);
 
   Console.WriteLn(
-    $"90d numerical error rk4 (steps={Rk4Run.Steps}): dr={Rk4PosErr:E3} m dv={Rk4VelErr:E3} m/s dE/E={Rk4Run.RelativeEnergyDrift:E3}"
+    $'90d numerical error rk4 (steps={Rk4Run.Steps}): dr={Rk4PosErr:E3} m dv={Rk4VelErr:E3} m/s dE/E={Rk4Run.RelativeEnergyDrift:E3}'
   );
   Console.WriteLn(
-    $"90d numerical error rk45 (steps={Rk45Run.Steps}): dr={Rk45PosErr:E3} m dv={Rk45VelErr:E3} m/s dE/E={Rk45Run.RelativeEnergyDrift:E3}"
+    $'90d numerical error rk45 (steps={Rk45Run.Steps}): dr={Rk45PosErr:E3} m dv={Rk45VelErr:E3} m/s dE/E={Rk45Run.RelativeEnergyDrift:E3}'
   );
   Console.WriteLn(
     'model assumption: heliocentric point-mass two-body (no planetary perturbations, relativity, or Earth-Moon separation)'
@@ -166,13 +166,13 @@ begin
   );
 
   Console.WriteLn(
-    $"leo period={LeoPeriod:F3} s r={RadiusMeters(LeoQuarter.Position):F3} m"
+    $'leo period={LeoPeriod:F3} s r={RadiusMeters(LeoQuarter.Position):F3} m'
   );
   Console.WriteLn(
-    $"leo T/4 error: dr={PositionDiffMeters(LeoQuarter.Position, QuarterExpectedPos):E3} m dv={VelocityDiffMps(LeoQuarter.Velocity, QuarterExpectedVel):E3} m/s"
+    $'leo T/4 error: dr={PositionDiffMeters(LeoQuarter.Position, QuarterExpectedPos):E3} m dv={VelocityDiffMps(LeoQuarter.Velocity, QuarterExpectedVel):E3} m/s'
   );
   Console.WriteLn(
-    $"leo T closure: dr={PositionDiffMeters(LeoFull.Position, LeoInitial.Position):E3} m dv={VelocityDiffMps(LeoFull.Velocity, LeoInitial.Velocity):E3} m/s"
+    $'leo T closure: dr={PositionDiffMeters(LeoFull.Position, LeoInitial.Position):E3} m dv={VelocityDiffMps(LeoFull.Velocity, LeoInitial.Velocity):E3} m/s'
   );
 end;
 

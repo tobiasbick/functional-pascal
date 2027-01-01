@@ -104,7 +104,7 @@ begin
     panic('Expected a functional case');
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

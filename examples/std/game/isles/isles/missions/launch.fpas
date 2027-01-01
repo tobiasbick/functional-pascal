@@ -110,7 +110,7 @@ begin
   end if;
 
   Play.Describe(State.Model(), State.StepNumber());
-  Console.WriteLn($"Resumed at {Initial.StepNumber()} new effects {Effects} playback 0");
+  Console.WriteLn($'Resumed at {Initial.StepNumber()} new effects {Effects} playback 0');
   return true;
 end function;
 

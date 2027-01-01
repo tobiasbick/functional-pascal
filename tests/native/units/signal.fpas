@@ -179,7 +179,7 @@ begin
     '  const Wave: Units.Length := Acoustics.Wavelength('#10
     '    Units.Speed.FromMetersPerSecond(343.0), Bin.Frequency'#10
     '  ).Unwrap();'#10
-    '  Console.WriteLn($"bin={Bin.Bin} hz={Bin.Frequency.ToHertz():F0} wave={Wave.ToMeters():F4}");'#10
+    '  Console.WriteLn($''bin={Bin.Bin} hz={Bin.Frequency.ToHertz():F0} wave={Wave.ToMeters():F4}'');'#10
     'end;'#10
     'end program;'#10
   );

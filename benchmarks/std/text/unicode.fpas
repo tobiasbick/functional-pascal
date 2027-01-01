@@ -27,7 +27,7 @@ begin
   const Args: array of string := Process.Arguments();
   if 'unicode-category' in Args then
     const Total: int64 := Categories('--quick' in Args);
-    Console.WriteLn($"checksum={Total}");
+    Console.WriteLn($'checksum={Total}');
     return;
   end if;
   const Rounds: int64 := if '--quick' in Args then
@@ -67,7 +67,7 @@ begin
     end for;
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

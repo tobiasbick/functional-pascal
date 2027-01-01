@@ -73,7 +73,7 @@ begin
     const Name: string := Engines[I div Sizes.Length()];
     const Size: int64 := Sizes[I mod Sizes.Length()];
     Timing.Compare(
-      $"{Name} bytes={Size}", function(Side: int64): uint64 begin
+      $'{Name} bytes={Size}', function(Side: int64): uint64 begin
         return Batch(I + (1 - Side) * 2 * Sizes.Length(), false);
       end function
     );
@@ -88,7 +88,7 @@ begin
     for Bound: string in ['length', 'argument'] do
       for Engine: string in Engines do
         for Size: int64 in Sizes do
-          Labels := Labels + [$"{Bound},{Engine},{Size}"];
+          Labels := Labels + [$'{Bound},{Engine},{Size}'];
         end for;
       end for;
     end for;

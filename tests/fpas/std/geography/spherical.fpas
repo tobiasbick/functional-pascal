@@ -238,7 +238,7 @@ begin
       const Diff: float64 := BearingDifferenceDegrees(ExpectedDegrees, ActualDegrees);
       Assert.IsTrue(Diff <= ToleranceDegrees);
     when Geo.BearingResult.Undefined(const Reason: string):
-      Assert.Fail($"Expected defined bearing {ExpectedDegrees}, got Undefined ({Reason})");
+      Assert.Fail($'Expected defined bearing {ExpectedDegrees}, got Undefined ({Reason})');
   end case;
 end procedure;
 
@@ -249,7 +249,7 @@ begin
       Assert.NotEmptyText(Reason);
     when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
       Assert.Fail(
-        $"Expected undefined bearing, got Defined ({Math.Degrees(Azimuth.ToRadians())})"
+        $'Expected undefined bearing, got Defined ({Math.Degrees(Azimuth.ToRadians())})'
       );
   end case;
 end procedure;

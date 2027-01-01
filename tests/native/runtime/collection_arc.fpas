@@ -46,14 +46,14 @@ begin
   var Items: dict of string to array of string := [:];
   var Keys: array of string := [];
   for I: int64 := 0 to 95 do
-    const Key: string := $"k{I}";
+    const Key: string := $'k{I}';
     Keys := Keys + [Key];
-    Items[Key] := [$"original {I}"];
+    Items[Key] := [$'original {I}'];
   end for;
   var Versions: array of dict of string to array of string := [];
   for I: int64 := 0 to 39 do
     Versions := Versions + [Items];
-    Items[Keys[I]] := [$"updated {I}"];
+    Items[Keys[I]] := [$'updated {I}'];
   end for;
 
   return Versions;
@@ -81,8 +81,8 @@ begin
   const Numbers: dict of int64 to int64 := NumericVersion();
   const Versions: array of dict of string to array of string := MakeVersions();
   for I: int64 := 1 to 39 do
-    if (Versions[I][$"k{I - 1}"][0] <> $"updated {I - 1}")
-      or (Versions[I][$"k{I}"][0] <> $"original {I}")
+    if (Versions[I][$'k{I - 1}'][0] <> $'updated {I - 1}')
+      or (Versions[I][$'k{I}'][0] <> $'original {I}')
     then
       panic('Lost a dictionary key or value in a retained version');
     end if;
@@ -103,11 +103,11 @@ begin
   end for;
   var Flat: dict of string to array of string := [:];
   for I: int64 := 0 to 95 do
-    Flat[$"k{I}"] := [
+    Flat[$'k{I}'] := [
       if I < 12 then
-        $"updated {I}"
+        $'updated {I}'
       else
-        $"original {I}"
+        $'original {I}'
       end if
     ];
   end for;
@@ -126,15 +126,15 @@ procedure CheckRemovals();
 begin
   var Items: dict of string to array of string := [:];
   for I: int64 := 0 to 127 do
-    Items[$"k{I}"] := [$"v{I}"];
+    Items[$'k{I}'] := [$'v{I}'];
   end for;
   const Saved: dict of string to array of string := Items;
 
   for I: int64 := 0 to 127 do
     const Index: int64 := (I * 71) mod 128;
-    const Key: string := $"k{Index}";
+    const Key: string := $'k{Index}';
     if not Dictionaries.Remove(var Items, Key) or (Key in Items)
-      or (Saved[Key][0] <> $"v{Index}") or (Items.Length() <> 127 - I)
+      or (Saved[Key][0] <> $'v{Index}') or (Items.Length() <> 127 - I)
     then
       panic('Dictionary removal lost a managed key or changed a snapshot');
     end if;

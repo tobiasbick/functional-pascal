@@ -70,7 +70,7 @@ begin
     when Window.Kind.Button:
       if Input.Pressed and (Input.Code = 1) then
         return Request(
-          Model(Blue := not State.Blue, Position := $" · {Input.X},{Input.Y}"),
+          Model(Blue := not State.Blue, Position := $' · {Input.X},{Input.Y}'),
           Action.Draw
         );
       end if;
@@ -191,11 +191,11 @@ begin
   const Rate: string := if Choice.Numerator = 0 then
     'unknown refresh rate'
   elsif Choice.Denominator = 1 then
-    $"{Choice.Numerator} Hz"
+    $'{Choice.Numerator} Hz'
   else
-    $"{Choice.Numerator}/{Choice.Denominator} Hz"
+    $'{Choice.Numerator}/{Choice.Denominator} Hz'
   end if;
-  Data.Notice := $"{Item.Name} · {Choice.Width}×{Choice.Height} · {Rate} · Enter to test";
+  Data.Notice := $'{Item.Name} · {Choice.Width}×{Choice.Height} · {Rate} · Enter to test';
   Data.Selected := true;
 end procedure;
 
@@ -285,7 +285,7 @@ begin
           Data.Confirm := Some(Now() + 15000);
         end if;
       else
-        Data.Notice := $"Display change failed ({Code}), restoration ({Undo})";
+        Data.Notice := $'Display change failed ({Code}), restoration ({Undo})';
       end if;
   end case;
 
@@ -309,7 +309,7 @@ begin
     'Immediate'
   end if;
   const Style: string := Describe(Current.Mode);
-  var Text: string := $"FPAS · {Protocol(Info.Desktop)} · {Current.Width}×{Current.Height} · {Style} · {Sync}" +
+  var Text: string := $'FPAS · {Protocol(Info.Desktop)} · {Current.Width}×{Current.Height} · {Style} · {Sync}' +
     State.Position;
   if Data.Confirm is Some(_) then
     const Stamp: uint64 := Now();
@@ -318,7 +318,7 @@ begin
     else
       0
     end if;
-    Text := Text + $" · Enter to keep · Restore in {Remaining} s";
+    Text := Text + $' · Enter to keep · Restore in {Remaining} s';
   elsif Data.Notice <> '' then
     Text := Text + ' · ' + Data.Notice;
   end if;
@@ -339,7 +339,7 @@ begin
   const Until: uint64 := Now() + 5000;
   const Initial: Vulkan.Info := try Vulkan.Inspect(View);
   Console.WriteLn(
-    $"{Initial.Name} · queues {Initial.GraphicsQueue}/{Initial.PresentQueue} · presentation fences {Initial.PresentFences}"
+    $'{Initial.Name} · queues {Initial.GraphicsQueue}/{Initial.PresentQueue} · presentation fences {Initial.PresentFences}'
   );
   Console.WriteLn(
     'Space or click changes color · V switches VSync · Alt+Enter toggles fullscreen · Escape returns or closes'

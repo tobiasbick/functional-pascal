@@ -72,7 +72,7 @@ begin
     if Expected <> Actual then
       return Property.Verdict.Fail(
         'byte-position',
-        $"Offset {Offset} of {Data.Length()} bytes, expected {Expected.Line}:{Expected.Column}, got {Actual.Line}:{Actual.Column}"
+        $'Offset {Offset} of {Data.Length()} bytes, expected {Expected.Line}:{Expected.Column}, got {Actual.Line}:{Actual.Column}'
       );
     end if;
   end for;

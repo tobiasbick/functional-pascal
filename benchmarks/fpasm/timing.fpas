@@ -38,7 +38,7 @@ end function;
 procedure Report(Name: string; Times: array of uint64);
 begin
   const Result: Summary := Summarize(Times);
-  Console.WriteLn($"{Name} median_ns={Result.Median} mad_ns={Result.Mad}");
+  Console.WriteLn($'{Name} median_ns={Result.Median} mad_ns={Result.Mad}');
 end procedure;
 
 // Measure variant 0 and variant 1 of Name in alternating order. Sample returns elapsed
@@ -74,7 +74,7 @@ begin
 
   Report(Name + ' baseline', Times[0]);
   Report(Name + ' current', Times[1]);
-  Console.WriteLn($"wins={Wins}/{Trials}");
+  Console.WriteLn($'wins={Wins}/{Trials}');
 end procedure;
 
 end unit;

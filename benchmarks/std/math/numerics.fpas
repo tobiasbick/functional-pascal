@@ -50,7 +50,7 @@ requires Iters > 0;
 begin
   if Detail then
     const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
-    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+    Console.WriteLn($'phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}');
   end if;
 end procedure;
 
@@ -58,7 +58,7 @@ procedure ReportError(Name: string; Value: float64; Detail: boolean);
 begin
   if Detail then
     const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
-    Console.WriteLn($"error={Name} max={Formatted}");
+    Console.WriteLn($'error={Name} max={Formatted}');
   end if;
 end procedure;
 
@@ -131,11 +131,11 @@ begin
   const NaiveErr: float64 := Math.Abs(NaiveLast - Input.ExactSum);
   const NeumaierErr: float64 := Math.Abs(NeumaierLast - Input.ExactSum);
   if NeumaierErr > 1.0e-9 then
-    panic($"Neumaier summation error exceeded limit: {NeumaierErr}");
+    panic($'Neumaier summation error exceeded limit: {NeumaierErr}');
   end if;
 
   if NaiveErr <= 100.0 then
-    panic($"Naive summation did not exhibit expected cancellation: {NaiveErr}");
+    panic($'Naive summation did not exhibit expected cancellation: {NaiveErr}');
   end if;
 
   ReportError('sum_naive', NaiveErr, Detail);
@@ -235,7 +235,7 @@ begin
 
   const ExactDiff: float64 := Math.Abs(LastRestored.Subtract(ExpectedO2).Unwrap().ToFloat64());
   if ExactDiff <> 0.0 then
-    panic($"rational exact discrepancy was nonzero: {ExactDiff}");
+    panic($'rational exact discrepancy was nonzero: {ExactDiff}');
   end if;
 
   ReportError('rational_exact', ExactDiff, Detail);
@@ -316,15 +316,15 @@ begin
   const ExpErr: float64 := Math.Abs(ExpLast.Value - ExpExact);
 
   if QuarticLast.Evaluations <= 5 then
-    panic($"adaptive Simpson on x^4 did not refine past 5 evaluations: {QuarticLast.Evaluations}");
+    panic($'adaptive Simpson on x^4 did not refine past 5 evaluations: {QuarticLast.Evaluations}');
   end if;
 
   if QuarticErr > 1.0e-8 then
-    panic($"adaptive Simpson quartic error exceeded tolerance: {QuarticErr}");
+    panic($'adaptive Simpson quartic error exceeded tolerance: {QuarticErr}');
   end if;
 
   if ExpErr > 1.0e-8 then
-    panic($"adaptive Simpson exp error exceeded tolerance: {ExpErr}");
+    panic($'adaptive Simpson exp error exceeded tolerance: {ExpErr}');
   end if;
 
   ReportError('simpson_quartic', QuarticErr, Detail);
@@ -408,11 +408,11 @@ begin
   const ResidualErr: float64 := Math.Max(LastSol.ResidualNorm, DirectRes);
 
   if PointErr > 1.0e-11 then
-    panic($"damped Newton root error exceeded limit: {PointErr}");
+    panic($'damped Newton root error exceeded limit: {PointErr}');
   end if;
 
   if ResidualErr > 1.0e-12 then
-    panic($"damped Newton residual exceeded limit: {ResidualErr}");
+    panic($'damped Newton residual exceeded limit: {ResidualErr}');
   end if;
 
   ReportError('newton_point', PointErr, Detail);
@@ -505,11 +505,11 @@ begin
     1.0e-8
   end if;
   if MaxEvalErr > EvalLimit then
-    panic($"cubic spline query error exceeded limit: {MaxEvalErr}");
+    panic($'cubic spline query error exceeded limit: {MaxEvalErr}');
   end if;
 
   if MaxKnotErr > 1.0e-13 then
-    panic($"cubic spline knot interpolation error exceeded limit: {MaxKnotErr}");
+    panic($'cubic spline knot interpolation error exceeded limit: {MaxKnotErr}');
   end if;
 
   ReportError('spline_eval', MaxEvalErr, Detail);
@@ -651,7 +651,7 @@ begin
   const ExactVel: float64 := -Math.Sin(10.0);
 
   if Rk4Last.AcceptedSteps <> ExpectedRk4Steps then
-    panic($"RK4 accepted steps mismatch: expected {ExpectedRk4Steps}, got {Rk4Last.AcceptedSteps}");
+    panic($'RK4 accepted steps mismatch: expected {ExpectedRk4Steps}, got {Rk4Last.AcceptedSteps}');
   end if;
 
   const Rk4Pos: float64 := Rk4Last.FinalState[0];
@@ -676,11 +676,11 @@ begin
     1.0e-7
   end if;
   if Rk4StateErr > Rk4Limit then
-    panic($"RK4 harmonic oscillator state error exceeded limit: {Rk4StateErr}");
+    panic($'RK4 harmonic oscillator state error exceeded limit: {Rk4StateErr}');
   end if;
 
   if Rk45StateErr > 1.0e-8 then
-    panic($"RK45 harmonic oscillator state error exceeded limit: {Rk45StateErr}");
+    panic($'RK45 harmonic oscillator state error exceeded limit: {Rk45StateErr}');
   end if;
 
   ReportError('ode_rk4_state', Rk4StateErr, Detail);
@@ -723,7 +723,7 @@ begin
   Check := AddChecksumInt(Check, NewtRes.Checksum);
   Check := AddChecksumInt(Check, SplineRes.Checksum);
   Check := AddChecksumInt(Check, OdeRes.Checksum);
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 end;
 
 end program;

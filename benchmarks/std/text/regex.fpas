@@ -33,7 +33,7 @@ begin
     96
   end if;
   if 'regex-miss' in Process.Arguments() then
-    Console.WriteLn($"checksum={Misses(Rounds)}");
+    Console.WriteLn($'checksum={Misses(Rounds)}');
     return;
   end if;
 
@@ -55,7 +55,7 @@ begin
     end for;
   end for;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

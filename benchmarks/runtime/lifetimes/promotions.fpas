@@ -109,7 +109,7 @@ begin
 
   if Details then
     Console.WriteLn(
-      $"attempts={Count} promotedAfterAck={Hits} expired={Saved.Length()} pressureMiB={Batches}"
+      $'attempts={Count} promotedAfterAck={Hits} expired={Saved.Length()} pressureMiB={Batches}'
     );
   end if;
 

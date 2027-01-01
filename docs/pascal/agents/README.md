@@ -67,7 +67,7 @@ The [hello program](../../../tests/fpas/compiler/hello.fpas) shows both console 
 ## Rules to know before writing
 
 - Keywords and identifiers are case-sensitive. Use `//` for comments. Write ordinary strings with single quotes.
-- Use [string interpolation](../language/basics/interpolation.md) for inline values such as `$"Price: {Price:F2} EUR"`. Escape literal braces with `{{` and `}}`.
+- Use [string interpolation](../language/basics/interpolation.md) for inline values such as `$'Price: {Price:F2} EUR'`. Escape literal braces with `{{` and `}}`.
 - Give each binding a type and initializer, as in `const Count: int64 := 3;`. Use `var` for reassignment.
 - Declare one `uses` clause with an explicit alias per unit. Refer to exports as `Alias.Name`.
 - Use parentheses for declarations and calls. Separate parameters with `;` and arguments with `,`.

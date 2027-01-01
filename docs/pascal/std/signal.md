@@ -40,9 +40,9 @@ begin
   discard Signal.FirFilter.ProcessInterleaved(var Fir, Mid, 2, var Out).Unwrap();
   const Flushed: int64 := Signal.FirFilter.FlushInterleaved(var Fir, var Tail).Unwrap();
 
-  Console.WriteLn($"layout: ch={Layout.Channels} hann_cg={Coherent:F2} hann_npg={NoiseGain:F3}");
-  Console.WriteLn($"zero_db={ZeroDb} conv_len={Conv.Length()} bq_stable={Coeffs.IsStable()}");
-  Console.WriteLn($"tail_frames={Flushed} latency={Fir.LatencyFrames()}");
+  Console.WriteLn($'layout: ch={Layout.Channels} hann_cg={Coherent:F2} hann_npg={NoiseGain:F3}');
+  Console.WriteLn($'zero_db={ZeroDb} conv_len={Conv.Length()} bq_stable={Coeffs.IsStable()}');
+  Console.WriteLn($'tail_frames={Flushed} latency={Fir.LatencyFrames()}');
 end;
 
 end program;

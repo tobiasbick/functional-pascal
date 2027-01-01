@@ -12,7 +12,7 @@ procedure Signed(X: int64; D: int64; Q: int64; R: int64);
 begin
   const Runtime: int64 := D + Zero;
   if (X div Runtime <> Q) or (X mod Runtime <> R) then
-    panic($"Signed quotient or remainder for {X} and {D}");
+    panic($'Signed quotient or remainder for {X} and {D}');
   end if;
 end procedure;
 
@@ -20,7 +20,7 @@ procedure Unsigned(X: uint64; D: uint64; Q: uint64; R: uint64);
 begin
   const Runtime: uint64 := D + cast Zero as uint64;
   if (X div Runtime <> Q) or (X mod Runtime <> R) then
-    panic($"Unsigned quotient or remainder for {X} and {D}");
+    panic($'Unsigned quotient or remainder for {X} and {D}');
   end if;
 end procedure;
 

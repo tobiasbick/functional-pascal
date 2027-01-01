@@ -44,15 +44,15 @@ begin
 
   const Area: N.Area := N.Reachable(Board, Start, 4, Policy).Unwrap();
   const Route: N.Route := N.FindPath(Board, Start, Goal, Policy).Unwrap();
-  Console.WriteLn($"In range {Area.Entries().Length()}");
+  Console.WriteLn($'In range {Area.Entries().Length()}');
   for Step: N.Visit in Route.Steps() do
-    Console.WriteLn($"{Step.Position.X},{Step.Position.Y} cost {Step.Cost}");
+    Console.WriteLn($'{Step.Position.X},{Step.Position.Y} cost {Step.Cost}');
   end for;
 
   discard T.SetLayer(var Board, T.Cell(X := 1), T.Layer.Terrain(1)).Unwrap();
   if not Route.IsCurrent(Board, Policy) then
     const Next: N.Route := N.FindPath(Board, Start, Goal, Policy).Unwrap();
-    Console.WriteLn($"New cost {Next.Cost().Unwrap()}");
+    Console.WriteLn($'New cost {Next.Cost().Unwrap()}');
   end if;
 end;
 

@@ -81,7 +81,7 @@ begin
     const A: Timing.Summary := Timing.Summarize(Base);
     const B: Timing.Summary := Timing.Summarize(Current);
     Console.WriteLn(
-      $"{Labels[K]},{A.Median},{A.Mad},{B.Median},{B.Mad},{Wins}"
+      $'{Labels[K]},{A.Median},{A.Mad},{B.Median},{B.Mad},{Wins}'
     );
   end for;
 end procedure;
@@ -110,7 +110,7 @@ begin
         panic('Empty timing sample');
       end if;
 
-      Console.WriteLn($"{Elapsed}");
+      Console.WriteLn($'{Elapsed}');
     end for;
   elsif (Args.Length() = 4) and (Args[1] in Modes) and (Args[3] in Modes) then
     Compare(Args, Header, Labels);

@@ -22,7 +22,7 @@ begin
     end if;
 
     const Item: Formula.ElementCount := Items[I];
-    Builder.Append(var Out, $"{Item.Symbol}:{Item.Count}");
+    Builder.Append(var Out, $'{Item.Symbol}:{Item.Count}');
   end for;
 
   return Builder.Finish(Out);
@@ -37,7 +37,7 @@ begin
       Builder.Append(var Out, ' + ');
     end if;
 
-    Builder.Append(var Out, $"{Coeffs[I]} {Formulas[I]}");
+    Builder.Append(var Out, $'{Coeffs[I]} {Formulas[I]}');
   end for;
 
   return Builder.Finish(Out);
@@ -52,7 +52,7 @@ begin
     end if;
 
     const Check: Stoichiometry.ElementBalance := Checks[I];
-    Builder.Append(var Out, $"{Check.Symbol}={Check.AtomsPerSide}");
+    Builder.Append(var Out, $'{Check.Symbol}={Check.AtomsPerSide}');
   end for;
 
   return Builder.Finish(Out);
@@ -62,12 +62,12 @@ begin
   // 1. Parse neutral formulas and compare canonical (ascending Z) vs display order.
   const Alum: Formula.ParsedFormula := Formula.Parse('Al2(SO4)3').Unwrap();
   const Acid: Formula.ParsedFormula := Formula.Parse('H2SO4').Unwrap();
-  Console.WriteLn($"catalogue: {Elements.Edition} ({Elements.ElementCount} elements)");
+  Console.WriteLn($'catalogue: {Elements.Edition} ({Elements.ElementCount} elements)');
   Console.WriteLn(
-    $"formula Al2(SO4)3: total={Alum.TotalAtoms} sorted=[{FormatCounts(Alum.Elements)}] display=[{FormatCounts(Alum.DisplayOrder)}]"
+    $'formula Al2(SO4)3: total={Alum.TotalAtoms} sorted=[{FormatCounts(Alum.Elements)}] display=[{FormatCounts(Alum.DisplayOrder)}]'
   );
   Console.WriteLn(
-    $"formula H2SO4: total={Acid.TotalAtoms} sorted=[{FormatCounts(Acid.Elements)}] display=[{FormatCounts(Acid.DisplayOrder)}]"
+    $'formula H2SO4: total={Acid.TotalAtoms} sorted=[{FormatCounts(Acid.Elements)}] display=[{FormatCounts(Acid.DisplayOrder)}]'
   );
 
   // 2. Interval-aware molar mass for Al2(SO4)3 and isotopic molar mass for D2O (2H2 16O).
@@ -76,10 +76,10 @@ begin
   const AlumLowGPerMol: float64 := AlumMass.LowerMolarMass.ToGramsPerMole().Unwrap();
   const AlumHighGPerMol: float64 := AlumMass.UpperMolarMass.ToGramsPerMole().Unwrap();
   Console.WriteLn(
-    $"molar mass Al2(SO4)3 ({AlumMass.Edition}): M_r={AlumMass.NominalRelativeMass:F4} [{AlumMass.RelativeBounds.Lower():F4}, {AlumMass.RelativeBounds.Upper():F4}] interval={AlumMass.HasIntervalWeight}"
+    $'molar mass Al2(SO4)3 ({AlumMass.Edition}): M_r={AlumMass.NominalRelativeMass:F4} [{AlumMass.RelativeBounds.Lower():F4}, {AlumMass.RelativeBounds.Upper():F4}] interval={AlumMass.HasIntervalWeight}'
   );
   Console.WriteLn(
-    $"  physical M={AlumGPerMol:F4} g/mol [{AlumLowGPerMol:F4}, {AlumHighGPerMol:F4}] g/mol"
+    $'  physical M={AlumGPerMol:F4} g/mol [{AlumLowGPerMol:F4}, {AlumHighGPerMol:F4}] g/mol'
   );
 
   const HeavyWaterFormula: Formula.ParsedFormula := Formula.Parse('H2O').Unwrap();
@@ -91,7 +91,7 @@ begin
   ).Unwrap();
   const D2OGPerMol: float64 := D2OMass.NominalMolarMass.ToGramsPerMole().Unwrap();
   Console.WriteLn(
-    $"isotopic D2O ({D2OMass.Edition}): M_r={D2OMass.NominalRelativeMass:F6} M={D2OGPerMol:F6} g/mol interval={D2OMass.HasIntervalWeight}"
+    $'isotopic D2O ({D2OMass.Edition}): M_r={D2OMass.NominalRelativeMass:F6} M={D2OGPerMol:F6} g/mol interval={D2OMass.HasIntervalWeight}'
   );
 
   // 3. Solution concentration and ideal dilution conservation (0.5 mol in 2 L -> 5 L).
@@ -112,10 +112,10 @@ begin
     V1
   ).Unwrap();
   Console.WriteLn(
-    $"solution: c1={C1.ToMolesPerLiter().Unwrap():F2} mol/L ({C1.ToMolesPerCubicMeter():F0} mol/m^3) rho1={CheckMassConc.ToGramsPerLiter().Unwrap():F3} g/L"
+    $'solution: c1={C1.ToMolesPerLiter().Unwrap():F2} mol/L ({C1.ToMolesPerCubicMeter():F0} mol/m^3) rho1={CheckMassConc.ToGramsPerLiter().Unwrap():F3} g/L'
   );
   Console.WriteLn(
-    $"dilution 2 L -> 5 L: c2={C2.ToMolesPerLiter().Unwrap():F2} mol/L ({C2.ToMolesPerCubicMeter():F0} mol/m^3) n2={SoluteAfter.ToMoles():F2} mol drift={Drift:E2}"
+    $'dilution 2 L -> 5 L: c2={C2.ToMolesPerLiter().Unwrap():F2} mol/L ({C2.ToMolesPerCubicMeter():F0} mol/m^3) n2={SoluteAfter.ToMoles():F2} mol drift={Drift:E2}'
   );
 
   // 4. Balance Al + H2SO4 -> Al2(SO4)3 + H2 using exact rational Gauss-Jordan RREF.
@@ -126,15 +126,15 @@ begin
     Products
   ).Unwrap();
   Console.WriteLn(
-    $"balanced: {FormatEquationSide(Reactants, Balanced.ReactantCoefficients)} -> {FormatEquationSide(Products, Balanced.ProductCoefficients)}"
+    $'balanced: {FormatEquationSide(Reactants, Balanced.ReactantCoefficients)} -> {FormatEquationSide(Products, Balanced.ProductCoefficients)}'
   );
-  Console.WriteLn($"atom checks: [{FormatChecks(Balanced.ElementChecks)}]");
+  Console.WriteLn($'atom checks: [{FormatChecks(Balanced.ElementChecks)}]');
 
   // Water of hydration contributes to both atom counts and the molar mass.
   const Hydrate: Formula.ParsedFormula := Formula.ParseSpecies('CuSO4·5H2O').Unwrap();
   const HydrateMass: MolarMass.MolarMassResult := MolarMass.Calculate(Hydrate).Unwrap();
   Console.WriteLn(
-    $"{Hydrate.Source} atoms={Hydrate.TotalAtoms} M_r={HydrateMass.NominalRelativeMass:F4}"
+    $'{Hydrate.Source} atoms={Hydrate.TotalAtoms} M_r={HydrateMass.NominalRelativeMass:F4}'
   );
 
   // Charge conservation fixes the ratio between the two redox couples.
@@ -142,7 +142,7 @@ begin
     ['Fe^2+', 'Ce^4+'],
     ['Fe^3+', 'Ce^3+']
   ).Unwrap();
-  Console.WriteLn($"Fe^2+ + Ce^4+ -> Fe^3+ + Ce^3+ charge per side={Redox.ChargePerSide}");
+  Console.WriteLn($'Fe^2+ + Ce^4+ -> Fe^3+ + Ce^3+ charge per side={Redox.ChargePerSide}');
 end;
 
 end program;

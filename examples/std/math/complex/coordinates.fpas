@@ -8,10 +8,10 @@ uses Std.Math.Complex as C;
 begin
   const Z: C.Value := C.Create(3.0, 4.0);
   const W: C.Value := C.Create(1.0, -2.0);
-  Console.WriteLn($"z = {Z:F1}");
-  Console.WriteLn($"z / w = {Z / W:F1}");
-  Console.WriteLn($"radius = {C.Magnitude(Z):F2}, angle = {C.Phase(Z):F3} rad");
-  Console.WriteLn($"sqrt(z) = {C.Sqrt(Z):F1}");
+  Console.WriteLn($'z = {Z:F1}');
+  Console.WriteLn($'z / w = {Z / W:F1}');
+  Console.WriteLn($'radius = {C.Magnitude(Z):F2}, angle = {C.Phase(Z):F3} rad');
+  Console.WriteLn($'sqrt(z) = {C.Sqrt(Z):F1}');
 end;
 
 end program;

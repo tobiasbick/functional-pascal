@@ -88,7 +88,7 @@ begin
   var Labels: array of string := [];
   for Needles: int64 := 1 to 2 do
     for C: Input in Cases do
-      Labels := Labels + [$"{Needles},{C.Size},{C.Start},{C.Hit},{C.Count}"];
+      Labels := Labels + [$'{Needles},{C.Size},{C.Start},{C.Hit},{C.Count}'];
     end for;
   end for;
 

@@ -115,14 +115,14 @@ begin
         Source := G.Rect(X := 0, Y := 0, Width := 256, Height := 176)
       )
     end if;
-    Items := Items + [Mark($"rim-{Id}", Rim, X, Y, W, H)];
+    Items := Items + [Mark($'rim-{Id}', Rim, X, Y, W, H)];
     if Good then
       Symbol.Tint.Alpha := if Island.GodMode then
         0.78
       else
         0.97
       end if;
-      Items := Items + [Mark($"ghost-{Id}", Symbol, X, Y - Lift, Side, Side)];
+      Items := Items + [Mark($'ghost-{Id}', Symbol, X, Y - Lift, Side, Side)];
     end if;
   end for;
 

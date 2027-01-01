@@ -50,10 +50,10 @@ begin
     SystemJacobian
   ).Unwrap();
 
-  Console.WriteLn($"neumaier={Sum:F1}");
-  Console.WriteLn($"integral={Area.Value:F6} evals={Area.Evaluations}");
+  Console.WriteLn($'neumaier={Sum:F1}');
+  Console.WriteLn($'integral={Area.Value:F6} evals={Area.Evaluations}');
   Console.WriteLn(
-    $"newton=[{Root.Point.Get(0):F4}, {Root.Point.Get(1):F4}] iters={Root.Iterations}"
+    $'newton=[{Root.Point.Get(0):F4}, {Root.Point.Get(1):F4}] iters={Root.Iterations}'
   );
 end;
 

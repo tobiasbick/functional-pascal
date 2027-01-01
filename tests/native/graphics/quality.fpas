@@ -113,14 +113,14 @@ begin
 
   if '--measure' in Process.Arguments() then
     Console.WriteLn(
-      $"sdf={Sdf} width={Width} stem={Values[0]} corner={Values[1]} overlap={Values[2]} accent={Values[3]}"
+      $'sdf={Sdf} width={Width} stem={Values[0]} corner={Values[1]} overlap={Values[2]} accent={Values[3]}'
     );
   end if;
 
   const Bounds: array of int64 := Limits(Width, Sdf);
   for I: int64 := 0 to 3 do
     if Values[I] > Bounds[I] then
-      panic($"sdf={Sdf} width={Width} feature {I} error {Values[I]} exceeds {Bounds[I]}");
+      panic($'sdf={Sdf} width={Width} feature {I} error {Values[I]} exceeds {Bounds[I]}');
     end if;
   end for;
 end procedure;

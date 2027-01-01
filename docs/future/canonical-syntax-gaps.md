@@ -35,7 +35,7 @@ Open work:
 
 Four overlapping paths build or write formatted text:
 
-1. `$"..."` string interpolation ([interpolation.md](../pascal/language/basics/interpolation.md)) is the only string form that uses double quotes (`"` and `""`).
+1. [String interpolation](../pascal/language/basics/interpolation.md) uses `$'...'`.
    It stays on one line and the parser lowers it to `Format.Text` ([interpolation.fpas](../../src/fpas/compiler/compiler/syntax/interpolation.fpas)).
 2. `Format.Text` and `Format.TryText` ([format.md](../pascal/std/text/format.md)) use a compiler special case.
    That rule packs mixed array literals into `Std.Text.Format.Argument` ([collections.fpas](../../src/fpas/compiler/compiler/semantic/expressions/collections.fpas), [format.fpas](../../src/fpas/std/text/format.fpas)).
@@ -44,7 +44,7 @@ Four overlapping paths build or write formatted text:
 
 This split leaves a `Printable` gap.
 `Console.WriteLn` prints any `Printable` value, including records, enums, arrays, and `distinct` types.
-`$"..."` and `Format.Argument` accept only strings, `char`, `boolean`, numeric types, and `Complex`.
+`$'...'` and `Format.Argument` accept only strings, `char`, `boolean`, numeric types, and `Complex`.
 
 Proposed canonical form:
 
@@ -54,7 +54,6 @@ Console.WriteLn($'Count: {N}, Price: {Price:F2}, Item: {MyRecord}');
 
 Open work:
 
-- Replace `$"..."` with `$'...'` so all FPAS strings use single quotes and `''` escapes.
 - Support every `Printable` type in `$'...'` placeholders without a format code, matching `Console.WriteLn` output.
 - Keep `$'...'` as the single standard way to build formatted text in source.
 - Keep `Console.Write` and `Console.WriteLn` at one `Printable` parameter.

@@ -135,7 +135,7 @@ begin
     panic('Specify a lifetime workload');
   end if;
   const Checksum: int64 := Run(Args[0], '--quick' in Args, '--details' in Args);
-  Console.WriteLn($"checksum={Checksum}");
+  Console.WriteLn($'checksum={Checksum}');
 end;
 
 end program;

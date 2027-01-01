@@ -26,8 +26,8 @@ begin
   const Patch: Units.Area := Text.ParseArea('250 cm²').Unwrap();
   const Exact: Units.Duration := Text.ParseDuration('9007199.254740993 s').Unwrap();
 
-  Console.WriteLn($"{Text.SerializeTemperature(Warmed)} ({WarmedF})");
-  Console.WriteLn($"{Text.SerializePower(LowPower)} vs {Text.SerializePower(HighPower)}");
+  Console.WriteLn($'{Text.SerializeTemperature(Warmed)} ({WarmedF})');
+  Console.WriteLn($'{Text.SerializePower(LowPower)} vs {Text.SerializePower(HighPower)}');
   Console.WriteLn(Text.SerializeArea(Patch));
   Console.WriteLn(Text.SerializeDuration(Exact));
 end;

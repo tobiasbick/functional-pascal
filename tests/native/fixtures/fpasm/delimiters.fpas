@@ -12,7 +12,7 @@ begin
   const Offset: uint64 := cast Start as uint64;
   const Expected: int64 := Portable.UntilEither(Data, Offset, First, Second);
   if Expected <> Scan.UntilEither(Data, Offset, First, Second) then
-    panic($"Unexpected delimiter index at offset {Start} in {Data.Length()} bytes");
+    panic($'Unexpected delimiter index at offset {Start} in {Data.Length()} bytes');
   end if;
 end procedure;
 
@@ -61,7 +61,7 @@ begin
       for Start: int64 := 0 to Size + 1 do
         const Offset: uint64 := cast Start as uint64;
         if Scan.UntilNonAscii(Data, Offset) <> Portable.UntilNonAscii(Data, Offset) then
-          panic($"Unexpected non-ASCII index at offset {Start} in {Size} bytes");
+          panic($'Unexpected non-ASCII index at offset {Start} in {Size} bytes');
         end if;
       end for;
     end for;

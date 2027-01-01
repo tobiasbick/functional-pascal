@@ -36,7 +36,7 @@ begin
     when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
       return Geo.NormalizeAzimuthDegrees(Math.Degrees(Azimuth.ToRadians()));
     when Geo.BearingResult.Undefined(const Reason: string):
-      Assert.Fail($"Expected defined bearing, got Undefined ({Reason})");
+      Assert.Fail($'Expected defined bearing, got Undefined ({Reason})');
       return 0.0;
   end case;
 end function;
@@ -59,7 +59,7 @@ begin
       Assert.NotEmptyText(Reason);
     when Geo.BearingResult.Defined(const Azimuth: Units.Angle):
       Assert.Fail(
-        $"Expected undefined bearing, got Defined ({Math.Degrees(Azimuth.ToRadians())})"
+        $'Expected undefined bearing, got Defined ({Math.Degrees(Azimuth.ToRadians())})'
       );
   end case;
 end procedure;

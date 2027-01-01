@@ -87,7 +87,7 @@ begin
     panic('Expected a callback case');
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

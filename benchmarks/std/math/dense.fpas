@@ -48,7 +48,7 @@ requires Iters > 0;
 begin
   if Detail then
     const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
-    Console.WriteLn($"phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}");
+    Console.WriteLn($'phase={Name} ms={Ms:F4} ns={ElapsedNs} iters={Iters}');
   end if;
 end procedure;
 
@@ -56,7 +56,7 @@ procedure ReportResidual(Name: string; Value: float64; Detail: boolean);
 begin
   if Detail then
     const Formatted: string := Format.Float64(Value, Format.RealStyle.Scientific(6));
-    Console.WriteLn($"residual={Name} max={Formatted}");
+    Console.WriteLn($'residual={Name} max={Formatted}');
   end if;
 end procedure;
 
@@ -413,17 +413,17 @@ begin
   const LuRes2: float64 := Dense.ScaledResidualInfinityNorm(BaseA, Sol2, Rhs2).Unwrap();
   const MaxLuRes: float64 := MaxFloat(LuRes1, LuRes2);
   if MaxLuRes > LuResidualLimit then
-    panic($"small LU scaled residual exceeded limit: {MaxLuRes}");
+    panic($'small LU scaled residual exceeded limit: {MaxLuRes}');
   end if;
 
   const QrRes: float64 := QrNormalResidual(Tall, QrSol, TallRhs);
   if QrRes > QrResidualLimit then
-    panic($"small QR normal residual exceeded limit: {QrRes}");
+    panic($'small QR normal residual exceeded limit: {QrRes}');
   end if;
 
   const CholRes: float64 := Dense.ScaledResidualInfinityNorm(Spd, CholSol, SpdRhs).Unwrap();
   if CholRes > CholeskyResidualLimit then
-    panic($"small Cholesky scaled residual exceeded limit: {CholRes}");
+    panic($'small Cholesky scaled residual exceeded limit: {CholRes}');
   end if;
 
   ReportResidual('small_lu', MaxLuRes, Detail);
@@ -682,17 +682,17 @@ begin
   end for;
 
   if MaxLuRes > LuResidualLimit then
-    panic($"large LU scaled residual exceeded limit: {MaxLuRes}");
+    panic($'large LU scaled residual exceeded limit: {MaxLuRes}');
   end if;
 
   const QrRes: float64 := QrNormalResidual(Tall, QrSol, TallRhs);
   if QrRes > QrResidualLimit then
-    panic($"large QR normal residual exceeded limit: {QrRes}");
+    panic($'large QR normal residual exceeded limit: {QrRes}');
   end if;
 
   const CholRes: float64 := Dense.ScaledResidualInfinityNorm(Spd, CholSol, SpdRhs).Unwrap();
   if CholRes > CholeskyResidualLimit then
-    panic($"large Cholesky scaled residual exceeded limit: {CholRes}");
+    panic($'large Cholesky scaled residual exceeded limit: {CholRes}');
   end if;
 
   ReportResidual('large_lu', MaxLuRes, Detail);
@@ -783,17 +783,17 @@ begin
     SpectralResidual(Tall.Transpose(), Svd.Right(), Svd.SingularValues(), Svd.Left())
   );
   if (EigenResidual > ResidualLimit) or (SvdResidual > ResidualLimit) or (Svd.Rank() <> Dim) then
-    panic($"spectral verification failed at dimension {Dim}");
+    panic($'spectral verification failed at dimension {Dim}');
   end if;
 
   ReportResidual(Name + '_eigen', EigenResidual, Detail);
   ReportResidual(Name + '_svd', SvdResidual, Detail);
   if Detail then
     Console.WriteLn(
-      $"work={Name}_eigen rows={Dim} cols={Dim} sweeps={Eigen.Sweeps} rotations={Eigen.Rotations}"
+      $'work={Name}_eigen rows={Dim} cols={Dim} sweeps={Eigen.Sweeps} rotations={Eigen.Rotations}'
     );
     Console.WriteLn(
-      $"work={Name}_svd rows={Tall.Rows()} cols={Dim} sweeps={Svd.Sweeps()} rotations={Svd.Rotations()} rank={Svd.Rank()}"
+      $'work={Name}_svd rows={Tall.Rows()} cols={Dim} sweeps={Svd.Sweeps()} rotations={Svd.Rotations()} rank={Svd.Rank()}'
     );
   end if;
 end procedure;
@@ -844,14 +844,14 @@ begin
       0.0
     end if;
     if Output.Get(I) <> Expected then
-      panic($"incorrect CSR product at row {I}");
+      panic($'incorrect CSR product at row {I}');
     end if;
   end for;
 
   if Detail then
     const Payload: int64 := 8 * (N + 1 + 2 * Count);
     Console.WriteLn(
-      $"work={Name}_csr rows={N} cols={N} nnz={Count} bytes={Payload} dense_bytes={8 * N * N}"
+      $'work={Name}_csr rows={N} cols={N} nnz={Count} bytes={Payload} dense_bytes={8 * N * N}'
     );
   end if;
 
@@ -934,7 +934,7 @@ begin
   end if;
 
   const Check: int64 := (Small.Checksum + Large.Checksum) mod ChecksumMod;
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 end;
 
 end program;

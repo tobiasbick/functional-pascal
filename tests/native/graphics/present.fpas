@@ -99,12 +99,12 @@ begin
     const Actual: uint32 := Pixel(Context, Center.X, Center.Y);
     discard ReleaseDC(0, Context);
     if Actual = Expected then
-      Console.WriteLn($"center COLORREF={Actual}");
+      Console.WriteLn($'center COLORREF={Actual}');
       return;
     end if;
 
     if Time.MonotonicMilliseconds().Unwrap() > Until then
-      panic($"Expected center COLORREF {Expected}, got {Actual}");
+      panic($'Expected center COLORREF {Expected}, got {Actual}');
     end if;
 
     discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
@@ -178,7 +178,7 @@ begin
     panic('Resize did not converge to the last confirmed extent');
   end if;
 
-  Console.WriteLn($"restored={Final.Width}x{Final.Height} generations={Final.Generation}");
+  Console.WriteLn($'restored={Final.Width}x{Final.Height} generations={Final.Generation}');
   return Ok(true);
 end function;
 #endif
@@ -193,7 +193,7 @@ begin
       if (Event.RequestId <> Id) or (Event.Completion <> Window.Completion.Confirmed)
         or (Window.Inspect(Owner).Unwrap().Mode <> Mode)
       then
-        panic($"Unconfirmed display request {Id} ({Event.Status}, {Event.RestoreStatus})");
+        panic($'Unconfirmed display request {Id} ({Event.Status}, {Event.RestoreStatus})');
       end if;
 
       return;
@@ -257,11 +257,11 @@ begin
     ExpectChange(Owner, Window.ModeRequest.Borderless(Output.Id), Window.Mode.Borderless);
     discard try Draw(Owner, View, Vulkan.Color(Red := 1.0, Green := 1.0));
     const Full: Vulkan.Info := try Vulkan.Inspect(View);
-    Console.WriteLn($"borderless={Full.Width}x{Full.Height}");
+    Console.WriteLn($'borderless={Full.Width}x{Full.Height}');
     ExpectChange(Owner, Window.ModeRequest.Windowed, Window.Mode.Windowed);
     discard try Draw(Owner, View, Vulkan.Color(Blue := 1.0));
     const Restored: Vulkan.Info := try Vulkan.Inspect(View);
-    Console.WriteLn($"windowed={Restored.Width}x{Restored.Height}");
+    Console.WriteLn($'windowed={Restored.Width}x{Restored.Height}');
     if Original.Desktop in [Window.Backend.X11, Window.Backend.Wayland] then
       CloseDuringChange(Owner);
     end if;
@@ -293,10 +293,10 @@ begin
   end if;
 
   Console.WriteLn(
-    $"{Info.Name} type={Info.DeviceType} queues={Info.GraphicsQueue}/{Info.PresentQueue} fences={Info.PresentFences}"
+    $'{Info.Name} type={Info.DeviceType} queues={Info.GraphicsQueue}/{Info.PresentQueue} fences={Info.PresentFences}'
   );
   Console.WriteLn(
-    $"{Info.Width}x{Info.Height} images={Info.ImageCount} format={Info.Format} fifo={Info.VSync}"
+    $'{Info.Width}x{Info.Height} images={Info.ImageCount} format={Info.Format} fifo={Info.VSync}'
   );
   for Color: Vulkan.Color in [Vulkan.Color(Blue := 1.0), Vulkan.Color(Red := 1.0, Green := 1.0)] do
     discard try Draw(Owner, View, Color);
@@ -328,7 +328,7 @@ begin
     panic('Missing FIFO frames');
   end if;
 
-  Console.WriteLn($"presented={Current.Presented} suboptimal={Current.Suboptimal}");
+  Console.WriteLn($'presented={Current.Presented} suboptimal={Current.Suboptimal}');
   if '--fullscreen' in Process.Arguments() then
     discard try CheckFullscreen(Owner, View);
   end if;

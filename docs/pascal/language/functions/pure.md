@@ -103,7 +103,7 @@ begin
 end function;
 
 begin
-  Console.WriteLn($"{Sum([3, 1, 4], 2)}");
+  Console.WriteLn($'{Sum([3, 1, 4], 2)}');
 end;
 
 end program;

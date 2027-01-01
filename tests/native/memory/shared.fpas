@@ -44,7 +44,7 @@ begin
     when Ok(const Value: uint64): Value;
     when Error(_): 12345;
   end case;
-  return $"t-{Tag}-{Nanos}";
+  return $'t-{Tag}-{Nanos}';
 end function;
 
 function RepeatChar(Count: int64): string;
@@ -251,7 +251,7 @@ end record;
 
 function CreateRawFixture(Name: string; TotalBytes: int64): RawFixture;
 begin
-  const FullName: string := $"/fpas-shm-{PosixGetUid()}-{Name}";
+  const FullName: string := $'/fpas-shm-{PosixGetUid()}-{Name}';
   const Fd: int32 := PosixShmOpen(FullName, TestOpenFlags, TestMode);
   Assert.IsTrue(Fd >= 0);
   Assert.Equal(0, PosixFtruncate(Fd, TotalBytes));

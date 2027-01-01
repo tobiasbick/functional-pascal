@@ -130,7 +130,7 @@ begin
     '  const EqDir: Geo.DirectResult := Geo.Direct(EqA, Units.Angle.FromRadians(Math.Radians(90.0)), EqInv.Distance).Unwrap();'#10
     '  const Ecef: Vec.Position3 := Geo.ToEcefPosition(Geo.GeographicCoordinate.Wgs84Degrees(0.0, 0.0, 0.0).Unwrap()).Unwrap();'#10
     '  Console.WriteLn('#10
-    '    $"sph={SphInv.Distance.ToMeters():F3} k={KarneyInv.Distance.ToMeters():F3} eq={EqInv.Distance.ToMeters():F3} lon={EqDir.Destination.LongitudeDegrees():F3} x={Ecef.X().ToMeters():F1}"'#10
+    '    $''sph={SphInv.Distance.ToMeters():F3} k={KarneyInv.Distance.ToMeters():F3} eq={EqInv.Distance.ToMeters():F3} lon={EqDir.Destination.LongitudeDegrees():F3} x={Ecef.X().ToMeters():F1}'''#10
     '  );'#10
     'end;'#10
     'end program;'#10

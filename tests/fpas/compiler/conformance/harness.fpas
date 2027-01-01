@@ -189,11 +189,11 @@ begin
           Name + ' ' + Arguments[0]
         end if;
         const Observed: string := case Captured.Status of
-          when Child.ExitStatus.Exited(const Code: int64): $"exit code {Code}";
-          when Child.ExitStatus.Signaled(const Number: uint64): $"signal {Number}";
+          when Child.ExitStatus.Exited(const Code: int64): $'exit code {Code}';
+          when Child.ExitStatus.Signaled(const Number: uint64): $'signal {Number}';
         end case;
         Assert.Fail(
-          Invocation + $" returned {Observed}, expected exit code {Expected}" + #10 +
+          Invocation + $' returned {Observed}, expected exit code {Expected}' + #10 +
           Output + Diagnostic
         );
       end if;

@@ -98,14 +98,14 @@ begin
   const Rk45Err: float64 := Math.Abs(Rk45.FinalState[0] - ExactDecay);
 
   Console.WriteLn(
-    $"rational: roundtrip={RoundTrip.Numerator()}/{RoundTrip.Denominator()} sum={Half.Numerator()}/{Half.Denominator()}"
+    $'rational: roundtrip={RoundTrip.Numerator()}/{RoundTrip.Denominator()} sum={Half.Numerator()}/{Half.Denominator()}'
   );
   Console.WriteLn(
-    $"numerics: neumaier={NeumaierSum:F1} integral={Integral.Value:F6} newton=[{Solved.Point.Get(0):F4}, {Solved.Point.Get(1):F4}]"
+    $'numerics: neumaier={NeumaierSum:F1} integral={Integral.Value:F6} newton=[{Solved.Point.Get(0):F4}, {Solved.Point.Get(1):F4}]'
   );
-  Console.WriteLn($"interpolation: spline(1.5)={SplineVal:F4} bezier(0.5)={BezierVal:F4}");
+  Console.WriteLn($'interpolation: spline(1.5)={SplineVal:F4} bezier(0.5)={BezierVal:F4}');
   Console.WriteLn(
-    $"ode: rk4={Rk4.FinalState[0]:F6} (err<1e-6={Rk4Err < 1.0e-6}) rk45={Rk45.FinalState[0]:F6} (steps={Rk45.AcceptedSteps}, err<1e-8={Rk45Err < 1.0e-8})"
+    $'ode: rk4={Rk4.FinalState[0]:F6} (err<1e-6={Rk4Err < 1.0e-6}) rk45={Rk45.FinalState[0]:F6} (steps={Rk45.AcceptedSteps}, err<1e-8={Rk45Err < 1.0e-8})'
   );
 end;
 

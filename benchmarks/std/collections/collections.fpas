@@ -440,7 +440,7 @@ begin
         8192
       end if
     );
-    Console.WriteLn($"checksum={Total}");
+    Console.WriteLn($'checksum={Total}');
     return;
   end if;
 
@@ -450,7 +450,7 @@ begin
     else
       ListUpdates(524288, 4096, 1, true)
     end if;
-    Console.WriteLn($"checksum={Total}");
+    Console.WriteLn($'checksum={Total}');
     return;
   end if;
 
@@ -467,7 +467,7 @@ begin
         end if, Keep
       )
     end if;
-    Console.WriteLn($"checksum={Total}");
+    Console.WriteLn($'checksum={Total}');
     return;
   end if;
 
@@ -477,7 +477,7 @@ begin
     else
       TreeUpdates(2048, 3)
     end if;
-    Console.WriteLn($"checksum={Total}");
+    Console.WriteLn($'checksum={Total}');
     return;
   end if;
   var Scale: int64 := 8;

@@ -62,7 +62,7 @@ begin
   end if;
 
   Expected := Check;
-  Console.WriteLn($"run {Path} {Pair} {Mode} {Elapsed} {Check}");
+  Console.WriteLn($'run {Path} {Pair} {Mode} {Elapsed} {Check}');
   Console.WriteLn(Body);
 end procedure;
 

@@ -16,7 +16,7 @@ requires Count > 0;
 begin
   if Detail then
     const NsPerElem: float64 := (cast ElapsedNs as float64) / (cast Count as float64);
-    Console.WriteLn($"phase={Name} n={Count} ns={ElapsedNs} ns_per_elem={NsPerElem:F2}");
+    Console.WriteLn($'phase={Name} n={Count} ns={ElapsedNs} ns_per_elem={NsPerElem:F2}');
   end if;
 end procedure;
 
@@ -117,11 +117,11 @@ begin
     const Expected: float64 := RawValues[I];
     const Actual: float64 := TypedValues[I].ToMeters();
     if Actual <> Expected then
-      panic($"mismatch in {Label} at {I}: expected={Expected} actual={Actual}");
+      panic($'mismatch in {Label} at {I}: expected={Expected} actual={Actual}');
     end if;
 
     if (Expected = 0.0) and (Math.SignBit(Actual) <> Math.SignBit(Expected)) then
-      panic($"signed-zero mismatch in {Label} at {I}");
+      panic($'signed-zero mismatch in {Label} at {I}');
     end if;
   end for;
 end procedure;
@@ -360,7 +360,7 @@ begin
   else
     RunWorkload(Count, Detail)
   end if;
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 end;
 
 end program;

@@ -123,7 +123,7 @@ begin
 
     Offset.Apply(var Actual, 7);
     if Actual <> Expected then
-      panic($"mismatch at size {Size}");
+      panic($'mismatch at size {Size}');
     end if;
   end for;
 

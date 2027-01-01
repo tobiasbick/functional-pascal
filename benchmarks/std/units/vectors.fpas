@@ -130,7 +130,7 @@ requires Count > 0;
 begin
   if Detail then
     const NsPerElem: float64 := (cast ElapsedNs as float64) / (cast Count as float64);
-    Console.WriteLn($"phase={Name} n={Count} ns={ElapsedNs} ns_per_elem={NsPerElem:F2}");
+    Console.WriteLn($'phase={Name} n={Count} ns={ElapsedNs} ns_per_elem={NsPerElem:F2}');
   end if;
 end procedure;
 
@@ -222,7 +222,7 @@ procedure VerifyPos2Elem(
 );
 begin
   if (Math.Abs(ActX - RefX) > VerifyTol) or (Math.Abs(ActY - RefY) > VerifyTol) then
-    panic($"pos2 mismatch in {Label} at {I}: ref=({RefX}, {RefY}) act=({ActX}, {ActY})");
+    panic($'pos2 mismatch in {Label} at {I}: ref=({RefX}, {RefY}) act=({ActX}, {ActY})');
   end if;
 end procedure;
 
@@ -236,13 +236,13 @@ procedure VerifyVel2Elem(
 );
 begin
   if (Math.Abs(ActX - RefX) > VerifyTol) or (Math.Abs(ActY - RefY) > VerifyTol) then
-    panic($"vel2 component mismatch in {Label} at {I}: ref=({RefX}, {RefY}) act=({ActX}, {ActY})");
+    panic($'vel2 component mismatch in {Label} at {I}: ref=({RefX}, {RefY}) act=({ActX}, {ActY})');
   end if;
 
   const RefMag: float64 := Math.Hypot(RefX, RefY);
   const ActMag: float64 := Math.Hypot(ActX, ActY);
   if Math.Abs(ActMag - RefMag) > VerifyTol then
-    panic($"vel2 magnitude mismatch in {Label} at {I}: ref={RefMag} act={ActMag}");
+    panic($'vel2 magnitude mismatch in {Label} at {I}: ref={RefMag} act={ActMag}');
   end if;
 
   if RefMag > 0.0 then
@@ -251,7 +251,7 @@ begin
     const ActDirX: float64 := ActX / ActMag;
     const ActDirY: float64 := ActY / ActMag;
     if (Math.Abs(ActDirX - RefDirX) > VerifyTol) or (Math.Abs(ActDirY - RefDirY) > VerifyTol) then
-      panic($"vel2 direction mismatch in {Label} at {I}");
+      panic($'vel2 direction mismatch in {Label} at {I}');
     end if;
   end if;
 end procedure;
@@ -274,7 +274,7 @@ begin
     const OrigMag: float64 := Math.Hypot(Ox, Oy);
     const RotMag: float64 := Math.Hypot(Rx, Ry);
     if Math.Abs(RotMag - OrigMag) > VerifyTol then
-      panic($"vel2 1-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}");
+      panic($'vel2 1-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}');
     end if;
 
     const Odx: float64 := Ox / OrigMag;
@@ -284,7 +284,7 @@ begin
     const DotVal: float64 := Odx * Rdx + Ody * Rdy;
     const CrossVal: float64 := Odx * Rdy - Ody * Rdx;
     if (Math.Abs(DotVal) > VerifyTol) or (Math.Abs(CrossVal - 1.0) > VerifyTol) then
-      panic($"vel2 90-deg direction drift at {I}: dot={DotVal} cross={CrossVal}");
+      panic($'vel2 90-deg direction drift at {I}: dot={DotVal} cross={CrossVal}');
     end if;
   end for;
 end procedure;
@@ -319,7 +319,7 @@ begin
     or (Math.Abs(ActY - RefY) > VerifyTol)
     or (Math.Abs(ActZ - RefZ) > VerifyTol)
   then
-    panic($"pos3 mismatch in {Label} at {I}");
+    panic($'pos3 mismatch in {Label} at {I}');
   end if;
 end procedure;
 
@@ -338,13 +338,13 @@ begin
     or (Math.Abs(ActY - RefY) > VerifyTol)
     or (Math.Abs(ActZ - RefZ) > VerifyTol)
   then
-    panic($"vel3 component mismatch in {Label} at {I}");
+    panic($'vel3 component mismatch in {Label} at {I}');
   end if;
 
   const RefMag: float64 := Math.Sqrt(RefX * RefX + RefY * RefY + RefZ * RefZ);
   const ActMag: float64 := Math.Sqrt(ActX * ActX + ActY * ActY + ActZ * ActZ);
   if Math.Abs(ActMag - RefMag) > VerifyTol then
-    panic($"vel3 magnitude mismatch in {Label} at {I}: ref={RefMag} act={ActMag}");
+    panic($'vel3 magnitude mismatch in {Label} at {I}: ref={RefMag} act={ActMag}');
   end if;
 
   if RefMag > 0.0 then
@@ -358,7 +358,7 @@ begin
       or (Math.Abs(ActDirY - RefDirY) > VerifyTol)
       or (Math.Abs(ActDirZ - RefDirZ) > VerifyTol)
     then
-      panic($"vel3 direction mismatch in {Label} at {I}");
+      panic($'vel3 direction mismatch in {Label} at {I}');
     end if;
   end if;
 end procedure;
@@ -393,13 +393,13 @@ begin
     const OrigMag: float64 := Math.Sqrt(Ox * Ox + Oy * Oy + Oz * Oz);
     const RotMag: float64 := Math.Sqrt(Rx * Rx + Ry * Ry + Rz * Rz);
     if Math.Abs(RotMag - OrigMag) > VerifyTol then
-      panic($"vel3 1-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}");
+      panic($'vel3 1-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}');
     end if;
 
     const OrigProj: float64 := Ox * Ax + Oy * Ay + Oz * Az;
     const RotProj: float64 := Rx * Ax + Ry * Ay + Rz * Az;
     if Math.Abs(RotProj - OrigProj) > VerifyTol then
-      panic($"vel3 1-rot axis-projection drift at {I}");
+      panic($'vel3 1-rot axis-projection drift at {I}');
     end if;
 
     const Opx: float64 := Ox - OrigProj * Ax;
@@ -413,7 +413,7 @@ begin
     if OpMag > 1.0e-6 then
       const CosMeasured: float64 := (Opx * Rpx + Opy * Rpy + Opz * Rpz) / (OpMag * RpMag);
       if Math.Abs(CosMeasured - CosAngle) > VerifyTol then
-        panic($"vel3 30-deg direction drift at {I}: expected={CosAngle} actual={CosMeasured}");
+        panic($'vel3 30-deg direction drift at {I}: expected={CosAngle} actual={CosMeasured}');
       end if;
     end if;
   end for;
@@ -454,7 +454,7 @@ begin
     const OrigMag: float64 := Math.Sqrt(Ox * Ox + Oy * Oy + Oz * Oz);
     const RotMag: float64 := Math.Sqrt(RotX[I] * RotX[I] + RotY[I] * RotY[I] + RotZ[I] * RotZ[I]);
     if Math.Abs(RotMag - OrigMag) > VerifyTol then
-      panic($"vel3 4-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}");
+      panic($'vel3 4-rot magnitude drift at {I}: orig={OrigMag} rot={RotMag}');
     end if;
   end for;
 end procedure;
@@ -1366,7 +1366,7 @@ begin
   const Check2D: int64 := RunWorkload2D(Count, Detail);
   const Check3D: int64 := RunWorkload3D(Count, Detail);
   const Check: int64 := (Check2D + Check3D) mod 1000000007;
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 end;
 
 end program;

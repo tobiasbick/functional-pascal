@@ -32,8 +32,8 @@ begin
   discard A.Render(var Mix, 240).Unwrap();
   discard A.Play(var Mix, Bell, A.Playback(Gain := 0.25, Pan := 1.0)).Unwrap();
   const Overlap: A.Block := A.Render(var Mix, 240).Unwrap();
-  Console.WriteLn($"Frames {Overlap.Frames()} samples {Overlap.Samples.Length()}");
-  Console.WriteLn($"First voice ended at {A.Poll(var Mix).Unwrap().OutputFrame}");
+  Console.WriteLn($'Frames {Overlap.Frames()} samples {Overlap.Samples.Length()}');
+  Console.WriteLn($'First voice ended at {A.Poll(var Mix).Unwrap().OutputFrame}');
 end;
 
 end program;

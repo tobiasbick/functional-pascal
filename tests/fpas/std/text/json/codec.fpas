@@ -342,7 +342,7 @@ begin
   var Values: array of int64 := [];
   for At: int64 := 0 to 16 do
     Nodes := Nodes + [Json.JsonNode(Position := At * 4, Value := Json.JsonValue.NullValue)];
-    Keys := Keys + [$"k{At}"];
+    Keys := Keys + [$'k{At}'];
     Values := Values + [At];
   end for;
 

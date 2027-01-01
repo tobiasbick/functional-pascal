@@ -204,20 +204,20 @@ begin
     Format.RealStyle.Fixed(2)
   ).Unwrap();
 
-  Console.WriteLn($"constants: edition={Constants.Edition}");
+  Console.WriteLn($'constants: edition={Constants.Edition}');
   Console.WriteLn(
-    $"linear: x={PosText} v={VelText} rk4_err={Rk4PosErr:E2} rk45_err={Rk45PosErr:E2}"
+    $'linear: x={PosText} v={VelText} rk4_err={Rk4PosErr:E2} rk45_err={Rk45PosErr:E2}'
   );
   Console.WriteLn(
-    $"orbit: v={OrbitSpeedText} period={PeriodSec:F2} s energy={InitialEnergy:E6} J/kg"
+    $'orbit: v={OrbitSpeedText} period={PeriodSec:F2} s energy={InitialEnergy:E6} J/kg'
   );
   Console.WriteLn(
-    $"orbit rk4: steps={OrbitRk4.AcceptedSteps} pos_err={Rk4OrbitErr:E2} m rel_energy_err={Rk4EnergyErr:E2}"
+    $'orbit rk4: steps={OrbitRk4.AcceptedSteps} pos_err={Rk4OrbitErr:E2} m rel_energy_err={Rk4EnergyErr:E2}'
   );
   Console.WriteLn(
-    $"orbit rk45: steps={OrbitRk45.AcceptedSteps} rejected={OrbitRk45.RejectedSteps} pos_err={Rk45OrbitErr:E2} m rel_energy_err={Rk45EnergyErr:E2}"
+    $'orbit rk45: steps={OrbitRk45.AcceptedSteps} rejected={OrbitRk45.RejectedSteps} pos_err={Rk45OrbitErr:E2} m rel_energy_err={Rk45EnergyErr:E2}'
   );
-  Console.WriteLn($"game boundary: {Pixels:F1} px at 32 px/m, {Ticks:F1} ticks at 60 ticks/s");
+  Console.WriteLn($'game boundary: {Pixels:F1} px at 32 px/m, {Ticks:F1} ticks at 60 ticks/s');
 end;
 
 end program;

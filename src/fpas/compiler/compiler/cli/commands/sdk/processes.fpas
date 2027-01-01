@@ -43,9 +43,9 @@ begin
       when Some(Child.Event.Exited(Child.ExitStatus.Exited(0))):
         return Ok(Prepared);
       when Some(Child.Event.Exited(Child.ExitStatus.Exited(const Code: int64))):
-        return Ok(Error(Step + $" failed with exit code {Code}."));
+        return Ok(Error(Step + $' failed with exit code {Code}.'));
       when Some(Child.Event.Exited(Child.ExitStatus.Signaled(const Number: uint64))):
-        return Ok(Error(Step + $" stopped by signal {Number}."));
+        return Ok(Error(Step + $' stopped by signal {Number}.'));
       when Some(_), None:
         null;
     end case;

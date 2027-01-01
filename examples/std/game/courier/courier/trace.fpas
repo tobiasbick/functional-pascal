@@ -82,9 +82,9 @@ begin
 
   const Home: Route.Walker := Live.Snapshot().Model();
   Console.WriteLn(
-    $"Headless steps {Live.Snapshot().StepNumber()} turnaround {Turn} position {Home.X} contacts {Home.Steps}"
+    $'Headless steps {Live.Snapshot().StepNumber()} turnaround {Turn} position {Home.X} contacts {Home.Steps}'
   );
-  Console.WriteLn($"Live {Played} history {History} replay playback 0");
+  Console.WriteLn($'Live {Played} history {History} replay playback 0');
   return Ok(
     (Turn = 416) and (Home.X = 160) and (Home.Steps = 64) and (Played = 64) and (History = 64)
   );

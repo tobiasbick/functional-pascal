@@ -33,18 +33,18 @@ begin
     var Fields: string := '';
     var Values: string := '';
     for I: int64 := 1 to Count do
-      Fields := Fields + $"public F{I}: int64;" + #10;
+      Fields := Fields + $'public F{I}: int64;' + #10;
       if I > 1 then
         Values := Values + ', ';
       end if;
 
-      Values := Values + $"F{I} := {I}";
+      Values := Values + $'F{I} := {I}';
     end for;
 
-    Declarations := Declarations + $"type Row{Count} = record" + #10 + Fields + 'end record;'#10 +
-      $"var Current{Count}: Row{Count} := Row{Count}({Values});" + #10;
+    Declarations := Declarations + $'type Row{Count} = record' + #10 + Fields + 'end record;'#10 +
+      $'var Current{Count}: Row{Count} := Row{Count}({Values});' + #10;
     Checks := Checks +
-      $"if Current{Count}.F{Count} <> {Count} then panic('Wrong field {Count}'); end if;" + #10;
+      $'if Current{Count}.F{Count} <> {Count} then panic(''Wrong field {Count}''); end if;' + #10;
   end for;
 
   Verify(Declarations + 'begin'#10 + Checks + 'end;'#10'end program;'#10);
@@ -61,7 +61,7 @@ begin
     for I: int64 := 0 to Count - 1 do
       // The mask must distinguish slots 1 and 65 and retain both ends of each full word.
       const Traced: boolean := I in [0, 1, 63, 64, 127, 128];
-      Fields := Fields + $"F{I}: " + (if Traced then
+      Fields := Fields + $'F{I}: ' + (if Traced then
         'array of int64'
       else
         'int64'
@@ -70,22 +70,22 @@ begin
         Values := Values + ', ';
       end if;
 
-      Values := Values + $"F{I} := " + (if Traced then
-        $"[Seed + {I}]"
+      Values := Values + $'F{I} := ' + (if Traced then
+        $'[Seed + {I}]'
       else
-        $"{I}"
+        $'{I}'
       end if);
     end for;
 
-    const Last: string := $"F{Count - 1}";
-    Declarations := Declarations + $"type Row{Count} = record" + #10 + Fields + 'end record;'#10 +
-      $"function Make{Count}(Seed: int64): Row{Count}; begin return Row{Count}({Values}); end function;" +
+    const Last: string := $'F{Count - 1}';
+    Declarations := Declarations + $'type Row{Count} = record' + #10 + Fields + 'end record;'#10 +
+      $'function Make{Count}(Seed: int64): Row{Count}; begin return Row{Count}({Values}); end function;' +
       #10;
     Checks := Checks +
-      $"begin var RowA: Row{Count} := Make{Count}(1); const Old: Row{Count} := RowA;" + #10 +
-      $"RowA.{Last}[0] := 999;" + #10 +
-      $"if (Old <> Make{Count}(1)) or (RowA = Old) or (Old.{Last}[0] <> {Count}) or (RowA.{Last}[0] <> 999)" +
-      $" then panic('Wrong snapshot {Count}'); end if; end;" + #10;
+      $'begin var RowA: Row{Count} := Make{Count}(1); const Old: Row{Count} := RowA;' + #10 +
+      $'RowA.{Last}[0] := 999;' + #10 +
+      $'if (Old <> Make{Count}(1)) or (RowA = Old) or (Old.{Last}[0] <> {Count}) or (RowA.{Last}[0] <> 999)' +
+      $' then panic(''Wrong snapshot {Count}''); end if; end;' + #10;
   end for;
 
   Verify(Declarations + 'begin'#10 + Checks + 'end;'#10'end program;'#10);
@@ -98,7 +98,7 @@ begin
   var Values: string := '';
   for I: int64 := 0 to 128 do
     const Owned: boolean := I in [0, 63, 64, 128];
-    Fields := Fields + $"F{I}: " + (if Owned then
+    Fields := Fields + $'F{I}: ' + (if Owned then
       'Guard'
     else
       'int64'
@@ -107,10 +107,10 @@ begin
       Values := Values + ', ';
     end if;
 
-    Values := Values + $"F{I} := " + (if Owned then
-      $"Guard(Id := {I})"
+    Values := Values + $'F{I} := ' + (if Owned then
+      $'Guard(Id := {I})'
     else
-      $"{I}"
+      $'{I}'
     end if);
   end for;
 
@@ -131,8 +131,8 @@ begin
   var Locals: string := '';
   var Sum: string := '0';
   for I: int64 := 1 to 65 do
-    Locals := Locals + $"const A{I}: array of int64 := [Seed + {I}];" + #10;
-    Sum := Sum + $" + A{I}[0]";
+    Locals := Locals + $'const A{I}: array of int64 := [Seed + {I}];' + #10;
+    Sum := Sum + $' + A{I}[0]';
   end for;
 
   return 'function Make(Seed: int64): function(): int64; begin'#10 +
@@ -193,8 +193,8 @@ begin
   var Fields: string := '';
   var Values: string := '';
   for I: int64 := 1 to 64 do
-    Fields := Fields + $"A{I}: int64; ";
-    Values := Values + $"{I}, ";
+    Fields := Fields + $'A{I}: int64; ';
+    Values := Values + $'{I}, ';
   end for;
 
   Verify(

@@ -30,10 +30,10 @@ begin
     when Error(const Cause: Rational.RationalError): Cause is Rational.RationalError.Overflow;
   end case;
 
-  Console.WriteLn($"reduced={Ratio.Numerator()}/{Ratio.Denominator()}");
-  Console.WriteLn($"sum={Sum.Numerator()}/{Sum.Denominator()} float={Sum.ToFloat64():F4}");
-  Console.WriteLn($"roundtrip={Product.Numerator()}/{Product.Denominator()}");
-  Console.WriteLn($"zero_div={ZeroDiv} min_int64_overflow={NegOverflow}");
+  Console.WriteLn($'reduced={Ratio.Numerator()}/{Ratio.Denominator()}');
+  Console.WriteLn($'sum={Sum.Numerator()}/{Sum.Denominator()} float={Sum.ToFloat64():F4}');
+  Console.WriteLn($'roundtrip={Product.Numerator()}/{Product.Denominator()}');
+  Console.WriteLn($'zero_div={ZeroDiv} min_int64_overflow={NegOverflow}');
 end;
 
 end program;
@@ -113,10 +113,10 @@ begin
       Rational.BigRationalError.OutOfRange;
   end case;
 
-  Console.WriteLn($"sum={Sum.ToCanonicalString().Unwrap()}");
-  Console.WriteLn($"reduced={BigRatio.ToCanonicalString().Unwrap()}");
-  Console.WriteLn($"narrowed={Narrowed.Numerator()}/{Narrowed.Denominator()}");
-  Console.WriteLn($"neg_min={NegMin.ToCanonicalString().Unwrap()} out_of_range={TooLarge}");
+  Console.WriteLn($'sum={Sum.ToCanonicalString().Unwrap()}');
+  Console.WriteLn($'reduced={BigRatio.ToCanonicalString().Unwrap()}');
+  Console.WriteLn($'narrowed={Narrowed.Numerator()}/{Narrowed.Denominator()}');
+  Console.WriteLn($'neg_min={NegMin.ToCanonicalString().Unwrap()} out_of_range={TooLarge}');
 end;
 
 end program;

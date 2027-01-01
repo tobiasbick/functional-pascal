@@ -232,10 +232,10 @@ begin
     Cells := Cells + Trip.Area.Entries().Length();
   end for;
 
-  Console.WriteLn($"Views 4 destinations 484 reachable {Cells}");
+  Console.WriteLn($'Views 4 destinations 484 reachable {Cells}');
   const Path: N.Route := Initial.Trip().Unwrap().Path;
   Console.WriteLn(
-    $"Steps {Path.Steps().Length() - 1} paid {Path.Cost().Unwrap()} remaining {Travel.Allowance - Path.Cost().Unwrap()}"
+    $'Steps {Path.Steps().Length() - 1} paid {Path.Cost().Unwrap()} remaining {Travel.Allowance - Path.Cost().Unwrap()}'
   );
   Console.WriteLn('Pan zoom projection fences and stale plans checked');
   return true;

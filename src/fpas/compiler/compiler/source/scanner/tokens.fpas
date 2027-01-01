@@ -128,8 +128,20 @@ begin
   end if;
   const First: int64 := cast Bytes[At] as int64;
   if (First = 36) and (At + 1 < Size) and (Bytes[At + 1] = 34) then
+    return Token(
+      Tag := Kind.Invalid, At := At, Past := At + 2,
+      Failure := Some(
+        Diagnostics.AtRange(
+          Document.Path, Bytes, At, At + 2,
+          'Use single quotes for interpolated strings.', Codes.InvalidToken, 'lex'
+        )
+      )
+    );
+  end if;
+
+  if (First = 36) and (At + 1 < Size) and (Bytes[At + 1] = 39) then
     const Past: int64 := Lexeme.InterpolationEnd(Bytes, At);
-    if (Past < Size) and (Bytes[Past] = 34) then
+    if (Past < Size) and (Bytes[Past] = 39) then
       return Token(Tag := Kind.Text, At := At, Past := Past + 1);
     end if;
 
@@ -138,7 +150,7 @@ begin
       Failure := Some(
         Diagnostics.AtRange(
           Document.Path, Bytes, At, Past,
-          'Expected closing " for interpolated string', Codes.InvalidToken, 'lex'
+          'Expected closing apostrophe for interpolated string', Codes.InvalidToken, 'lex'
         )
       )
     );

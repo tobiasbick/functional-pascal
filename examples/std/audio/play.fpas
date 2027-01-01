@@ -16,8 +16,8 @@ begin
     else
       ' '
     end if;
-    Console.WriteLn($"{Mark} {Device.Name}");
-    Console.WriteLn($"  {Device.Id}");
+    Console.WriteLn($'{Mark} {Device.Name}');
+    Console.WriteLn($'  {Device.Id}');
   end for;
 
   return Ok(Devices.Length());
@@ -29,9 +29,9 @@ ensures (Value: result of (int64, A.AudioError)): not Value.IsOk() or (Value.Unw
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(OutputId := Id));
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
-  Console.WriteLn($"Endpoint {Info.Endpoint.Id}");
+  Console.WriteLn($'Endpoint {Info.Endpoint.Id}');
   Console.WriteLn(
-    $"Output {Info.SampleRate} Hz · {Info.Channels} channels · period {Info.PeriodFrames} frames · buffer {Info.BufferFrames} frames"
+    $'Output {Info.SampleRate} Hz · {Info.Channels} channels · period {Info.PeriodFrames} frames · buffer {Info.BufferFrames} frames'
   );
   if (Source = '--tone') or (Source = '--probe') then
     const Sound: A.Clip := try A.Clip.Tone(440.0, 14400);
@@ -72,7 +72,7 @@ begin
   if (Args.Length() = 0) or (Args[0] = '--list') then
     case ListOutputs() of
       when Ok(const Count: int64):
-        Console.WriteLn($"{Count} playback endpoints");
+        Console.WriteLn($'{Count} playback endpoints');
         Console.WriteLn(
           'Pass --probe, --tone or a WAV, MP3 or FLAC path followed by an optional output ID.'
         );
@@ -97,7 +97,7 @@ begin
       end function, 2
     ) of
       when Ok(const Frames: int64):
-        Console.WriteLn($"Drained {Frames} source frames");
+        Console.WriteLn($'Drained {Frames} source frames');
       when Error(const Problem: A.AudioError):
         Console.WriteErrorLn(Problem);
         Process.SetExitCode(1);

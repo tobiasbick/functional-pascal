@@ -29,11 +29,11 @@ begin
       const Output: string := Utf8.Decode(Capture.Stdout).Unwrap();
       if Capture.Status <> Child.ExitStatus.Exited(0) then
         const Reason: string := case Capture.Status of
-          when Child.ExitStatus.Exited(const Code: int64): $"exit {Code}";
-          when Child.ExitStatus.Signaled(const Number: uint64): $"signal {Number}";
+          when Child.ExitStatus.Exited(const Code: int64): $'exit {Code}';
+          when Child.ExitStatus.Signaled(const Number: uint64): $'signal {Number}';
         end case;
         Assert.Fail(
-          $"Lantern Isles {Style} {Mode} {Reason}" + #10 + Output + Utf8.Decode(
+          $'Lantern Isles {Style} {Mode} {Reason}' + #10 + Output + Utf8.Decode(
             Capture.Stderr
           ).Unwrap()
         );

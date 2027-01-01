@@ -59,7 +59,7 @@ begin
     Environment.PlatformRules.CaseInsensitiveAscii
   );
   if Snap.Contains('path') then
-    Console.WriteLn($"count={Snap.Count()}, skipped={Snap.SkippedCount()}");
+    Console.WriteLn($'count={Snap.Count()}, skipped={Snap.SkippedCount()}');
   end if;
 end;
 

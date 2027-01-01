@@ -63,9 +63,9 @@ begin
   end while;
 
   const Done: A.Completion := A.Poll(var Mix).Unwrap();
-  Console.WriteLn($"Input {Layout.SampleRate} Hz · {Layout.Channels} channels · {Next} frames");
+  Console.WriteLn($'Input {Layout.SampleRate} Hz · {Layout.Channels} channels · {Next} frames');
   Console.WriteLn(
-    $"Output {A.MixRate} Hz · {Done.OutputFrame} frames · peak {Peak} · clipped {Clipped}"
+    $'Output {A.MixRate} Hz · {Done.OutputFrame} frames · peak {Peak} · clipped {Clipped}'
   );
   return Ok(Done.OutputFrame);
 end function;

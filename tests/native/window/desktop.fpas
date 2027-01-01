@@ -202,7 +202,7 @@ begin
   Require(Snap.State = Window.WindowState.Normal, 'initial window state must be Normal');
   const BackendText: string := BackendName(Snap.Desktop);
   const StateText: string := StateName(Snap.State);
-  Console.WriteLn($"backend={BackendText} dpi={Snap.Dpi} scale={Snap.Scale:F2} state={StateText}");
+  Console.WriteLn($'backend={BackendText} dpi={Snap.Dpi} scale={Snap.Scale:F2} state={StateText}');
 
   // Borrowed native handle must match active desktop backend.
   const Native: Window.NativeDisplay := Window.NativeHandle(Owner).Unwrap();
@@ -311,9 +311,9 @@ begin
       case Cause of
         when Window.WindowError.Native(const Op: string, const Code: int64):
           if (Snap.Desktop = Window.Backend.Win32) and (Code = 5) then
-            Console.WriteLn($"clipboard restricted in sandbox: Native({Op}, {Code})");
+            Console.WriteLn($'clipboard restricted in sandbox: Native({Op}, {Code})');
           else
-            panic($"SetClipboard failed: Native({Op}, {Code})");
+            panic($'SetClipboard failed: Native({Op}, {Code})');
           end if;
         when Window.WindowError.Unsupported:
           if Snap.Desktop = Window.Backend.Wayland then
@@ -350,7 +350,7 @@ begin
   var Preference: int32 := -1;
   // Windows versions before Windows 11 do not expose DWMWA_WINDOW_CORNER_PREFERENCE.
   if ReadAttribute(Id, 33, var Preference, 4) = 0 then
-    Require(Preference = Expected, $"Expected corner preference {Expected}, got {Preference}");
+    Require(Preference = Expected, $'Expected corner preference {Expected}, got {Preference}');
   end if;
 end procedure;
 

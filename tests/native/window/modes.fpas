@@ -20,7 +20,7 @@ begin
       end if;
 
       if Item.Completion <> Window.Completion.Confirmed then
-        Console.WriteLn($"mode rejected code={Item.Status} rollback={Item.RestoreStatus}");
+        Console.WriteLn($'mode rejected code={Item.Status} rollback={Item.RestoreStatus}');
         return Ok(false);
       end if;
 
@@ -36,7 +36,7 @@ begin
   const State: Window.Snapshot := try Window.Inspect(Owner);
   const Outputs: array of Window.Output := try Window.Displays(Owner);
   Console.WriteLn(
-    $"outputs={Outputs.Length()} client={State.ClientWidth}x{State.ClientHeight} dpi={State.Dpi}"
+    $'outputs={Outputs.Length()} client={State.ClientWidth}x{State.ClientHeight} dpi={State.Dpi}'
   );
   for Item: Window.Output in Outputs do
     if Item.Id.Generation <> State.Topology then
@@ -44,12 +44,12 @@ begin
     end if;
 
     Console.WriteLn(
-      $"current={Item.Current} modes={Item.Modes.Length()} canSwitch={Item.CanSwitch}"
+      $'current={Item.Current} modes={Item.Modes.Length()} canSwitch={Item.CanSwitch}'
     );
     if Item.Active is Some(_) then
       const Active: Window.Resolution := Item.Active.Unwrap();
       Console.WriteLn(
-        $"active={Active.Width}x{Active.Height} rate={Active.Numerator}/{Active.Denominator}"
+        $'active={Active.Width}x{Active.Height} rate={Active.Numerator}/{Active.Denominator}'
       );
     end if;
 
@@ -101,7 +101,7 @@ begin
         panic('Missing borderless confirmation');
       end if;
 
-      Console.WriteLn($"borderless={Full.Width}x{Full.Height}");
+      Console.WriteLn($'borderless={Full.Width}x{Full.Height}');
       if not (try Confirm(Owner, try Window.RequestMode(Owner, Window.ModeRequest.Windowed))) then
         panic('Restore failed');
       end if;
@@ -112,7 +112,7 @@ begin
         panic('Window geometry did not return to the original client size');
       end if;
 
-      Console.WriteLn($"restored={Restored.Width}x{Restored.Height}");
+      Console.WriteLn($'restored={Restored.Width}x{Restored.Height}');
     end if;
   end for;
 

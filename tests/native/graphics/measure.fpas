@@ -190,7 +190,7 @@ begin
   const Frames: uint64 := Actual.Presented + Actual.Suboptimal - Initial.Presented -
     Initial.Suboptimal;
   Console.WriteLn(
-    $"idleMs={Now() - Start} waits={Wakes + 1} events={Wakes} redraws={Notices} frames={Frames}"
+    $'idleMs={Now() - Start} waits={Wakes + 1} events={Wakes} redraws={Notices} frames={Frames}'
   );
   if (Now() < Until) or (Frames <> cast Notices as uint64) then
     panic('Premature expiry or redundant presentation');
@@ -220,7 +220,7 @@ begin
     const Actual: uint32 := C.Load(Pixels(Reply)) and $ffffff;
     Properties.Free(C.Erase(Reply));
     if Actual = Expected then
-      Console.WriteLn($"center RGB={Actual}");
+      Console.WriteLn($'center RGB={Actual}');
       return;
     end if;
 
@@ -287,11 +287,11 @@ begin
   const Descriptors: int64 := Directory.List('/proc/self/fd').Unwrap().Length();
   for Line: string in Strings.Split(File.ReadText('/proc/self/status').Unwrap(), #10) do
     if Strings.StartsWith(Line, 'VmRSS:') then
-      Console.WriteLn($"cycles={Count} descriptors={Descriptors} {Line}");
+      Console.WriteLn($'cycles={Count} descriptors={Descriptors} {Line}');
     end if;
   end for;
 #else
-  Console.WriteLn($"cycles={Count}");
+  Console.WriteLn($'cycles={Count}');
 #endif
 end procedure;
 #else
@@ -340,7 +340,7 @@ begin
   const Resident: uint64 := Block.Load(0).Resident div 1024;
   const Committed: uint64 := Block.Load(0).Committed div 1024;
   Console.WriteLn(
-    $"cycles={Count} handles={Handles} user={UserCount} gdi={Gdi} rssKiB={Resident} privateKiB={Committed}"
+    $'cycles={Count} handles={Handles} user={UserCount} gdi={Gdi} rssKiB={Resident} privateKiB={Committed}'
   );
 end procedure;
 #endif
@@ -414,7 +414,7 @@ begin
 #else
   if '--cycles' in Process.Arguments() then
     const Stamp: uint64 := Time.MonotonicNanoseconds().Unwrap();
-    using const Screen: PrivateDesktop.Scope := PrivateDesktop.Enter($"FPAS-Verify-{Stamp}", true);
+    using const Screen: PrivateDesktop.Scope := PrivateDesktop.Enter($'FPAS-Verify-{Stamp}', true);
     RepeatCycles(Window.Backend.Win32);
   else
     Cycle(Window.Backend.Win32);

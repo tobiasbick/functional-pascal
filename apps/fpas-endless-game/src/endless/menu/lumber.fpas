@@ -78,7 +78,7 @@ begin
   else
     Text(De, 'Vorräte', 'Supplies')
   end if;
-  const Note: string := $"{Text(De, 'Holz', 'Wood')}: {Work.Wood()} / {Work.Space()}";
+  const Note: string := $'{Text(De, 'Holz', 'Wood')}: {Work.Wood()} / {Work.Space()}';
   const Toggle: Ui.Control := if Home then
     Art.Button(
       WindowId, 'bruno-toggle', if Work.Paused then
@@ -120,7 +120,7 @@ begin
     return Text(De, 'Holzlager bauen', 'Build storehouse');
   end if;
 
-  return $"{Text(De, 'Lager', 'Store')} · {B.Cost} {Text(De, 'Holz', 'wood')}";
+  return $'{Text(De, 'Lager', 'Store')} · {B.Cost} {Text(De, 'Holz', 'wood')}';
 end function;
 
 // Map a button Id to the relevant command for Work.

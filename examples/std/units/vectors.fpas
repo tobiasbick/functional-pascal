@@ -40,18 +40,18 @@ begin
   ).Unwrap();
 
   Console.WriteLn(
-    $"2D speed = {Vel2.Speed().ToMetersPerSecond():F1} m/s ({SpeedLabel})"
+    $'2D speed = {Vel2.Speed().ToMetersPerSecond():F1} m/s ({SpeedLabel})'
   );
   Console.WriteLn(
-    $"2D rotated velocity = ({RotatedVel2.X().ToMetersPerSecond():F1}, {RotatedVel2.Y().ToMetersPerSecond():F1}) m/s"
+    $'2D rotated velocity = ({RotatedVel2.X().ToMetersPerSecond():F1}, {RotatedVel2.Y().ToMetersPerSecond():F1}) m/s'
   );
   Console.WriteLn(
-    $"2D shifted position = ({ShiftedEnd2.X().ToMeters():F1}, {ShiftedEnd2.Y().ToMeters():F1}) m"
+    $'2D shifted position = ({ShiftedEnd2.X().ToMeters():F1}, {ShiftedEnd2.Y().ToMeters():F1}) m'
   );
   Console.WriteLn(
-    $"2D shifted velocity = ({ShiftedVel2.X().ToMetersPerSecond():F1}, {ShiftedVel2.Y().ToMetersPerSecond():F1}) m/s"
+    $'2D shifted velocity = ({ShiftedVel2.X().ToMetersPerSecond():F1}, {ShiftedVel2.Y().ToMetersPerSecond():F1}) m/s'
   );
-  Console.WriteLn($"2D perpendicular work = {PerpWorkLabel}");
+  Console.WriteLn($'2D perpendicular work = {PerpWorkLabel}');
 
   // 3D frame: +X east, +Y north, +Z up, origin at (0 m, 0 m, 0 m).
   const Lever3: Vectors.Displacement3 := Vectors.Displacement3.FromMeters(2.0, 0.0, 0.0);
@@ -74,14 +74,14 @@ begin
   const WorldVel3: Vectors.Velocity3 := Frame3.ApplyVelocity(LocalVel3);
 
   Console.WriteLn(
-    $"3D torque = ({Torque3.X().ToNewtonMeters():F1}, {Torque3.Y().ToNewtonMeters():F1}, {Torque3.Z().ToNewtonMeters():F1}) N·m"
+    $'3D torque = ({Torque3.X().ToNewtonMeters():F1}, {Torque3.Y().ToNewtonMeters():F1}, {Torque3.Z().ToNewtonMeters():F1}) N·m'
   );
-  Console.WriteLn($"3D perpendicular work = {Work3Label}");
+  Console.WriteLn($'3D perpendicular work = {Work3Label}');
   Console.WriteLn(
-    $"3D world position = ({WorldPos3.X().ToMeters():F1}, {WorldPos3.Y().ToMeters():F1}, {WorldPos3.Z().ToMeters():F1}) m"
+    $'3D world position = ({WorldPos3.X().ToMeters():F1}, {WorldPos3.Y().ToMeters():F1}, {WorldPos3.Z().ToMeters():F1}) m'
   );
   Console.WriteLn(
-    $"3D world velocity = ({WorldVel3.X().ToMetersPerSecond():F1}, {WorldVel3.Y().ToMetersPerSecond():F1}, {WorldVel3.Z().ToMetersPerSecond():F1}) m/s"
+    $'3D world velocity = ({WorldVel3.X().ToMetersPerSecond():F1}, {WorldVel3.Y().ToMetersPerSecond():F1}, {WorldVel3.Z().ToMetersPerSecond():F1}) m/s'
   );
 end;
 

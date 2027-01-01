@@ -94,11 +94,11 @@ begin
   const Batch: S.Batch := S.Prepare(World, View, 8).Unwrap();
 
   for Item: S.Sprite in Batch.Items do
-    Console.WriteLn($"Contact {Item.Destination.X} left {Item.Bounds().Unwrap().X}");
+    Console.WriteLn($'Contact {Item.Destination.X} left {Item.Bounds().Unwrap().X}');
   end for;
   const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View));
   const Display: S.Display := S.Presented(None, Batch.Mapping, Report).Unwrap();
-  Console.WriteLn($"World {Display.Pick(100, 160).Unwrap().X}");
+  Console.WriteLn($'World {Display.Pick(100, 160).Unwrap().X}');
 end;
 
 end program;

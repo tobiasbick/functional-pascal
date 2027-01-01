@@ -221,7 +221,7 @@ procedure ImportsAndInsertionRespectTheProgramBody();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Root: string := Work.Directory;
-  const Source: string := 'program Demo;'#10'begin discard $"value {7}"; end; end program;'#10;
+  const Source: string := 'program Demo;'#10'begin discard $''value {7}''; end; end program;'#10;
   Harness.Write(Root, 'demo.fpas', Source);
   const FileArgs: array of string := ['demo.fpas', '--file', 'demo.fpas'];
   const Add: array of string := ['add-use'] + FileArgs + [
@@ -241,7 +241,7 @@ begin
     Root,
     ['add-routine'] + FileArgs + [
       '--with',
-      'procedure Helper(); begin discard $"value {8}"; end procedure;',
+      'procedure Helper(); begin discard $''value {8}''; end procedure;',
       '--fmt'
     ]
   );

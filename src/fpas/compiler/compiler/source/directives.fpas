@@ -170,7 +170,7 @@ begin
   var Quoted: boolean := Open;
   var At: int64 := First;
   while At < Past do
-    if not Quoted and (Text[At] = 36) and (At + 1 < Past) and (Text[At + 1] = 34) then
+    if not Quoted and (Text[At] = 36) and (At + 1 < Past) and (Text[At + 1] = 39) then
       if Interpolation < 0 then
         Interpolation := At;
       end if;

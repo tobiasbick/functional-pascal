@@ -188,7 +188,7 @@ begin
   else
     4096
   end if;
-  Console.WriteLn($"checksum={Run(Args[0], Rounds)}");
+  Console.WriteLn($'checksum={Run(Args[0], Rounds)}');
 end;
 
 end program;

@@ -57,7 +57,7 @@ begin
         Console.WriteLn('The model returned no text.');
         Process.SetExitCode(1);
       when Error(OpenAi.ApiError.Status(const Code: uint16)):
-        Console.WriteLn($"HTTP status {Code}");
+        Console.WriteLn($'HTTP status {Code}');
         Process.SetExitCode(1);
       when Error(_):
         Console.WriteLn('Check the API root, model and server configuration.');

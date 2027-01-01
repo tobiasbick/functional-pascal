@@ -35,10 +35,10 @@ begin
   const Work: Units.Energy := Units.WorkFromForceAndDistance(Applied, Arm).Unwrap();
   const Turning: Units.Torque := Units.TorqueFromLeverAndForce(Arm, Applied).Unwrap();
 
-  Console.WriteLn($"speed = {SpeedLabel}");
-  Console.WriteLn($"temperature = {Text.SerializeTemperature(Warmed)}");
+  Console.WriteLn($'speed = {SpeedLabel}');
+  Console.WriteLn($'temperature = {Text.SerializeTemperature(Warmed)}');
   Console.WriteLn(
-    $"work = {Text.SerializeEnergy(Work)}, torque = {Text.SerializeTorque(Turning)}"
+    $'work = {Text.SerializeEnergy(Work)}, torque = {Text.SerializeTorque(Turning)}'
   );
 end;
 

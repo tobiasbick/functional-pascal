@@ -193,7 +193,7 @@ begin
         ]) or (Actor.Bottom() <> Y[Landings] * 8) or (Live.Length() <> 1)
         then
           Console.WriteErrorLn(
-            $"Unexpected landing at tick {Current.Landed} with body {Actor.X},{Actor.Y}"
+            $'Unexpected landing at tick {Current.Landed} with body {Actor.X},{Actor.Y}'
           );
           return false;
         end if;

@@ -69,10 +69,10 @@ begin
   end if;
   return [
     Info('title', 13, 'BEACON WATCH', true),
-    Info('turn', 39, $"Turn        {State.Turn}", false),
-    Info('moves', 55, $"Points      {State.Points}", false),
-    Info('visits', 71, $"Arrivals    {State.Visits}", false),
-    Info('spent', 87, $"Total cost  {State.Spent}", false),
+    Info('turn', 39, $'Turn        {State.Turn}', false),
+    Info('moves', 55, $'Points      {State.Points}', false),
+    Info('visits', 71, $'Arrivals    {State.Visits}', false),
+    Info('spent', 87, $'Total cost  {State.Spent}', false),
     Info('objective', 111, 'Goal   ' + Next, true),
     Button('primary', 131, Caption, 'Enter   Select or move to the city', true),
     Button('end', 159, 'End turn', 'E   Roll the next movement allowance', true)
@@ -102,10 +102,10 @@ begin
   end if;
   return [
     Info('title', 13, 'LAMP RELAY', true),
-    Info('stock', 39, $"Workshop    {Delivery.Stock}", false),
-    Info('cargo', 55, $"In transit  {Delivery.Cargo}", false),
-    Info('depot', 71, $"Depot       {Delivery.Delivered}", false),
-    Info('supply', 87, $"Total       {Relay.Supply}", false),
+    Info('stock', 39, $'Workshop    {Delivery.Stock}', false),
+    Info('cargo', 55, $'In transit  {Delivery.Cargo}', false),
+    Info('depot', 71, $'Depot       {Delivery.Delivered}', false),
+    Info('supply', 87, $'Total       {Relay.Supply}', false),
     Info('objective', 111, Stage, true),
     Button(
       'primary',
@@ -116,7 +116,7 @@ begin
     ),
     Info(
       'trip', 166, if Delivery.Cargo > 0 then
-        $"Travel  {Delivery.Elapsed} / {(Delivery.Path.Length() - 1) * Relay.Pace}"
+        $'Travel  {Delivery.Elapsed} / {(Delivery.Path.Length() - 1) * Relay.Pace}'
       else
         'One or two per trip'
       end if, false

@@ -21,7 +21,7 @@ begin
   const C: uint32 := cast (Value and $FFFFFFFF) as uint32;
   const Expected: uint64 := Total(A) + Total(B) + Total(C) + Total(Value);
   if Expected <> Kernel.Counts(A, B, C, Value) then
-    panic($"Wrong counts for {Value}");
+    panic($'Wrong counts for {Value}');
   end if;
 end procedure;
 
@@ -44,7 +44,7 @@ begin
   end for;
 
   if 'rank' in Process.Arguments() then
-    Console.WriteLn($"{Level}");
+    Console.WriteLn($'{Level}');
   end if;
 
   Console.WriteLn('dispatch ok');

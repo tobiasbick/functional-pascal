@@ -234,7 +234,7 @@ begin
     else
       4
     end if;
-    Console.WriteLn($"checksum={Stream(Streams)}");
+    Console.WriteLn($'checksum={Stream(Streams)}');
     return;
   end if;
 
@@ -278,7 +278,7 @@ begin
     end for;
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

@@ -69,7 +69,7 @@ begin
 
   if not State.Keeper.Placed or (State.Builder.Sites.Length() <> 0) then
     Console.WriteErrorLn(
-      $"Sites {State.Builder.Sites.Length()}, wood {State.Timber.Wood()}, capacity {State.Timber.Space()}, tick {State.Tick}"
+      $'Sites {State.Builder.Sites.Length()}, wood {State.Timber.Wood()}, capacity {State.Timber.Space()}, tick {State.Tick}'
     );
     panic('Incomplete village');
   end if;

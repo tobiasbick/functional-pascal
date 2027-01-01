@@ -107,7 +107,7 @@ begin
     );
   else
     const Total: int64 := Batch((Name + '-fpasm') in Args);
-    Console.WriteLn($"checksum={Total}");
+    Console.WriteLn($'checksum={Total}');
   end if;
 end procedure;
 

@@ -27,8 +27,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   var Source: string := 'program Layers;'#10'type Layer0 = int64;'#10;
   for Index: int64 := 1 to 48 do
-    const Child: string := $"Layer{Index - 1}";
-    Source := Source + $"type Layer{Index} = record A: {Child}; B: {Child}; end record;" + #10;
+    const Child: string := $'Layer{Index - 1}';
+    Source := Source + $'type Layer{Index} = record A: {Child}; B: {Child}; end record;' + #10;
   end for;
 
   Harness.Write(
@@ -46,8 +46,8 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   var Source: string := 'program Cycle;'#10;
   for Index: int64 := 0 to 47 do
-    const Child: string := $"L{(Index + 1) mod 48}";
-    Source := Source + $"type L{Index} = enum A(X: {Child}); B(Y: {Child}); end enum;" + #10;
+    const Child: string := $'L{(Index + 1) mod 48}';
+    Source := Source + $'type L{Index} = enum A(X: {Child}); B(Y: {Child}); end enum;' + #10;
   end for;
 
   Harness.Write(Work.Directory, 'fixture.fpas', Source + 'begin null; end; end program;');

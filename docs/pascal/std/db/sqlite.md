@@ -156,7 +156,7 @@ begin
   const First: Sqlite.Row := Rows.Rows[0];
   const Second: Sqlite.Row := Rows.Rows[1];
   Console.WriteLn(
-    $"count={Rows.Rows.Length()} first_null={First.IsNull(1).Unwrap()} second={Second.GetTextByName('label').Unwrap()}"
+    $'count={Rows.Rows.Length()} first_null={First.IsNull(1).Unwrap()} second={Second.GetTextByName('label').Unwrap()}'
   );
 end;
 

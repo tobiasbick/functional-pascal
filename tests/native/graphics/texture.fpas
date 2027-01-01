@@ -83,7 +83,7 @@ begin
       );
       Require(Uploaded = Bytes, 'Wrong uploaded payload');
       if '--fullscreen' in Process.Arguments() then
-        Console.WriteLn($"{State.Width}x{State.Height} draws={Report.DrawCalls} bytes={Uploaded}");
+        Console.WriteLn($'{State.Width}x{State.Height} draws={Report.DrawCalls} bytes={Uploaded}');
       end if;
 
       return;

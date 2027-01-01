@@ -44,7 +44,7 @@ end function;
 procedure ReportPhase(Name: string; Summary: PhaseSummary);
 begin
   const Ms: float64 := (cast Summary.ElapsedNs as float64) / 1000000.0;
-  Console.WriteLn($"phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}");
+  Console.WriteLn($'phase={Name} ms={Ms:F4} ns={Summary.ElapsedNs} iters={Summary.Iterations}');
 end procedure;
 
 function ElementWeightNominal(Weight: Elements.StandardAtomicWeight): float64;
@@ -120,7 +120,7 @@ begin
   // Sanity check element catalogue lookup outside the timed loop.
   const Cobalt: Elements.Element := Elements.BySymbol('Co').Unwrap();
   if (Cobalt.AtomicNumber <> 27) or (MissingAcc = 0) then
-    panic($"elements_lookup_batch sanity check failed: Co={Cobalt.AtomicNumber} missing={MissingAcc}");
+    panic($'elements_lookup_batch sanity check failed: Co={Cobalt.AtomicNumber} missing={MissingAcc}');
   end if;
 
   const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
@@ -391,13 +391,13 @@ begin
   Check := AddChecksumInt(Check, FormulaRes.Checksum);
   Check := AddChecksumInt(Check, MolarRes.Checksum);
   Check := AddChecksumInt(Check, StoichRes.Checksum);
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 
   if Detail then
     const TotalNs: uint64 := ElementsRes.ElapsedNs + FormulaRes.ElapsedNs +
       MolarRes.ElapsedNs + StoichRes.ElapsedNs;
     const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
-    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
+    Console.WriteLn($'elapsed_ms={TotalMs:F4}');
     ReportPhase('elements_lookup_batch', ElementsRes);
     ReportPhase('formula_parse_batch', FormulaRes);
     ReportPhase('molarmass_solutions_batch', MolarRes);

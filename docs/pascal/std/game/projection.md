@@ -52,9 +52,9 @@ begin
   const Pixel: G.Point := Map.Project(T.Cell(X := 2, Y := -1));
   const Hit: T.Cell := Map.Pick(Pixel).Unwrap();
   const Edge: T.Cell := Map.Pick(G.Point(X := 16, Y := 8)).Unwrap();
-  Console.WriteLn($"Center {Pixel.X} {Pixel.Y}");
-  Console.WriteLn($"Cell {Hit.X} {Hit.Y}");
-  Console.WriteLn($"Shared edge {Edge.X} {Edge.Y}");
+  Console.WriteLn($'Center {Pixel.X} {Pixel.Y}');
+  Console.WriteLn($'Cell {Hit.X} {Hit.Y}');
+  Console.WriteLn($'Shared edge {Edge.X} {Edge.Y}');
 end;
 
 end program;

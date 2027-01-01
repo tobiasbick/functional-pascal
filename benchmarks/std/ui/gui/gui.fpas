@@ -27,11 +27,11 @@ begin
   if Depth <= 0 then
     const Kind: int64 := Seed mod 3;
     if Kind = 0 then
-      return Views.View.Button('b' + $"{Seed}", 'Click', ChildMsg.Pressed(Seed), true);
+      return Views.View.Button('b' + $'{Seed}', 'Click', ChildMsg.Pressed(Seed), true);
     elsif Kind = 1 then
-      return Views.View.Link('l' + $"{Seed}", 'Open', ChildMsg.Toggled((Seed mod 2) = 0));
+      return Views.View.Link('l' + $'{Seed}', 'Open', ChildMsg.Toggled((Seed mod 2) = 0));
     else
-      return Views.View.IconButton('i' + $"{Seed}", '+', 'Add', ChildMsg.Pressed(Seed * 3 + 1));
+      return Views.View.IconButton('i' + $'{Seed}', '+', 'Add', ChildMsg.Pressed(Seed * 3 + 1));
     end if;
   end if;
 
@@ -136,7 +136,7 @@ begin
     Sum := Sum + SumMapped(Mapped) + (I mod 3);
   end for;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

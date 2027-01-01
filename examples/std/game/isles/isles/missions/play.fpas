@@ -171,11 +171,11 @@ begin
   case Current.Play of
     when Rules.Mission.Patrol(const Scout: Watch.State):
       Console.WriteLn(
-        $"Beacon Watch step {Step} turn {Scout.Turn} visits {Scout.Visits} cost {Scout.Spent} points {Scout.Points}"
+        $'Beacon Watch step {Step} turn {Scout.Turn} visits {Scout.Visits} cost {Scout.Spent} points {Scout.Points}'
       );
     when Rules.Mission.Lamps(const Docks: Relay.State):
       Console.WriteLn(
-        $"Lamp Relay step {Step} stock {Docks.Stock} cargo {Docks.Cargo} depot {Docks.Delivered}"
+        $'Lamp Relay step {Step} stock {Docks.Stock} cargo {Docks.Cargo} depot {Docks.Delivered}'
       );
   end case;
 end procedure;
@@ -193,24 +193,24 @@ begin
   end case;
   Describe(Result.Model, Result.Step);
   Console.WriteLn(
-    $"{Backend} frames {Stats.Frames} uploads {Stats.Uploads} sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls} UI orders {Stats.Commands}"
+    $'{Backend} frames {Stats.Frames} uploads {Stats.Uploads} sprites {Stats.PeakSprites} draws {Stats.PeakDrawCalls} UI orders {Stats.Commands}'
   );
   Console.WriteLn(
-    $"Updates {Stats.Steps} total ns {Stats.UpdateNs} peak pass {Stats.PeakUpdateNs} draw ns {Stats.DrawNs} debt {Stats.PeakDebt} queue {Stats.PeakPending}"
+    $'Updates {Stats.Steps} total ns {Stats.UpdateNs} peak pass {Stats.PeakUpdateNs} draw ns {Stats.DrawNs} debt {Stats.PeakDebt} queue {Stats.PeakPending}'
   );
   Console.WriteLn(
-    $"Single ticks {Stats.TickSamples} total ns {Stats.TickNs} peak ns {Stats.PeakTickNs}"
+    $'Single ticks {Stats.TickSamples} total ns {Stats.TickNs} peak ns {Stats.PeakTickNs}'
   );
   Console.WriteLn(
-    $"Live {Stats.Effects} history {Stats.Historical} submitted {Sound.Submitted} ended {Sound.Ended} muted {Sound.Muted} failures {Sound.Failures}"
+    $'Live {Stats.Effects} history {Stats.Historical} submitted {Sound.Submitted} ended {Sound.Ended} muted {Sound.Muted} failures {Sound.Failures}'
   );
   Console.WriteLn(
-    $"Voices {Sound.Active} peak {Sound.PeakVoices} mixer blocks {Sound.MixBlocks} drain timeout {Sound.DrainTimeout}"
+    $'Voices {Sound.Active} peak {Sound.PeakVoices} mixer blocks {Sound.MixBlocks} drain timeout {Sound.DrainTimeout}'
   );
   if Sound.Output is Some(_) then
     const Info: A.OutputInfo := Sound.Output.Unwrap();
     Console.WriteLn(
-      $"Output {Info.SampleRate} Hz buffer {Info.BufferFrames} frames period {Info.PeriodFrames}"
+      $'Output {Info.SampleRate} Hz buffer {Info.BufferFrames} frames period {Info.PeriodFrames}'
     );
   end if;
 

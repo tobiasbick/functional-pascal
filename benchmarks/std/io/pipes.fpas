@@ -86,7 +86,7 @@ begin
   if (Args.Length() > 0) and (Args[0] = 'send') then
     Send(Args[1], Blocks);
   else
-    Console.WriteLn($"checksum={Receive(Blocks)}");
+    Console.WriteLn($'checksum={Receive(Blocks)}');
   end if;
 end;
 

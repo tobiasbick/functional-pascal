@@ -56,7 +56,7 @@ begin
   if (Bits.CountOnes(A) <> Ones) or (Bits.Length(A) <> Length)
     or (Bits.TrailingZeros(A) <> Trailing) or (Bits.LeadingZeros(A) <> Width - Length)
   then
-    panic($"Bit count {Width} {Word} {Other}");
+    panic($'Bit count {Width} {Word} {Other}');
   end if;
 
   if (Bits.RotateLeft(A, Other) <> Pattern(Sample, Left, Width))
@@ -64,7 +64,7 @@ begin
     or (Bits.Reverse(A) <> Pattern(Sample, Reverse, Width))
     or (Bits.ReverseBytes(A) <> Pattern(Sample, Swapped, Width))
   then
-    panic($"Permutation {Width} {Word} {Other}");
+    panic($'Permutation {Width} {Word} {Other}');
   end if;
 
   // A 128-bit product holds every pair of unsigned 64-bit patterns.
@@ -78,7 +78,7 @@ begin
     or (Integer.WrappingSubtract(A, B) <> Pattern(Sample, Difference, Width))
     or (Integer.WrappingMultiply(A, B) <> Pattern(Sample, Product, Width))
   then
-    panic($"Wrapping arithmetic {Width} {Word} {Other}");
+    panic($'Wrapping arithmetic {Width} {Word} {Other}');
   end if;
 end procedure;
 

@@ -56,17 +56,17 @@ begin
       end for;
 
       Console.WriteLn(
-        $"scalars={Codes.Length()} missing={Missing} glyphs={Page.Glyphs.Length()} pairs={Page.Pairs.Length()}"
+        $'scalars={Codes.Length()} missing={Missing} glyphs={Page.Glyphs.Length()} pairs={Page.Pairs.Length()}'
       );
       Console.WriteLn(
-        $"sdf={Sdf} image={Page.Image.Width}x{Page.Image.Height} bytes={Page.Image.Pixels.Length()}"
+        $'sdf={Sdf} image={Page.Image.Width}x{Page.Image.Height} bytes={Page.Image.Pixels.Length()}'
       );
     else
       Times := Times + [Elapsed];
     end if;
   end for;
   const Sorted: array of uint64 := Arrays.Sort(Times);
-  Console.WriteLn($"median_ns={Sorted[3]} min_ns={Sorted[0]} max_ns={Sorted[6]}");
+  Console.WriteLn($'median_ns={Sorted[3]} min_ns={Sorted[0]} max_ns={Sorted[6]}');
   return Ok(true);
 end function;
 
@@ -129,10 +129,10 @@ begin
     when Ok(_):
       null;
     when Error(T.FontError.FamilyNotFound):
-      Console.WriteErrorLn($"No regular face found for {Family}.");
+      Console.WriteErrorLn($'No regular face found for {Family}.');
       Process.SetExitCode(1);
     when Error(_):
-      Console.WriteErrorLn($"Cannot load or bake {Family}.");
+      Console.WriteErrorLn($'Cannot load or bake {Family}.');
       Process.SetExitCode(1);
   end case;
 end;

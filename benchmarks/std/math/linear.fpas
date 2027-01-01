@@ -20,7 +20,7 @@ begin
     const TotalOps: int64 := Count * Repeats;
     const NsPerOp: float64 := (cast ElapsedNs as float64) / (cast TotalOps as float64);
     Console.WriteLn(
-      $"case={Name} n={Count} repeats={Repeats} ns={ElapsedNs} ns_per_op={NsPerOp:F2}"
+      $'case={Name} n={Count} repeats={Repeats} ns={ElapsedNs} ns_per_op={NsPerOp:F2}'
     );
   end if;
 end procedure;
@@ -146,7 +146,7 @@ begin
     Check := Check + RunBatch(Size, TotalOps, Detail);
   end for;
 
-  Console.WriteLn($"checksum={Check}");
+  Console.WriteLn($'checksum={Check}');
 end;
 
 end program;

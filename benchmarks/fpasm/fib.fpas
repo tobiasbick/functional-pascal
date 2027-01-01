@@ -13,7 +13,7 @@ begin
   else
     47
   end if;
-  Console.WriteLn($"checksum={Kernel.Fib(N)}");
+  Console.WriteLn($'checksum={Kernel.Fib(N)}');
 end;
 
 end program;

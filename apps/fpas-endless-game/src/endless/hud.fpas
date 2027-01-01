@@ -100,7 +100,7 @@ begin
       Horizontal := Ui.Align.Center,
       Box := G.Rect(X := 26, Y := 19, Width := 119, Height := 42),
       TextPercent := 162,
-      Text := $"{Current.Timber.Wood()} / {Current.Timber.Space()}"
+      Text := $'{Current.Timber.Wood()} / {Current.Timber.Space()}'
     ),
     Ui.Control(
       Id := BtnToggleInspector, Kind := Ui.Kind.Button,
@@ -227,28 +227,28 @@ begin
       Kind := Ui.Kind.Label,
       Parent := WinStock,
       Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
-      Text := $"{Pick(Lang, 'Holz', 'Wood')}: {Current.Timber.Wood()} / {Current.Timber.Space()}"
+      Text := $'{Pick(Lang, 'Holz', 'Wood')}: {Current.Timber.Wood()} / {Current.Timber.Space()}'
     ),
     Ui.Control(
       Id := 'stock-stone',
       Kind := Ui.Kind.Label,
       Parent := WinStock,
       Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
-      Text := $"{Pick(Lang, 'Stein', 'Stone')}: {Current.Stone}"
+      Text := $'{Pick(Lang, 'Stein', 'Stone')}: {Current.Stone}'
     ),
     Ui.Control(
       Id := 'stock-fish',
       Kind := Ui.Kind.Label,
       Parent := WinStock,
       Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
-      Text := $"{Pick(Lang, 'Fisch', 'Fish')}: {Current.Fish}"
+      Text := $'{Pick(Lang, 'Fisch', 'Fish')}: {Current.Fish}'
     ),
     Ui.Control(
       Id := 'stock-explored',
       Kind := Ui.Kind.Label,
       Parent := WinStock,
       Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
-      Text := $"{Pick(Lang, 'Erkundet', 'Explored')}: {Found}/{Total}"
+      Text := $'{Pick(Lang, 'Erkundet', 'Explored')}: {Found}/{Total}'
     )
   ];
 end function;
@@ -283,7 +283,7 @@ begin
   elsif Price = 0 then
     Pick(Lang, 'Bausatz', 'Free kit')
   else
-    $"{Price}"
+    $'{Price}'
   end if;
   const Cost: boolean := (Owner = '') and not Pending and (Price > 0);
   const Active: boolean := Current.Builder.Tool = Some(Kind);
@@ -421,9 +421,9 @@ begin
       end if;
       Rows := Rows + [
         Ui.Control(
-          Id := $"insp-road-{Direction}", Kind := Ui.Kind.Label, Parent := WinInspector,
+          Id := $'insp-road-{Direction}', Kind := Ui.Kind.Label, Parent := WinInspector,
           Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 24),
-          Text := $"{Pick(Lang, 'Weg', 'Road')} {Direction} · {N} {UnitName}"
+          Text := $'{Pick(Lang, 'Weg', 'Road')} {Direction} · {N} {UnitName}'
         )
       ];
     end if;
@@ -465,7 +465,7 @@ begin
   const Details: string := if Id in Current.Builder.Sites then
     BuilderCard.Materials(Current.Builder.Sites[Id], IsGerman)
   elsif Id in Current.Timber.Stores then
-    $"{Pick(Lang, 'Holz', 'Wood')}: {Current.Timber.Stores[Id].Logs} / {L.Capacity}"
+    $'{Pick(Lang, 'Holz', 'Wood')}: {Current.Timber.Stores[Id].Logs} / {L.Capacity}'
   elsif HasTile and (Sight <> World.Fog.Hidden) and (Current.Island.Tiles[
     Id
   ].Trees <> World.Cover.Bare)
@@ -484,7 +484,7 @@ begin
   elsif Current.Island.GodMode then
     Pick(Lang, 'Unter 0: Wasser', 'Below 0: Water')
   else
-    $"{Pick(Lang, 'Sicht', 'Sight')}: {FogName}"
+    $'{Pick(Lang, 'Sicht', 'Sight')}: {FogName}'
   end if;
   const TerrainName: string := if Id in Current.Builder.Sites then
     Pick(Lang, 'Baustelle', 'Site')
@@ -507,14 +507,14 @@ begin
     0
   end if;
   const LevelStr: string := if Elevation > 0 then
-    $"+{Elevation}"
+    $'+{Elevation}'
   else
-    $"{Elevation}"
+    $'{Elevation}'
   end if;
   const HeightText: string := if SightBonus > 0 then
-    $"{Pick(Lang, 'Stufe', 'Level')}: {LevelStr} (+{SightBonus} {Pick(Lang, 'Sicht', 'Sight')})"
+    $'{Pick(Lang, 'Stufe', 'Level')}: {LevelStr} (+{SightBonus} {Pick(Lang, 'Sicht', 'Sight')})'
   else
-    $"{Pick(Lang, 'Stufe', 'Level')}: {LevelStr}"
+    $'{Pick(Lang, 'Stufe', 'Level')}: {LevelStr}'
   end if;
   return [
     Ui.Control(
@@ -540,14 +540,14 @@ begin
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
       Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 26),
-      Text := $"{Pick(Lang, 'Feld', 'Tile')}: ({Pos.X}, {Pos.Y})"
+      Text := $'{Pick(Lang, 'Feld', 'Tile')}: ({Pos.X}, {Pos.Y})'
     ),
     Ui.Control(
       Id := 'insp-terrain',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
       Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 26),
-      Text := $"{Pick(Lang, 'Gelände', 'Terrain')}: {TerrainName}"
+      Text := $'{Pick(Lang, 'Gelände', 'Terrain')}: {TerrainName}'
     ),
     Ui.Control(
       Id := 'insp-elevation',

@@ -61,7 +61,7 @@ begin
     end for;
   end while;
   const Amplitude: float64 := MeasureBin(Samples, Bin);
-  Console.WriteLn($"rate={SampleRate} tone={Hertz} bin={Bin} amplitude={Amplitude}");
+  Console.WriteLn($'rate={SampleRate} tone={Hertz} bin={Bin} amplitude={Amplitude}');
 end procedure;
 
 procedure Report(Name: string; Times: array of uint64; Checksum: float64);
@@ -79,7 +79,7 @@ begin
   end for;
 
   Console.WriteLn(
-    $"{Name} median_ns={Median} p99_ns={High} max_ns={Peak} over={Over} check={Checksum}"
+    $'{Name} median_ns={Median} p99_ns={High} max_ns={Peak} over={Over} check={Checksum}'
   );
 end procedure;
 
@@ -150,7 +150,7 @@ begin
       end if;
     end for;
 
-    Report($"clipped={Count}", Times, Checksum);
+    Report($'clipped={Count}', Times, Checksum);
   end for;
 end procedure;
 
@@ -210,7 +210,7 @@ begin
     end if;
   end for;
 
-  Report($"clips={Effects} feeds={Streams}", Times, Checksum);
+  Report($'clips={Effects} feeds={Streams}', Times, Checksum);
 end procedure;
 
 begin

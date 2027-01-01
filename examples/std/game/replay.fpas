@@ -84,11 +84,11 @@ begin
     Time.FromMilliseconds(125)
   ).Unwrap();
   Console.WriteLn(
-    $"Step {Live.StepNumber()}, position {Live.Model()}, remaining {Pass.RemainderNs div 1000000} ms"
+    $'Step {Live.StepNumber()}, position {Live.Model()}, remaining {Pass.RemainderNs div 1000000} ms'
   );
-  Console.WriteLn($"View position {Game.Describe(Live)}");
+  Console.WriteLn($'View position {Game.Describe(Live)}');
   for Cue: Game.Effect of string in Pass.Effects do
-    Console.WriteLn($"Effect {Cue.Step}/{Cue.Sequence} {Cue.Value}");
+    Console.WriteLn($'Effect {Cue.Step}/{Cue.Sequence} {Cue.Value}');
   end for;
 
   var History: array of Game.Effect of string := [];

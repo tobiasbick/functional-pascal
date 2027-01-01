@@ -152,7 +152,7 @@ begin
       discard I;
     end for;
     const Stats: Bench.TimingSummary := Bench.SummarizeTimings(Samples);
-    Console.WriteLn($"medianNs={Stats.MedianNs} madNs={Stats.MadNs}");
+    Console.WriteLn($'medianNs={Stats.MedianNs} madNs={Stats.MadNs}');
   end if;
 
   return Sum;
@@ -232,7 +232,7 @@ begin
     end for;
   end if;
 
-  Console.WriteLn($"checksum={Sum}");
+  Console.WriteLn($'checksum={Sum}');
 end;
 
 end program;

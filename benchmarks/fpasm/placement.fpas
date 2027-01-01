@@ -46,7 +46,7 @@ begin
   end for;
 
   if Found.Length() <> Batches.Slots then
-    panic($"Expected {Batches.Slots} scalar loops, found {Found.Length()}");
+    panic($'Expected {Batches.Slots} scalar loops, found {Found.Length()}');
   end if;
 
   for Item: Loop in Found do
@@ -88,7 +88,7 @@ begin
     const Item: Loop := Loops[Slot];
     const Result: Timing.Summary := Timing.Summarize(Times[Slot]);
     const Offset: int64 := Item.Start mod 64;
-    Console.WriteLn($"{Last},{Slot},{Item.Size},{Offset},{Result.Median},{Result.Mad}");
+    Console.WriteLn($'{Last},{Slot},{Item.Size},{Offset},{Result.Median},{Result.Mad}');
   end for;
 end procedure;
 

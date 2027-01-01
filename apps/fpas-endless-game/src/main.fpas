@@ -237,7 +237,7 @@ begin
     when Ok(const Result: D.Report of M.Model):
       const Stats: D.Statistics := Result.Counters;
       Console.WriteLn(
-        $"FPas Game closed | ticks {Result.Step} frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites}"
+        $'FPas Game closed | ticks {Result.Step} frames {Stats.Frames} uploads {Stats.Uploads} peak sprites {Stats.PeakSprites}'
       );
     when Error(const Failure: D.DesktopError):
       Console.WriteErrorLn(Failure);

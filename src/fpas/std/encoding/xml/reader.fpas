@@ -455,7 +455,7 @@ begin
     elsif Name = 'apos' then
       CodePoint := 39;
     else
-      return Error(TokenMalformed(R, $"Unknown entity reference: {Name}"));
+      return Error(TokenMalformed(R, $'Unknown entity reference: {Name}'));
     end if;
   end if;
 
@@ -501,7 +501,7 @@ function RecordRawAttribute(
 begin
   const RawName: string := R.AttrRawName;
   if LinkedHashMap.Contains(R.SeenRawAttrs, RawName) then
-    return Error(Names.XmlError.Malformed(Offset, Line, Column, $"Duplicate attribute: {RawName}"));
+    return Error(Names.XmlError.Malformed(Offset, Line, Column, $'Duplicate attribute: {RawName}'));
   end if;
 
   const RawBytes: array of uint8 := RawName.ToUtf8Bytes();
@@ -569,7 +569,7 @@ begin
             Item.Offset,
             Item.Line,
             Item.Column,
-            $"Invalid attribute name: {Item.RawName}"
+            $'Invalid attribute name: {Item.RawName}'
           )
         );
       when Some(const Q: Names.QName):
@@ -613,7 +613,7 @@ begin
   R.TagName := '';
   const ElemQOpt: option of Names.QName := Names.SplitQName(ElemRawName);
   if ElemQOpt is None then
-    return Error(TokenMalformed(R, $"Invalid element name: {ElemRawName}"));
+    return Error(TokenMalformed(R, $'Invalid element name: {ElemRawName}'));
   end if;
 
   const ElemQ: Names.QName := ElemQOpt.Unwrap();
@@ -634,7 +634,7 @@ begin
       when Some(const U: string):
         ElemUri := U;
       when None:
-        return Error(TokenMalformed(R, $"Undeclared namespace prefix: {ElemQ.Prefix}"));
+        return Error(TokenMalformed(R, $'Undeclared namespace prefix: {ElemQ.Prefix}'));
     end case;
   end if;
 
@@ -665,7 +665,7 @@ begin
               Item.Offset,
               Item.Line,
               Item.Column,
-              $"Undeclared namespace prefix: {Q.Prefix}"
+              $'Undeclared namespace prefix: {Q.Prefix}'
             )
           );
       end case;
@@ -678,7 +678,7 @@ begin
           Item.Offset,
           Item.Line,
           Item.Column,
-          $"Duplicate expanded attribute name: {Q.LocalName}"
+          $'Duplicate expanded attribute name: {Q.LocalName}'
         )
       );
     end if;
@@ -1422,7 +1422,7 @@ begin
       const Top: ElementFrame := ArrayList.Get(R.Stack, TopIdx);
       if CloseName <> Top.RawName then
         return Error(
-          TokenMalformed(R, $"Mismatched closing tag: expected {Top.RawName}, got {CloseName}")
+          TokenMalformed(R, $'Mismatched closing tag: expected {Top.RawName}, got {CloseName}')
         );
       end if;
 

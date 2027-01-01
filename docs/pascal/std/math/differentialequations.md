@@ -46,13 +46,13 @@ begin
     Decay
   ).Unwrap();
 
-  Console.WriteLn($"exact={Exact:F6}");
-  Console.WriteLn($"euler={Euler.FinalState[0]:F4} steps={Euler.AcceptedSteps}");
+  Console.WriteLn($'exact={Exact:F6}');
+  Console.WriteLn($'euler={Euler.FinalState[0]:F4} steps={Euler.AcceptedSteps}');
   Console.WriteLn(
-    $"rk4={Rk4.FinalState[0]:F6} steps={Rk4.AcceptedSteps} partial={Rk4.HadPartialFinalStep}"
+    $'rk4={Rk4.FinalState[0]:F6} steps={Rk4.AcceptedSteps} partial={Rk4.HadPartialFinalStep}'
   );
   Console.WriteLn(
-    $"rk45={Rk45.FinalState[0]:F6} accepted={Rk45.AcceptedSteps} rejected={Rk45.RejectedSteps}"
+    $'rk45={Rk45.FinalState[0]:F6} accepted={Rk45.AcceptedSteps} rejected={Rk45.RejectedSteps}'
   );
 end;
 
@@ -107,7 +107,7 @@ begin
     System
   ).Unwrap();
   Console.WriteLn(
-    $"slow={Solution.FinalState[0]:F6} fast={Solution.FinalState[1]:E3} steps={Solution.AcceptedSteps}"
+    $'slow={Solution.FinalState[0]:F6} fast={Solution.FinalState[1]:E3} steps={Solution.AcceptedSteps}'
   );
 end;
 

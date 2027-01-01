@@ -173,7 +173,7 @@ public function Rule(Parent: string; Y: int32): Ui.Control;
 requires Parent <> '';
 begin
   return Label(
-    Parent, $"{Parent}-line-{Y}", G.Rect(X := 0, Y := Y, Width := 238, Height := 2),
+    Parent, $'{Parent}-line-{Y}', G.Rect(X := 0, Y := Y, Width := 238, Height := 2),
     Trim.Rule()
   ) with
     Horizontal := Ui.Align.Center;

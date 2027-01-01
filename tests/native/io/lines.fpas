@@ -43,7 +43,7 @@ begin
   const Path: string := Harness.Join(Work.Directory, 'fragments');
   var Line: string := 'aä𝄞0';
   for Level: int64 := 1 to 12 do
-    Line := Line + $"{Level}" + Line;
+    Line := Line + $'{Level}' + Line;
   end for;
 
   const Limit: uint64 := cast Line.ToUtf8Bytes().Length() as uint64;

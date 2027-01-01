@@ -34,11 +34,11 @@ begin
   for Size: int64 := 0 to 65 do
     const Pad: array of uint8 := array.CreateFilled(Size, cast 65 as uint8);
     const Start: array of uint8 := Bom + Pad + '#13#10'.ToUtf8Bytes();
-    for Suffix: string in ['', '#', '$', '#0', '$42', '😀'] do
+    for Suffix: string in ['', '#', '$', '#0', '$42', '$"', '😀'] do
       Assert.IsFalse(Lexeme.Validate(Start + Suffix.ToUtf8Bytes(), 'sample.fpas').Unwrap());
     end for;
 
-    for Suffix: string in ['#if', '#_name', '$"', '##if', '$#if', 'é$"'] do
+    for Suffix: string in ['#if', '#_name', '$''', '##if', '$#if', 'é$'''] do
       Assert.IsTrue(Lexeme.Validate(Start + Suffix.ToUtf8Bytes(), 'sample.fpas').Unwrap());
     end for;
 

@@ -47,9 +47,9 @@ begin
     when Error(_), Ok(_): false;
   end case;
 
-  Console.WriteLn($"crossing={Crossing.Distance.ToMeters():F3} m init={CrossingBearing:F1} deg");
-  Console.WriteLn($"antipodal={Anti.Distance.ToMeters():F3} m bearing_undefined={AntiUndefined}");
-  Console.WriteLn($"ecef_x={Ecef.X().ToMeters():F1} m grs80_rejected={Rejected}");
+  Console.WriteLn($'crossing={Crossing.Distance.ToMeters():F3} m init={CrossingBearing:F1} deg');
+  Console.WriteLn($'antipodal={Anti.Distance.ToMeters():F3} m bearing_undefined={AntiUndefined}');
+  Console.WriteLn($'ecef_x={Ecef.X().ToMeters():F1} m grs80_rejected={Rejected}');
 end;
 
 end program;

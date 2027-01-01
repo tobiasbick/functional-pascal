@@ -38,10 +38,10 @@ begin
     Units.Length.FromMeters(7.0e6)
   ).Unwrap();
 
-  Console.WriteLn($"edition={Constants.Edition} G_measured={GMeasured}");
-  Console.WriteLn($"x={Position.ToMeters():F1} m slips={StaticStick.Slips}");
+  Console.WriteLn($'edition={Constants.Edition} G_measured={GMeasured}');
+  Console.WriteLn($'x={Position.ToMeters():F1} m slips={StaticStick.Slips}');
   Console.WriteLn(
-    $"v_orb={OrbitSpeed.ToMetersPerSecond():F2} m/s v_esc={Escape.ToMetersPerSecond():F2} m/s"
+    $'v_orb={OrbitSpeed.ToMetersPerSecond():F2} m/s v_esc={Escape.ToMetersPerSecond():F2} m/s'
   );
 end;
 

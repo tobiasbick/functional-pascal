@@ -47,13 +47,13 @@ begin
 
   for I: int64 := 0 to Expected.Length() - 1 do
     if Samples[Start + I] <> Expected[I] then
-      panic($"Unexpected loopback sample {I}");
+      panic($'Unexpected loopback sample {I}');
     end if;
   end for;
 
   for I: int64 := Start + Expected.Length() to Samples.Length() - 1 do
     if Samples[I] <> 0.0 then
-      panic($"Unexpected sound after the drain at sample {I}");
+      panic($'Unexpected sound after the drain at sample {I}');
     end if;
   end for;
 end procedure;

@@ -107,8 +107,8 @@ begin
 
   const Last: World.Model := State.Model();
   const Empty: boolean := Last.Square.Preview(World.Site(T.Cell(X := -1, Y := -1))) is None;
-  Console.WriteLn($"Views 4 centers {Hits} regions {Last.Square.Count()}");
-  Console.WriteLn($"Workshops built {Last.Built} removed {Last.Removed}");
+  Console.WriteLn($'Views 4 centers {Hits} regions {Last.Square.Count()}');
+  Console.WriteLn($'Workshops built {Last.Built} removed {Last.Removed}');
   return Empty and (Last.Built = 1) and (Last.Removed = 1) and (Last.Axial = Initial.Axial);
 end function;
 

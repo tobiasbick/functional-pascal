@@ -285,9 +285,10 @@ procedure FormatWrapsAroundInterpolatedStrings();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Formatted: string := 'program Demo;'#10#10'begin'#10 +
-    '  Print('#10'    $"{1+2}"'#10'  );'#10 +
-    '  Print('#10'    $"{case I of when 1: 1; else 2; end case}"'#10'  );'#10 +
-    '  Print('#10'    $"{Value(1,2)}" +'#10'    ''tail'''#10'  );'#10 +
+    '  Print('#10'    $''{1+2}'''#10'  );'#10 +
+    '  Print('#10'    $''It''''s {Pick(''a'',''b'')}'''#10'  );'#10 +
+    '  Print('#10'    $''{case I of when 1: 1; else 2; end case}'''#10'  );'#10 +
+    '  Print('#10'    $''{Value(1,2)}'' +'#10'    ''tail'''#10'  );'#10 +
     'end;'#10#10'end program;'#10#10;
   Harness.Write(Work.Directory, 'interpolation.fpas', Formatted);
 

@@ -17,21 +17,21 @@ procedure Element(
 );
 begin
   Routines := Routines + [
-    $"public function {Name}(var Data: array of {Kind}; I: uint64; Value: {Kind}): {Kind};",
+    $'public function {Name}(var Data: array of {Kind}; I: uint64; Value: {Kind}): {Kind};',
     'begin',
     '  block entry:',
-    $"    %old: {Kind} := span.load<{Kind}> Data, I",
-    $"    span.store<{Kind}> Data, I, Value",
+    $'    %old: {Kind} := span.load<{Kind}> Data, I',
+    $'    span.store<{Kind}> Data, I, Value',
     '    return %old',
     'end function;'
   ];
   Checks := Checks + [
-    $"  var {Name}: array of {Kind} := [{NewValue}, {Old}, {Old}, {NewValue}];",
-    $"  const Saved{Name}: array of {Kind} := {Name};",
-    $"  if (K.{Name}(var {Name}, 2, {NewValue}) <> {Old})",
-    $"    or ({Name} <> [{NewValue}, {Old}, {NewValue}, {NewValue}])",
-    $"    or (Saved{Name} <> [{NewValue}, {Old}, {Old}, {NewValue}])",
-    $"  then panic('{Name}'); end if;"
+    $'  var {Name}: array of {Kind} := [{NewValue}, {Old}, {Old}, {NewValue}];',
+    $'  const Saved{Name}: array of {Kind} := {Name};',
+    $'  if (K.{Name}(var {Name}, 2, {NewValue}) <> {Old})',
+    $'    or ({Name} <> [{NewValue}, {Old}, {NewValue}, {NewValue}])',
+    $'    or (Saved{Name} <> [{NewValue}, {Old}, {Old}, {NewValue}])',
+    $'  then panic(''{Name}''); end if;'
   ];
 end procedure;
 

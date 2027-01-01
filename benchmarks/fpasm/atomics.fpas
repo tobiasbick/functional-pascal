@@ -197,7 +197,7 @@ end function;
 procedure Pair(Baseline: string; Current: string; Workers: int64; Count: uint64);
 begin
   Timing.Compare(
-    $"{Baseline}/{Current} workers={Workers} tickets={Count}",
+    $'{Baseline}/{Current} workers={Workers} tickets={Count}',
     function(Index: int64): uint64 begin
       return Run(
         if Index = 0 then
@@ -261,7 +261,7 @@ begin
       Counter := 'atomic-cas-fpasm';
     end if;
     const Result: Sample := Run(Counter, Workers, Count);
-    Console.WriteLn($"checksum={Result.Sum}");
+    Console.WriteLn($'checksum={Result.Sum}');
   end if;
 end;
 

@@ -178,21 +178,21 @@ begin
   const RatioDirVsSoa: float64 := (cast M1b as float64) / (cast M3 as float64);
   const RatioDirVsRb: float64 := (cast M2 as float64) / (cast M3 as float64);
 
-  Console.WriteLn($"=== N={Count} (pipe_create={PipeCreateUs} us, peak_dev={PeakMb} MiB) ===");
+  Console.WriteLn($'=== N={Count} (pipe_create={PipeCreateUs} us, peak_dev={PeakMb} MiB) ===');
   Console.WriteLn(
-    $"  CPU-AoS+Upload+Draw : frame={(cast M1 as float64) / 1000.0} us (MAD {MadPct(CpuFrame, M1)}%) | gpu={G1 / 1000.0} us | xfer={CpuBytes} B"
+    $'  CPU-AoS+Upload+Draw : frame={(cast M1 as float64) / 1000.0} us (MAD {MadPct(CpuFrame, M1)}%) | gpu={G1 / 1000.0} us | xfer={CpuBytes} B'
   );
   Console.WriteLn(
-    $"  CPU-SoA+Upload+Draw : frame={(cast M1b as float64) / 1000.0} us (MAD {MadPct(SoaFrame, M1b)}%) | gpu={G1b / 1000.0} us | xfer={CpuBytes} B"
+    $'  CPU-SoA+Upload+Draw : frame={(cast M1b as float64) / 1000.0} us (MAD {MadPct(SoaFrame, M1b)}%) | gpu={G1b / 1000.0} us | xfer={CpuBytes} B'
   );
   Console.WriteLn(
-    $"  GPU+Readback+Draw   : frame={(cast M2 as float64) / 1000.0} us (MAD {MadPct(RbFrame, M2)}%) | gpu={G2 / 1000.0} us | xfer={RbBytes} B"
+    $'  GPU+Readback+Draw   : frame={(cast M2 as float64) / 1000.0} us (MAD {MadPct(RbFrame, M2)}%) | gpu={G2 / 1000.0} us | xfer={RbBytes} B'
   );
   Console.WriteLn(
-    $"  GPU+DirectDraw      : frame={(cast M3 as float64) / 1000.0} us (MAD {MadPct(DirFrame, M3)}%) | gpu={G3 / 1000.0} us | xfer={DirBytes} B"
+    $'  GPU+DirectDraw      : frame={(cast M3 as float64) / 1000.0} us (MAD {MadPct(DirFrame, M3)}%) | gpu={G3 / 1000.0} us | xfer={DirBytes} B'
   );
   Console.WriteLn(
-    $"  Speedup Direct vs AoS={RatioDirVsCpu}x | Direct vs SoA-AVX2={RatioDirVsSoa}x | Direct vs Readback={RatioDirVsRb}x"
+    $'  Speedup Direct vs AoS={RatioDirVsCpu}x | Direct vs SoA-AVX2={RatioDirVsSoa}x | Direct vs Readback={RatioDirVsRb}x'
   );
   return Ok(true);
 end function;
@@ -203,7 +203,7 @@ function RunAll(
 ): result of (boolean, Model.VulkanError);
 begin
   Console.WriteLn(
-    $"DeviceType={Limits.DeviceType} MaxStorage={Limits.MaxStorageBufferRange} MaxWG={Limits.MaxWorkGroupSizeX} TsBits={Limits.TimestampValidBits} TsPeriodNs={Limits.TimestampPeriodNs}"
+    $'DeviceType={Limits.DeviceType} MaxStorage={Limits.MaxStorageBufferRange} MaxWG={Limits.MaxWorkGroupSizeX} TsBits={Limits.TimestampValidBits} TsPeriodNs={Limits.TimestampPeriodNs}'
   );
   const Sizes: array of int64 := [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 262144];
   for N: int64 in Sizes do

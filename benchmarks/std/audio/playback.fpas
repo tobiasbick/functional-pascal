@@ -24,7 +24,7 @@ begin
   const Count: int64 := Times.Length();
   const Median: uint64 := Times[(Count - 1) div 2];
   const High: uint64 := Times[(Count * 99 + 99) div 100 - 1];
-  Console.WriteLn($"{Name} n={Count} median_ns={Median} p99_ns={High} max_ns={Times[Count - 1]}");
+  Console.WriteLn($'{Name} n={Count} median_ns={Median} p99_ns={High} max_ns={Times[Count - 1]}');
 end procedure;
 
 // Read the loop boundary once. Close this handle before the decoder threads start.
@@ -119,7 +119,7 @@ begin
   const Wall: uint64 := Time.MonotonicNanoseconds().Unwrap() - StartNs;
   const Used: uint64 := Metrics.ProcessTime() - Cpu;
   const Peak: uint64 := Metrics.PeakBytes();
-  Console.WriteLn($"wall_ns={Wall} cpu_ns={Used} peak_resident_bytes={Peak}");
+  Console.WriteLn($'wall_ns={Wall} cpu_ns={Used} peak_resident_bytes={Peak}');
 end procedure;
 
 function Simulate(Within: Threads.Scope; Path: string): result of (boolean, A.AudioError);
@@ -161,7 +161,7 @@ begin
   Report('mix', Stats.MixNs);
   Report('advance', Waits);
   Console.WriteLn(
-    $"frames={Stats.Frames} late={Stats.Late} starved={Stats.Starved} commands={Stats.Commands} command_ns={Stats.CommandNs}"
+    $'frames={Stats.Frames} late={Stats.Late} starved={Stats.Starved} commands={Stats.Commands} command_ns={Stats.CommandNs}'
   );
   return Ok(Stats.Starved = 0);
 end function;
@@ -175,9 +175,9 @@ requires (Path <> '') and (Seconds in [10, 600]);
 begin
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(BlockFrames := Frames));
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
-  Console.WriteLn($"endpoint={Info.Endpoint.Id}");
+  Console.WriteLn($'endpoint={Info.Endpoint.Id}');
   Console.WriteLn(
-    $"rate={Info.SampleRate} channels={Info.Channels} period={Info.PeriodFrames} buffer={Info.BufferFrames} block={Frames}"
+    $'rate={Info.SampleRate} channels={Info.Channels} period={Info.PeriodFrames} buffer={Info.BufferFrames} block={Frames}'
   );
   var Times: array of uint64 := array.CreateFilled(Seconds * 220 + 512, cast 0 as uint64);
   var Count: int64 := 0;
@@ -237,7 +237,7 @@ begin
     CommandNs := CommandNs + Stats.CommandNs;
     if Tick mod 600 = 0 then
       Console.WriteLn(
-        $"seconds={Tick div 10} frames={Mixed} late={Late} starved={Starved} underruns={Underruns}"
+        $'seconds={Tick div 10} frames={Mixed} late={Late} starved={Starved} underruns={Underruns}'
       );
     end if;
   end for;
@@ -246,7 +246,7 @@ begin
   Audio.Close();
 
   Console.WriteLn(
-    $"frames={Mixed} blocks={Blocks} late={Late} starved={Starved} underruns={Underruns} commands={Commands} command_ns={CommandNs}"
+    $'frames={Mixed} blocks={Blocks} late={Late} starved={Starved} underruns={Underruns} commands={Commands} command_ns={CommandNs}'
   );
   if Count > 0 then
     Report('mix', Arrays.Slice(Times, 0, Count));

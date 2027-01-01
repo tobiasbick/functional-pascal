@@ -87,7 +87,7 @@ begin
   Sim.SetWallNs(var Clock, 500);
   const Fired: array of int64 := Sim.AdvanceToNextTimer(var Clock);
   Console.WriteLn(
-    $"mono={Sim.NowMonotonicNs(Clock)} wall={Sim.NowWallNs(Clock)} fired={Fired[0]},{Fired[1]}"
+    $'mono={Sim.NowMonotonicNs(Clock)} wall={Sim.NowWallNs(Clock)} fired={Fired[0]},{Fired[1]}'
   );
 
   var Files: Sim.SimFiles := Sim.NewFiles();
@@ -99,7 +99,7 @@ begin
   discard Sim.Rename(var Files, 'store/state.bin', 'store/next.bin');
   Sim.Restart(var Files);
   Console.WriteLn(
-    $"state={Sim.Exists(Files, 'store/state.bin')} next={Sim.Exists(Files, 'store/next.bin')}"
+    $'state={Sim.Exists(Files, 'store/state.bin')} next={Sim.Exists(Files, 'store/next.bin')}'
   );
 end;
 

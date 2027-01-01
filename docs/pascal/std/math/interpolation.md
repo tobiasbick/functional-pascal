@@ -33,9 +33,9 @@ begin
     0.5
   ).Unwrap();
 
-  Console.WriteLn($"linear mid={LinMid:F2} clamped={LinClamped:F2}");
-  Console.WriteLn($"spline(1.5)={SplineVal:F2} slope={SplineSlope:F2}");
-  Console.WriteLn($"bezier1d={Curve1D:F4} bezier2d=({Curve2D.X:F2}, {Curve2D.Y:F2})");
+  Console.WriteLn($'linear mid={LinMid:F2} clamped={LinClamped:F2}');
+  Console.WriteLn($'spline(1.5)={SplineVal:F2} slope={SplineSlope:F2}');
+  Console.WriteLn($'bezier1d={Curve1D:F4} bezier2d=({Curve2D.X:F2}, {Curve2D.Y:F2})');
 end;
 
 end program;

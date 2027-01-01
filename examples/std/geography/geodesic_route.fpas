@@ -11,8 +11,8 @@ uses Std.Units.Vectors as Vec;
 function FormatBearing(Bearing: Geo.BearingResult): string;
 begin
   return case Bearing of
-    when Geo.BearingResult.Defined(const Azimuth: Units.Angle): $"{Azimuth.ToDegrees().Unwrap():F4} deg";
-    when Geo.BearingResult.Undefined(const Reason: string): $"undefined ({Reason})";
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle): $'{Azimuth.ToDegrees().Unwrap():F4} deg';
+    when Geo.BearingResult.Undefined(const Reason: string): $'undefined ({Reason})';
   end case;
 end function;
 
@@ -59,10 +59,10 @@ begin
   );
 
   Console.WriteLn(
-    $"antimeridian sphere: fwd={SphereFwd.Distance.ToMeters():F3} m ({FormatBearing(SphereFwd.InitialBearing)}) rev={SphereRev.Distance.ToMeters():F3} m ({FormatBearing(SphereRev.InitialBearing)})"
+    $'antimeridian sphere: fwd={SphereFwd.Distance.ToMeters():F3} m ({FormatBearing(SphereFwd.InitialBearing)}) rev={SphereRev.Distance.ToMeters():F3} m ({FormatBearing(SphereRev.InitialBearing)})'
   );
   Console.WriteLn(
-    $"antimeridian wgs84:  fwd={WgsFwd.Distance.ToMeters():F3} m ({FormatBearing(WgsFwd.InitialBearing)}) rev={WgsRev.Distance.ToMeters():F3} m ({FormatBearing(WgsRev.InitialBearing)}) diff={SphereDiffM:F3} m"
+    $'antimeridian wgs84:  fwd={WgsFwd.Distance.ToMeters():F3} m ({FormatBearing(WgsFwd.InitialBearing)}) rev={WgsRev.Distance.ToMeters():F3} m ({FormatBearing(WgsRev.InitialBearing)}) diff={SphereDiffM:F3} m'
   );
 
   // 2. Flinders Peak -> Buninyong WGS 84 geodesic and direct round-trip error.
@@ -85,9 +85,9 @@ begin
   const Residual: Geo.DistanceResult := Geo.Inverse(RoundTrip.Destination, Buninyong).Unwrap();
 
   Console.WriteLn(
-    $"flinders->buninyong: {Leg.Distance.ToMeters():F3} m init={FormatBearing(Leg.InitialBearing)} final={FormatBearing(Leg.FinalBearing)}"
+    $'flinders->buninyong: {Leg.Distance.ToMeters():F3} m init={FormatBearing(Leg.InitialBearing)} final={FormatBearing(Leg.FinalBearing)}'
   );
-  Console.WriteLn($"direct round-trip residual: {Residual.Distance.ToMeters():E3} m");
+  Console.WriteLn($'direct round-trip residual: {Residual.Distance.ToMeters():E3} m');
 
   // 3. Near-antipodal (Karney Table 4) and exact equatorial antipodal cases.
   const NearA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
@@ -102,7 +102,7 @@ begin
   ).Unwrap();
   const NearRes: Geo.DistanceResult := Geo.Inverse(NearA, NearB).Unwrap();
   Console.WriteLn(
-    $"near-antipodal: {NearRes.Distance.ToMeters():F3} m init={FormatBearing(NearRes.InitialBearing)} final={FormatBearing(NearRes.FinalBearing)}"
+    $'near-antipodal: {NearRes.Distance.ToMeters():F3} m init={FormatBearing(NearRes.InitialBearing)} final={FormatBearing(NearRes.FinalBearing)}'
   );
 
   const AntiA: Geo.GeographicCoordinate := Geo.GeographicCoordinate.Wgs84Degrees(
@@ -117,13 +117,13 @@ begin
   ).Unwrap();
   const AntiRes: Geo.DistanceResult := Geo.Inverse(AntiA, AntiB).Unwrap();
   Console.WriteLn(
-    $"antipodal: {AntiRes.Distance.ToMeters():F3} m init={FormatBearing(AntiRes.InitialBearing)} final={FormatBearing(AntiRes.FinalBearing)}"
+    $'antipodal: {AntiRes.Distance.ToMeters():F3} m init={FormatBearing(AntiRes.InitialBearing)} final={FormatBearing(AntiRes.FinalBearing)}'
   );
 
   // 4. ECEF Position3 conversion and explicit rejection of unsupported datum conversion.
   const Ecef: Vec.Position3 := Geo.ToEcefPosition(AntiA).Unwrap();
   Console.WriteLn(
-    $"ecef wgs84 (0,0,0): x={Ecef.X().ToMeters():F1} m y={Ecef.Y().ToMeters():F1} m z={Ecef.Z().ToMeters():F1} m"
+    $'ecef wgs84 (0,0,0): x={Ecef.X().ToMeters():F1} m y={Ecef.Y().ToMeters():F1} m z={Ecef.Z().ToMeters():F1} m'
   );
 
   const ConversionRejected: boolean := case Geo.ConvertSystem(
@@ -133,7 +133,7 @@ begin
     when Error(Geo.GeographyError.UnsupportedFrameConversion(_, _)): true;
     when Error(_), Ok(_): false;
   end case;
-  Console.WriteLn($"wgs84->grs80 unsupported={ConversionRejected}");
+  Console.WriteLn($'wgs84->grs80 unsupported={ConversionRejected}');
 end;
 
 end program;

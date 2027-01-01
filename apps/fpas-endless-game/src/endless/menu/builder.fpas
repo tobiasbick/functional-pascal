@@ -41,7 +41,7 @@ begin
     return Text(De, 'Bausatz bereit', 'Kit ready');
   end if;
 
-  return $"{Text(De, 'Holz', 'Wood')}: {Item.Delivered} / {Item.Needed}";
+  return $'{Text(De, 'Holz', 'Wood')}: {Item.Delivered} / {Item.Needed}';
 end function;
 
 // Return the current job or the next prerequisite for the build window in Current.
@@ -91,7 +91,7 @@ begin
   const Note: string := if Work.Target is Some(_) then
     Name(Work.Sites[Work.Target.Unwrap().Id()].Building, De)
   else
-    $"{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}"
+    $'{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}'
   end if;
   return Status(Current) + #10 + Note;
 end function;
@@ -122,9 +122,9 @@ begin
   var Note: string := Summary(Current);
   if Work.Target is Some(_) then
     Note := Note + #10 + Materials(Work.Sites[Work.Target.Unwrap().Id()], De) +
-      #10 + $"{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}";
+      #10 + $'{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}';
   else
-    Note := Note + #10 + $"{Text(De, 'Holz im Lager', 'Logs stored')}: {Current.Timber.Wood()}";
+    Note := Note + #10 + $'{Text(De, 'Holz im Lager', 'Logs stored')}: {Current.Timber.Wood()}';
   end if;
 
   return Art.Card(

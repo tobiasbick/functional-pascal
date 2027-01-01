@@ -50,6 +50,7 @@ begin
     when World.Door.Cabin: -0.132;
     when World.Door.Store: -0.154;
     when World.Door.Workshop: -0.114;
+    when World.Door.Quarry, World.Door.Paver: 0.0;
     when World.Door.NoneSet: -0.079;
   end case;
   const Offset: float64 := if Tile.Occupied then

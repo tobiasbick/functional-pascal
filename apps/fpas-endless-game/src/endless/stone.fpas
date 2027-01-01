@@ -1,0 +1,266 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Stone;
+
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.Lumber as L;
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+// Minimum completed crossings before a dirt road needs paving.
+public const Threshold: int64 := 12;
+
+// Ticks between quarry deliveries.
+public const CutTicks: int32 := 100;
+
+// Current task of the road builder.
+public type Phase = enum
+  // Choose work or go home.
+  Ready;
+  // Follow one edge of the route.
+  Walking;
+  // Pick up one block at a depot.
+  Loading;
+  // Set a block into a busy road.
+  Hammering;
+  // Greet the player after a job.
+  Waving;
+  // Check again after a short break.
+  Resting;
+end enum;
+
+// A section of a two-way road.
+public type Section = record
+  // Near end where Pip starts work.
+  public Start: Tm.Cell;
+  // Other end of the road section.
+  public Finish: Tm.Cell;
+end record;
+
+// Quarry production and Pip's independent job state.
+public type State = record
+  // Completed quarry.
+  public Quarry: option of [Tm.Cell] := None;
+  // Ticks spent cutting the next block.
+  public Cut: int32 := 0;
+  // No reachable store has room for stone.
+  public Stalled: boolean := false;
+  // Pip's finished house.
+  public Home: option of [Tm.Cell] := None;
+  // Most recent landing.
+  public Pos: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Destination of this stride.
+  public Next: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Reserved work along the busiest accessible route.
+  public Job: option of [Section] := None;
+  // Block withdrawn from storage and still in Pip's paws.
+  public Carrying: boolean := false;
+  // Animation and work phase.
+  public Doing: Phase := Phase.Ready;
+  // Elapsed ticks in this phase.
+  public Age: int32 := 0;
+  // Pause only the road builder.
+  public Paused: boolean := false;
+end record;
+
+procedure BeginPhase(var Work: State; Doing: Phase);
+begin
+  Work.Age := 0;
+  Work.Doing := Doing;
+end procedure;
+
+// Supply one reachable depot per cycle. A full or isolated store cannot consume output.
+procedure Produce(var Work: State; Island: World.State; var Stock: L.State);
+begin
+  Work.Cut := Work.Cut + 1;
+  if Work.Cut < CutTicks then
+    return;
+  end if;
+
+  Work.Cut := 0;
+  Work.Stalled := true;
+  if Stock.Stone() = Stock.Stores.Length() * L.StoneCapacity then
+    return;
+  end if;
+  const Reach: Paths.Routes := Paths.Search(Island, Work.Quarry.Unwrap());
+  for Pos: Tm.Cell in Reach.Cells do
+    const Id: int64 := Pos.Id();
+    if (Id in Stock.Stores) and (Stock.Stores[Id].Stones < L.StoneCapacity) then
+      Stock.Stores[Id] := Stock.Stores[Id] with (Stones := Stock.Stores[Id].Stones + 1);
+      Work.Stalled := false;
+      return;
+    end if;
+  end for;
+end procedure;
+
+function Eligible(Island: World.State; Link: Section): boolean;
+begin
+  return (Paths.Traffic(Island, Link.Start, Link.Finish) >= Threshold)
+    and not Paths.Paved(Island, Link.Start, Link.Finish);
+end function;
+
+// Keep the first equal count. The search visits the nearer end first.
+function Busiest(Island: World.State; Reach: Paths.Routes): option of [Section];
+begin
+  var Best: option of [Section] := None;
+  var Score: int64 := Threshold - 1;
+  for A: Tm.Cell in Reach.Cells do
+    for B: Tm.Cell in World.IslandGrid().Neighbors(A) do
+      const N: int64 := Paths.Traffic(Island, A, B);
+      if (N > Score) and not Paths.Paved(Island, A, B) then
+        // Approach from open ground so the roof cannot hide the hammer.
+        Best := if Island.Tiles[A.Id()].Occupied and not Island.Tiles[B.Id()].Occupied then
+          Some(Section(Start := B, Finish := A))
+        else
+          Some(Section(Start := A, Finish := B))
+        end if;
+        Score := N;
+      end if;
+    end for;
+  end for;
+
+  return Best;
+end function;
+
+procedure Travel(var Work: State; Reach: Paths.Routes; Goal: Tm.Cell);
+begin
+  Work.Next := Paths.FirstStep(Reach, Goal);
+  BeginPhase(var Work, Phase.Walking);
+end procedure;
+
+procedure Plan(var Work: State; Island: World.State; Stock: L.State);
+begin
+  if (Work.Home = Some(Work.Pos)) and not Work.Carrying then
+    if Stock.Stone() = 0 then
+      BeginPhase(var Work, Phase.Resting);
+      return;
+    end if;
+    var Needed: boolean := false;
+    for Key: int64 in Island.Roads do
+      const Road: World.Road := Island.Roads[Key];
+      if not Road.Paved and (Road.Passes >= Threshold) then
+        Needed := true;
+        break;
+      end if;
+    end for;
+
+    if not Needed then
+      BeginPhase(var Work, Phase.Resting);
+      return;
+    end if;
+  end if;
+  const Reach: Paths.Routes := Paths.Search(Island, Work.Pos);
+  if (Work.Job is None) or not Eligible(Island, Work.Job.Unwrap())
+    or not (Work.Job.Unwrap().Start.Id() in Reach.Parent)
+  then
+    Work.Job := Busiest(Island, Reach);
+  end if;
+
+  if Work.Job is Some(_) then
+    if Work.Carrying then
+      const Goal: Tm.Cell := Work.Job.Unwrap().Start;
+      if Goal = Work.Pos then
+        Work.Next := Work.Job.Unwrap().Finish;
+        BeginPhase(var Work, Phase.Hammering);
+      else
+        Travel(var Work, Reach, Goal);
+      end if;
+
+      return;
+    end if;
+
+    for Source: Tm.Cell in Reach.Cells do
+      if (Source.Id() in Stock.Stores) and (Stock.Stores[Source.Id()].Stones > 0) then
+        if Work.Pos = Source then
+          BeginPhase(var Work, Phase.Loading);
+        else
+          Travel(var Work, Reach, Source);
+        end if;
+
+        return;
+      end if;
+    end for;
+
+    Work.Job := None;
+  end if;
+
+  if Work.Pos = Work.Home.Unwrap() then
+    BeginPhase(var Work, Phase.Resting);
+  else
+    const Home: Tm.Cell := Work.Home.Unwrap();
+    Travel(var Work, Reach, Home);
+  end if;
+end procedure;
+
+// Recheck Work after editing Island. Keep the carried block even when a route disappears.
+public procedure TerrainChanged(var Work: State; var Island: World.State);
+begin
+  if Work.Home is None then
+    return;
+  end if;
+  const Home: Tm.Cell := Work.Home.Unwrap();
+  const Reach: Paths.Routes := Paths.Search(Island, Home);
+  if not (Work.Pos.Id() in Reach.Parent) then
+    Work.Pos := Home;
+    World.ScoutAt(var Island, World.Resident.Paver, Home);
+  end if;
+
+  Work.Next := Work.Pos;
+  Work.Job := None;
+  BeginPhase(var Work, Phase.Ready);
+end procedure;
+
+// Advance the quarry and Pip by one tick on Island. Store and withdraw blocks in Stock.
+public procedure Advance(var Work: State; var Island: World.State; var Stock: L.State);
+begin
+  if Work.Quarry is Some(_) then
+    Produce(var Work, Island, var Stock);
+  end if;
+
+  if (Work.Home is None) or Work.Paused then
+    return;
+  end if;
+
+  Work.Age := Work.Age + 1;
+  case Work.Doing of
+    when Phase.Ready:
+      Plan(var Work, Island, Stock);
+    when Phase.Walking:
+      if Work.Age >= Paths.Duration(Island, Work.Pos, Work.Next) then
+        Paths.Cross(var Island, Work.Pos, Work.Next);
+        Work.Pos := Work.Next;
+        World.ScoutAt(var Island, World.Resident.Paver, Work.Pos);
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Loading:
+      if Work.Age >= 12 then
+        const Id: int64 := Work.Pos.Id();
+        const Store: L.Depot := Stock.Stores[Id];
+        if (Store.Stones > 0) and Eligible(Island, Work.Job.Unwrap()) then
+          Stock.Stores[Id] := Store with (Stones := Store.Stones - 1);
+          Work.Carrying := true;
+        end if;
+
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Hammering:
+      const Link: Section := Work.Job.Unwrap();
+      if not Eligible(Island, Link) then
+        Work.Job := None;
+        BeginPhase(var Work, Phase.Ready);
+      elsif Work.Age >= 40 then
+        Paths.Pave(var Island, Link.Start, Link.Finish);
+        Work.Job := None;
+        Work.Carrying := false;
+        BeginPhase(var Work, Phase.Waving);
+      end if;
+    when Phase.Waving, Phase.Resting:
+      if Work.Age >= 30 then
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

@@ -40,6 +40,7 @@ procedure StartSessionTicksAndClampsSettings();
 begin
   var Session: Game.Session of [M.Model, M.Action, int64, M.Model] := M.StartSession(M.Model());
   Assert.Equal(0, Session.StepNumber());
+  Assert.IsTrue(Session.Model().Config.Pbr and Session.Model().Config.RayTracing);
   Assert.IsFalse(Session.Model().HasSave());
   Assert.Equal(70, cast Session.Model().Config.MusicVolume as int64);
   Assert.Equal(80, cast Session.Model().Config.EffectsVolume as int64);
@@ -67,6 +68,14 @@ begin
     var Session,
     Game.Action(Target := 1, Sequence := 16, Value := M.Action.ToggleLanguage)
   );
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 17, Value := M.Action.TogglePbr)
+  );
+  discard Game.QueueAction(
+    var Session,
+    Game.Action(Target := 1, Sequence := 18, Value := M.Action.ToggleRayTracing)
+  );
   discard Game.Step(var Session).Unwrap();
 
   const After: M.Model := Session.Model();
@@ -75,6 +84,8 @@ begin
   Assert.Equal(0, cast After.Config.EffectsVolume as int64);
   Assert.IsFalse(After.Config.VSync);
   Assert.IsFalse(After.Config.ShowHexGrid);
+  Assert.IsFalse(After.Config.Pbr);
+  Assert.IsFalse(After.Config.RayTracing);
   Assert.IsTrue(After.Config.Lang = M.Language.English);
 end procedure;
 
@@ -134,6 +145,16 @@ begin
     Ui.Signal.Activate(MenuView.BtnSettings), Local, Empty, Display
   );
   Assert.IsTrue(OpenSettings.Changes[0] is Ui.Change.Open(MenuView.DialogSettings));
+
+  const Settings: Ui.State := Ui.State(Modal := MenuView.DialogSettings);
+  const Pbr: Ui.Reply of [M.Action] := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnPbr), Settings, Empty, Display
+  );
+  const Rays: Ui.Reply of [M.Action] := MenuState.Handle(
+    Ui.Signal.Activate(MenuView.BtnRayTracing), Settings, Empty, Display
+  );
+  Assert.IsTrue(Pbr.Action is Some(M.Action.TogglePbr));
+  Assert.IsTrue(Rays.Action is Some(M.Action.ToggleRayTracing));
 
   const OpenCredits: Ui.Reply of [M.Action] := MenuState.Handle(
     Ui.Signal.Activate(MenuView.BtnCredits), Local, Empty, Display

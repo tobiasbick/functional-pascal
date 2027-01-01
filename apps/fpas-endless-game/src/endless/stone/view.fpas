@@ -1,0 +1,133 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Stone.View;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.Paths as Paths;
+uses Endless.Residents as R;
+uses Endless.Stone as Stone;
+uses Endless.World as World;
+
+function Building(Island: World.State; Pos: Tm.Cell; Slot: int32; X: float64; Y: float64): S.Sprite;
+begin
+  const Z: float64 := Island.Zoom;
+  return S.Sprite(
+    Id := 3000 + cast Slot as int64, Asset := Assets.StoneName, Ground := Some(0),
+    Source := Assets.StoneFrame(Slot),
+    Destination := R.Box(
+      X + World.LocalCenterX(Pos.X, Pos.Y) * Z,
+      Y + R.FootY(Pos, Island) * Z, World.HouseSize(Island, Pos) * Z, 0.94
+    )
+  );
+end function;
+
+function Pip(Work: Stone.State; Island: World.State; X: float64; Y: float64): S.Sprite;
+begin
+  const Z: float64 := Island.Zoom;
+  var Px: float64 := R.FootX(Work.Pos, Island);
+  var Py: float64 := R.FootY(Work.Pos, Island);
+  var Left: boolean := false;
+  var Slot: int32 := if Work.Carrying then
+    6
+  else
+    3
+  end if;
+  if Work.Doing = Stone.Phase.Walking then
+    const T: float64 := cast Work.Age as float64 / cast Paths.Duration(
+      Island,
+      Work.Pos,
+      Work.Next
+    ) as float64;
+    R.Stride(Island, Work.Pos, Work.Next, T, 3.2, var Px, var Py, var Left);
+    if not Work.Carrying then
+      Slot := 4 + (Work.Age div 5) mod 2;
+    end if;
+  elsif Work.Doing = Stone.Phase.Hammering then
+    const EndPos: Tm.Cell := Work.Job.Unwrap().Finish;
+    const Reach: float64 := Math.Min(1.0, (20.0 - Math.Abs(cast Work.Age as float64 - 20.0)) / 8.0);
+    const T: float64 := Reach * (if Island.Tiles[EndPos.Id()].Occupied then
+      0.14
+    else
+      0.5
+    end if);
+    R.Stride(Island, Work.Pos, EndPos, T, 0.0, var Px, var Py, var Left);
+    Py := Py + 4.0 * Reach;
+    Slot := if Work.Age < 8 then
+      6
+    elsif Work.Age >= 32 then
+      4
+    else
+      7 + (Work.Age div 4) mod 2
+    end if;
+  end if;
+
+  // Stand beside the lane while working. Leave the walking line free for passing residents.
+  if (Work.Doing in [Stone.Phase.Hammering, Stone.Phase.Waving]) and (Work.Next <> Work.Pos) then
+    const Scale: float64 := if Work.Doing = Stone.Phase.Hammering then
+      Math.Min(1.0, cast Work.Age as float64 / 8.0)
+    else
+      Math.Min(1.0, (30.0 - cast Work.Age as float64) / 8.0)
+    end if;
+    const West: boolean := R.FootX(Work.Next, Island) < R.FootX(Work.Pos, Island);
+    Px := Px + (if West then
+      36.0
+    else
+      -36.0
+    end if) * Scale;
+    Py := Py + 19.0 * Scale;
+  end if;
+  const Size: float64 := 79.0 + Math.Sin(cast Work.Age as float64 * 0.24) * 1.4;
+  return S.Sprite(
+    Id := 3002,
+    Asset := Assets.StoneName,
+    Ground := Some(3),
+    Source := Assets.StoneFrame(Slot),
+    FlipX := Left,
+    Destination := R.Box(X + Px * Z, Y + Py * Z, Size * Z, 0.94)
+  );
+end function;
+
+// Draw the buildings and worker in Work on Island at origin X, Y. Selected highlights Pip.
+public function Draw(
+  Work: Stone.State;
+  Island: World.State;
+  X: float64;
+  Y: float64;
+  Selected: boolean
+): R.Frame;
+requires Island.Zoom > 0.0;
+ensures (Frame: R.Frame): Frame.Items.Length() <= 5;
+begin
+  var Frame: R.Frame := R.Frame();
+  if Work.Quarry is Some(_) then
+    Frame.Items := [Building(Island, Work.Quarry.Unwrap(), 0, X, Y)];
+  end if;
+
+  if Work.Home is Some(_) then
+    const Body: S.Sprite := Pip(Work, Island, X, Y);
+    Frame.Items := Frame.Items + [
+      Building(Island, Work.Home.Unwrap(), 1, X, Y),
+      R.Shadow(3003, Body.Destination)
+    ];
+    if Selected then
+      Frame.Items := Frame.Items + [R.Ring(3004, Body.Destination)];
+    end if;
+
+    Frame.Items := Frame.Items + [Body];
+  end if;
+
+  for Item: S.Sprite in Frame.Items do
+    if (Item.Ground = Some(0)) or (Item.Ground = Some(3)) then
+      Frame.Hits := Frame.Hits + [S.Region(Id := Item.Id, Area := Item.Destination)];
+    end if;
+  end for;
+
+  return Frame;
+end function;
+
+end unit;
+

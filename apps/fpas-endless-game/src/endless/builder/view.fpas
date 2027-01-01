@@ -9,8 +9,8 @@ uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
 uses Endless.Builder as B;
-uses Endless.Forester as F;
 uses Endless.Lighting as Light;
+uses Endless.Paths as Paths;
 uses Endless.Residents as R;
 uses Endless.World as World;
 
@@ -37,7 +37,10 @@ begin
   var Py: float64 := R.FootY(Work.Pos, Island);
   var Left: boolean := false;
   if Work.Doing = B.Phase.Walking then
-    const T: float64 := cast Work.Age as float64 / cast F.WalkTicks as float64;
+    const T: float64 := Math.Min(
+      1.0,
+      cast Work.Age as float64 / cast Paths.Duration(Island, Work.Pos, Work.Next) as float64
+    );
     R.Stride(Island, Work.Pos, Work.Next, T, 3.8, var Px, var Py, var Left);
   elsif Slot = 5 then
     Px := Px + 4.0;

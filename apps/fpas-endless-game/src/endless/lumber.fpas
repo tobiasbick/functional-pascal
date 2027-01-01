@@ -8,6 +8,9 @@ uses Endless.Forester as F;
 uses Endless.Paths as Paths;
 uses Endless.World as World;
 
+// Number of stone blocks that fit beside the logs in a depot.
+public const StoneCapacity: int64 := 12;
+
 // Logs held by one finished storehouse.
 public const Capacity: int64 := 24;
 
@@ -20,6 +23,8 @@ public type Mode = enum
   Map;
   // Show Bruno and the stored logs.
   Panel;
+  // Show the quarry and paving crew.
+  Stone;
 end enum;
 
 // Bruno's activity at the current simulation tick.
@@ -44,6 +49,8 @@ public type Depot = record
   public Pos: Tm.Cell;
   // Delivered logs available to spend.
   public Logs: int64 := 0;
+  // Blocks available for road building.
+  public Stones: int64 := 0;
 end record;
 
 // Wood production and the building interaction.
@@ -68,6 +75,18 @@ public type State = record
   public Paused: boolean := false;
   // No reachable store has space.
   public Blocked: boolean := false;
+
+  // Return the number of unclaimed stone blocks in all stores of Self.
+  public function Stone(Self: State): int64;
+  ensures (N: int64): (N >= 0) and (N <= Self.Stores.Length() * StoneCapacity);
+  begin
+    var Total: int64 := 0;
+    for Id: int64 in Self.Stores do
+      Total := Total + Self.Stores[Id].Stones;
+    end for;
+
+    return Total;
+  end function;
 
   // Return the total number of logs deposited in Self.
   public function Wood(Self: State): int64;
@@ -216,7 +235,7 @@ begin
     when Phase.Ready:
       Plan(var Work, Island, Keeper, Tick);
     when Phase.Walking:
-      if Work.Age >= F.WalkTicks then
+      if Work.Age >= Paths.Duration(Island, Work.Pos, Work.Next) then
         Paths.Cross(var Island, Work.Pos, Work.Next);
         Work.Pos := Work.Next;
         World.ScoutAt(var Island, World.Resident.Cutter, Work.Pos);

@@ -13,6 +13,7 @@ uses Endless.Editor as Editor;
 uses Endless.Forester as F;
 uses Endless.Forester.District as District;
 uses Endless.Lumber as L;
+uses Endless.Stone as Stone;
 uses Endless.World as World;
 
 // Display language for the interface.
@@ -55,6 +56,10 @@ public type Settings = record
   public VSync: boolean := true;
   // Show subtle hex-grid borders on the grass island.
   public ShowHexGrid: boolean := true;
+  // Shade world materials with the microfacet model.
+  public Pbr: boolean := true;
+  // Trace water reflections against visible world cards.
+  public RayTracing: boolean := true;
   // Interface language.
   public Lang: Language := Language.German;
 
@@ -90,8 +95,8 @@ public type Model = record
   public Speed: int32 := 1;
   // Bruno and the physical log inventories.
   public Timber: L.State := L.State();
-  // Stone reserved for future construction.
-  public Stone: int64 := 0;
+  // Quarry, road builder and current paving job.
+  public Crew: Stone.State := Stone.State();
   // Fish reserved for future residents.
   public Fish: int64 := 0;
   // Current user preferences.
@@ -136,6 +141,10 @@ public type Action = enum
   ToggleVSync;
   // Toggle the hex-grid border overlay.
   ToggleHexGrid;
+  // Switch physically based world lighting.
+  TogglePbr;
+  // Switch reflected rays on water.
+  ToggleRayTracing;
   // Switch between German and English interface labels.
   ToggleLanguage;
   // Record the selected save slot index in the load dialog.
@@ -166,6 +175,8 @@ public type Action = enum
   LumberMode(Value: L.Mode);
   // Pause or resume Bruno independently of the island clock.
   ToggleCutter;
+  // Suspend or resume Pip without stopping the quarry.
+  TogglePaver;
   // Enter or leave the terrain editor.
   ToggleGodMode;
   // Set the terrain editing operation.
@@ -220,6 +231,10 @@ begin
       Next.Config.VSync := not Next.Config.VSync;
     when Action.ToggleHexGrid:
       Next.Config.ShowHexGrid := not Next.Config.ShowHexGrid;
+    when Action.TogglePbr:
+      Next.Config.Pbr := not Next.Config.Pbr;
+    when Action.ToggleRayTracing:
+      Next.Config.RayTracing := not Next.Config.RayTracing;
     when Action.ToggleLanguage:
       Next.Config.Lang := if Next.Config.Lang = Language.German then
         Language.English
@@ -247,6 +262,7 @@ begin
       Next.Keeper := F.State();
       Next.Timber := L.State();
       Next.Builder := B.State();
+      Next.Crew := Stone.State();
       Next.Speed := 1;
       Next.PanAnchor := None;
       Next.PanMoved := false;
@@ -260,7 +276,13 @@ begin
         Next.Timber.Input := L.Mode.Map;
         Next.Keeper.Input := F.Mode.Map;
         Next.Builder.Message := B.Notice.Quiet;
-        if (Building <> B.Kind.Store) and (Next.Builder.Pending(Building)
+        if ((Building = B.Kind.Quarry) and (Next.Crew.Quarry is Some(_)))
+          or ((Building = B.Kind.Paver) and (Next.Crew.Home is Some(_)))
+        then
+          Next.Timber.Input := L.Mode.Stone;
+          Next.Builder.Panel := false;
+          Next.Builder.Tool := None;
+        elsif (Building <> B.Kind.Store) and (Next.Builder.Pending(Building)
           or ((Building = B.Kind.Workshop) and (Next.Builder.Home is Some(_))))
         then
           Next.Builder.Panel := true;
@@ -310,6 +332,7 @@ begin
       end if;
     when Action.ForesterTarget(const Pos: Tm.Cell):
       if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode then
+        World.Ensure(var Next.Island, Pos, 0);
         F.Choose(var Next.Keeper, var Next.Island, Pos);
       end if;
     when Action.ForesterJob(const Value: F.Job):
@@ -344,6 +367,10 @@ begin
         Next.Builder.Tool := None;
         Next.Builder.Panel := false;
       end if;
+    when Action.TogglePaver:
+      if Current.Crew.Home is Some(_) then
+        Next.Crew.Paused := not Current.Crew.Paused;
+      end if;
     when Action.ToggleCutter:
       if (Current.Mode = ScreenMode.Playing) and (Current.Timber.Home is Some(_)) then
         Next.Timber.Paused := not Current.Timber.Paused;
@@ -372,6 +399,7 @@ begin
         F.TerrainChanged(var Next.Island, var Next.Keeper);
         L.TerrainChanged(var Next.Timber, var Next.Island);
         B.TerrainChanged(var Next.Builder, var Next.Island);
+        Stone.TerrainChanged(var Next.Crew, var Next.Island);
       end if;
     when Action.UndoTerrain:
       if Current.Island.GodMode then
@@ -379,13 +407,13 @@ begin
         F.TerrainChanged(var Next.Island, var Next.Keeper);
         L.TerrainChanged(var Next.Timber, var Next.Island);
         B.TerrainChanged(var Next.Builder, var Next.Island);
+        Stone.TerrainChanged(var Next.Crew, var Next.Island);
       end if;
     when Action.SelectHex(const Pos: Tm.Cell):
-      if Pos.Id() in Next.Island.Tiles then
-        Next.Island.Selected := Some(Pos);
-      end if;
+      World.Ensure(var Next.Island, Pos, 0);
+      Next.Island.Selected := Some(Pos);
     when Action.ExploreHex(const Pos: Tm.Cell):
-      if not Next.Island.GodMode and (Pos.Id() in Next.Island.Tiles) then
+      if not Next.Island.GodMode then
         Next.Island := World.RevealAround(Next.Island, Pos);
         Next.Island.Selected := Some(Pos);
       end if;
@@ -426,13 +454,13 @@ begin
     when Action.EndPan(const Hit: option of [Tm.Cell]):
       if not Next.PanMoved and (Hit is Some(_)) then
         const Cell: Tm.Cell := Hit.Unwrap();
-        if Cell.Id() in Next.Island.Tiles then
-          if not Next.Island.GodMode then
-            Next.Island := World.RevealAround(Next.Island, Cell);
-          end if;
-
-          Next.Island.Selected := Some(Cell);
+        if not Next.Island.GodMode then
+          Next.Island := World.RevealAround(Next.Island, Cell);
+        else
+          World.Ensure(var Next.Island, Cell, 0);
         end if;
+
+        Next.Island.Selected := Some(Cell);
       end if;
 
       Next.PanAnchor := None;
@@ -440,7 +468,9 @@ begin
     when Action.ZoomCamera(const DeltaY: int32):
       Next.Island := World.AdjustZoom(Next.Island, DeltaY);
     when Action.ResetCamera:
-      Next.Island.CamX := 0;
+      Next.PanAnchor := None;
+      Next.PanMoved := false;
+      Next.Island.CamX := -12;
       Next.Island.CamY := World.VillagePan;
       Next.Island.Zoom := World.VillageZoom;
     when Action.SetSpeed(const Value: int32):
@@ -479,7 +509,8 @@ begin
       F.Advance(var Next.Keeper, var Next.Island, Current.Tick + Offset);
       const Keeper: F.State := Next.Keeper;
       L.Advance(var Next.Timber, var Next.Island, Keeper, Current.Tick + Offset);
-      B.Advance(var Next.Builder, var Next.Island, var Next.Keeper, var Next.Timber);
+      B.Advance(var Next.Builder, var Next.Island, var Next.Keeper, var Next.Timber, var Next.Crew);
+      Stone.Advance(var Next.Crew, var Next.Island, var Next.Timber);
     end for;
   end if;
 

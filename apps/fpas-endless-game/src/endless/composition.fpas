@@ -19,7 +19,7 @@ begin
       Width := 1774,
       Height := 887
     );
-    when Assets.WoodlandName, Assets.CottageName, Assets.CarriersName: G.Grid(
+    when Assets.WoodlandName, Assets.CottageName, Assets.CarriersName, Assets.StoneName: G.Grid(
       Width := 1254,
       Height := 1254
     );
@@ -66,6 +66,11 @@ begin
   for Item: S.Sprite in Frame.Items do
     const Part: int32 := Item.Ground.Unwrap();
     const B: G.Rect := Item.Destination;
+    // A resident or house can be far outside the current terrain window.
+    if (B.X < -4096) or (B.Y < -4096) or (B.X > 4096) or (B.Y > 4096) then
+      continue;
+    end if;
+
     if Part = 0 then
       Door := cast B.Y as float64 + cast B.Height as float64 *
         (if Item.Asset = Assets.CottageName then

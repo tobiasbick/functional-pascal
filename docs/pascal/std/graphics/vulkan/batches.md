@@ -8,8 +8,17 @@ Check the shader on every command. Report whether the frame needs distance pipel
 ## Triangle lists
 
 Draw triangles in submission order before the sprites.
-Each vertex stores two position components, two texture coordinates, four color channels and a reflection strength as `float32` values.
-Write three 36-byte vertices per triangle to a dedicated buffer.
+Write three 80-byte vertices per triangle to a dedicated buffer.
+Use six attributes with `float32` components.
+
+| Location | Byte offset | Components |
+| --- | --- | --- |
+| 0 | 0 | Projected position |
+| 1 | 8 | Texture coordinates |
+| 2 | 16 | Linear color and alpha |
+| 3 | 32 | Sheen, roughness, metallic fraction and relief |
+| 4 | 48 | Two wave phases, lateral ray origin and signed depth |
+| 5 | 64 | Two texture spans, aspect ratio and waterline |
 Use one `vkCmdDraw` for each uninterrupted run of the same texture.
 Check the entire vertex count against the `uint32` range before calculating byte lengths or converting draw arguments.
 

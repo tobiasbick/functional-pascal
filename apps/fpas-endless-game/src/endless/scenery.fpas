@@ -170,7 +170,7 @@ procedure Water(
 begin
   const Q: int32 := Tile.Pos.X;
   const R: int32 := Tile.Pos.Y;
-  const Seed: int32 := PositiveMod(Q * 37 + R * 17 + 9, 100);
+  const Seed: int32 := PositiveMod((Q mod 100) * 37 + (R mod 100) * 17 + 9, 100);
   const Z: float64 := Island.Zoom;
   const Time: float64 := if Tile.Sight = World.Fog.Visible then
     Tick
@@ -256,7 +256,8 @@ procedure Meadow(
 );
 begin
   // Anchor small groups to axial coordinates so they stay put as the camera moves.
-  const Seed: int32 := Q * 37 + R * 23 + Q * R * 13;
+  const Seed: int32 := cast ((cast Q as int64 * 37 + cast R as int64 * 23 + cast Q as int64 *
+    cast R as int64 * 13) mod 25707) as int32;
   const Pick: int32 := PositiveMod(Seed, 11);
   const X: int32 := PositiveMod(Seed * 7 + 4, 57) - 28;
   const Y: int32 := PositiveMod(Seed * 11 + 3, 41) - 14;
@@ -305,7 +306,10 @@ requires (Island.Zoom >= World.MinZoom) and (Island.Zoom <= World.MaxZoom) and (
 begin
   const Q: int32 := Tile.Pos.X;
   const R: int32 := Tile.Pos.Y;
-  const Seed: int32 := PositiveMod(Q * 53 + R * 19 + Q * R * 7, 11);
+  const Seed: int32 := PositiveMod(
+    (Q mod 11) * 53 + (R mod 11) * 19 + (Q mod 11) * (R mod 11) * 7,
+    11
+  );
   const Z: float64 := Island.Zoom;
   if Tile.Sight = World.Fog.Hidden then
     return;

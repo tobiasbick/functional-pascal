@@ -9,6 +9,7 @@ uses Std.Math as Math;
 uses Endless.Assets as Assets;
 uses Endless.Forester as F;
 uses Endless.Lighting as Light;
+uses Endless.Paths as Paths;
 uses Endless.Residents as R;
 uses Endless.World as World;
 
@@ -64,7 +65,10 @@ begin
   var Py: float64 := R.FootY(Agent.Pos, Island);
   var Left: boolean := false;
   if Agent.Doing = F.Phase.Walking then
-    const Progress: float64 := cast Agent.Age as float64 / cast F.WalkTicks as float64;
+    const Progress: float64 := Math.Min(
+      1.0,
+      cast Agent.Age as float64 / cast Paths.Duration(Island, Agent.Pos, Agent.Next) as float64
+    );
     R.Stride(Island, Agent.Pos, Agent.Next, Progress, 3.2, var Px, var Py, var Left);
   elsif Agent.Doing = F.Phase.Digging then
     Py := Py + 2.0 * Math.Sin(cast Agent.Age as float64 * 0.65);

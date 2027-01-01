@@ -49,7 +49,8 @@ end function;
 
 function TexCoord(Value: float64; Span: float64): float32;
 begin
-  const Norm: float64 := (Value + Span * 0.5) / Span;
+  const Phase: float64 := (Value + Span * 0.5) / Span;
+  const Norm: float64 := 1.0 - Math.Abs(Phase - 2.0 * Math.Floor(Phase * 0.5) - 1.0);
   if Norm < 0.01 then
     return cast 0.01 as float32;
   elsif Norm > 0.99 then
@@ -458,7 +459,7 @@ begin
       const X2: float64 := OriginX + (BaseX + World.CornerOffsetX(2)) * Z;
       const Y2: float64 := OriginY + (BaseY + World.CornerOffsetY(2) - Lift) * Z;
 
-      const Section: int32 := Q * 3 + R * 7 + Q * R;
+      const Section: int32 := (Q mod 5) * 3 + (R mod 5) * 7 + (Q mod 5) * (R mod 5);
       const DropSW: float64 := NeighborDrop(Island, Tile, Q - 1, R + 1);
       if DropSW > 0.0 then
         AppendCliffFace(
@@ -644,7 +645,7 @@ begin
 
       if Marked or (not Marking and not Island.GodMode and (Picture.Builder.Tool is None)
         and (Picture.Keeper.Input <> F.Mode.Panel)
-        and (Picture.Timber.Input <> Lumber.Mode.Panel) and not Picture.Builder.Panel
+        and (Picture.Timber.Input = Lumber.Mode.Map) and not Picture.Builder.Panel
         and (Island.Selected = Some(
         Tile.Pos
       )))

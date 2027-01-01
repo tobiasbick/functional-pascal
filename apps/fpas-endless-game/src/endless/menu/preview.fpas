@@ -28,7 +28,7 @@ public function Controls(Current: M.Model; Local: Ui.State; View: G.Viewport): a
 requires View.IsValid();
 ensures (Items: array of Ui.Control): Items.Length() <= 14;
 begin
-  const Island: World.State := Current.Island;
+  var Island: World.State := Current.Island;
   const Tool: option of [B.Kind] := Current.Builder.Tool;
   if (not Island.GodMode and (Tool is None)) or not Local.Pointed or (Local.Hover <> '')
     or (Local.Modal <> '') or (Local.Capture <> '') or (Current.PanAnchor is Some(_))
@@ -45,16 +45,23 @@ begin
   const W: int32 := cast Math.RoundAwayFromZero(128.0 * Z) as int32;
   const H: int32 := cast Math.RoundAwayFromZero(88.0 * Z) as int32;
   var Items: array of Ui.Control := [];
-  for Id: int64 in Island.Tiles do
+  const Center: Tm.Cell := Hit.Unwrap();
+  const Wide: boolean := Island.GodMode and Current.Tools.Wide;
+  World.Ensure(
+    var Island, Center, if Wide then
+      1
+    else
+      0
+    end if
+  );
+  const Cells: array of Tm.Cell := if Wide then
+    [Center] + Grid.Neighbors(Center)
+  else
+    [Center]
+  end if;
+  for Pos: Tm.Cell in Cells do
+    const Id: int64 := Pos.Id();
     const Tile: World.HexTile := World.DisplayTile(Island, Id);
-    const Pos: Tm.Cell := Tile.Pos;
-    if (Pos <> Hit.Unwrap()) and not (Island.GodMode and Current.Tools.Wide and (Grid.Distance(
-      Pos,
-      Hit.Unwrap()
-    ) = 1))
-    then
-      continue;
-    end if;
     const X: int32 := cast Math.RoundAwayFromZero(
       cast View.Crop.Width as float64 * 0.5 +
       (World.LocalCenterX(Pos.X, Pos.Y) - cast Island.CamX as float64) * Z

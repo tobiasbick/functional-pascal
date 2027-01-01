@@ -25,6 +25,10 @@ public function Box(X: float64; Y: float64; Size: float64; Anchor: float64): G.R
 requires Size > 0.0;
 begin
   const Side: int32 := cast Math.RoundAwayFromZero(Size) as int32;
+  if (X < -8192.0) or (X > 8192.0) or (Y < -8192.0) or (Y > 8192.0) then
+    return G.Rect(X := -16384, Y := -16384, Width := Side, Height := Side);
+  end if;
+
   return G.Rect(
     X := cast Math.RoundAwayFromZero(X - Size * 0.5) as int32,
     Y := cast Math.RoundAwayFromZero(Y - Size * Anchor) as int32,

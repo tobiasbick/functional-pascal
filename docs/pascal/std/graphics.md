@@ -81,8 +81,11 @@ Supply straight linear `float32` components from 0 to 1.
 To draw a textured mesh beneath the sprites, pass `Triangles` in drawing order.
 Give each triangle a live color texture and three vertices with position, normalized texture coordinates and tint.
 The [mesh buffer](graphics/vulkan/batches.md#triangle-lists) grows with demand independently of the sprite budget.
-Set `Vertex.Sheen` from zero to one for [bright reflections](graphics/vulkan/shaders.md#triangle-pipelines).
-The default is zero.
+By default the mesh uses the tinted texture. Set `Vertex.Sheen` between zero and one to brighten light texels.
+Set `Vertex.Surface` to a `G.Material` with positive `Roughness` to enable [microfacet lighting](graphics/vulkan/shaders.md#triangle-pipelines).
+Use values from zero to one for `Roughness`, `Metallic` and `Relief`. The shader clamps positive roughness to at least 0.08.
+On lit water, use positive `Sheen` and supply the wave phases `WaveX` and `WaveY` in radians.
+To trace [reflected rays](graphics/vulkan/shaders.md#water-reflections), draw the receiver again with the target texture and a `G.Reflection` at each vertex.
 The frame's vertex count must fit in `uint32`. Each triangle uses three vertices.
 
 Each `Quad` describes one sprite. Supply the following values.

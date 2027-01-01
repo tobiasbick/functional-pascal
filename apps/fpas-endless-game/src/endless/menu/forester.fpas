@@ -230,7 +230,7 @@ begin
   ];
   if Marking then
     return Items + [
-      Button('district-all', Text(De, 'Ganze Insel', 'Whole island'), false),
+      Button('district-all', Text(De, 'Alle Felder', 'All tiles'), false),
       Button('district-clear', Text(De, 'Auswahl leeren', 'Clear marks'), false),
       Button('district-apply', Text(De, 'Übernehmen', 'Apply'), true),
       Button('forester-cancel', Text(De, 'Abbrechen', 'Cancel'), false)

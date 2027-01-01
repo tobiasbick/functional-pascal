@@ -8,6 +8,7 @@ uses Std.Game.Tilemap as Tm;
 uses Endless.Forester as F;
 uses Endless.Lumber as L;
 uses Endless.Paths as Paths;
+uses Endless.Stone as Stone;
 uses Endless.World as World;
 
 // Logs needed for one building without a starter kit.
@@ -26,6 +27,10 @@ public type Kind = enum
   Cottage;
   // Bruno's home.
   Cabin;
+  // Cut paving blocks for the depots.
+  Quarry;
+  // Pip's home.
+  Paver;
 end enum;
 
 // A reserved building site. Materials stay here while Momo makes another trip.
@@ -190,6 +195,17 @@ begin
   then
     return Notice.Land;
   end if;
+
+  if Building in [Kind.Quarry, Kind.Paver] then
+    for Key: int64 in Island.Tiles do
+      const Door: World.Door := Island.Tiles[Key].Entrance;
+      if ((Building = Kind.Quarry) and (Door = World.Door.Quarry))
+        or ((Building = Kind.Paver) and (Door = World.Door.Paver))
+      then
+        return Notice.Duplicate;
+      end if;
+    end for;
+  end if;
   const Reach: Paths.Routes := Paths.Search(Island, Pos);
   if Reach.Cells.Length() < 2 then
     return Notice.Blocked;
@@ -226,7 +242,11 @@ begin
     if Item.Needed = 0 then
       return Some(Item.Pos);
     elsif Timber.Stores.Length() > 0 then
-      if (Item.Building <> Kind.Store) or (Keeper.Placed and (Timber.Home is Some(_))) then
+      if (Item.Building in [
+        Kind.Cottage,
+        Kind.Cabin
+      ]) or (Keeper.Placed and (Timber.Home is Some(_)))
+      then
         return Some(Item.Pos);
       end if;
     end if;
@@ -295,7 +315,8 @@ procedure Finish(
   var Work: State;
   var Island: World.State;
   var Keeper: F.State;
-  var Timber: L.State
+  var Timber: L.State;
+  var Crew: Stone.State
 );
 begin
   const Id: int64 := Work.Pos.Id();
@@ -312,6 +333,14 @@ begin
       Timber.Stores[Id] := L.Depot(Pos := Item.Pos, Logs := Supply);
     when Kind.Cottage:
       F.MoveIn(var Keeper, var Island, Item.Pos);
+    when Kind.Quarry:
+      Crew.Quarry := Some(Item.Pos);
+    when Kind.Paver:
+      Crew.Home := Some(Item.Pos);
+      Crew.Pos := Item.Pos;
+      Crew.Next := Item.Pos;
+      Crew.Doing := Stone.Phase.Waving;
+      World.ScoutAt(var Island, World.Resident.Paver, Item.Pos);
     when Kind.Cabin:
       L.MoveIn(var Timber, var Island, Item.Pos);
   end case;
@@ -323,6 +352,8 @@ begin
       when Kind.Cabin: World.Door.Cabin;
       when Kind.Store: World.Door.Store;
       when Kind.Workshop: World.Door.Workshop;
+      when Kind.Quarry: World.Door.Quarry;
+      when Kind.Paver: World.Door.Paver;
     end case
   );
   Paths.Rebuild(var Island);
@@ -352,12 +383,13 @@ begin
   World.ScoutAt(var Island, World.Resident.Builder, Work.Pos);
 end procedure;
 
-// Advance Work one tick, using paths on Island, supplies in Timber and the completed homes of Keeper and Bruno.
+// Advance Work one tick, using paths on Island, supplies in Timber and the completed homes of Keeper, Bruno and the stone Crew.
 public procedure Advance(
   var Work: State;
   var Island: World.State;
   var Keeper: F.State;
-  var Timber: L.State
+  var Timber: L.State;
+  var Crew: Stone.State
 );
 begin
   if Work.Home is None then
@@ -369,7 +401,7 @@ begin
     when Phase.Ready:
       Plan(var Work, Island, Keeper, Timber);
     when Phase.Walking:
-      if Work.Age >= F.WalkTicks then
+      if Work.Age >= Paths.Duration(Island, Work.Pos, Work.Next) then
         Paths.Cross(var Island, Work.Pos, Work.Next);
         Work.Pos := Work.Next;
         World.ScoutAt(var Island, World.Resident.Builder, Work.Pos);
@@ -388,7 +420,7 @@ begin
       end if;
     when Phase.Hammering:
       if Work.Age >= BuildTicks then
-        Finish(var Work, var Island, var Keeper, var Timber);
+        Finish(var Work, var Island, var Keeper, var Timber, var Crew);
       end if;
     when Phase.Waving:
       if Work.Age >= 20 then

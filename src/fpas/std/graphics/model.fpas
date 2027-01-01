@@ -215,6 +215,36 @@ public type Quad = record
   end function;
 end record;
 
+// Linear-light material parameters. Zero roughness selects the unlit sprite path.
+public type Material = record
+  // Perceptual roughness from zero to one. Lit surfaces use a minimum of 0.08.
+  public Roughness: float32 := 0.0;
+  // Fraction of the surface covered by metal.
+  public Metallic: float32 := 0.0;
+  // Strength of the normal reconstructed from texture luminance.
+  public Relief: float32 := 0.0;
+  // Horizontal wave phase in radians. A positive sheen activates waves on lit surfaces.
+  public WaveX: float32 := 0.0;
+  // Vertical wave phase in radians.
+  public WaveY: float32 := 0.0;
+end record;
+
+// Origin and bounded vertical target for one reflected water ray, in target widths.
+public type Reflection = record
+  // Lateral position of the receiver from the left edge.
+  public X: float32 := 0.0;
+  // Signed ground distance from the plane to the receiver.
+  public Depth: float32 := 0.0;
+  // Signed atlas span from the vertex U, negative for mirrored art.
+  public Du: float32 := 0.0;
+  // Vertical atlas span from the vertex V.
+  public Dv: float32 := 0.0;
+  // Target width divided by projected height. Zero disables ray tracing.
+  public Aspect: float32 := 0.0;
+  // Position of the waterline in target image coordinates.
+  public Base: float32 := 0.0;
+end record;
+
 // One corner of a textured, vertex-tinted triangle in logical grid pixels.
 public type Vertex = record
   // Horizontal position in logical grid pixels.
@@ -231,7 +261,12 @@ public type Vertex = record
   // Amount of white reflection at bright texels. Zero preserves the tinted sample.
   public Sheen: float32 := 0.0;
 
-  // Return whether all coordinates, sheen and tint in Self are finite and valid.
+  // Optional microfacet lighting and water waves.
+  public Surface: Material := Material();
+  // Optional water reflection target. U and V locate its first texel.
+  public Ray: Reflection := Reflection();
+
+  // Return whether coordinates, tint, material and target in Self are valid.
   public function IsValid(Self: Vertex): boolean;
   begin
     return (Self.X >= -65536.0) and (Self.X <= 65536.0)
@@ -239,6 +274,18 @@ public type Vertex = record
       and (Self.U >= 0.0) and (Self.U <= 1.0)
       and (Self.V >= 0.0) and (Self.V <= 1.0)
       and (Self.Sheen >= 0.0) and (Self.Sheen <= 1.0)
+      and (Self.Surface.Roughness >= 0.0) and (Self.Surface.Roughness <= 1.0)
+      and (Self.Surface.Metallic >= 0.0) and (Self.Surface.Metallic <= 1.0)
+      and (Self.Surface.Relief >= 0.0) and (Self.Surface.Relief <= 1.0)
+      and (Self.Surface.WaveX >= -65536.0) and (Self.Surface.WaveX <= 65536.0)
+      and (Self.Surface.WaveY >= -65536.0) and (Self.Surface.WaveY <= 65536.0)
+      and (Self.Ray.Aspect >= 0.0) and (Self.Ray.Aspect <= 256.0)
+      and (Self.Ray.Base >= -256.0) and (Self.Ray.Base <= 256.0)
+      and (Self.Ray.X >= -65536.0) and (Self.Ray.X <= 65536.0)
+      and (Self.Ray.Depth >= -65536.0) and (Self.Ray.Depth <= 65536.0)
+      and (Self.U + Self.Ray.Du >= 0.0) and (Self.U + Self.Ray.Du <= 1.0)
+      and (Self.Ray.Dv >= 0.0) and (Self.V + Self.Ray.Dv <= 1.0)
+      and ((Self.Ray.Aspect = 0.0) or ((Self.Ray.Du <> 0.0) and (Self.Ray.Dv > 0.0)))
       and Self.Tint.IsValid();
   end function;
 end record;

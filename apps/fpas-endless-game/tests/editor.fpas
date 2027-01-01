@@ -97,7 +97,7 @@ begin
 end procedure;
 
 @Test.Fact
-procedure ForestBrushClipsAtTheCoastAndIslandEdge();
+procedure ForestBrushAvoidsWaterAndCrossesTheStartingBoundary();
 begin
   const Center: Tm.Cell := Tm.Cell(X := 0, Y := 0);
   var State: M.Model := Act(Editing(), M.Action.ToggleBrushSize);
@@ -117,7 +117,9 @@ begin
 
   Assert.Equal(6, Count);
   var Faces: int64 := 0;
-  for Face: S.Face in Scene.Draw(State, Screen()).Triangles do
+  // Count crowns in the revealed clearing without the editor's procedural background.
+  const Visible: M.Model := State with (Island := State.Island with (GodMode := false));
+  for Face: S.Face in Scene.Draw(Visible, Screen()).Triangles do
     if (Face.Asset = Assets.GroveName) and (Face.A.V = 0.0) and (Face.A.Tint.Alpha = 1.0) then
       Faces := Faces + 1;
     end if;
@@ -129,10 +131,10 @@ begin
     Assert.IsTrue(State.Island.Tiles[Id].Trees = World.Cover.Bare);
   end for;
 
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Lift));
   State := Act(State, M.Action.PaintHex(Tm.Cell(X := -5, Y := 0)));
-  Assert.Equal(4, State.Tools.History[0].Before.Length());
-  State := Act(State, M.Action.PaintHex(Tm.Cell(X := -6, Y := 0)));
-  Assert.Equal(91, State.Island.TotalCount());
+  Assert.IsTrue(Tm.Cell(X := -6, Y := 0).Id() in State.Island.Tiles);
+  Assert.IsTrue(State.Island.TotalCount() > 91);
   Assert.Equal(1, State.Tools.History.Length());
 end procedure;
 

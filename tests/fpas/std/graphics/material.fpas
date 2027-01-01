@@ -1,0 +1,41 @@
+// [Documentation](../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Tests.Fpas.Std.Graphics.Material;
+
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure UnlitDefaultsAndBoundedMaterialInputs();
+begin
+  var V: G.Vertex := G.Vertex(X := 0.0, Y := 0.0, U := 0.25, V := 0.5);
+  Assert.IsTrue((V.Surface.Roughness = 0.0) and (V.Ray.Aspect = 0.0) and V.IsValid());
+  V.Surface := G.Material(Roughness := 0.4, Metallic := 1.0, Relief := 0.6, WaveX := -0.5);
+  Assert.IsTrue(V.IsValid());
+  V.Surface.Metallic := 1.01;
+  Assert.IsFalse(V.IsValid());
+  V.Surface := G.Material(Roughness := -0.1);
+  Assert.IsFalse(V.IsValid());
+  V.Surface := G.Material(Relief := 1.1);
+  Assert.IsFalse(V.IsValid());
+end procedure;
+
+@Test.Fact
+procedure RejectMissingOrOverflowingAtlasSpansAndAllowHorizontalMirroring();
+begin
+  var V: G.Vertex := G.Vertex(X := 0.0, Y := 0.0, U := 0.25, V := 0.5);
+  V.Ray := G.Reflection(Aspect := 0.8, Base := 0.95, X := 0.4, Depth := -0.1);
+  Assert.IsFalse(V.IsValid());
+  V.Ray.Du := -0.25;
+  V.Ray.Dv := 0.5;
+  Assert.IsTrue(V.IsValid());
+  V.Ray.Du := -0.26;
+  Assert.IsFalse(V.IsValid());
+  V.Ray.Du := 0.5;
+  V.Ray.Dv := 0.51;
+  Assert.IsFalse(V.IsValid());
+end procedure;
+
+end unit;
+

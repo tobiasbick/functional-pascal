@@ -16,6 +16,7 @@ uses Endless.Hud as Hud;
 uses Endless.Menu.State as MenuState;
 uses Endless.Menu.View as MenuView;
 uses Endless.Model as M;
+uses Endless.Reference as Reference;
 uses Endless.Scene as Scene;
 uses Endless.Theme as Theme;
 uses Endless.World as World;
@@ -76,16 +77,18 @@ begin
 end procedure;
 
 @Test.Fact
-procedure PanClampsCameraOffsetWithinIslandBounds();
+procedure PanLeavesTheValleyWithoutRevealingOrRetainingTerrain();
 begin
   const Island: World.State := World.Create();
   const West: World.State := World.Pan(Island, -9999, -9999);
-  Assert.Equal(-520, cast West.CamX as int64);
-  Assert.Equal(-380, cast West.CamY as int64);
+  Assert.Equal(-9999, cast West.CamX as int64);
+  Assert.Equal(-9999, cast West.CamY as int64);
 
   const East: World.State := World.Pan(Island, 9999, 9999);
-  Assert.Equal(520, cast East.CamX as int64);
-  Assert.Equal(380, cast East.CamY as int64);
+  Assert.Equal(9999, cast East.CamX as int64);
+  Assert.Equal(9999, cast East.CamY as int64);
+  Assert.Equal(Island.TotalCount(), East.TotalCount());
+  Assert.Equal(Island.DiscoveredCount(), West.DiscoveredCount());
 end procedure;
 
 @Test.Fact
@@ -328,6 +331,51 @@ begin
   end for;
 
   Assert.IsTrue(Moved);
+end procedure;
+
+@Test.Fact
+procedure LightingAndRayTracingAreIndependentOfPicking();
+begin
+  var State: M.Model := Reference.Create();
+  const View: G.Viewport := MakeCoverView();
+  const Both: S.Scene := Scene.Draw(State, View);
+  State.Config.RayTracing := false;
+  const Lit: S.Scene := Scene.Draw(State, View);
+  State.Config.Pbr := false;
+  const Plain: S.Scene := Scene.Draw(State, View);
+  State.Config.RayTracing := true;
+  const Reflected: S.Scene := Scene.Draw(State, View);
+  Assert.Equal(Plain.Triangles.Length(), Lit.Triangles.Length());
+  Assert.Equal(Reflected.Triangles.Length(), Both.Triangles.Length());
+  Assert.IsTrue(Both.Triangles.Length() > Lit.Triangles.Length());
+  Assert.Equal(Plain.Regions.Length(), Both.Regions.Length());
+  for I: int64 := 0 to Both.Regions.Length() - 1 do
+    Assert.Equal(Plain.Regions[I], Both.Regions[I]);
+  end for;
+  var Water: boolean := false;
+  var Grass: boolean := false;
+  for I: int64 := 0 to Both.Triangles.Length() - 1 do
+    const Face: S.Face := Both.Triangles[I];
+    Assert.IsTrue(Face.A.IsValid() and Face.B.IsValid() and Face.C.IsValid());
+    Assert.IsTrue(Reflected.Triangles[I].A.Surface.Roughness = 0.0);
+    if Face.A.Ray.Aspect > 0.0 then
+      Assert.IsTrue(
+        (Face.B.Ray.Aspect = Face.A.Ray.Aspect) and (Face.C.Ray.Aspect = Face.A.Ray.Aspect)
+      );
+      Assert.IsTrue((Face.A.Ray.Du <> 0.0) and (Face.A.Ray.Dv > 0.0));
+    elsif Face.Asset = Assets.WaterTerrainName then
+      Water := true;
+      Assert.IsTrue((Face.A.Surface.Roughness > 0.0) and (Face.A.Surface.Roughness < 0.4));
+    elsif Face.Asset = Assets.MeadowTerrainName then
+      Grass := true;
+      Assert.IsTrue((Face.A.Surface.Roughness > 0.6) and (Face.A.Surface.Relief > 0.0));
+    end if;
+  end for;
+
+  Assert.IsTrue(Water and Grass);
+  for Face: S.Face in Plain.Triangles do
+    Assert.IsTrue((Face.A.Surface.Roughness = 0.0) and (Face.A.Ray.Aspect = 0.0));
+  end for;
 end procedure;
 
 end unit;

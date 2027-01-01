@@ -166,11 +166,60 @@ begin
   return Cream with (Alpha := 0.26);
 end function;
 
+// The crane, suspended block and stack of cut stones occupy the last free atlas cell.
+function Quarry(X: float64; Y: float64): G.Color;
+begin
+  if (Y > 3.0) and (Y < 74.0) and (X > 79.0) and ((X < 93.0)
+    or ((X < 141.0) and (Math.Abs(Y - 24.0) < (142.0 - X) * 0.33)))
+  then
+    return Flag(X - 86.0, Y);
+  end if;
+  const Beam: float64 := Math.Abs(Y - 90.0 + (X - 70.0) * 0.35);
+  if ((X > 61.0) and (X < 218.0) and (Beam < 7.0))
+    or ((Y >= 83.0) and (Y < 180.0) and (Math.Abs(X - 86.0) < 6.0))
+    or ((X > 86.0) and (X < 150.0) and (Math.Abs(X + Y - 216.0) < 6.0))
+    or ((Y > 43.0) and (Y < 107.0) and (Math.Abs(X - 204.0) < 2.8))
+  then
+    return Cream;
+  end if;
+  const Hook: float64 := Math.Max(Math.Abs(X - 204.0), Math.Abs(Y - 125.0) * 1.25);
+  if Hook < 29.0 then
+    return if Hook > 23.0 then
+      Cream
+    else
+      Cream with (Alpha := 0.38)
+    end if;
+  end if;
+
+  if (Y > 118.0) and (Y < 224.0) then
+    const Row: float64 := Math.Floor((224.0 - Y) / 35.5);
+    const Left: float64 := 16.0 + Row * 22.0;
+    const Wide: float64 := 50.0;
+    if (X > Left) and (X < Left + (4.0 - Row) * Wide) then
+      const U: float64 := X - Left;
+      const V: float64 := 224.0 - Y - Row * 35.5;
+      if (Math.Abs(U - Math.Floor(U / Wide) * Wide - 25.0) > 22.0)
+        or (Math.Abs(V - 17.75) > 14.75)
+      then
+        return Cream;
+      end if;
+
+      return Cream with (Alpha := 0.30);
+    end if;
+  end if;
+
+  return Empty;
+end function;
+
 function Draw(U: float64; V: float64): G.Color;
 begin
   const X: float64 := U * 768.0;
   const Y: float64 := V * 512.0;
   if X >= 512.0 then
+    if (Y >= 324.0) and (X < 700.0) then
+      return Quarry((X - 512.0) * 256.0 / 188.0, (Y - 324.0) * 256.0 / 188.0);
+    end if;
+
     if Y < 176.0 then
       return Plot(X - 512.0, Y);
     end if;
@@ -209,6 +258,13 @@ end function;
 // Return the ghost silhouette for Building.
 public function House(Building: B.Kind): Ui.Icon;
 begin
+  if Building = B.Kind.Quarry then
+    return Ui.Icon(
+      Asset := Name,
+      Source := G.Rect(X := 512, Y := 324, Width := 188, Height := 188)
+    );
+  end if;
+
   return Ui.Icon(
     Asset := Name, Source := G.Rect(
       X := if Building in [B.Kind.Store, B.Kind.Cabin] then
@@ -216,7 +272,7 @@ begin
       else
         0
       end if,
-      Y := if Building in [B.Kind.Cottage, B.Kind.Cabin] then
+      Y := if Building in [B.Kind.Cottage, B.Kind.Cabin, B.Kind.Paver] then
         256
       else
         0

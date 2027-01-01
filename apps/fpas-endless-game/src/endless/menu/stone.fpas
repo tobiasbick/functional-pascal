@@ -1,0 +1,157 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Stone;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Assets as Assets;
+uses Endless.Lumber as L;
+uses Endless.Menu.Art as Art;
+uses Endless.Model as M;
+uses Endless.Stone as Stone;
+
+function Text(De: boolean; German: string; English: string): string;
+begin
+  return if De then
+    German
+  else
+    English
+  end if;
+end function;
+
+function Status(Work: Stone.State; De: boolean): string;
+begin
+  if Work.Home is None then
+    return Text(De, 'Straßenbauer fehlt', 'Build a road workshop');
+  elsif Work.Paused then
+    return Text(De, 'Kleine Pause', 'Taking a break');
+  elsif Work.Doing = Stone.Phase.Hammering then
+    return Text(De, 'Klopf, klopf!', 'Tap, tap!');
+  elsif Work.Doing = Stone.Phase.Waving then
+    return Text(De, 'Huhu!', 'Hello!');
+  elsif Work.Carrying then
+    return Text(De, 'Stein unterwegs', 'Carrying stone');
+  elsif Work.Job is Some(_) then
+    return Text(De, 'Pip holt Stein', 'Fetching stone');
+  elsif Work.Quarry is None then
+    return Text(De, 'Steinbruch fehlt', 'Needs a quarry');
+  else
+    return Text(De, 'Pip hält Ausschau', 'Watching the roads');
+  end if;
+end function;
+
+// Show a stock shortcut once Current has a finished quarry or a road builder.
+public function Counter(Current: M.Model): array of Ui.Control;
+ensures (Items: array of Ui.Control): Items.Length() <= 4;
+begin
+  if (Current.Crew.Quarry is None) and (Current.Crew.Home is None) then
+    return [];
+  end if;
+
+  return [
+    Ui.Control(
+      Id := 'stone-tag', Kind := Ui.Kind.Panel, Transparent := true,
+      Box := G.Rect(X := 294, Y := 5, Width := 183, Height := 76)
+    ),
+    Ui.Control(
+      Id := 'quick-stone', Parent := 'stone-tag', Kind := Ui.Kind.Button,
+      Box := G.Rect(X := 0, Y := 0, Width := 183, Height := 76), Backdrop := Some(Art.Counter()),
+      Tip := Text(Current.Config.Lang = M.Language.German, 'Stein und Wege', 'Stone and roads')
+    ),
+    Art.Label(
+      'stone-tag', 'stone-icon', G.Rect(X := 21, Y := 10, Width := 51, Height := 51),
+      Ui.Icon(Asset := Assets.StoneName, Source := Assets.StoneFrame(2))
+    ),
+    Ui.Control(
+      Id := 'stone-count',
+      Parent := 'stone-tag',
+      Kind := Ui.Kind.Label,
+      Horizontal := Ui.Align.Center,
+      Box := G.Rect(X := 23, Y := 19, Width := 103, Height := 42),
+      TextPercent := 142,
+      Text := $'{Current.Timber.Stone()} / {Current.Timber.Stores.Length() * L.StoneCapacity}'
+    )
+  ];
+end function;
+
+// Return the road report for Current in the shared storage window Id.
+public function Controls(Current: M.Model; Id: string): array of Ui.Control;
+requires Id <> '';
+ensures (Items: array of Ui.Control): Items.Length() > 5;
+begin
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  const Work: Stone.State := Current.Crew;
+  const Title: string := if Work.Home is Some(_) then
+    'Pip'
+  else
+    Text(De, 'Steinbruch', 'Quarry')
+  end if;
+  const Role: string := if Work.Home is Some(_) then
+    Text(De, 'Straßenbauer', 'Road builder')
+  else
+    Text(De, 'Stein', 'Stone')
+  end if;
+  var Count: int64 := 0;
+  for Key: int64 in Current.Island.Roads do
+    if Current.Island.Roads[Key].Paved then
+      Count := Count + 1;
+    end if;
+  end for;
+  const Supply: string := if Work.Quarry is None then
+    Text(De, 'Kein Steinbruch', 'No quarry')
+  elsif Work.Stalled then
+    Text(De, 'Lager voll oder fern', 'Store full or cut off')
+  else
+    $'{Text(De, 'Abbau', 'Cutting')} · {Work.Cut * 100 div Stone.CutTicks}%'
+  end if;
+  const Action: Ui.Control := if Work.Home is None then
+    Art.Button(Id, 'build-paver', Text(De, 'Straßenbauer holen', 'Build road workshop'), 398, true)
+  elsif Work.Quarry is None then
+    Art.Button(Id, 'build-quarry', Text(De, 'Steinbruch bauen', 'Build quarry'), 398, true)
+  else
+    Art.Button(
+      Id, 'pip-toggle', if Work.Paused then
+        Text(De, 'Weiterbauen', 'Resume')
+      else
+        Text(De, 'Pause machen', 'Take a break')
+      end if, 398, true
+    )
+  end if;
+  return Art.Card(
+    Id, 'pip-portrait', Ui.Icon(
+      Asset := Assets.StoneName,
+      Source := Assets.StoneFrame(
+        if Work.Home is Some(_) then
+          3
+        else
+          0
+        end if
+      )
+    ), Title, Role, 596
+  ) + [
+    Art.Line(Id, 'pip-status', Status(Work, De), 247, 31, 125),
+    Art.Line(Id, 'quarry-status', Supply, 282, 27, 105),
+    Art.Line(
+      Id,
+      'pip-roads',
+      $'{Text(De, 'Gepflastert', 'Paved')} · {Count} / {Current.Island.Roads.Length()}',
+      314,
+      28,
+      110
+    ),
+    Art.Line(
+      Id,
+      'pip-rule',
+      $'{Text(De, 'Ab', 'From')} {Stone.Threshold} {Text(De, 'Passagen', 'crossings')}',
+      347,
+      28,
+      105
+    ),
+    Action,
+    Art.Button(Id, 'lumber-close', Text(De, 'Schließen', 'Close'), 462, false)
+  ];
+end function;
+
+end unit;
+

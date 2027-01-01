@@ -26,7 +26,7 @@ function Status(Current: M.Model; De: boolean): string;
 begin
   const Work: L.State := Current.Timber;
   if Work.Home is None then
-    return Text(De, 'Brunos Hütte fehlt', 'Bruno needs a cabin');
+    return Text(De, 'Holzfäller fehlt', 'Bruno needs a cabin');
   elsif Work.Paused then
     return Text(De, 'Ich warte hier', 'Waiting here');
   elsif Work.Stores.Length() = 0 then
@@ -78,7 +78,11 @@ begin
   else
     Text(De, 'Vorräte', 'Supplies')
   end if;
-  const Note: string := $'{Text(De, 'Holz', 'Wood')}: {Work.Wood()} / {Work.Space()}';
+  const Note: string := if Current.Crew.Quarry is Some(_) then
+    $'{Work.Wood()} {Text(De, 'Holz', 'wood')} · {Work.Stone()} {Text(De, 'Stein', 'stone')}'
+  else
+    $'{Text(De, 'Holz', 'Wood')}: {Work.Wood()} / {Work.Space()}'
+  end if;
   const Toggle: Ui.Control := if Home then
     Art.Button(
       WindowId, 'bruno-toggle', if Work.Paused then
@@ -121,7 +125,7 @@ ensures (Label: string): Label <> '';
 begin
   const De: boolean := Current.Config.Lang = M.Language.German;
   if B.Price(Current.Builder, Current.Timber, B.Kind.Store) = 0 then
-    return Text(De, 'Holzlager bauen', 'Build storehouse');
+    return Text(De, 'Lager bauen', 'Build storehouse');
   end if;
 
   return $'{Text(De, 'Lager', 'Store')} · {B.Cost} {Text(De, 'Holz', 'wood')}';

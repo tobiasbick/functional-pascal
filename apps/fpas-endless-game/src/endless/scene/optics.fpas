@@ -1,0 +1,190 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Scene.Optics;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Depth as Depth;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.Model as M;
+
+// Painted surfaces are dielectrics. Leave translucent shadows, decals and UI unlit.
+function Material(Face: S.Face): G.Material;
+begin
+  if Face.A.Tint.Alpha < 0.7 then
+    return G.Material();
+  end if;
+
+  return case Face.Asset of
+    when Assets.WaterTerrainName: G.Material(Roughness := 0.145);
+    when Assets.MeadowTerrainName: G.Material(Roughness := 0.90, Relief := 0.43);
+    when Assets.CliffWallName: G.Material(Roughness := 0.73, Relief := 0.68);
+    when Assets.PavingName: G.Material(Roughness := 0.48, Relief := 0.75);
+    when Assets.SandName: G.Material(Roughness := 0.89, Relief := 0.58);
+    when Assets.GroveName, Assets.WoodlandName: G.Material(Roughness := 0.82, Relief := 0.36);
+    when Assets.CottageName, Assets.TimberName, Assets.WorkshopName, Assets.StoneName: G.Material(
+      Roughness := 0.68,
+      Relief := 0.42
+    );
+    when Assets.ForesterName, Assets.CutterName, Assets.BuilderName, Assets.CarriersName: G.Material(
+      Roughness := 0.78,
+      Relief := 0.24
+    );
+    else G.Material();
+  end case;
+end function;
+
+type Waves = record
+  X: float64;
+  Y: float64;
+  Zoom: float64;
+  Time: float64;
+  ShiftX: float64;
+  ShiftY: float64;
+end record;
+
+// World-space phases are continuous across triangle edges, camera moves and zoom.
+function Water(V: G.Vertex; Clock: Waves): G.Vertex;
+begin
+  const X: float64 := (cast V.X as float64 - Clock.X) / Clock.Zoom;
+  const Y: float64 := (cast V.Y as float64 - Clock.Y) / Clock.Zoom;
+  return V with (
+    Surface := V.Surface with (
+      WaveX := cast (X * 0.094 + Y * 0.22 + Clock.Time - Clock.ShiftX) as float32,
+      WaveY := cast (Y * 0.28 - X * 0.078 - Clock.Time * 0.7 - Clock.ShiftY) as float32
+    )
+  );
+end function;
+
+function Farther(A: Depth.Card; B: Depth.Card): boolean;
+begin
+  return A.Foot < B.Foot;
+end function;
+
+// Only upright silhouettes enter the ray pass. Sort parallel planes once for all rays.
+function Targets(Cards: array of Depth.Card): array of Depth.Card;
+begin
+  var Planes: List.Buffer of [Depth.Card] := List.Empty();
+  for Card: Depth.Card in Cards do
+    if ((Card.Part = 0) or (Card.Part = 3)) and (Card.A.Y = Card.B.Y)
+      and (Card.C.X > Card.D.X) and (Card.C.Y > Card.A.Y) and (Card.C.V > Card.A.V)
+      and (Card.A.U <> Card.C.U) and (Card.Foot > -32000.0)
+    then
+      List.Append(var Planes, Card);
+    end if;
+  end for;
+
+  return Arrays.SortBy(List.Finish(Planes), Farther);
+end function;
+
+function Receiver(V: G.Vertex; Card: Depth.Card; W: float32; H: float32; Foot: float32): G.Vertex;
+begin
+  return V with (
+    U := Card.A.U, V := Card.A.V, Sheen := 0.0,
+    Surface := V.Surface with (Roughness := 0.0),
+    Tint := G.Color(Red := 0.68, Green := 0.89, Blue := 0.96, Alpha := Card.A.Tint.Alpha * 0.94),
+    Ray := G.Reflection(
+      X := (V.X - Card.D.X) / W, Depth := (V.Y - Foot) / (W * 0.6),
+      Du := Card.C.U - Card.A.U, Dv := Card.C.V - Card.A.V,
+      Aspect := W / H, Base := (Foot - Card.A.Y) / H
+    )
+  );
+end function;
+
+// Cull the finite wave cone before emitting candidate planes on this water triangle.
+procedure Reflections(
+  var Output: List.Buffer of [S.Face];
+  Face: S.Face;
+  Planes: array of Depth.Card
+);
+begin
+  for Card: Depth.Card in Planes do
+    const Foot: float32 := cast Card.Foot as float32;
+    if (Face.A.Y <= Foot) and (Face.B.Y <= Foot) and (Face.C.Y <= Foot) then
+      break;
+    end if;
+    const W: float32 := Card.C.X - Card.D.X;
+    const Limit: float32 := Foot + W * 1.25;
+    const Left: float32 := Card.D.X - W * 0.1;
+    const Right: float32 := Card.C.X + W * 0.1;
+    if ((Face.A.Y >= Limit) and (Face.B.Y >= Limit) and (Face.C.Y >= Limit))
+      or ((Face.A.X < Left) and (Face.B.X < Left) and (Face.C.X < Left))
+      or ((Face.A.X > Right) and (Face.B.X > Right) and (Face.C.X > Right))
+    then
+      continue;
+    end if;
+    const H: float32 := Card.C.Y - Card.A.Y;
+    List.Append(
+      var Output, S.Face(
+        Asset := Card.Asset,
+        A := Receiver(Face.A, Card, W, H, Foot),
+        B := Receiver(Face.B, Card, W, H, Foot),
+        C := Receiver(Face.C, Card, W, H, Foot)
+      )
+    );
+  end for;
+end procedure;
+
+// Assign materials to Faces and trace visible Cards on water according to Picture.
+// OriginX and OriginY locate the projected world origin. Return faces in draw order.
+public function Render(
+  Faces: array of S.Face;
+  Cards: array of Depth.Card;
+  Picture: M.Model;
+  OriginX: float64;
+  OriginY: float64
+): array of S.Face;
+requires Picture.Island.Zoom > 0.0;
+ensures (Output: array of S.Face): Output.Length() >= Faces.Length();
+begin
+  if not Picture.Config.Pbr and not Picture.Config.RayTracing then
+    return Faces;
+  end if;
+  // Shift the entire view by full wave periods to preserve float precision far from home.
+  const Period: float64 := 628.3185307179586;
+  const Cx: float64 := cast Picture.Island.CamX as float64;
+  const Cy: float64 := cast Picture.Island.CamY as float64;
+  const Clock: Waves := Waves(
+    ShiftX := Math.RoundAwayFromZero((Cx * 0.094 + Cy * 0.22) / Period) * Period,
+    ShiftY := Math.RoundAwayFromZero((Cy * 0.28 - Cx * 0.078) / Period) * Period,
+    X := OriginX,
+    Y := OriginY,
+    Zoom := Picture.Island.Zoom,
+    Time := cast (Picture.Tick mod 100000) as float64 * 0.06283185307179586
+  );
+  const Planes: array of Depth.Card := if Picture.Config.RayTracing then
+    Targets(Cards)
+  else
+    []
+  end if;
+  var Output: List.Buffer of [S.Face] := List.Empty();
+  List.Reserve(var Output, Faces.Length());
+  for Face: S.Face in Faces do
+    var F: S.Face := Face;
+    if Picture.Config.Pbr then
+      const Mat: G.Material := Material(Face);
+      F.A.Surface := Mat;
+      F.B.Surface := Mat;
+      F.C.Surface := Mat;
+    end if;
+
+    if F.Asset = Assets.WaterTerrainName then
+      F.A := Water(F.A, Clock);
+      F.B := Water(F.B, Clock);
+      F.C := Water(F.C, Clock);
+      List.Append(var Output, F);
+      Reflections(var Output, F, Planes);
+    else
+      List.Append(var Output, F);
+    end if;
+  end for;
+
+  return List.Finish(Output);
+end function;
+
+end unit;
+

@@ -15,6 +15,7 @@ uses Endless.Menu.Editor as Palette;
 uses Endless.Menu.Forester as Card;
 uses Endless.Menu.Lumber as Wood;
 uses Endless.Menu.Ornaments as Trim;
+uses Endless.Menu.Stone as StoneCard;
 uses Endless.Model as M;
 uses Endless.Paths as Paths;
 uses Endless.World as World;
@@ -207,7 +208,6 @@ function StockWindow(Current: M.Model): array of Ui.Control;
 begin
   const Lang: M.Language := Current.Config.Lang;
   const Found: int64 := Current.Island.DiscoveredCount();
-  const Total: int64 := Current.Island.TotalCount();
   return [
     Ui.Control(
       Id := WinStock,
@@ -234,7 +234,7 @@ begin
       Kind := Ui.Kind.Label,
       Parent := WinStock,
       Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
-      Text := $'{Pick(Lang, 'Stein', 'Stone')}: {Current.Stone}'
+      Text := $'{Pick(Lang, 'Stein', 'Stone')}: {Current.Timber.Stone()} / {Current.Timber.Stores.Length() * L.StoneCapacity}'
     ),
     Ui.Control(
       Id := 'stock-fish',
@@ -248,7 +248,7 @@ begin
       Kind := Ui.Kind.Label,
       Parent := WinStock,
       Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
-      Text := $'{Pick(Lang, 'Erkundet', 'Explored')}: {Found}/{Total}'
+      Text := $'{Pick(Lang, 'Erkundet', 'Explored')}: {Found}'
     )
   ];
 end function;
@@ -273,6 +273,16 @@ begin
       else
         ''
       end if;
+    when B.Kind.Quarry: if Current.Crew.Quarry is Some(_) then
+        Pick(Lang, 'Fertig', 'Built')
+      else
+        ''
+      end if;
+    when B.Kind.Paver: if Current.Crew.Home is Some(_) then
+        'Pip'
+      else
+        ''
+      end if;
     when B.Kind.Store: '';
   end case;
   const Pending: boolean := (Kind <> B.Kind.Store) and Current.Builder.Pending(Kind);
@@ -293,11 +303,7 @@ begin
   else
     61
   end if;
-  const Caption: string := if Kind = B.Kind.Cabin then
-    Pick(Lang, 'Brunos Hütte', 'Bruno''s cabin')
-  else
-    BuilderCard.Name(Kind, Lang = M.Language.German)
-  end if;
+  const Caption: string := BuilderCard.Name(Kind, Lang = M.Language.German);
   var Items: array of Ui.Control := [];
   if Active then
     Items := [
@@ -312,7 +318,18 @@ begin
     Ui.Control(
       Id := Id, Kind := Ui.Kind.Button, Parent := WinBuild, Highlight := Active,
       Box := G.Rect(X := X, Y := Y, Width := 165, Height := 162),
-      Backdrop := Some(Art.Key(false)), Tip := BuilderCard.Name(Kind, Lang = M.Language.German)
+      Backdrop := Some(Art.Key(false)), Tip := case Kind of
+        when B.Kind.Quarry: Pick(Lang, 'Liefert Stein ins Lager', 'Supplies stone to stores');
+        when B.Kind.Paver: Pick(
+          Lang,
+          'Straßenbauer · pflastert viel genutzte Wege',
+          'Road builder · paves busy paths'
+        );
+        when B.Kind.Store, B.Kind.Workshop, B.Kind.Cottage, B.Kind.Cabin: BuilderCard.Name(
+          Kind,
+          Lang = M.Language.German
+        );
+      end case
     ),
     Art.Label(
       WinBuild, Id + '-house', G.Rect(X := X + 31, Y := Y + 1, Width := 103, Height := 99),
@@ -320,13 +337,17 @@ begin
     ),
     Ui.Control(
       Id := Id + '-title', Parent := WinBuild, Kind := Ui.Kind.Label, Horizontal := Ui.Align.Center,
-      Box := G.Rect(X := X - 282, Y := Y + 93, Width := 164, Height := 27),
-      Text := Caption, TextPercent := 118
+      Box := G.Rect(X := X - 463, Y := Y + 93, Width := 164, Height := 27),
+      Text := Caption, TextPercent := if Kind in [B.Kind.Paver, B.Kind.Cabin] then
+        105
+      else
+        118
+      end if
     ),
     Ui.Control(
       Id := Id + '-cost', Parent := WinBuild, Kind := Ui.Kind.Label, Horizontal := Ui.Align.Center,
       Box := G.Rect(
-        X := X - 282 + (if Cost then
+        X := X - 463 + (if Cost then
           14
         else
           0
@@ -365,7 +386,7 @@ begin
   return [
     Ui.Control(
       Id := WinBuild, Kind := Ui.Kind.Panel, Transparent := true,
-      Box := G.Rect(X := 0, Y := 5, Width := 728, Height := 225),
+      Box := G.Rect(X := 0, Y := 5, Width := 1090, Height := 225),
       Horizontal := Ui.Align.Center, Vertical := Ui.Align.EndEdge
     ),
     Ui.Control(
@@ -377,7 +398,7 @@ begin
       Id := 'build-close',
       Parent := WinBuild,
       Kind := Ui.Kind.Button,
-      Box := G.Rect(X := 490, Y := 0, Width := 41, Height := 40),
+      Box := G.Rect(X := 671, Y := 0, Width := 41, Height := 40),
       Text := '×',
       TextPercent := 151,
       Backdrop := Some(Art.Key(false)),
@@ -386,7 +407,9 @@ begin
   ] + CardButton(Current, 'build-workshop', B.Kind.Workshop, 0) +
     CardButton(Current, 'build-store', B.Kind.Store, 1) +
     CardButton(Current, 'build-forester', B.Kind.Cottage, 2) +
-    CardButton(Current, 'build-cabin', B.Kind.Cabin, 3);
+    CardButton(Current, 'build-cabin', B.Kind.Cabin, 3) +
+    CardButton(Current, 'build-quarry', B.Kind.Quarry, 4) +
+    CardButton(Current, 'build-paver', B.Kind.Paver, 5);
 end function;
 
 function RoadUsage(Island: World.State; Pos: Tm.Cell; Lang: M.Language): array of Ui.Control;
@@ -414,6 +437,11 @@ begin
           Pick(Lang, 'SO', 'SE')
         end if
       end if;
+      const Surface: string := if Paths.Paved(Island, Pos, Near) then
+        Pick(Lang, 'Pflaster', 'Paved')
+      else
+        Pick(Lang, 'Weg', 'Road')
+      end if;
       const UnitName: string := if N = 1 then
         Pick(Lang, 'Passage', 'crossing')
       else
@@ -423,7 +451,7 @@ begin
         Ui.Control(
           Id := $'insp-road-{Direction}', Kind := Ui.Kind.Label, Parent := WinInspector,
           Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 24),
-          Text := $'{Pick(Lang, 'Weg', 'Road')} {Direction} · {N} {UnitName}'
+          Text := $'{Surface} {Direction} · {N} {UnitName}'
         )
       ];
     end if;
@@ -465,7 +493,7 @@ begin
   const Details: string := if Id in Current.Builder.Sites then
     BuilderCard.Materials(Current.Builder.Sites[Id], IsGerman)
   elsif Id in Current.Timber.Stores then
-    $'{Pick(Lang, 'Holz', 'Wood')}: {Current.Timber.Stores[Id].Logs} / {L.Capacity}'
+    $'{Current.Timber.Stores[Id].Logs} {Pick(Lang, 'Holz', 'wood')} · {Current.Timber.Stores[Id].Stones} {Pick(Lang, 'Stein', 'stone')}'
   elsif HasTile and (Sight <> World.Fog.Hidden) and (Current.Island.Tiles[
     Id
   ].Trees <> World.Cover.Bare)
@@ -493,7 +521,11 @@ begin
   elsif Id in Current.Timber.Stores then
     Pick(Lang, 'Lager', 'Store')
   elsif Current.Timber.Home = Some(Pos) then
-    Pick(Lang, 'Hütte', 'Cabin')
+    BuilderCard.Name(B.Kind.Cabin, IsGerman)
+  elsif Current.Crew.Home = Some(Pos) then
+    BuilderCard.Name(B.Kind.Paver, IsGerman)
+  elsif Current.Crew.Quarry = Some(Pos) then
+    BuilderCard.Name(B.Kind.Quarry, IsGerman)
   elsif HasTile and Current.Island.Tiles[Id].Occupied then
     Pick(Lang, 'Forsthaus', 'Cottage')
   else
@@ -636,7 +668,7 @@ end function;
 public function Controls(Current: M.Model; Local: Ui.State): array of Ui.Control;
 begin
   const Lang: M.Language := Current.Config.Lang;
-  var Items: array of Ui.Control := TopBar(Current, Local);
+  var Items: array of Ui.Control := TopBar(Current, Local) + StoneCard.Counter(Current);
   if Local.IsOpen(WinStock) then
     Items := Items + StockWindow(Current);
   end if;
@@ -645,6 +677,8 @@ begin
     Items := Items + Palette.Controls(Current);
   elsif Current.Builder.Panel then
     Items := Items + BuilderCard.Controls(Current);
+  elsif Current.Timber.Input = L.Mode.Stone then
+    Items := Items + StoneCard.Controls(Current, Wood.WindowId);
   elsif Current.Timber.Input <> L.Mode.Map then
     Items := Items + Wood.Controls(Current);
   elsif Current.Keeper.Input <> F.Mode.Map then

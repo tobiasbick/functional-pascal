@@ -78,20 +78,25 @@ end function;
 public procedure Apply(var Tools: State; var Island: World.State; Center: Tm.Cell);
 requires Island.GodMode and (Tools.History.Length() <= 32);
 begin
-  if not (Center.Id() in Island.Tiles) then
-    return;
-  end if;
-
-  const Grid: Tm.Grid := World.IslandGrid();
+  World.Ensure(
+    var Island, Center, if Tools.Wide then
+      1
+    else
+      0
+    end if
+  );
   var Change: Stroke := Stroke(Center := Center);
-  for Id: int64 in Island.Tiles do
-    const Tile: World.HexTile := Island.Tiles[Id];
-    if (Tile.Pos = Center) or (Tools.Wide and (Grid.Distance(Center, Tile.Pos) = 1)) then
-      const Next: World.HexTile := Paint(Tile, Tools.Brush);
-      if (Next.Elevation <> Tile.Elevation) or (Next.Trees <> Tile.Trees) then
-        Change.Before := Change.Before + [Tile];
-        Island.Tiles[Id] := Next;
-      end if;
+  const Cells: array of Tm.Cell := if Tools.Wide then
+    [Center] + World.IslandGrid().Neighbors(Center)
+  else
+    [Center]
+  end if;
+  for Pos: Tm.Cell in Cells do
+    const Tile: World.HexTile := Island.Tiles[Pos.Id()];
+    const Next: World.HexTile := Paint(Tile, Tools.Brush);
+    if (Next.Elevation <> Tile.Elevation) or (Next.Trees <> Tile.Trees) then
+      Change.Before := Change.Before + [Tile];
+      Island.Tiles[Pos.Id()] := Next;
     end if;
   end for;
 

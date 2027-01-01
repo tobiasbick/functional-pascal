@@ -6,8 +6,10 @@ uses Std.Collections.Arrays as Arrays;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
+uses Std.Math as Math;
 
 uses Endless.Terrain as Terrain;
+uses Endless.Terrain.Region as Region;
 
 // Inclusive axial radius of the starter floating island (91 hex tiles).
 public const IslandRadius: int32 := 5;
@@ -36,7 +38,7 @@ public const WaterSurfaceOffset: float64 := -17.0;
 // Minimum allowed camera zoom factor.
 public const MinZoom: float64 := 0.55;
 
-// Initial view of the clearing. Manual zoom also permits a whole-island overview.
+// Initial magnification of the clearing.
 public const VillageZoom: float64 := 1.67;
 
 // Vertical offset that leaves room for roofs above the doorstep line.
@@ -57,6 +59,10 @@ public type Door = enum
   Store;
   // A carpenter's workshop.
   Workshop;
+  // Stone pit with a hoist.
+  Quarry;
+  // Pip's home.
+  Paver;
 end enum;
 
 // Fog-of-war state of one hexagonal tile.
@@ -89,6 +95,8 @@ public type Resident = enum
   Cutter;
   // Momo carries building material and assembles houses.
   Builder;
+  // Pip the road builder.
+  Paver;
 end enum;
 
 // Simulation ticks from planting to full size.
@@ -114,17 +122,23 @@ public type HexTile = record
   public Sight: Fog := Fog.Hidden;
 end record;
 
-// A section of earth road shared by both directions of travel.
+// A road section shared by both directions of travel.
 public type Road = record
   // Completed crossings since this section was laid.
   public Passes: int64 := 0;
+  // True after Pip has laid a load of stone.
+  public Paved: boolean := false;
 end record;
 
-// Starter floating island state with discrete -3..+3 plateaus, fog of war, pan, and zoom.
+// Persistent world state. The camera can move beyond the generated cells.
 public type State = record
-  // All island tiles keyed by unique Cell.Id().
+  // Terrain seed for every region outside the starting valley.
+  public Seed: uint64 := 1;
+  // Water cells per hundred generated cells.
+  public WaterPercent: int32 := 25;
+  // Retained tiles keyed by unique Cell.Id().
   public Tiles: dict of int64 to HexTile := [:];
-  // Show the entire island for terrain editing without changing exploration progress.
+  // Show terrain under the camera without changing exploration progress.
   public GodMode: boolean := false;
   // Currently selected hex cell for the inspector window.
   public Selected: option of [Tm.Cell] := None;
@@ -132,6 +146,8 @@ public type State = record
   public Focus: Tm.Cell := Tm.Cell(X := 0, Y := 0);
   // Current resident sight, independent of the player focus.
   public Scouts: dict of Resident to Tm.Cell := [:];
+  // Cells to dim on the next sight update.
+  public Lit: dict of int64 to boolean := [:];
   // Only complete connections between finished doors have entries.
   public Roads: dict of int64 to Road := [:];
   // Camera pan offset in unzoomed logical grid pixels.
@@ -154,7 +170,7 @@ public type State = record
     return Count;
   end function;
 
-  // Return the total number of hex tiles on the island.
+  // Return the number of retained cells, including the fog around explored land.
   public function TotalCount(Self: State): int64;
   begin
     return Self.Tiles.Length();
@@ -174,12 +190,12 @@ begin
   return Tile;
 end function;
 
-// Return the logical hexagonal grid enclosing the starter island.
+// Return the axial topology over all representable cells.
 public function IslandGrid(): Tm.Grid;
 begin
   return Tm.Grid(
-    First := Tm.Cell(X := -IslandRadius, Y := -IslandRadius),
-    Last := Tm.Cell(X := IslandRadius, Y := IslandRadius),
+    First := Tm.Cell(X := -2147483648, Y := -2147483648),
+    Last := Tm.Cell(X := 2147483647, Y := 2147483647),
     Kind := Tm.Topology.Hexagonal
   );
 end function;
@@ -271,7 +287,8 @@ begin
     when Door.Cottage: 194.0;
     when Door.Cabin: 173.0;
     when Door.Store: 166.0;
-    when Door.Workshop: 159.0;
+    when Door.Workshop, Door.Paver: 159.0;
+    when Door.Quarry: 166.0;
     when Door.NoneSet: 156.0;
   end case;
   for Other: Tm.Cell in IslandGrid().Neighbors(Pos) do
@@ -287,47 +304,131 @@ begin
   return Size;
 end function;
 
-// Combine player sight and resident sight. Only the outer ring reveals explored terrain.
-function Illuminate(Island: State): State;
+// Generate a tile once its contents matter to the simulation or the editor.
+function SampleAt(Seed: uint64; Water: int32; Pos: Tm.Cell; var Blocks: Region.Cache): HexTile;
 begin
-  var Next: State := Island;
-  const Grid: Tm.Grid := IslandGrid();
-  const PlayerRadius: int64 := EffectiveSight(Island.Tiles[Island.Focus.Id()]);
-  var Updated: dict of int64 to HexTile := [:];
-  for Id: int64 in Island.Tiles do
-    var Tile: HexTile := Island.Tiles[Id];
-    var Gap: int64 := Grid.Distance(Island.Focus, Tile.Pos) - PlayerRadius;
-    for Who: Resident in Island.Scouts do
-      const Scout: Tm.Cell := Island.Scouts[Who];
-      const D: int64 := Grid.Distance(Scout, Tile.Pos) - EffectiveSight(Island.Tiles[Scout.Id()]);
-      if D < Gap then
-        Gap := D;
+  const Value: Region.Sample := Region.At(var Blocks, Seed, Water, Pos);
+  return HexTile(
+    Pos := Pos, Variant := Value.Variant, Elevation := Value.Level, Trees := case Value.Trees of
+      when 1: Cover.Tree;
+      when 3: Cover.Forest;
+      else Cover.Bare;
+    end case
+  );
+end function;
+
+// Retain the hexes up to Radius from Center in Island without revealing them.
+// Existing buildings, trees, edits and fog always take priority over generated terrain.
+public procedure Ensure(var Island: State; Center: Tm.Cell; Radius: int32);
+requires (Radius >= 0) and (Radius <= 6);
+ensures Center.Id() in Island.Tiles;
+begin
+  var Blocks: Region.Cache := [:];
+  for Dy: int32 := -Radius to Radius do
+    for Dx: int32 := -Radius to Radius do
+      if (Dx + Dy < -Radius) or (Dx + Dy > Radius) then
+        continue;
+      end if;
+      const Cell: option of [Tm.Cell] := Center.Shift(Tm.Cell(X := Dx, Y := Dy));
+      if Cell is Some(_) then
+        const Pos: Tm.Cell := Cell.Unwrap();
+        if not (Pos.Id() in Island.Tiles) then
+          const Tile: HexTile := SampleAt(Island.Seed, Island.WaterPercent, Pos, var Blocks);
+          Island.Tiles[Pos.Id()] := Tile;
+        end if;
       end if;
     end for;
+  end for;
+end procedure;
 
-    if Gap <= 0 then
-      Tile.Sight := Fog.Visible;
-    elsif (Gap = 1) or (Tile.Sight = Fog.Visible) then
-      Tile.Sight := Fog.Explored;
-    end if;
-
-    Updated[Id] := Tile;
+// Enumerate only columns and rows that overlap this world-space rectangle.
+// Unseen land is a temporary cloud until a player or resident explores it.
+function Window(Island: State; X: float64; Y: float64; W: float64; H: float64): State;
+begin
+  var Blocks: Region.Cache := [:];
+  var Tiles: dict of int64 to HexTile := [:];
+  const Left: int32 := cast Math.Floor((X - W) / 96.0) as int32;
+  const Right: int32 := cast Math.Floor((X + W) / 96.0) as int32;
+  for Q: int32 := Left to Right do
+    const Row: float64 := Y - cast Q as float64 * 44.0;
+    const Top: int32 := cast Math.Floor((Row - H) / 88.0) as int32;
+    const Bottom: int32 := cast Math.Floor((Row + H) / 88.0) as int32;
+    for R: int32 := Top to Bottom do
+      const Pos: Tm.Cell := Tm.Cell(X := Q, Y := R);
+      const Id: int64 := Pos.Id();
+      Tiles[Id] := if Id in Island.Tiles then
+        Island.Tiles[Id]
+      elsif Island.GodMode then
+        SampleAt(Island.Seed, Island.WaterPercent, Pos, var Blocks)
+      else
+        HexTile(Pos := Pos, Variant := ((Q mod 4) + 4) mod 4)
+      end if;
+    end for;
   end for;
 
-  Next.Tiles := Updated;
-  return Next;
+  return Island with (Tiles := Tiles, Lit := [:]);
 end function;
+
+// Return a temporary terrain window for View, including the margin for roofs and hills.
+// Keep the full Island for simulation, roads and resident positions.
+public function InView(Island: State; View: G.Viewport): State;
+requires View.IsValid() and (Island.Zoom >= MinZoom);
+ensures (Area: State): Area.Tiles.Length() > 0;
+begin
+  return Window(
+    Island, cast Island.CamX as float64, cast Island.CamY as float64,
+    cast View.Crop.Width as float64 * 0.5 / Island.Zoom + 190.0,
+    cast View.Crop.Height as float64 * 0.5 / Island.Zoom + 310.0
+  );
+end function;
+
+// Reveal the center and its surroundings. Keep one hidden ring for route planning.
+procedure Light(var Island: State; Center: Tm.Cell);
+begin
+  Ensure(var Island, Center, 0);
+  const Radius: int32 := cast EffectiveSight(Island.Tiles[Center.Id()]) as int32;
+  Ensure(var Island, Center, Radius + 2);
+  const Ring: int32 := Radius + 1;
+  for Dy: int32 := -Ring to Ring do
+    for Dx: int32 := -Ring to Ring do
+      const Cell: option of [Tm.Cell] := Center.Shift(Tm.Cell(X := Dx, Y := Dy));
+      if Cell is None then
+        continue;
+      end if;
+      const D: int64 := IslandGrid().Distance(Center, Cell.Unwrap());
+      const Id: int64 := Cell.Unwrap().Id();
+      if D <= cast Radius as int64 then
+        Island.Tiles[Id].Sight := Fog.Visible;
+        Island.Lit[Id] := true;
+      elsif (D = cast Ring as int64) and (Island.Tiles[Id].Sight = Fog.Hidden) then
+        Island.Tiles[Id].Sight := Fog.Explored;
+      end if;
+    end for;
+  end for;
+end procedure;
+
+// Revisit only the previous sight footprint and the current sources.
+procedure Illuminate(var Island: State);
+begin
+  for Id: int64 in Island.Lit do
+    Island.Tiles[Id].Sight := Fog.Explored;
+  end for;
+
+  Island.Lit := [:];
+  const Player: Tm.Cell := Island.Focus;
+  Light(var Island, Player);
+  const Residents: dict of Resident to Tm.Cell := Island.Scouts;
+  for Who: Resident in Residents do
+    Light(var Island, Residents[Who]);
+  end for;
+end procedure;
 
 // Move the player focus on Previous to Center while retaining resident sight.
 public function RevealAround(Previous: State; Center: Tm.Cell): State;
 begin
-  if not (Center.Id() in Previous.Tiles) then
-    return Previous;
-  end if;
-
-  return Illuminate(
-    Previous with (Focus := Center)
-  );
+  var Next: State := Previous with (Focus := Center);
+  Illuminate(var Next);
+  return Next;
 end function;
 
 // Reveal terrain around resident Who at Pos on Island without changing the player's focus or selection.
@@ -335,10 +436,10 @@ public procedure ScoutAt(var Island: State; Who: Resident; Pos: Tm.Cell);
 requires Pos.Id() in Island.Tiles;
 begin
   Island.Scouts[Who] := Pos;
-  Island := Illuminate(Island);
+  Illuminate(var Island);
 end procedure;
 
-// Generate a new island with mature woodland outside the central building area.
+// Generate the initial valley and retain its seed for expansion.
 // Seed sets the terrain and trees. WaterPercent sets the share of submerged cells.
 public function Generate(Seed: uint64; WaterPercent: int32): State;
 requires (WaterPercent >= 15) and (WaterPercent <= 35);
@@ -402,7 +503,13 @@ begin
     end for;
   end for;
 
-  var World: State := State(Tiles := Tiles, Selected := Some(Origin), Focus := Origin);
+  var World: State := State(
+    Tiles := Tiles,
+    Selected := Some(Origin),
+    Focus := Origin,
+    Seed := Seed,
+    WaterPercent := WaterPercent
+  );
   return RevealAround(World, Origin);
 end function;
 
@@ -413,30 +520,14 @@ begin
   return Landscape(1, 25);
 end function;
 
-// Set camera pan offset clamped so the island stays reachable inside the viewport.
+// Move the camera on Previous to X and Y without changing exploration.
 public function SetCamera(Previous: State; X: int32; Y: int32): State;
+ensures (Moved: State): (Moved.CamX = X) and (Moved.CamY = Y);
 begin
-  var Next: State := Previous;
-  var ClampedX: int32 := X;
-  var ClampedY: int32 := Y;
-  if ClampedX < -520 then
-    ClampedX := -520;
-  elsif ClampedX > 520 then
-    ClampedX := 520;
-  end if;
-
-  if ClampedY < -380 then
-    ClampedY := -380;
-  elsif ClampedY > 380 then
-    ClampedY := 380;
-  end if;
-
-  Next.CamX := ClampedX;
-  Next.CamY := ClampedY;
-  return Next;
+  return Previous with (CamX := X, CamY := Y);
 end function;
 
-// Offset camera pan position and clamp so the island stays reachable inside the viewport.
+// Offset the camera on Previous by Dx and Dy logical pixels.
 public function Pan(Previous: State; Dx: int32; Dy: int32): State;
 begin
   return SetCamera(Previous, Previous.CamX + Dx, Previous.CamY + Dy);
@@ -539,9 +630,10 @@ begin
   const OriginY: float64 := cast View.Crop.Y as float64 + cast View.Crop.Height as float64 * 0.5 -
     cast Island.CamY as float64 * Z;
 
+  const Area: State := Window(Island, (Gx - OriginX) / Z, (Gy - OriginY) / Z, 66.0, 142.0);
   var Ordered: array of SortCell := [];
-  for Id: int64 in Island.Tiles do
-    const Pos: Tm.Cell := Island.Tiles[Id].Pos;
+  for Id: int64 in Area.Tiles do
+    const Pos: Tm.Cell := Area.Tiles[Id].Pos;
     Ordered := Ordered + [
       SortCell(
         Cell := Pos,
@@ -553,7 +645,7 @@ begin
 
   Ordered := Arrays.SortBy(Ordered, FrontFirst);
   for Entry: SortCell in Ordered do
-    const Tile: HexTile := DisplayTile(Island, Entry.Cell.Id());
+    const Tile: HexTile := DisplayTile(Area, Entry.Cell.Id());
     const Lift: float64 := if Tile.Sight = Fog.Hidden then
       0.0
     else

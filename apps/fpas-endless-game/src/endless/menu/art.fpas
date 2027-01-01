@@ -48,13 +48,26 @@ end function;
 // Return the atlas image of Building for the build card or placement preview at Size.
 public function House(Building: B.Kind; Size: int32): Ui.Icon;
 requires Size >= 0;
-ensures (Image: Ui.Icon): Image.Source.Width >= 887;
+ensures (Image: Ui.Icon): Image.Source.Width > 0;
 begin
   const Name: string := case Building of
+    when B.Kind.Quarry, B.Kind.Paver: Assets.StoneName;
     when B.Kind.Workshop: Assets.WorkshopName;
     when B.Kind.Cottage: Assets.CottageName;
     when B.Kind.Cabin, B.Kind.Store: Assets.TimberName;
   end case;
+  if Name = Assets.StoneName then
+    return Ui.Icon(
+      Asset := Name, Size := Size, Above := true, Source := Assets.StoneFrame(
+        if Building = B.Kind.Quarry then
+          0
+        else
+          1
+        end if
+      )
+    );
+  end if;
+
   return Ui.Icon(
     Asset := Name, Size := Size, Above := true,
     Source := G.Rect(

@@ -16,9 +16,11 @@ uses Endless.Lumber as Lumber;
 uses Endless.Lumber.View as TimberView;
 uses Endless.Model as M;
 uses Endless.Residents as Residents;
+uses Endless.Scene.Optics as Optics;
 uses Endless.Scene.Surface as Surface;
 uses Endless.Scene.Title as Title;
 uses Endless.Scenery as Scenery;
+uses Endless.Stone.View as StoneView;
 uses Endless.Theme as Theme;
 uses Endless.Trails as Trails;
 uses Endless.World as World;
@@ -39,15 +41,16 @@ begin
   var TuftList: List.Buffer of [S.Sprite] := List.Empty();
   var NextId: int64 := 1000;
 
-  Surface.Paint(var TerrainList, Picture, OriginX, OriginY);
-  for Id: int64 in Island.Tiles do
-    const Tile: World.HexTile := World.DisplayTile(Island, Id);
+  const Area: World.State := World.InView(Island, View);
+  Surface.Paint(var TerrainList, Picture with (Island := Area), OriginX, OriginY);
+  for Id: int64 in Area.Tiles do
+    const Tile: World.HexTile := World.DisplayTile(Area, Id);
     const Scx: float64 := OriginX + World.LocalCenterX(Tile.Pos.X, Tile.Pos.Y) * Z;
     const Scy: float64 := OriginY + (World.LocalCenterY(
       Tile.Pos.X,
       Tile.Pos.Y
     ) - World.LevelOffsetPixels(Tile.Elevation)) * Z;
-    Scenery.Scatter(var TuftList, var NextId, Island, Tile, Scx, Scy, TickF);
+    Scenery.Scatter(var TuftList, var NextId, Area, Tile, Scx, Scy, TickF);
     if Tile.Occupied then
       continue;
     end if;
@@ -69,8 +72,10 @@ begin
   // A curve can leave the two hexagons at a bend. Paint the entire road network
   // over the finished ground, then add tree shadows and crowns in depth order.
   if Island.Roads.Length() > 0 then
-    for Id: int64 in Island.Tiles do
-      Trails.Draw(var TerrainList, Island, Island.Tiles[Id].Pos, OriginX, OriginY);
+    for Id: int64 in Area.Tiles do
+      if Id in Island.Tiles then
+        Trails.Draw(var TerrainList, Island, Island.Tiles[Id].Pos, OriginX, OriginY);
+      end if;
     end for;
   end if;
 
@@ -100,12 +105,17 @@ begin
   Composition.Village(var Canopies, People);
   Composition.Village(var Canopies, Wood);
   Composition.Village(var Canopies, Crew);
-  const Hits: array of S.Region := Composition.Draw(var TerrainList, List.Finish(Canopies));
+  Composition.Village(
+    var Canopies,
+    StoneView.Draw(Picture.Crew, Island, OriginX, OriginY, Picture.Timber.Input = Lumber.Mode.Stone)
+  );
+  const Cards: array of Depth.Card := List.Finish(Canopies);
+  const Hits: array of S.Region := Composition.Draw(var TerrainList, Cards);
   return S.Scene(
     Map := Some(Proj),
     Regions := Hits,
     Clear := Theme.SkyClear(),
-    Triangles := List.Finish(TerrainList),
+    Triangles := Optics.Render(List.Finish(TerrainList), Cards, Picture, OriginX, OriginY),
     WindTime := WindClock
   );
 end function;

@@ -1,0 +1,414 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Mesh.Lighting;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Interop.C as C;
+
+// Fixed interface and block IDs. Intermediate values start after FinishBlock.
+const Float: int64 := 4;
+const Vec2: int64 := 5;
+const Vec4: int64 := 6;
+const Zero: int64 := 7;
+const One: int64 := 8;
+const Sampler: int64 := 13;
+const Texture: int64 := 15;
+const UV: int64 := 16;
+const Tint: int64 := 17;
+const Pixel: int64 := 18;
+const Surface: int64 := 20;
+const Wave: int64 := 21;
+const Target: int64 := 22;
+const Vec3: int64 := 23;
+const Bool: int64 := 24;
+const Glsl: int64 := 25;
+const WaveBlock: int64 := 26;
+const SampleBlock: int64 := 27;
+const LightBlock: int64 := 28;
+const FinishBlock: int64 := 29;
+const Phi: int64 := 245;
+const SelectionMerge: int64 := 247;
+const Branch: int64 := 249;
+const BranchConditional: int64 := 250;
+
+type Builder = record
+  Globals: S.Words;
+  Body: List.Buffer of [uint32];
+  NextId: int64;
+end record;
+
+function BeginShader(): Builder;
+begin
+  var H: S.Words := [cast $07230203 as uint32, $00010000, 0, 0, 0];
+  S.Emit(var H, S.Capability, [1]);
+  S.Emit(var H, 11, [Glsl, $4c534c47, $6474732e, $3035342e, 0]);
+  S.Emit(var H, S.MemoryModel, [0, 1]);
+  S.Emit(var H, S.EntryPoint, [4, 1, $6e69616d, 0, UV, Tint, Surface, Wave, Target, Pixel]);
+  S.Emit(var H, S.ExecutionMode, [1, 7]);
+  S.Emit(var H, S.Decorate, [Texture, 34, 0]);
+  S.Emit(var H, S.Decorate, [Texture, 33, 0]);
+  S.Emit(var H, S.Decorate, [UV, 30, 0]);
+  S.Emit(var H, S.Decorate, [Tint, 30, 1]);
+  S.Emit(var H, S.Decorate, [Pixel, 30, 0]);
+  for I: int64 := 0 to 2 do
+    S.Emit(var H, S.Decorate, [Surface + I, 30, 2 + I]);
+  end for;
+
+  S.Emit(var H, S.TypeVoid, [2]);
+  S.Emit(var H, S.TypeFunction, [3, 2]);
+  S.Emit(var H, S.TypeFloat, [Float, 32]);
+  S.Emit(var H, S.TypeBool, [Bool]);
+  S.Emit(var H, S.TypeVector, [Vec2, Float, 2]);
+  S.Emit(var H, S.TypeVector, [Vec3, Float, 3]);
+  S.Emit(var H, S.TypeVector, [Vec4, Float, 4]);
+  S.Emit(var H, S.Constant, [Float, Zero, 0]);
+  S.Emit(var H, S.Constant, [Float, One, $3f800000]);
+  S.Emit(var H, S.TypePointer, [9, 1, Vec2]);
+  S.Emit(var H, S.TypePointer, [10, 1, Vec4]);
+  S.Emit(var H, S.TypePointer, [11, 3, Vec4]);
+  S.Emit(var H, S.TypeImage, [12, Float, 1, 0, 0, 0, 1, 0]);
+  S.Emit(var H, S.TypeSampledImage, [Sampler, 12]);
+  S.Emit(var H, S.TypePointer, [14, 0, Sampler]);
+  S.Emit(var H, S.Variable, [14, Texture, 0]);
+  S.Emit(var H, S.Variable, [9, UV, 1]);
+  S.Emit(var H, S.Variable, [10, Tint, 1]);
+  S.Emit(var H, S.Variable, [11, Pixel, 3]);
+  for I: int64 := 0 to 2 do
+    S.Emit(var H, S.Variable, [10, Surface + I, 1]);
+  end for;
+  var Body: List.Buffer of [uint32] := List.Empty();
+  List.Reserve(var Body, 1600);
+  return Builder(Globals := H, Body := Body, NextId := FinishBlock + 1);
+end function;
+
+procedure Emit(Opcode: int64; Args: array of int64; var B: Builder);
+begin
+  List.Append(var B.Body, cast (((Args.Length() + 1) shl 16) or Opcode) as uint32);
+  for Arg: int64 in Args do
+    List.Append(var B.Body, cast Arg as uint32);
+  end for;
+end procedure;
+
+function Op(Opcode: int64; Ty: int64; Args: array of int64; var B: Builder): int64;
+begin
+  const Id: int64 := B.NextId;
+  B.NextId := Id + 1;
+  Emit(Opcode, [Ty, Id] + Args, var B);
+  return Id;
+end function;
+
+function K(Value: float32; var B: Builder): int64;
+begin
+  const Id: int64 := B.NextId;
+  B.NextId := Id + 1;
+  const Bits: int64 := cast (cast C.FromFloat32(Value) as uint32) as int64;
+  S.Emit(var B.Globals, S.Constant, [Float, Id, Bits]);
+  return Id;
+end function;
+
+function Add(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(S.FAdd, Float, [X, Y], var B);
+end function;
+
+function Sub(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(S.FSub, Float, [X, Y], var B);
+end function;
+
+function Mul(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(S.FMul, Float, [X, Y], var B);
+end function;
+
+function Divide(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(S.FDiv, Float, [X, Y], var B);
+end function;
+
+function Max(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(12, Float, [Glsl, 40, X, Y], var B);
+end function;
+
+function Min(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(12, Float, [Glsl, 37, X, Y], var B);
+end function;
+
+function Part(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(S.CompositeExtract, Float, [X, Y], var B);
+end function;
+
+function Dot(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(148, Float, [X, Y], var B);
+end function;
+
+function Trig(X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(12, Float, [Glsl, X, Y], var B);
+end function;
+
+function Choose(Flag: int64; X: int64; Y: int64; var B: Builder): int64;
+begin
+  return Op(S.Select, Float, [Flag, X, Y], var B);
+end function;
+
+function Clamp(X: int64; var B: Builder): int64;
+begin
+  return Op(12, Float, [Glsl, 43, X, Zero, One], var B);
+end function;
+
+function UnitVector(X: int64; Y: int64; Z: int64; var B: Builder): int64;
+begin
+  const V: int64 := Op(S.CompositeConstruct, Vec3, [X, Y, Z], var B);
+  return Op(12, Vec3, [Glsl, 69, V], var B);
+end function;
+
+function Schlick(Cosine: int64; var B: Builder): int64;
+begin
+  const X: int64 := Sub(One, Clamp(Cosine, var B), var B);
+  const XX: int64 := Mul(X, X, var B);
+  return Mul(X, Mul(XX, XX, var B), var B);
+end function;
+
+// Superpose two spatial frequencies in each direction on the water plane.
+function Ripple(Phase: int64; var B: Builder): int64;
+begin
+  const X: int64 := Part(Phase, 0, var B);
+  const Y: int64 := Part(Phase, 1, var B);
+  const Cross: int64 := Add(Y, Mul(K(0.53, var B), X, var B), var B);
+  const Small: int64 := Add(Mul(K(1.81, var B), Y, var B), Mul(K(0.73, var B), X, var B), var B);
+  const Crest: int64 := Add(X, Mul(K(1.24, var B), Trig(13, Cross, var B), var B), var B);
+  const Nx: int64 := Add(
+    Mul(K(0.061, var B), Trig(13, Crest, var B), var B),
+    Mul(K(0.038, var B), Trig(14, Small, var B), var B),
+    var B
+  );
+  const Ny: int64 := Add(
+    Mul(K(0.034, var B), Trig(14, Y, var B), var B),
+    Mul(K(0.017, var B), Trig(13, Small, var B), var B),
+    var B
+  );
+  return UnitVector(Nx, Ny, One, var B);
+end function;
+
+type Intersection = record
+  Coords: int64;
+  Opacity: int64;
+end record;
+
+// Solve O + tR against a vertical card. Depth and X are in card widths.
+// Projection shortens vertical spans by 0.8. Reject backward and out-of-card hits.
+function Trace(
+  Origin: int64;
+  Plane: int64;
+  Phase: int64;
+  Normal: int64;
+  Eye: int64;
+  var B: Builder
+): Intersection;
+begin
+  const Aspect: int64 := Part(Plane, 2, var B);
+  const Incident: int64 := Op(127, Vec3, [Eye], var B);
+  const R: int64 := Op(12, Vec3, [Glsl, 71, Incident, Normal], var B);
+  const Forward: int64 := Sub(Zero, Part(R, 1, var B), var B);
+  const T: int64 := Divide(Part(Phase, 3, var B), Max(K(0.01, var B), Forward, var B), var B);
+  const U: int64 := Add(Part(Phase, 2, var B), Mul(T, Part(R, 0, var B), var B), var B);
+  const Height: int64 := Mul(
+    Mul(T, Part(R, 2, var B), var B),
+    Mul(Aspect, K(0.8, var B), var B),
+    var B
+  );
+  const V: int64 := Sub(Part(Plane, 3, var B), Height, var B);
+  const Border: int64 := Min(Min(U, V, var B), Sub(One, Max(U, V, var B), var B), var B);
+  const Coverage: int64 := Clamp(Mul(K(48.0, var B), Min(T, Border, var B), var B), var B);
+  const Fade: int64 := Clamp(Sub(One, Mul(T, K(0.36, var B), var B), var B), var B);
+  const Fresnel: int64 := Schlick(Dot(Eye, Normal, var B), var B);
+  const Weight: int64 := Clamp(
+    Add(K(0.42, var B), Mul(K(3.92, var B), Fresnel, var B), var B),
+    var B
+  );
+  const Opacity: int64 := Mul(Mul(Fade, Coverage, var B), Weight, var B);
+  const X: int64 := Part(Origin, 0, var B);
+  const Y: int64 := Part(Origin, 1, var B);
+  const Dx: int64 := Mul(Clamp(U, var B), Part(Plane, 0, var B), var B);
+  const Dy: int64 := Mul(Clamp(V, var B), Part(Plane, 1, var B), var B);
+  const Active: int64 := Op(S.FOrdLessThan, Bool, [Zero, Aspect], var B);
+  const Coords: int64 := Op(
+    S.CompositeConstruct,
+    Vec2,
+    [Choose(Active, Add(X, Dx, var B), X, var B), Choose(Active, Add(Y, Dy, var B), Y, var B)],
+    var B
+  );
+  return Intersection(Coords := Coords, Opacity := Opacity);
+end function;
+
+// Clamp texture gradients at painted outlines. Derivatives run in uniform control flow.
+function Gradient(Opcode: int64; Luma: int64; Scale: int64; var B: Builder): int64;
+begin
+  const Slope: int64 := Mul(Scale, Op(Opcode, Float, [Luma], var B), var B);
+  return Op(12, Float, [Glsl, 43, Slope, K(-0.4, var B), K(0.4, var B)], var B);
+end function;
+
+function Bump(Base: int64; Relief: int64; Water: int64; Waves: int64; var B: Builder): int64;
+begin
+  const R: int64 := Mul(Part(Base, 0, var B), K(0.2126, var B), var B);
+  const G: int64 := Mul(Part(Base, 1, var B), K(0.7152, var B), var B);
+  const Luma: int64 := Add(
+    Add(R, G, var B),
+    Mul(Part(Base, 2, var B), K(0.0722, var B), var B),
+    var B
+  );
+  const Scale: int64 := Mul(K(-2.5, var B), Relief, var B);
+  const SurfaceN: int64 := UnitVector(
+    Gradient(207, Luma, Scale, var B),
+    Gradient(208, Luma, Scale, var B),
+    One,
+    var B
+  );
+  const X: int64 := Choose(Water, Part(Waves, 0, var B), Part(SurfaceN, 0, var B), var B);
+  const Y: int64 := Choose(Water, Part(Waves, 1, var B), Part(SurfaceN, 1, var B), var B);
+  const Z: int64 := Choose(Water, Part(Waves, 2, var B), Part(SurfaceN, 2, var B), var B);
+  return Op(S.CompositeConstruct, Vec3, [X, Y, Z], var B);
+end function;
+
+// GGX distribution and Schlick-Smith geometry divided by 4 * NoV * NoL.
+function Microfacet(Rough: int64; NV: int64; NL: int64; NH: int64; var B: Builder): int64;
+begin
+  const R: int64 := Max(Rough, K(0.08, var B), var B);
+  const A: int64 := Mul(R, R, var B);
+  const A2: int64 := Mul(A, A, var B);
+  const Denom: int64 := Add(One, Mul(Mul(NH, NH, var B), Sub(A2, One, var B), var B), var B);
+  const D: int64 := Divide(A2, Mul(K(3.141593, var B), Mul(Denom, Denom, var B), var B), var B);
+  const Shift: int64 := Add(R, One, var B);
+  const Mask: int64 := Mul(Mul(Shift, Shift, var B), K(0.125, var B), var B);
+  const Factor: int64 := Sub(One, Mask, var B);
+  const View: int64 := Add(Mul(NV, Factor, var B), Mask, var B);
+  const Light: int64 := Add(Mul(NL, Factor, var B), Mask, var B);
+  return Divide(Mul(D, K(0.25, var B), var B), Mul(View, Light, var B), var B);
+end function;
+
+function Shade(
+  Base: int64;
+  Params: int64;
+  Eye: int64;
+  N: int64;
+  Water: int64;
+  Rough: int64;
+  var B: Builder
+): int64;
+begin
+  const Sun: int64 := UnitVector(K(-0.16, var B), K(-0.735, var B), K(0.65, var B), var B);
+  const Sum: int64 := Op(S.FAdd, Vec3, [Sun, Eye], var B);
+  const Halfway: int64 := Op(12, Vec3, [Glsl, 69, Sum], var B);
+  const NL: int64 := Clamp(Dot(N, Sun, var B), var B);
+  const NV: int64 := Clamp(Dot(N, Eye, var B), var B);
+  const NH: int64 := Clamp(Dot(N, Halfway, var B), var B);
+  const DV: int64 := Microfacet(Rough, NV, NL, NH, var B);
+  const Grazing: int64 := Schlick(Dot(Eye, Halfway, var B), var B);
+  const Metal: int64 := Part(Params, 2, var B);
+  const Dielectric: int64 := Sub(One, Metal, var B);
+  const F0: int64 := Mul(Dielectric, Choose(Water, K(0.02, var B), K(0.04, var B), var B), var B);
+  const Lambert: int64 := Mul(Dielectric, K(0.31831, var B), var B);
+  // Protect ink lines from broad highlights in stylized diffuse artwork.
+  const Occlusion: int64 := Clamp(
+    Mul(K(2.2, var B), Max(Part(Base, 0, var B), Part(Base, 1, var B), var B), var B),
+    var B
+  );
+  const Gloss: int64 := Choose(Water, K(0.36, var B), Mul(K(0.42, var B), Occlusion, var B), var B);
+  const Ambient: array of float32 := [0.31, 0.38, 0.46];
+  const Direct: array of float32 := [3.4, 3.05, 2.7];
+  var Channels: array of int64 := array.CreateFilled(4, Zero);
+  for I: int64 := 0 to 2 do
+    const Albedo: int64 := Part(Base, I, var B);
+    const Reflectance: int64 := Add(F0, Mul(Albedo, Metal, var B), var B);
+    const F: int64 := Add(Reflectance, Mul(Sub(One, Reflectance, var B), Grazing, var B), var B);
+    const Light: int64 := Mul(NL, K(Direct[I], var B), var B);
+    const Diffuse: int64 := Mul(Lambert, Sub(One, F, var B), var B);
+    const Color: int64 := Mul(
+      Albedo,
+      Add(K(Ambient[I], var B), Mul(Diffuse, Light, var B), var B),
+      var B
+    );
+    const Spec: int64 := Mul(Mul(DV, F, var B), Light, var B);
+    const Highlight: int64 := Divide(Spec, Add(One, Spec, var B), var B);
+    Channels[I] := Add(Color, Mul(Gloss, Highlight, var B), var B);
+  end for;
+
+  Channels[3] := Part(Base, 3, var B);
+  return Op(S.CompositeConstruct, Vec4, Channels, var B);
+end function;
+
+// Build the fragment module for textured triangles. Return complete SPIR-V words.
+public function Fragment(): S.Words;
+ensures (Code: S.Words): Code.Length() > 5;
+begin
+  var B: Builder := BeginShader();
+  Emit(S.FunctionStart, [2, 1, 0, 3], var B);
+  Emit(S.Label, [19], var B);
+  const Origin: int64 := Op(S.Load, Vec2, [UV], var B);
+  const Color: int64 := Op(S.Load, Vec4, [Tint], var B);
+  const Params: int64 := Op(S.Load, Vec4, [Surface], var B);
+  const Phase: int64 := Op(S.Load, Vec4, [Wave], var B);
+  const Plane: int64 := Op(S.Load, Vec4, [Target], var B);
+  const Eye: int64 := UnitVector(Zero, K(0.8, var B), K(0.6, var B), var B);
+  const Sheen: int64 := Part(Params, 0, var B);
+  const Rough: int64 := Part(Params, 1, var B);
+  const Lit: int64 := Op(S.FOrdLessThan, Bool, [Zero, Rough], var B);
+  const Water: int64 := Op(S.FOrdLessThan, Bool, [Zero, Sheen], var B);
+  const Reflecting: int64 := Op(S.FOrdLessThan, Bool, [Zero, Part(Plane, 2, var B)], var B);
+  const Wet: int64 := Op(166, Bool, [Water, Reflecting], var B);
+  Emit(SelectionMerge, [SampleBlock, 0], var B);
+  Emit(BranchConditional, [Wet, WaveBlock, SampleBlock], var B);
+  Emit(S.Label, [WaveBlock], var B);
+  const Waves: int64 := Ripple(Phase, var B);
+  // Filter short ripples for the reflected footprint to limit distant atlas aliasing.
+  const Mirror: int64 := UnitVector(
+    Mul(Part(Waves, 0, var B), K(0.14, var B), var B),
+    Mul(Part(Waves, 1, var B), K(0.085, var B), var B), One, var B
+  );
+  const Hit: Intersection := Trace(Origin, Plane, Phase, Mirror, Eye, var B);
+  Emit(Branch, [SampleBlock], var B);
+
+  // Rejoin before implicit LOD selection and derivatives, even on dry surfaces.
+  Emit(S.Label, [SampleBlock], var B);
+  const Coords: int64 := Op(Phi, Vec2, [Origin, 19, Hit.Coords, WaveBlock], var B);
+  const Opacity: int64 := Op(Phi, Float, [Zero, 19, Hit.Opacity, WaveBlock], var B);
+  const RippleNormal: int64 := Op(Phi, Vec3, [Eye, 19, Waves, WaveBlock], var B);
+  const Combined: int64 := Op(S.Load, Sampler, [Texture], var B);
+  const Texel: int64 := Op(S.ImageSampleImplicitLod, Vec4, [Combined, Coords], var B);
+  const Base: int64 := Op(S.FMul, Vec4, [Texel, Color], var B);
+  const N: int64 := Bump(Base, Part(Params, 3, var B), Water, RippleNormal, var B);
+  Emit(SelectionMerge, [FinishBlock, 0], var B);
+  Emit(BranchConditional, [Lit, LightBlock, FinishBlock], var B);
+  Emit(S.Label, [LightBlock], var B);
+  const Radiance: int64 := Shade(Base, Params, Eye, N, Water, Rough, var B);
+  Emit(Branch, [FinishBlock], var B);
+  Emit(S.Label, [FinishBlock], var B);
+  const Shaded: int64 := Op(Phi, Vec4, [Base, SampleBlock, Radiance, LightBlock], var B);
+  const RG: int64 := Mul(Part(Texel, 0, var B), Part(Texel, 1, var B), var B);
+  const Bright: int64 := Mul(RG, Part(Texel, 2, var B), var B);
+  const Strength: int64 := Mul(Bright, Sheen, var B);
+  var Channels: array of int64 := array.CreateFilled(4, Zero);
+  for I: int64 := 0 to 2 do
+    const Raw: int64 := Part(Base, I, var B);
+    const Unlit: int64 := Add(Raw, Mul(Sub(One, Raw, var B), Strength, var B), var B);
+    const Regular: int64 := Choose(Lit, Part(Shaded, I, var B), Unlit, var B);
+    Channels[I] := Choose(Reflecting, Raw, Regular, var B);
+  end for;
+  const Alpha: int64 := Part(Base, 3, var B);
+  Channels[3] := Choose(Reflecting, Mul(Alpha, Opacity, var B), Alpha, var B);
+  const Result: int64 := Op(S.CompositeConstruct, Vec4, Channels, var B);
+  Emit(S.Store, [Pixel, Result], var B);
+  Emit(S.ReturnVoid, [], var B);
+  Emit(S.FunctionEnd, [], var B);
+  B.Globals[3] := cast B.NextId as uint32;
+  return B.Globals + List.Finish(B.Body);
+end function;
+
+end unit;
+

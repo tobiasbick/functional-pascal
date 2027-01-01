@@ -1,11 +1,12 @@
 # FPas Game (fpas-endless-game)
 
 A cozy endless sandbox game built with native FPAS and `Std.Game`.
-The game includes an animated title screen, a radius-5 grass hex island with three-state fog of war, and GPU wind sway on visible grass tufts.
+The game includes an animated title screen, a procedurally generated hex world with three-state fog of war, and GPU wind sway on visible grass tufts.
 It also includes a wood and cream interface with green selection highlights (`Lager`, `Bauen`, `Inspektor`, speed controls, and pause menu).
 [Momo the rabbit](#momo-the-builder) collects logs and builds the houses you plan.
 Fips the red panda plants trees and looks after the grove.
 [Bruno the beaver](#bruno-and-the-log-stores) cuts mature trees and carries the logs to storage.
+[Pip the hedgehog](#stone-and-paving) collects stone and paves the busiest footpaths.
 
 ## Run
 
@@ -20,7 +21,7 @@ On Windows PowerShell, run `fpas.exe build --release fpas-endless-game.fpasproj`
 
 Keep the working directory at `apps/fpas-endless-game` so the application loads its `assets/*.png` files.
 Pass `--once` to render one frame and exit with a status report.
-Add `--play` to start on a generated island.
+Add `--play` to start in a generated world.
 
 Use `--reference` to open the same village for each visual comparison.
 The game starts paused with Fips selected and Bruno on the way to the store.
@@ -36,11 +37,16 @@ The illustrated skin stays active in both cases. The game includes no font file.
 
 ## Controls
 
-- In `Einstellungen`, click `Nächste Insel` to cycle through 15%, 25% and 35% water. The default is 25%.
-- Click `Neues Spiel` to generate a new island. The game rounds each share to whole hexes.
-- Hills cover 30% of the 91 tiles. Meadows cover the remaining land. The seven central tiles stay flat and dry. Woodland surrounds the clearing. A small pond counts toward the water share.
-- Left-click a hex tile to select it in `Inspektor`; click it again or short right-click to reveal fog of war around it (hills grant +1 sight, mountains grant +2).
-- Right-click and drag, or use `WASD` / arrow keys, to pan the camera; scroll the mouse wheel to zoom; press `Space` to pause or resume.
+- In `Einstellungen`, toggle `PBR-Beleuchtung` for material lighting and `Raytracing im Wasser` for reflections.
+  Both start enabled. You can switch either one during play. The game uses Vulkan fragment shaders for both effects.
+- In `Einstellungen`, click `Nächste Welt` to cycle through 15%, 25% and 35% water. The default is 25%.
+- Click `Neues Spiel` to start in a valley with 91 hexes. The seven central tiles stay flat and dry.
+- Drag with the right mouse button or use `WASD` or the arrow keys to pan in any direction.
+  Use the wheel to zoom. Press `H` to return to the starting valley. Press `Space` to pause or resume.
+- Left-click a tile to select it in `Inspektor`. Click it again or right-click once to explore the surrounding terrain.
+  Residents also reveal tiles as they move. Hills grant one extra step of sight and mountains grant two.
+- The world expands on demand. Each full region outside the starting valley contains 100 tiles.
+  The water setting controls the number of submerged tiles. Hills cover 30 tiles. Meadows cover the remaining land.
 - Drag floating windows (`Lager`, `Inspektor`) and dialogs by their title bars.
 - Click `×` to close a window. Use the magnifier for the inspector and the gear for the pause menu.
 - The counter shows stored wood and total space. Click it to open the stock window.
@@ -53,9 +59,9 @@ Open `Bauen` and choose a building card. A translucent building marks a valid si
 You can place sites in any order, even while the game is paused or the stores are empty.
 
 1. Place `Bauhütte`. Momo arrives with a kit and builds his workshop first.
-2. Place `Holzlager`. Momo uses a second kit for the first store. It starts with eight logs.
+2. Place `Lager`. Momo uses a second kit for the first store. It starts with eight logs.
 3. Choose sites for the [forester](#fips-the-forester) and the [woodcutter](#bruno-and-the-log-stores). Each home takes four logs.
-4. Place additional stores as needed. Momo builds them after both residents move in. Each store takes four logs.
+4. Place a quarry, Pip's hut or more stores. Each costs four logs. Momo reserves the first eight logs for Fips and Bruno.
 
 Momo takes one log at a time from a reachable store and carries it to the site.
 The bar above the scaffolding shows deliveries and construction progress.
@@ -81,7 +87,7 @@ Fips can carry three seedlings. He gets more at home without using your supplies
 He reveals terrain as he walks. The player and Fips each have their own field of view.
 He can cross explored land with a height difference of one level per step.
 He checks the trees and naps when there is no planting to do.
-Saplings grow for 18 simulation seconds. The game supports one cottage per island.
+Saplings grow for 18 simulation seconds. The game supports one cottage per world.
 
 ## Forest district
 
@@ -89,7 +95,7 @@ By default, Fips tends the two rings around his cottage. He plants on each reach
 
 1. Click Fips or his cottage.
 2. Select `Revier festlegen`. Fips waits while you edit the turquoise marks.
-3. Click a tile to add or remove it. Select `Auswahl leeren` to start over or `Ganze Insel` to select the whole island.
+3. Click a tile to add or remove it. Select `Auswahl leeren` to start over or `Alle Felder` to select all available sites, including the fog around explored land.
 4. Select `Übernehmen` to start work or `Abbrechen` to keep the previous district.
 
 You can mark tiles in fog. Fips explores on foot and skips water.
@@ -99,16 +105,16 @@ Removing a mark leaves the tree in place. Apply an empty district to stop automa
 
 ## Bruno and the log stores
 
-1. Plan the `Brunos Hütte` in [the build menu](#momo-the-builder). Bruno moves in when Momo finishes the cabin.
+1. Select `Holzfäller` in [the build menu](#momo-the-builder). Bruno moves in when Momo finishes the cabin.
 2. Click Bruno, his cabin or a store to check his work. Select `Pause machen` to stop him or `Weiterarbeiten` to resume.
 
 Bruno cuts mature trees in [Fips's district](#forest-district). Each swing sequence removes one tree, including in groups of three.
 He carries one log to a reachable store with space. The stock increases when he unloads it.
-Fips replants clearings. All three residents reveal land as they walk.
+Fips replants clearings. All four residents reveal land as they walk.
 
-Each store holds 24 logs. Open `Lager` for the total stock and capacity.
+Each store holds 24 logs and 12 stone blocks. Open `Lager` for the total stock and capacity.
 If all stores are full, Bruno rests at home. Each additional store costs four delivered logs.
-Construction uses the logs when you select a valid site. The new capacity becomes available when construction ends.
+Momo withdraws the logs one at a time at the store. The new capacity becomes available when construction ends.
 
 ## Footpaths
 
@@ -118,13 +124,25 @@ She prefers existing paths. Residents follow the curves of the sand paths in bot
 Each road section counts completed crossings in both directions. Select a tile and open the inspector to read the counts.
 Residents prefer connected roads. A road becomes wider and firmer through its first 32 crossings. The counter keeps increasing.
 Trips to trees and unfinished sites leave the grass intact. Water and steep slopes block routes.
-When the route changes, surviving sections retain their traffic counts.
+When the route changes, surviving sections retain their traffic counts and surface.
+
+## Stone and paving
+
+1. Open `Bauen` and place `Steinbruch` and `Straßenbauer` on empty, reachable land.
+2. Momo builds both sites. The quarry supplies one block every five simulation seconds to a reachable store with space.
+3. Pip moves in when Momo finishes his hut. He chooses the busiest reachable dirt section with at least 12 crossings.
+4. Pip walks to a stocked store and takes one block. He carries it to the section and lays the cobbles.
+
+Residents cross a paved section in 14 ticks instead of 20. Both directions use the same surface.
+Click Pip, either new building or the stone counter to check production and paved sections.
+Select `Pause machen` to pause Pip. The quarry keeps working. Select `Weiterbauen` to resume.
+If terrain edits remove a job, Pip keeps the block for the next eligible section.
 
 ## God Mode
 
-Press `G` or select `Gelände` while playing. The editor shows the whole island.
+Press `G` or select `Gelände` while playing. The editor shows the terrain under the camera, including places you have yet to explore.
 Terrain tools skip buildings. If water or cliffs cut off a resident's route home, the resident returns home with any load.
-Press `G` again to restore the previous fog of war. Your edits stay on the island until you start a new game or quit.
+Press `G` again to restore the previous fog of war. Your edits stay in the world until you start a new game or quit.
 
 1. Choose `1 Feld` for one tile or `7 Felder` for a tile and its six neighbors.
 2. Select a tool. Green outlines show which tiles will change. Red outlines show unchanged tiles. Left-click to apply. A short right-click selects a tile without editing it.
@@ -157,8 +175,9 @@ fpas build --release visual/visual.fpasproj .build/visual-check
 ./.build/visual-check
 ```
 
-The test renders the island, a village built by Momo, the reference scene, a building preview and the forest brush.
-It uses the built-in bitmap font for repeatable results across machines. It compares 4 × 4 pixel averages with five PPM files.
+The test renders the island, a village built by Momo, the reference scene, a building preview, the forest brush, the first paved route, a distant region and the pond by the cottage.
+It renders the pond again with reflections off, then with both effects off. Each switch must produce a visible change.
+It uses the built-in bitmap font for repeatable results across machines. It compares 4 × 4 pixel averages with eight PPM files.
 A frame fails if more than 48 channel samples differ by over 14 levels or the mean absolute difference exceeds 0.5.
 Use `--record` only to replace the comparison images after visual review.
 

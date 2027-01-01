@@ -41,6 +41,12 @@ public type Blend = Model.Blend;
 // One ordered sprite with a pivot, tint, sampling direction and optional clipping.
 public type Quad = Model.Quad;
 
+// Optional microfacet material for mesh vertices.
+public type Material = Model.Material;
+
+// Bounded vertical reflection target for water rays.
+public type Reflection = Model.Reflection;
+
 // One vertex of a textured, vertex-tinted triangle in logical grid pixels.
 public type Vertex = Model.Vertex;
 

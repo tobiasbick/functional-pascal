@@ -95,7 +95,9 @@ begin
   const Tint: G.Color := G.Color(Red := Light, Green := Light, Blue := Light);
   const Q: int32 := Tile.Pos.X;
   const R: int32 := Tile.Pos.Y;
-  const Seed: int32 := 400 + Q * 17 + R * 31 + Q * R * 3;
+  const Hash: int64 := 400 + cast Q as int64 * 17 + cast R as int64 * 31 + cast Q as int64 *
+    cast R as int64 * 3;
+  const Seed: int32 := cast (((Hash mod 988000) + 988000) mod 988000) as int32;
   const Shift: float64 := cast (Seed mod 13 - 6) as float64 * Zoom;
   const Size: float64 := cast (91 + Seed mod 19) as float64 * Zoom;
 

@@ -1,0 +1,137 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Expansion;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Model as M;
+uses Endless.Paths as Paths;
+uses Endless.Reference as Reference;
+uses Endless.Scene as Scene;
+uses Endless.Terrain.Region as Region;
+uses Endless.World as World;
+
+function Act(Current: M.Model; Value: M.Action): M.Model;
+begin
+  return M.Step(
+    Current, Game.Tick(
+      Number := 1,
+      Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)], Keys := Game.Keys()
+    )
+  ).Model;
+end function;
+
+@Test.Fact
+procedure RegionSharesAndSeedsAreIndependentOfTravelOrder();
+begin
+  for Percent: int32 in [15, 25, 35] do
+    var A: Region.Cache := [:];
+    var B: Region.Cache := [:];
+    var Wet: int64 := 0;
+    var High: int64 := 0;
+    discard Region.At(var B, 127, Percent, Tm.Cell(X := 6000, Y := -9200));
+    for X: int32 := -110 to -101 do
+      for Y: int32 := 90 to 99 do
+        const Pos: Tm.Cell := Tm.Cell(X := X, Y := Y);
+        const Tile: Region.Sample := Region.At(var A, 127, Percent, Pos);
+        Assert.Equal(Tile, Region.At(var B, 127, Percent, Pos));
+        if Tile.Level < 0 then
+          Wet := Wet + 1;
+          Assert.Equal(0, Tile.Trees);
+        elsif Tile.Level > 0 then
+          High := High + 1;
+        end if;
+      end for;
+    end for;
+
+    Assert.Equal(1, A.Length());
+    Assert.Equal(cast Percent as int64, Wet);
+    Assert.Equal(30, High);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ALongCameraJumpUsesLocalPickingAndRetainsOnlyExplorationAndEdits();
+begin
+  const View: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1280,
+    720,
+    G.Camera()
+  ).Unwrap();
+  var State: M.Model := Reference.Create();
+  const Count: int64 := State.Island.TotalCount();
+  const Found: int64 := State.Island.DiscoveredCount();
+  const Remote: Tm.Cell := Tm.Cell(X := -10000, Y := 10000);
+  State.Island := World.SetCamera(State.Island, -960000, 440000);
+  Assert.Equal(Some(Remote), World.PickAt(State.Island, View, 640, 360));
+  Assert.Equal(Count, State.Island.TotalCount());
+  Assert.Equal(Found, State.Island.DiscoveredCount());
+  State := Act(State, M.Action.SelectHex(Remote));
+  Assert.Equal(Some(Remote), State.Island.Selected);
+  Assert.IsTrue(State.Island.Tiles[Remote.Id()].Sight = World.Fog.Hidden);
+  State := Act(State, M.Action.ExploreHex(Remote));
+  Assert.IsTrue(State.Island.Tiles[Remote.Id()].Sight = World.Fog.Visible);
+  Assert.IsTrue(State.Island.DiscoveredCount() > Found);
+  Assert.IsTrue(State.Island.TotalCount() <= Count + 127);
+  Assert.IsTrue(S.Prepare(Scene.Draw(State, View), View, 4096).IsOk());
+  State := Act(State, M.Action.ToggleGodMode);
+  const Before: World.HexTile := State.Island.Tiles[Remote.Id()];
+  State := Act(State, M.Action.PaintHex(Remote));
+  State := Act(State, M.Action.ResetCamera);
+  State.Island := World.SetCamera(State.Island, -960000, 440000);
+  Assert.Equal(Before.Elevation + 1, State.Island.Tiles[Remote.Id()].Elevation);
+  State := Act(State, M.Action.UndoTerrain);
+  Assert.Equal(Before, State.Island.Tiles[Remote.Id()]);
+  State.Island.Zoom := World.MinZoom;
+  const Area: World.State := World.InView(State.Island, View);
+  Assert.IsTrue((Area.TotalCount() < 800) and (Remote.Id() in Area.Tiles));
+  Assert.IsTrue(S.Prepare(Scene.Draw(State, View), View, 4096).IsOk());
+end procedure;
+
+@Test.Fact
+procedure ScoutingExtendsPathsAndRoadCountersRemainLocal();
+begin
+  var Map: World.State := World.Create();
+  const A: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  const B: Tm.Cell := Tm.Cell(X := 1, Y := 0);
+  const C: Tm.Cell := Tm.Cell(X := 11, Y := -1);
+  const D: Tm.Cell := Tm.Cell(X := 12, Y := -1);
+  for X: int32 := 0 to 12 do
+    const Pos: Tm.Cell := Tm.Cell(
+      X := X, Y := if X > 5 then
+        -1
+      else
+        0
+      end if
+    );
+    Assert.IsTrue(Pos.Id() in Map.Tiles);
+    Map.Tiles[Pos.Id()] := Map.Tiles[Pos.Id()] with (Elevation := 0, Trees := World.Cover.Bare);
+    World.ScoutAt(var Map, World.Resident.Forester, Pos);
+  end for;
+
+  Assert.Equal(A, Map.Focus);
+  Assert.IsTrue(D.Id() in Paths.Search(Map, A).Parent);
+  for Pos: Tm.Cell in [A, B, C, D] do
+    Map.Tiles[Pos.Id()] := Map.Tiles[Pos.Id()] with (
+      Occupied := true,
+      Entrance := World.Door.Store
+    );
+  end for;
+
+  Paths.Rebuild(var Map);
+  Assert.IsTrue(Paths.Linked(Map, A, B) and Paths.Linked(Map, C, D));
+  Paths.Cross(var Map, D, C);
+  Paths.Pave(var Map, C, D);
+  Assert.Equal(1, Paths.Traffic(Map, C, D));
+  Assert.Equal(0, Paths.Traffic(Map, A, B));
+  Assert.IsFalse(Paths.Paved(Map, A, B));
+end procedure;
+
+end unit;
+

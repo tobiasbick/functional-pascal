@@ -78,11 +78,11 @@ begin
   end for;
 end procedure;
 
-function CountTrees(Island: World.State): int64;
+function PlantedTrees(Island: World.State): int64;
 begin
   var Count: int64 := 0;
   for Id: int64 in Island.Tiles do
-    if Island.Tiles[Id].Trees <> World.Cover.Bare then
+    if Island.Tiles[Id].PlantedAt >= 0 then
       Count := Count + 1;
     end if;
   end for;
@@ -142,13 +142,13 @@ begin
   end for;
 
   Assert.IsTrue(Refilled and Napped);
-  Assert.Equal(15, CountTrees(State.Island));
+  Assert.Equal(15, PlantedTrees(State.Island));
   Assert.IsTrue(State.Keeper.Patrol > 0);
   for Id: int64 in State.Island.Tiles do
     const Tile: World.HexTile := State.Island.Tiles[Id];
-    if Tile.Trees <> World.Cover.Bare then
+    if Tile.PlantedAt >= 0 then
       Assert.IsTrue(World.IslandGrid().Distance(Tile.Pos, Origin()) <= 2);
-      Assert.IsTrue(Tile.PlantedAt >= 0);
+      Assert.IsTrue(Tile.Trees <> World.Cover.Bare);
     end if;
   end for;
 
@@ -156,9 +156,9 @@ begin
   State := Act(State, M.Action.ToggleGodMode);
   State := Act(State, M.Action.ChooseTool(Editor.Tool.Clear));
   State := Act(State, M.Action.PaintHex(Cut));
-  Assert.Equal(15 - 1, CountTrees(State.Island));
+  Assert.Equal(15 - 1, PlantedTrees(State.Island));
   Run(var State, 900);
-  Assert.Equal(15, CountTrees(State.Island));
+  Assert.Equal(15, PlantedTrees(State.Island));
   Assert.IsTrue(State.Island.Tiles[Cut.Id()].Trees = World.Cover.Tree);
 end procedure;
 
@@ -173,14 +173,14 @@ begin
   Assert.IsTrue(State.Keeper.Doing = F.Phase.Restocking);
   Assert.IsTrue(State.Keeper.Order = F.Job.Plant);
   Run(var State, 130);
-  Assert.Equal(0, CountTrees(State.Island));
+  Assert.Equal(0, PlantedTrees(State.Island));
   Run(var State, 110);
   Assert.IsTrue(State.Island.Tiles[Target.Id()].Trees = World.Cover.Tree);
   Assert.Equal(2, State.Keeper.Stock);
   Assert.IsTrue(State.Keeper.Order = F.Job.Tend);
   State := Act(State, M.Action.ForesterJob(F.Job.Wait));
   Run(var State, 600);
-  Assert.Equal(1, CountTrees(State.Island));
+  Assert.Equal(1, PlantedTrees(State.Island));
   Assert.IsTrue(State.Keeper.Doing = F.Phase.Waiting);
   State := Act(State, M.Action.ForesterJob(F.Job.Home));
   Run(var State, 40);
@@ -188,7 +188,7 @@ begin
   Assert.IsTrue(State.Keeper.Doing = F.Phase.Restocking);
   State := Act(State, M.Action.ForesterJob(F.Job.Tend));
   Run(var State, 300);
-  Assert.IsTrue(CountTrees(State.Island) > 1);
+  Assert.IsTrue(PlantedTrees(State.Island) > 1);
 end procedure;
 
 @Test.Fact
@@ -252,7 +252,12 @@ begin
   const B: S.Scene := Scene.Draw(State, Screen());
   var Found: boolean := false;
   for I: int64 := 0 to A.Triangles.Length() - 1 do
-    if A.Triangles[I].Asset = Assets.GroveName then
+    if (A.Triangles[
+      I
+    ].Asset = Assets.GroveName) and (A.Triangles[
+      I
+    ].A.Ray.Aspect = 0.0) and (A.Triangles[I].A.Tint.Alpha = 1.0)
+    then
       Assert.IsTrue(A.Triangles[I].A.X <> B.Triangles[I].A.X);
       Assert.IsTrue(A.Triangles[I].C.X = B.Triangles[I].C.X);
       Assert.IsTrue(A.Triangles[I].C.Y = B.Triangles[I].C.Y);
@@ -287,7 +292,7 @@ begin
   Assert.Equal(Stride, State.Keeper.Age);
   State := Act(State, M.Action.ForesterTarget(Tm.Cell(X := 0, Y := 1)));
   Assert.IsTrue(State.Keeper.Message = F.Notice.NeedLand);
-  Assert.Equal(0, CountTrees(State.Island));
+  Assert.Equal(0, PlantedTrees(State.Island));
   State := Act(State, M.Action.ForesterTarget(Tm.Cell(X := -1, Y := 1)));
   Assert.IsTrue(State.Keeper.Order = F.Job.Plant);
   Assert.Equal(0, State.Keeper.Attention);
@@ -361,7 +366,7 @@ begin
   State := Press(State, 'district-clear');
   State := Press(State, 'district-apply');
   Run(var State, 600);
-  Assert.Equal(0, CountTrees(State.Island));
+  Assert.Equal(0, PlantedTrees(State.Island));
   Assert.IsTrue(State.Keeper.Pos = Origin());
 end procedure;
 
@@ -387,7 +392,7 @@ begin
   Run(var State, 200);
   Assert.IsTrue(State.Island.Tiles[Far.Id()].Trees = World.Cover.Tree);
   Assert.IsTrue(State.Island.Tiles[Far.Id()].Sight = World.Fog.Explored);
-  Assert.Equal(1, CountTrees(State.Island));
+  Assert.Equal(1, PlantedTrees(State.Island));
 
   State := Press(State, 'forester-district');
   State := Press(State, 'district-clear');
@@ -398,21 +403,27 @@ begin
   State := Act(State, M.Action.PaintHex(Far));
   Run(var State, 800);
   Assert.IsTrue(State.Island.Tiles[Far.Id()].Trees = World.Cover.Bare);
-  Assert.Equal(1, CountTrees(State.Island));
+  Assert.Equal(1, PlantedTrees(State.Island));
 end procedure;
 
 @Test.Fact
-procedure WholeIslandAssignmentReachesEveryDryTileAndNeverPlantsInWater();
+procedure FullDistrictReachesEveryAssignedDryTileAndNeverPlantsInWater();
 begin
   var State: M.Model := Settled(M.Model(Mode := M.ScreenMode.Playing));
   State := Press(State, 'forester-district');
   State := Press(State, 'district-all');
   State := Press(State, 'district-apply');
   Run(var State, 20000);
-  Assert.Equal(67, CountTrees(State.Island));
+  Assert.Equal(67, PlantedTrees(State.Island));
   for Id: int64 in State.Island.Tiles do
     const Tile: World.HexTile := State.Island.Tiles[Id];
-    Assert.IsTrue((Tile.Trees = World.Cover.Bare) = (Tile.Occupied or (Tile.Elevation < 0)));
+    Assert.IsTrue(
+      (Tile.PlantedAt >= 0) = ((Id in State.Keeper.Sites) and not Tile.Occupied
+        and (Tile.Elevation >= 0))
+    );
+    if Tile.Elevation < 0 then
+      Assert.IsTrue(Tile.Trees = World.Cover.Bare);
+    end if;
   end for;
 
   State := Press(State, 'forester-district');

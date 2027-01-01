@@ -8,9 +8,9 @@ uses Std.Graphics as G;
 uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
-uses Endless.Forester as F;
 uses Endless.Lighting as Light;
 uses Endless.Lumber as L;
+uses Endless.Paths as Paths;
 uses Endless.Residents as R;
 uses Endless.World as World;
 
@@ -43,7 +43,10 @@ begin
   var Py: float64 := R.FootY(Work.Pos, Island);
   var Left: boolean := false;
   if Work.Doing = L.Phase.Walking then
-    const T: float64 := cast Work.Age as float64 / cast F.WalkTicks as float64;
+    const T: float64 := Math.Min(
+      1.0,
+      cast Work.Age as float64 / cast Paths.Duration(Island, Work.Pos, Work.Next) as float64
+    );
     R.Stride(Island, Work.Pos, Work.Next, T, 2.8, var Px, var Py, var Left);
   elsif Work.Doing = L.Phase.Chopping then
     Px := Px - 12.0;
@@ -120,6 +123,24 @@ begin
   for Id: int64 in Work.Stores do
     const Store: L.Depot := Work.Stores[Id];
     Building(var Frame, Island, Store.Pos, Index, X, Y, Tick);
+    if Store.Stones > 0 then
+      const Scale: float64 := Island.Zoom;
+      const Width: float64 := World.HouseSize(Island, Store.Pos);
+      const Size: float64 := 21.0 + cast Store.Stones as float64;
+      Frame.Items := Frame.Items + [
+        S.Sprite(
+          Id := Index + 1000,
+          Ground := Some(1),
+          Asset := Assets.StoneName,
+          Source := Assets.StoneFrame(2),
+          Destination := R.Box(
+            X + (World.LocalCenterX(Store.Pos.X, Store.Pos.Y) + Width * 0.32) * Scale,
+            Y + (R.FootY(Store.Pos, Island) + 4.0) * Scale, Size * Scale, 0.93
+          )
+        )
+      ];
+    end if;
+
     Index := Index + 1;
   end for;
 

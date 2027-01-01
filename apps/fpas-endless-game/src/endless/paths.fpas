@@ -2,6 +2,7 @@
 
 unit Endless.Paths;
 
+uses Std.Collections.ArrayList as List;
 uses Std.Collections.PriorityQueue as Heap;
 uses Std.Game.Tilemap as Tm;
 
@@ -35,29 +36,55 @@ end function;
 // Packed earth reaches its final width here. Traffic keeps counting.
 public const FullWear: int64 := 32;
 
-function Index(Pos: Tm.Cell): int64;
-begin
-  const Side: int64 := 2 * cast World.IslandRadius as int64 + 1;
-  return cast (Pos.Y + World.IslandRadius) as int64 * Side + cast (Pos.X +
-    World.IslandRadius) as int64;
-end function;
-
+// Pack the smaller endpoint and one of its three forward directions.
+// Camera coordinates fit in int32 pixels, leaving ample headroom in the cell ID.
 function Edge(A: Tm.Cell; B: Tm.Cell): int64;
 begin
-  const Side: int64 := 2 * cast World.IslandRadius as int64 + 1;
-  const Left: int64 := Index(A);
-  const Right: int64 := Index(B);
-  return if Left < Right then
-    Left * Side * Side + Right
-  else
-    Right * Side * Side + Left
+  if A.Id() > B.Id() then
+    return Edge(B, A);
   end if;
+  const Direction: int64 := if A.Y = B.Y then
+    0
+  elsif A.X = B.X then
+    1
+  else
+    2
+  end if;
+  return A.Id() * 3 + Direction;
 end function;
 
 // Return whether a walkable road links A and B on Island, even before its first use.
 public function Linked(Island: World.State; A: Tm.Cell; B: Tm.Cell): boolean;
 begin
   return (Island.Roads.Length() > 0) and CanStep(Island, A, B) and (Edge(A, B) in Island.Roads);
+end function;
+
+// Return whether the road between A and B on Island has a stone surface.
+public function Paved(Island: World.State; A: Tm.Cell; B: Tm.Cell): boolean;
+begin
+  return Linked(Island, A, B) and Island.Roads[Edge(A, B)].Paved;
+end function;
+
+// Surface a linked section from A to B on Island without changing its traffic count.
+public procedure Pave(var Island: World.State; A: Tm.Cell; B: Tm.Cell);
+requires Linked(Island, A, B);
+begin
+  const Key: int64 := Edge(A, B);
+  Island.Roads[Key] := Island.Roads[Key] with (Paved := true);
+end procedure;
+
+// Ticks for one step on grass or a dirt road.
+public const DirtTicks: int32 := 20;
+
+// Return the time in ticks for a resident to walk from A to B on Island.
+public function Duration(Island: World.State; A: Tm.Cell; B: Tm.Cell): int32;
+ensures (Ticks: int32): Ticks > 0;
+begin
+  return if Paved(Island, A, B) then
+    14
+  else
+    DirtTicks
+  end if;
 end function;
 
 // Return whether Pos belongs to any road on Island.
@@ -121,18 +148,23 @@ begin
   return (A.Cost < B.Cost) or ((A.Cost = B.Cost) and (A.Sequence < B.Sequence));
 end function;
 
-// A fresh road is preferable to a shortcut over grass. At forks, packed earth wins.
+// Builders lay a stable network even when traffic or paving changes. Walkers prefer stone.
 function StepCost(Island: World.State; A: Tm.Cell; B: Tm.Cell; Laying: boolean): int64;
 begin
   const Key: int64 := Edge(A, B);
   if Key in Island.Roads then
+    if Laying then
+      return 3;
+    end if;
     const N: int64 := Island.Roads[Key].Passes;
-    return if N >= FullWear then
+    return if Island.Roads[Key].Paved then
       1
-    elsif N >= FullWear div 4 then
+    elsif N >= FullWear then
       2
-    else
+    elsif N >= FullWear div 4 then
       3
+    else
+      4
     end if;
   end if;
 
@@ -150,7 +182,7 @@ begin
     end if);
   end if;
 
-  return 3 * Island.TotalCount() + 1;
+  return 4 * Island.TotalCount() + 1;
 end function;
 
 function Find(Island: World.State; Origin: Tm.Cell; Laying: boolean): Routes;
@@ -159,6 +191,7 @@ begin
   var Map: Routes := Routes(Parent := [Origin.Id(): Origin]);
   var Costs: dict of int64 to int64 := [Origin.Id(): 0];
   var Queue: Heap.Queue of [Candidate] := Heap.Empty(Before);
+  var Cells: List.Buffer of [Tm.Cell] := List.Empty();
   var Sequence: int64 := 0;
   Heap.Push(var Queue, Candidate(Pos := Origin, Cost := 0, Sequence := 0));
   while Heap.Length(Queue) > 0 do
@@ -167,7 +200,7 @@ begin
       continue;
     end if;
 
-    Map.Cells := Map.Cells + [Here.Pos];
+    List.Append(var Cells, Here.Pos);
     for Pos: Tm.Cell in Grid.Neighbors(Here.Pos) do
       if not CanStep(Island, Here.Pos, Pos) then
         continue;
@@ -196,6 +229,7 @@ begin
     end for;
   end while;
 
+  Map.Cells := List.Finish(Cells);
   return Map;
 end function;
 
@@ -272,13 +306,15 @@ begin
 
   const Grid: Tm.Grid := World.IslandGrid();
   var Best: option of [Tm.Cell] := None;
-  var Distance: int64 := 2 * cast World.IslandRadius as int64 + 1;
+  var Distance: int64 := 9223372036854775807;
   for Pos: Tm.Cell in Reach.Cells do
     for Near: Tm.Cell in Grid.Neighbors(Pos) do
       if (Near.Id() in Island.Tiles) and (Island.Tiles[Near.Id()].Sight = World.Fog.Hidden) then
         for Goal: Tm.Cell in Unseen do
           const D: int64 := Grid.Distance(Pos, Goal);
-          if D < Distance then
+          // A sealed site must not send a resident around an endless frontier.
+          // Outside the local search area each move must approach the target.
+          if (D < Distance) and ((D <= 4) or (D < Grid.Distance(Reach.Cells[0], Goal))) then
             Distance := D;
             Best := Some(Pos);
           end if;

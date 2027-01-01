@@ -8,8 +8,8 @@ uses Endless.Forester.District as District;
 uses Endless.Paths as Paths;
 uses Endless.World as World;
 
-// Duration of one hex crossing in simulation ticks.
-public const WalkTicks: int32 := 20;
+// Duration of an unpaved crossing in simulation ticks.
+public const WalkTicks: int32 := Paths.DirtTicks;
 
 // Seedlings in a full bag.
 public const Capacity: int32 := 3;
@@ -348,7 +348,7 @@ begin
     when Phase.Ready:
       Plan(var F, Island);
     when Phase.Walking:
-      if F.Age >= WalkTicks then
+      if F.Age >= Paths.Duration(Island, F.Pos, F.Next) then
         Paths.Cross(var Island, F.Pos, F.Next);
         F.Pos := F.Next;
         World.ScoutAt(var Island, World.Resident.Forester, F.Pos);

@@ -11,10 +11,11 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | [main.fpas](../src/main.fpas) | Parse CLI flags, load assets, route mouse hex picks and WASD/arrow panning, and launch the window. |
 | [composition.fpas](../src/endless/composition.fpas) | Order shadows, terrain details, trees, buildings and residents by their ground positions. |
 | [scene/title.fpas](../src/endless/scene/title.fpas) | Draw the title screen. |
+| [scene/optics.fpas](../src/endless/scene/optics.fpas) | Assign material parameters and select reflection targets for each water triangle. |
 | [scene/surface.fpas](../src/endless/scene/surface.fpas) | Draw the island, shorelines, grass and clouds. |
 | [menu/blueprints.fpas](../src/endless/menu/blueprints.fpas) | Draw building outlines and brush marks. |
 | [menu/ornaments.fpas](../src/endless/menu/ornaments.fpas) | Make button frames and selection marks. |
-| [visual/main.fpas](../visual/main.fpas) | Compare five rendered scenes with the images in the [visual test project](../visual/visual.fpasproj). |
+| [visual/main.fpas](../visual/main.fpas) | Compare eight rendered scenes with the images in the [visual test project](../visual/visual.fpasproj). |
 | [lighting.fpas](../src/endless/lighting.fpas) | Bake ground shadows, selection rings, brush outlines and bloom masks. Place light over each lantern. |
 | [menu/enamel.fpas](../src/endless/menu/enamel.fpas) | Shade rounded corners, wood trim and button states for the nine-slice atlas. |
 | [menu/art.fpas](../src/endless/menu/art.fpas) | Select tools, building illustrations and illustrated portrait badges. |
@@ -35,6 +36,10 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | [lumber.fpas](../src/endless/lumber.fpas) | Handle tree maturity, cutting, delivery and storage capacity. |
 | [lumber/view.fpas](../src/endless/lumber/view.fpas) | Draw Bruno, the cabin and the log stores. |
 | [menu/lumber.fpas](../src/endless/menu/lumber.fpas) | Show job status and stock. |
+| [stone.fpas](../src/endless/stone.fpas) | Deliver stone to reachable stores and assign the busiest eligible road section to Pip. |
+| [stone/view.fpas](../src/endless/stone/view.fpas) | Draw the quarry, hut and Pip's walking, carrying and paving poses. |
+| [menu/stone.fpas](../src/endless/menu/stone.fpas) | Show stone reserves, production and road work. |
+| [tests/stone.fpas](../tests/stone.fpas) | Check storage, site order, route changes, paving, speed and controls. |
 | [tests/lumber.fpas](../tests/lumber.fpas) | Check harvesting, deliveries, capacity, construction costs, footpaths and worker controls. |
 | [forester/view.fpas](../src/endless/forester/view.fpas) | Draw the cottage and resident and expose their screen rectangles for clicks. |
 | [menu/forester.fpas](../src/endless/menu/forester.fpas) | Show activity, seedling count and commands. |
@@ -45,9 +50,11 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | [reference.fpas](../src/endless/reference.fpas) | Set the camera, terrain, paths, stores and residents for the paused village. |
 | [tests/reference.fpas](../tests/reference.fpas) | Check the opening layout, road visibility and Bruno's first delivery after play resumes. |
 | [model.fpas](../src/endless/model.fpas) | Define `ScreenMode`, `Model`, `Settings`, `Action`, save-slot metadata, and deterministic tick updates. |
+| [terrain/region.fpas](../src/endless/terrain/region.fpas) | Generate a repeatable 10 × 10 region from the seed, region coordinates and water share. |
+| [tests/expansion.fpas](../tests/expansion.fpas) | Check distant picking, editing, region generation, exploration and separate road counters. |
 | [terrain.fpas](../src/endless/terrain.fpas) | Generate connected land, water and walkable hills from a seed and water percentage. |
 | [tests/terrain.fpas](../tests/terrain.fpas) | Check elevation shares, seed replay, settings and paths across generated land. |
-| [world.fpas](../src/endless/world.fpas) | Define the radius-5 `Shape.Flat` grass hex island (91 tiles), joint player and resident sight, and camera clamping. |
+| [world.fpas](../src/endless/world.fpas) | Track explored terrain, player and resident sight, camera movement and the visible hex window. |
 | [theme.fpas](../src/endless/theme.fpas) | Combine the nine-slice parchment skin, colors and selected typeface in `Std.Game.Ui.Theme`. |
 | [scenery.fpas](../src/endless/scenery.fpas) | Place shrubs, wildflowers and stones on visible tiles. |
 | [scene.fpas](../src/endless/scene.fpas) | Build the title scene or the playing hex-island scene with fog of war and wind-swaying grass tufts. |
@@ -57,7 +64,28 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | [menu/bitmap.fpas](../src/endless/menu/bitmap.fpas) | Convert labels, tips and list rows to printable ASCII for bitmap display. |
 | [tests/menu.fpas](../tests/menu.fpas) | Verify simulation ticks, settings limits, title dialogs, asset loading, and title animations headlessly. |
 | [tests/typography.fpas](../tests/typography.fpas) | Check coverage, text bounds, centered buttons, tips, title bars, list rows and sprite counts in both languages and sizes. |
-| [tests/world.fpas](../tests/world.fpas) | Verify the 91-hex island, fog-of-war transitions, camera clamping, wind sway, map picking, and HUD layout. |
+| [tests/world.fpas](../tests/world.fpas) | Verify the starting valley, fog, camera movement, wind, map picking and HUD layout. |
+
+## World generation
+
+The first 91 hexes form the starting valley. The world keeps terrain that players or residents explore, select or edit.
+Each sight source reveals a surrounding ring and keeps one more hidden ring for route planning.
+The renderer builds a temporary window around the camera. Moving the camera alone leaves exploration unchanged.
+
+The editor samples each new region from the world seed. Region boundaries use floor division, including at negative coordinates.
+Dry border cells connect neighboring regions. Exploration and brush strokes retain existing edits and building entrances.
+Each road key combines the smaller endpoint ID with one of three forward directions.
+
+## Lighting and reflections
+
+The island uses one material per surface. Rock and paving have stronger relief than grass and fabric.
+The GPU estimates surface normals from the painted texture. Water uses two moving wave phases in world coordinates.
+The phases stay aligned when you move or zoom the camera.
+
+For each water triangle, the game selects nearby upright trees, buildings and residents.
+It submits the candidates from far to near. The fragment shader traces a reflected ray against each candidate plane.
+The texture alpha leaves gaps between branches and around roofs. Water props and foam draw over the result.
+The ray pass uses the same visible cards as the main scene and adds no picking regions.
 
 ## Font selection
 
@@ -71,7 +99,7 @@ The font uses a signed distance field. The game increases stroke weight without 
 `Assets.LoadAll` and `Theme.Cozy` use the same selection. The simulation owns no font data.
 If loading fails, the game omits the texture and uses a bitmap scale of two. Display substitutions leave saved names unchanged.
 The desktop uploads its bitmap for text and solid fills in either case.
-With `--once`, expect 36 uploads with a local font or 35 with the bitmap alone.
+With `--once`, expect 38 uploads with a local font or 37 with the bitmap alone.
 
 ## Assets
 
@@ -88,6 +116,7 @@ The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty as
 - `assets/mist.png` covers the edge of the explored land.
 - `assets/frames.png` supplies the supply counter, dock and resident card.
 - `assets/carriers.png` supplies the walking poses with logs.
+- `assets/stone.png` contains the quarry, hut, stone stack and six poses for Pip. The renderer samples three rows of three cells.
 - `assets/momo.png` contains eight poses for the builder in two rows of four `443×443` cells.
 - `assets/builder.png` contains the workshop and scaffolding in two `887×887` cells.
 - `assets/bruno.png` contains eight poses for the woodcutter. Each cell measures `443×443` pixels.
@@ -101,14 +130,15 @@ The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty as
 
 ## Controls
 
-- On the start screen, `Neues Spiel` enters the live grass hex island.
+- On the start screen, `Neues Spiel` starts a new world.
 - Press `G` to toggle [God Mode](../README.md#god-mode). The editor uses the actual terrain height for picking, including previously hidden tiles.
 - Choose sites for [Momo to build](../README.md#momo-the-builder) from the `Bauen` window.
-- Build [Bruno's cabin and storage](../README.md#bruno-and-the-log-stores) to start deliveries. All three residents share [footpaths](../README.md#footpaths).
+- Build [Bruno's cabin and storage](../README.md#bruno-and-the-log-stores) to start deliveries. All four residents share [footpaths](../README.md#footpaths).
+- Place a [quarry and Pip's hut](../README.md#stone-and-paving) to start automatic paving.
 - Use [the forest district controls](../README.md#forest-district) to mark sites for automatic planting.
 - Outside God Mode, left-click selects a hex tile when no command is active.
 - Clicking the selected hex again (or a short right-click) moves fog-of-war sight there.
-- Right-click drag, `WASD`, or arrow keys pan the camera. The mouse wheel zooms.
+- Right-click drag, `WASD`, or arrow keys pan the camera. The mouse wheel zooms. Press `H` to return to the start.
 - `Space` pauses or resumes. `Escape` opens the draggable pause dialog.
 - Floating windows (`Lager`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the dock or the magnifier.
 

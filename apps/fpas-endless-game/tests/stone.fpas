@@ -1,0 +1,284 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Stone;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Assets as Assets;
+uses Endless.Builder as B;
+uses Endless.Hud as Hud;
+uses Endless.Lumber as L;
+uses Endless.Menu.State as Menu;
+uses Endless.Menu.View as View;
+uses Endless.Model as M;
+uses Endless.Paths as Paths;
+uses Endless.Scene as Scene;
+uses Endless.Stone as Stone;
+uses Endless.Theme as Theme;
+uses Endless.World as World;
+
+function Cell(X: int32; Y: int32): Tm.Cell;
+begin
+  return Tm.Cell(X := X, Y := Y);
+end function;
+
+procedure Act(var State: M.Model; Value: M.Action);
+begin
+  State := M.Step(
+    State, Game.Tick(
+      Number := 1,
+      Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)], Keys := Game.Keys()
+    )
+  ).Model;
+end procedure;
+
+procedure Run(var State: M.Model; Count: int32);
+begin
+  for I: int32 := 1 to Count do
+    State := M.Step(State, Game.Tick(Number := 1, Actions := [], Keys := Game.Keys())).Model;
+  end for;
+end procedure;
+
+procedure Place(var State: M.Model; Building: B.Kind; Pos: Tm.Cell);
+begin
+  Act(var State, M.Action.PlanSite(Building));
+  Act(var State, M.Action.PlaceSite(Pos));
+end procedure;
+
+function Street(): M.Model;
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  const A: Tm.Cell := Cell(-1, 0);
+  const Depot: Tm.Cell := Cell(1, 0);
+  State.Island.Tiles[A.Id()] := State.Island.Tiles[A.Id()] with (
+    Occupied := true,
+    Entrance := World.Door.Paver
+  );
+  State.Island.Tiles[Depot.Id()] := State.Island.Tiles[Depot.Id()] with (
+    Occupied := true,
+    Entrance := World.Door.Store
+  );
+  State.Crew := Stone.State(Home := Some(A), Pos := A, Next := A);
+  State.Timber.Stores[Depot.Id()] := L.Depot(Pos := Depot, Logs := 3, Stones := 1);
+  Paths.Rebuild(var State.Island);
+  return State;
+end function;
+
+procedure Traffic(var State: M.Model; A: Tm.Cell; Count: int64);
+begin
+  for I: int64 := 1 to Count do
+    Paths.Cross(var State.Island, A, Cell(0, 0));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure QuarryStopsAtCapacityAndCannotShipAcrossCliffs();
+begin
+  var State: M.Model := Street();
+  const Pit: Tm.Cell := Cell(0, 1);
+  const Depot: Tm.Cell := Cell(1, 0);
+  State.Crew.Quarry := Some(Pit);
+  State.Crew.Paused := true;
+  State.Island.Tiles[Pit.Id()] := State.Island.Tiles[Pit.Id()] with (
+    Occupied := true,
+    Entrance := World.Door.Quarry
+  );
+  State.Island.Tiles[Depot.Id()].Elevation := 3;
+  Paths.Rebuild(var State.Island);
+  Run(var State, Stone.CutTicks);
+  Assert.Equal(1, State.Timber.Stone());
+  Assert.IsTrue(State.Crew.Stalled);
+  State.Island.Tiles[Depot.Id()].Elevation := 0;
+  Paths.Rebuild(var State.Island);
+  Run(var State, Stone.CutTicks - 1);
+  Assert.Equal(1, State.Timber.Stone());
+  Run(var State, 1);
+  Assert.Equal(2, State.Timber.Stone());
+  Run(var State, Stone.CutTicks * 12);
+  Assert.Equal(L.StoneCapacity, State.Timber.Stone());
+  Assert.Equal(3, State.Timber.Wood());
+  Assert.IsTrue(State.Crew.Stalled);
+end procedure;
+
+@Test.Fact
+procedure PipFetchesOneStoneForTheBusiestSegmentAndKeepsTheCounter();
+begin
+  var State: M.Model := Street();
+  const A: Tm.Cell := Cell(-1, 0);
+  const Middle: Tm.Cell := Cell(0, 0);
+  const Depot: Tm.Cell := Cell(1, 0);
+  Traffic(var State, A, Stone.Threshold - 1);
+  Run(var State, 80);
+  Assert.Equal(1, State.Timber.Stone());
+  Assert.IsTrue(State.Crew.Pos = A);
+  Traffic(var State, A, 10);
+  Traffic(var State, Depot, Stone.Threshold);
+  for I: int32 := 1 to 150 do
+    Run(var State, 1);
+    if State.Crew.Carrying then
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(State.Crew.Carrying and (State.Crew.Pos = Depot));
+  Assert.Equal(0, State.Timber.Stone());
+  Assert.IsFalse(Paths.Paved(State.Island, A, Middle));
+  Act(var State, M.Action.TogglePaver);
+  Run(var State, 80);
+  Assert.IsTrue(State.Crew.Carrying);
+  Act(var State, M.Action.TogglePaver);
+  Run(var State, 200);
+  Assert.IsTrue(Paths.Paved(State.Island, Middle, A));
+  Assert.IsFalse(Paths.Paved(State.Island, Depot, Middle));
+  Assert.Equal(3, State.Timber.Wood());
+  Assert.IsTrue(
+    Paths.Duration(State.Island, A, Middle) < Paths.Duration(State.Island, Middle, Depot)
+  );
+  const Before: int64 := Paths.Traffic(State.Island, A, Middle);
+  Assert.IsTrue(Before > Stone.Threshold);
+  Paths.Rebuild(var State.Island);
+  Assert.IsTrue(Paths.Paved(State.Island, A, Middle));
+  Assert.Equal(Before, Paths.Traffic(State.Island, A, Middle));
+  const Screen: G.Viewport := G.Cover(Assets.Graphics().Size, 1280, 720, G.Camera()).Unwrap();
+  var Seen: boolean := false;
+  for Face: S.Face in Scene.Draw(State, Screen).Triangles do
+    if Face.Asset = Assets.PavingName then
+      Seen := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(Seen);
+end procedure;
+
+@Test.Fact
+procedure FloodingReservesTheCarriedBlockForTheNextRealRoad();
+begin
+  var State: M.Model := Street();
+  Traffic(var State, Cell(-1, 0), Stone.Threshold);
+  for I: int32 := 1 to 150 do
+    Run(var State, 1);
+    if State.Crew.Carrying then
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(State.Crew.Carrying);
+  State.Island.Tiles[Cell(0, 0).Id()].Elevation := -1;
+  Paths.Rebuild(var State.Island);
+  Stone.TerrainChanged(var State.Crew, var State.Island);
+  Run(var State, 160);
+  Assert.IsTrue(State.Crew.Carrying);
+  Assert.Equal(0, State.Timber.Stone());
+  for Key: int64 in State.Island.Roads do
+    Assert.IsFalse(State.Island.Roads[Key].Paved);
+  end for;
+
+  State.Island.Tiles[Cell(0, 0).Id()].Elevation := 0;
+  Paths.Rebuild(var State.Island);
+  Stone.TerrainChanged(var State.Crew, var State.Island);
+  Traffic(var State, Cell(-1, 0), Stone.Threshold);
+  Run(var State, 160);
+  Assert.IsTrue(Paths.Paved(State.Island, Cell(-1, 0), Cell(0, 0)));
+  Assert.IsFalse(State.Crew.Carrying);
+  Assert.Equal(0, State.Timber.Stone());
+  Act(var State, M.Action.StartNewGame);
+  Assert.IsTrue((State.Crew.Home is None) and not State.Crew.Carrying);
+end procedure;
+
+@Test.Fact
+procedure NewSitesCannotUseTheLogsReservedForTheFirstTwoHomes();
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  Place(var State, B.Kind.Quarry, Cell(-1, 0));
+  Place(var State, B.Kind.Paver, Cell(0, 1));
+  Place(var State, B.Kind.Workshop, Cell(0, 0));
+  Place(var State, B.Kind.Store, Cell(1, 0));
+  Run(var State, 340);
+  Assert.Equal(2 * B.Cost, State.Timber.Wood());
+  Assert.IsTrue((State.Crew.Home is None) and (State.Crew.Quarry is None));
+  Assert.Equal(2, State.Builder.Sites.Length());
+end procedure;
+
+@Test.Fact
+procedure TheQuarryUsesTheNextAvailableStoreAndRespectsGamePause();
+begin
+  var State: M.Model := Street();
+  const Pit: Tm.Cell := Cell(0, 1);
+  const Full: Tm.Cell := Cell(1, 0);
+  const Extra: Tm.Cell := Cell(0, -1);
+  State.Island.Tiles[Pit.Id()] := State.Island.Tiles[Pit.Id()] with (
+    Occupied := true,
+    Entrance := World.Door.Quarry
+  );
+  State.Island.Tiles[Extra.Id()] := State.Island.Tiles[Extra.Id()] with (
+    Occupied := true,
+    Entrance := World.Door.Store
+  );
+  State.Timber.Stores[Full.Id()].Stones := L.StoneCapacity;
+  State.Timber.Stores[Extra.Id()] := L.Depot(Pos := Extra);
+  State.Crew.Quarry := Some(Pit);
+  Paths.Rebuild(var State.Island);
+  Act(var State, M.Action.SetSpeed(0));
+  Run(var State, Stone.CutTicks);
+  Assert.Equal(L.StoneCapacity, State.Timber.Stone());
+  Act(var State, M.Action.SetSpeed(1));
+  Run(var State, Stone.CutTicks);
+  Assert.Equal(1, State.Timber.Stores[Extra.Id()].Stones);
+  Assert.Equal(L.StoneCapacity, State.Timber.Stores[Full.Id()].Stones);
+end procedure;
+
+@Test.Fact
+procedure ConstructionCardsAndPipPanelRouteTheirActions();
+begin
+  const State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  const Screen: G.Viewport := G.Cover(Assets.Graphics().Size, 1280, 720, G.Camera()).Unwrap();
+  const Local: Ui.State := Ui.State(Panels := [Hud.WinBuild: true]);
+  const Layout: Ui.Layout := Ui.Arrange(
+    View.Build(State, Local, Screen, Theme.Cozy(None)),
+    Screen,
+    Local
+  ).Unwrap();
+  Assert.Equal('Strassenbauer', Layout.Nodes['build-paver-title'].Spec.Text);
+  Assert.Equal('Holzfaeller', Layout.Nodes['build-cabin-title'].Spec.Text);
+  const Batch: S.Batch := S.Prepare(Scene.Draw(State, Screen), Screen, 4096).Unwrap();
+  const Display: S.Display := S.Display(View := Screen, Mapping := Batch.Mapping);
+  for Id: string in ['build-quarry', 'build-paver'] do
+    const Box: G.Rect := Layout.Nodes[Id].Box;
+    Assert.Equal(Id, Layout.Hit(Box.X + Box.Width div 2, Box.Y + Box.Height div 2));
+    const Action: option of [M.Action] := Menu.Handle(
+      Ui.Signal.Activate(Id),
+      Local,
+      State,
+      Display
+    ).Action;
+    Assert.IsTrue(
+      Action = Some(
+        M.Action.PlanSite(
+          if Id = 'build-quarry' then
+            B.Kind.Quarry
+          else
+            B.Kind.Paver
+          end if
+        )
+      )
+    );
+  end for;
+
+  Assert.IsTrue(
+    Menu.Handle(
+      Ui.Signal.Activate('pip-toggle'),
+      Local,
+      State,
+      Display
+    ).Action is Some(M.Action.TogglePaver)
+  );
+end procedure;
+
+end unit;
+

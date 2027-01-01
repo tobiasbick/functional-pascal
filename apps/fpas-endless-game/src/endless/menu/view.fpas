@@ -37,6 +37,11 @@ public const BtnEffectsUp: string := 'btn-effects-up';
 public const BtnToggleVSync: string := 'btn-toggle-vsync';
 public const BtnToggleGrid: string := 'btn-toggle-grid';
 
+// Toggle world material lighting.
+public const BtnPbr: string := 'btn-pbr';
+// Toggle ray-traced water reflections.
+public const BtnRayTracing: string := 'btn-ray-tracing';
+
 // Cycle the water share for new islands.
 public const BtnWater: string := 'btn-water';
 public const BtnToggleLang: string := 'btn-toggle-lang';
@@ -96,7 +101,7 @@ begin
       Parent := 'menu-panel',
       Box := G.Rect(X := 0, Y := 0, Width := 282, Height := 48),
       Text := Pick(Lang, 'Neues Spiel', 'New Game'),
-      Tip := Pick(Lang, 'Eine neue Insel beginnen', 'Start a new island'),
+      Tip := Pick(Lang, 'Eine neue Welt beginnen', 'Start a new world'),
       Highlight := true
     ),
     Ui.Control(
@@ -126,7 +131,7 @@ begin
       Parent := 'menu-panel',
       Box := G.Rect(X := 0, Y := 0, Width := 282, Height := 44),
       Text := Pick(Lang, 'Einstellungen', 'Settings'),
-      Tip := Pick(Lang, 'Ton, Anzeige und Insel', 'Audio, display and island')
+      Tip := Pick(Lang, 'Ton, Anzeige und Welt', 'Audio, display and world')
     ),
     Ui.Control(
       Id := BtnCredits,
@@ -229,7 +234,7 @@ begin
       Parent := DialogLoad,
       Box := G.Rect(X := 0, Y := 0, Width := 436, Height := 24),
       Horizontal := Ui.Align.Center,
-      Text := Pick(Lang, 'Noch kein Spielstand vorhanden.', 'No saved islands yet.')
+      Text := Pick(Lang, 'Noch kein Spielstand vorhanden.', 'No saved worlds yet.')
     ),
     Ui.Control(
       Id := 'load-buttons',
@@ -268,7 +273,7 @@ begin
     Ui.Control(
       Id := DialogSettings,
       Kind := Ui.Kind.Dialog,
-      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 476),
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 580),
       Horizontal := Ui.Align.Center,
       Vertical := Ui.Align.Center,
       Flow := Ui.Flow.Column,
@@ -354,11 +359,25 @@ begin
       Text := $'{Pick(Lang, 'Hex-Raster', 'Hex Grid')}: {OnOff(Lang, Cfg.ShowHexGrid)}'
     ),
     Ui.Control(
+      Id := BtnPbr,
+      Kind := Ui.Kind.Button,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
+      Text := $'{Pick(Lang, 'PBR-Beleuchtung', 'PBR lighting')}: {OnOff(Lang, Cfg.Pbr)}'
+    ),
+    Ui.Control(
+      Id := BtnRayTracing,
+      Kind := Ui.Kind.Button,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
+      Text := $'{Pick(Lang, 'Raytracing im Wasser', 'Water ray tracing')}: {OnOff(Lang, Cfg.RayTracing)}'
+    ),
+    Ui.Control(
       Id := BtnWater,
       Kind := Ui.Kind.Button,
       Parent := DialogSettings,
       Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
-      Text := $'{Pick(Lang, 'Nächste Insel', 'Next island')} · {Cfg.WaterPercent}% {Pick(Lang, 'Wasser', 'water')}'
+      Text := $'{Pick(Lang, 'Nächste Welt', 'Next world')} · {Cfg.WaterPercent}% {Pick(Lang, 'Wasser', 'water')}'
     ),
     Ui.Control(
       Id := BtnToggleLang,

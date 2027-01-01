@@ -15,10 +15,12 @@ uses Std.Process as Process;
 uses Endless.Assets as Assets;
 uses Endless.Builder as B;
 uses Endless.Editor as Ed;
+uses Endless.Lumber as L;
 uses Endless.Menu.View as View;
 uses Endless.Model as M;
 uses Endless.Reference as Reference;
 uses Endless.Scene as Scene;
+uses Endless.Stone as Stone;
 uses Endless.Theme as Theme;
 uses Endless.World as World;
 
@@ -76,6 +78,37 @@ begin
 
   Act(var State, M.Action.FindForester);
   return State;
+end function;
+
+// Queue the new sites before the wood supply exists and wait for real road traffic.
+function Paving(Start: M.Model): M.Model;
+begin
+  var State: M.Model := Start;
+  Place(var State, B.Kind.Quarry, Cell(-2, 1));
+  Place(var State, B.Kind.Paver, Cell(2, -2));
+  Place(var State, B.Kind.Workshop, Cell(1, -2));
+  Place(var State, B.Kind.Store, Cell(1, 0));
+  Place(var State, B.Kind.Cottage, Cell(0, -2));
+  Place(var State, B.Kind.Cabin, Cell(-1, 0));
+  if State.Builder.Sites.Length() <> 6 then
+    panic('Missing site');
+  end if;
+
+  for I: int32 := 1 to 12000 do
+    Run(var State, 1);
+    if (State.Crew.Doing = Stone.Phase.Waving) and (State.Crew.Age = 4) then
+      for Id: int64 in State.Island.Roads do
+        if State.Island.Roads[Id].Paved then
+          Act(var State, M.Action.LumberMode(L.Mode.Stone));
+          State.Island := World.SetCamera(State.Island, 74, -46);
+          State.Island := World.SetZoom(State.Island, 1.49);
+          return State;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  panic('Pip did not surface a busy route');
 end function;
 
 function Picture(State: M.Model): S.Scene;
@@ -154,24 +187,60 @@ begin
   Brush.Island.GodMode := true;
   Brush.Tools.Wide := true;
   Brush.Tools.Brush := Ed.Tool.Forest;
+  var Pond: M.Model := Reference.Create();
+  Pond.Island := World.SetCamera(Pond.Island, -180, 35);
+  Pond.Island := World.SetZoom(Pond.Island, 2.1);
+  Pond.Keeper.Input := Start.Keeper.Input;
+  var Dry: M.Model := Pond;
+  Dry.Config.RayTracing := false;
+  var Unlit: M.Model := Dry;
+  Unlit.Config.Pbr := false;
+  var Far: M.Model := Reference.Create();
+  Far.Keeper.Input := Start.Keeper.Input;
+  Far.Island := World.SetCamera(Far.Island, -960000, 440000);
+  Far.Island := World.RevealAround(Far.Island, Cell(-10000, 10000));
   const Frames: array of S.Scene := [
     Picture(Start),
     Picture(Village(Start)),
     Picture(Reference.Create()),
     Picture(Build),
-    Picture(Brush)
+    Picture(Brush),
+    Picture(Paving(Start)),
+    Picture(Far),
+    Picture(Pond),
+    Picture(Dry),
+    Picture(Unlit)
   ];
-  const Names: array of string := ['island', 'village', 'reference', 'building', 'forest'];
+  const Names: array of string := [
+    'island',
+    'village',
+    'reference',
+    'building',
+    'forest',
+    'paving',
+    'frontier',
+    'pond'
+  ];
   const Art: array of S.Asset := Assets.LoadAll(None) + [Ui.Bitmap.Atlas()];
   for Item: S.Asset in Art do
-    if (Item.Name = Assets.CottageName) and (Item.Image.Levels < 2) then
+    if (Item.Name in [Assets.CottageName, Assets.StoneName]) and (Item.Image.Levels < 2) then
       panic('Missing game assets');
     end if;
   end for;
 
   case Capture.Render(Assets.Graphics(), W, H, Art, Frames) of
     when Ok(const Images: array of G.Image):
-      for I: int64 := 0 to Images.Length() - 1 do
+      // Compare the same camera and tick. A disabled effect must change visible pixels.
+      const PondIndex: int64 := Names.Length() - 1;
+      if Matches(Sample(Images[PondIndex]), Sample(Images[PondIndex + 1])) then
+        panic('No reflection in the pond');
+      end if;
+
+      if Matches(Sample(Images[PondIndex + 1]), Sample(Images[PondIndex + 2])) then
+        panic('No change in material lighting');
+      end if;
+
+      for I: int64 := 0 to Names.Length() - 1 do
         const Actual: array of uint8 := Sample(Images[I]);
         const Path: string := Root + Names[I] + '.ppm';
         if RecordFrames then

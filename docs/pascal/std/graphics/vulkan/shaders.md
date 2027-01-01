@@ -114,13 +114,32 @@ See [pixel comparisons](../testing.md) for the rounding limits.
 Sprites, meshes and the UI overlay share pipeline setup and module cleanup.
 Single sprites use a triangle strip. Batches, meshes and the UI use triangle lists.
 Check the SPIR-V version, instruction boundaries and entry point stage before creating the first module.
-The mesh vertex shader passes the reflection strength from attribute 3 to fragment input 2.
-The fragment shader multiplies the three linear texture color channels and the interpolated `Sheen` value.
-It uses this factor to mix the tinted sample toward white. It preserves alpha.
-A zero strength keeps the original tinted color. Colored and dark areas reflect less light than white highlights.
+The [mesh layout](batches.md#triangle-lists) supplies texture coordinates, tint, material and reflection data.
+With zero roughness, the fragment shader mixes the tinted sample toward white by the product of `Sheen` and the three linear texture channels.
+With positive roughness, it combines ambient light with a directional light.
+The direct term uses Lambert diffuse reflection, the GGX normal distribution, Schlick-Smith masking and Schlick Fresnel reflectance.
+The shader estimates normals from texture brightness gradients and uses wave normals on water.
+It compresses bright highlights and reduces their intensity on dark outlines. Both paths preserve texture and tint alpha.
 
 Mesh colors use straight alpha. The UI shader produces premultiplied colors.
 Both use source-over blending with the corresponding source weight.
+
+## Water reflections
+
+Submit a second copy of the water triangle for each candidate vertical plane, from far to near.
+Set the same atlas origin `U`, `V` and spans `Ray.Du`, `Ray.Dv` at each vertex.
+The rectangle must stay inside the texture. A negative horizontal span mirrors the image.
+Set `Ray.Aspect` to the width divided by the projected height. Zero disables the ray.
+Set `Ray.Base` to the fraction of the projected height above the waterline.
+
+At each corner, supply the horizontal distance from the left edge in `Ray.X` and the signed ground distance from the plane in `Ray.Depth`.
+Measure both in plane widths. Use a projection factor of 0.6 on the ground and 0.8 vertically.
+Supply the same wave phases as the water surface.
+
+The fragment shader reflects an orthographic eye ray around the filtered wave normal.
+It divides the signed depth by the forward component of the ray to find the intersection.
+Hits behind the origin or outside the plane have zero opacity. Other hits use texture alpha, distance and a Fresnel weight.
+The shader traces one bounce against parallel planes. It uses standard Vulkan fragment instructions and requires no ray tracing extension.
 
 ## UI pipeline shaders
 
@@ -143,6 +162,8 @@ For a deferred frame, the GUI host copies the commands before both arrays so tex
 
 - [Instruction shapes and interface checks](../../../../../src/fpas/std/graphics/vulkan/spirv.fpas)
 - [Vertex and fragment instructions](../../../../../src/fpas/std/graphics/vulkan/shaders.fpas)
+- [Material shading and water rays](../../../../../src/fpas/std/graphics/vulkan/mesh/lighting.fpas)
+- [Material and reflection bounds tests](../../../../../tests/fpas/std/graphics/material.fpas)
 - [Mesh shader instructions](../../../../../src/fpas/std/graphics/vulkan/mesh/shaders.fpas)
 - [Shared graphics pipeline and blend state](../../../../../src/fpas/std/graphics/vulkan/triangles.fpas)
 - [Shader module creation and release](../../../../../src/fpas/std/graphics/vulkan/modules.fpas)

@@ -17,9 +17,9 @@ uses Std.Graphics.Vulkan.Triangles as Triangles;
 uses Std.Interop.C as C;
 
 const VerticesPerTriangle: int64 := 3;
-const VertexStride: int64 := 36;
+const VertexStride: int64 := 80;
 
-// GPU bytes per triangle, including position, UV, color and sheen for all three corners.
+// GPU bytes per triangle, including position, UV, color, material and reflection target for all three corners.
 public const TriangleStride: int64 := VerticesPerTriangle * VertexStride;
 
 // Both vertexCount and firstVertex in vkCmdDraw must fit in uint32.
@@ -36,6 +36,17 @@ type GpuVertex = record
   Blue: float32;
   Alpha: float32;
   Sheen: float32;
+  Roughness: float32;
+  Metallic: float32;
+  Relief: float32;
+  WaveX: float32;
+  WaveY: float32;
+  RayX: float32;
+  RayDepth: float32;
+  Du: float32;
+  Dv: float32;
+  Aspect: float32;
+  Base: float32;
 end record;
 
 @C.Layout
@@ -111,7 +122,9 @@ begin
       Abi.VertexAttribute(Location := 0, Format := 103, Offset := 0),
       Abi.VertexAttribute(Location := 1, Format := 103, Offset := 8),
       Abi.VertexAttribute(Location := 2, Format := 109, Offset := 16),
-      Abi.VertexAttribute(Location := 3, Format := 100, Offset := 32)
+      Abi.VertexAttribute(Location := 3, Format := 109, Offset := 32),
+      Abi.VertexAttribute(Location := 4, Format := 109, Offset := 48),
+      Abi.VertexAttribute(Location := 5, Format := 109, Offset := 64)
     ],
     Shaders.Vertex(), Shaders.Fragment(), false, Context.Data.MeshPipeline
   );
@@ -218,6 +231,17 @@ begin
   C.Store(Slot.Blue, Item.Tint.Blue);
   C.Store(Slot.Alpha, Item.Tint.Alpha);
   C.Store(Slot.Sheen, Item.Sheen);
+  C.Store(Slot.Roughness, Item.Surface.Roughness);
+  C.Store(Slot.Metallic, Item.Surface.Metallic);
+  C.Store(Slot.Relief, Item.Surface.Relief);
+  C.Store(Slot.WaveX, Item.Surface.WaveX);
+  C.Store(Slot.WaveY, Item.Surface.WaveY);
+  C.Store(Slot.RayX, Item.Ray.X);
+  C.Store(Slot.RayDepth, Item.Ray.Depth);
+  C.Store(Slot.Du, Item.Ray.Du);
+  C.Store(Slot.Dv, Item.Ray.Dv);
+  C.Store(Slot.Aspect, Item.Ray.Aspect);
+  C.Store(Slot.Base, Item.Ray.Base);
 end procedure;
 
 // Record the validated Items at View in the active render pass of Context.

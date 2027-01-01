@@ -37,6 +37,11 @@ begin
   var Pond: int64 := 0;
   for Id: int64 in Scene.Island.Tiles do
     const Tile: World.HexTile := Scene.Island.Tiles[Id];
+    if not (Id in Generated.Tiles) then
+      Assert.IsFalse(Tile.Occupied);
+      continue;
+    end if;
+
     Assert.Equal(Generated.Tiles[Id].Elevation, Tile.Elevation);
     Assert.Equal(Generated.Tiles[Id].Trees, Tile.Trees);
     if Tile.Occupied then
@@ -91,7 +96,7 @@ begin
       Assert.IsFalse(Trees);
       Assert.IsTrue(Face.A.Tint.Red > 0.0);
       Sand := true;
-    elsif Face.Asset = Assets.GroveName then
+    elsif (Face.Asset = Assets.GroveName) and (Face.A.Ray.Aspect = 0.0) then
       Assert.IsTrue(Sand);
       Trees := true;
     elsif Face.Asset in [

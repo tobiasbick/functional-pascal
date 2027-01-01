@@ -30,6 +30,7 @@ type Application = D.Application of [M.Model, M.Action, int64, M.Model];
 
 const KeyF: int32 := 33;
 const KeyG: int32 := 34;
+const KeyH: int32 := 35;
 const KeyU: int32 := 22;
 const KeyW: int32 := 17;
 const KeyA: int32 := 30;
@@ -70,6 +71,8 @@ begin
       end if;
 
       return Send(State, M.Action.PlanSite(B.Kind.Cottage));
+    elsif (Event.Code = KeyH) and not Event.Repeated and not Event.Control then
+      return Send(State, M.Action.ResetCamera);
     elsif (Event.Code = KeyG) and not Event.Repeated and not Event.Control then
       return Send(State, M.Action.ToggleGodMode);
     elsif (Event.Code = KeyU) and not Event.Repeated and not Event.Control
@@ -135,7 +138,9 @@ begin
     if not State.Model.Island.GodMode and not Targeting and not Building then
       const Sprite: option of [int64] := State.Display.Unwrap().Hit(Event.X, Event.Y);
       if Sprite is Some(_) then
-        if Sprite.Unwrap() >= 900 then
+        if Sprite.Unwrap() >= 3000 then
+          return Send(State, M.Action.LumberMode(L.Mode.Stone));
+        elsif Sprite.Unwrap() >= 900 then
           return Send(State, M.Action.BuilderPanel(true));
         elsif Sprite.Unwrap() >= 700 then
           return Send(State, M.Action.LumberMode(L.Mode.Panel));

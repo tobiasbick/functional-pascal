@@ -27,9 +27,11 @@ ensures (Label: string): Label <> '';
 begin
   return case Building of
     when B.Kind.Workshop: Text(De, 'Bauhütte', 'Workshop');
-    when B.Kind.Store: Text(De, 'Holzlager', 'Storehouse');
+    when B.Kind.Store: Text(De, 'Lager', 'Storehouse');
+    when B.Kind.Quarry: Text(De, 'Steinbruch', 'Quarry');
+    when B.Kind.Paver: Text(De, 'Straßenbauer', 'Road builder');
     when B.Kind.Cottage: Text(De, 'Forsthaus', 'Cottage');
-    when B.Kind.Cabin: Text(De, 'Holzfällerhütte', 'Woodcutter cabin');
+    when B.Kind.Cabin: Text(De, 'Holzfäller', 'Woodcutter');
   end case;
 end function;
 
@@ -74,7 +76,7 @@ begin
   elsif not Current.Keeper.Placed and not Work.Pending(B.Kind.Cottage) then
     return Text(De, 'Forsthaus fehlt', 'Place a cottage');
   elsif (Current.Timber.Home is None) and not Work.Pending(B.Kind.Cabin) then
-    return Text(De, 'Brunos Hütte fehlt', 'Place a cabin');
+    return Text(De, 'Holzfäller fehlt', 'Place a cabin');
   elsif Work.Sites.Length() > 0 then
     return Text(De, 'Baustelle geplant', 'Site queued');
   end if;

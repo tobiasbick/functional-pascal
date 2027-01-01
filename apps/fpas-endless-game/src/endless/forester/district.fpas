@@ -13,7 +13,7 @@ public type Area = dict of int64 to Tm.Cell;
 
 // Edits to the current draft.
 public type Edit = enum
-  // Mark the whole island.
+  // Mark all currently retained hexes.
   All;
   // Remove every mark.
   Clear;
@@ -76,11 +76,7 @@ begin
 
   var Unseen: array of Tm.Cell := [];
   for Id: int64 in Sites do
-    if (Island.Tiles[Id].Sight = World.Fog.Hidden) or (Paths.Dry(Island, Sites[Id])
-      and not Island.Tiles[
-      Id
-    ].Occupied and not (Id in Reach.Parent) and (Island.Tiles[Id].Trees = World.Cover.Bare))
-    then
+    if Island.Tiles[Id].Sight = World.Fog.Hidden then
       Unseen := Unseen + [Sites[Id]];
     end if;
   end for;

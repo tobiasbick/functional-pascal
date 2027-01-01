@@ -31,11 +31,25 @@ procedure Ribbon(
   Y: float64;
   Lane: Lanes.Lane;
   Zoom: float64;
-  Weight: float64
+  Weight: float64;
+  Paved: boolean
 );
 begin
-  const Width: float64 := (6.6 + Weight * 5.2) * Zoom;
-  const Alpha: float64 := 0.92 + Weight * 0.08;
+  const Surface: string := if Paved then
+    Assets.PavingName
+  else
+    Assets.SandName
+  end if;
+  const Width: float64 := (if Paved then
+    12.5
+  else
+    6.6 + Weight * 5.2
+  end if) * Zoom;
+  const Alpha: float64 := if Paved then
+    1.0
+  else
+    0.92 + Weight * 0.08
+  end if;
   var Last: array of G.Vertex := [];
   for I: int32 := -2 to 14 do
     const T: float64 := Math.Max(0.0, Math.Min(1.0, cast I as float64 / 12.0));
@@ -71,11 +85,11 @@ begin
     if I > -2 then
       List.Append(
         var Faces,
-        S.Face(Asset := Assets.SandName, A := Last[0], B := Last[1], C := Row[0])
+        S.Face(Asset := Surface, A := Last[0], B := Last[1], C := Row[0])
       );
       List.Append(
         var Faces,
-        S.Face(Asset := Assets.SandName, A := Row[0], B := Last[1], C := Row[1])
+        S.Face(Asset := Surface, A := Row[0], B := Last[1], C := Row[1])
       );
     end if;
 
@@ -107,7 +121,15 @@ begin
 
     if Paths.Linked(Island, Pos, Near) then
       const Weight: float64 := Paths.Compaction(Paths.Traffic(Island, Pos, Near));
-      Ribbon(var Faces, X, Y, Lanes.Between(Island, Pos, Near), Z, Weight);
+      Ribbon(
+        var Faces,
+        X,
+        Y,
+        Lanes.Between(Island, Pos, Near),
+        Z,
+        Weight,
+        Paths.Paved(Island, Pos, Near)
+      );
     end if;
   end for;
 end procedure;

@@ -1,0 +1,256 @@
+// [Documentation](../../../docs/pascal/std/globalization.md)
+
+unit Std.Globalization;
+
+uses Std.Globalization.Catalog as Catalog;
+uses Std.Globalization.Model as Model;
+uses Std.Globalization.Tags as Tags;
+uses Std.Math as Numbers;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zones;
+
+// Version of the installed formatting profiles.
+public const DataVersion: string := Catalog.Version;
+
+// Allowed search depth when selecting a profile.
+public type Fallback = enum
+  // Require a direct match.
+  Exact;
+  // Remove trailing subtags until a match or the language alone.
+  Parents;
+  // Use the invariant root if no parent matches.
+  Root;
+end enum;
+
+// Locale selection, currency and sort key errors.
+public type LocaleError = error
+  // The tag is outside the supported language tag grammar.
+  InvalidTag;
+  // No permitted profile exists for canonical Tag.
+  MissingData(Tag: string);
+  // A currency code must have three uppercase ASCII letters.
+  InvalidCurrency;
+  // Sort keys require the same selected tag and current data version.
+  IncompatibleKeys;
+end error;
+
+// Immutable locale selected by Resolve. Reuse it across calls and tasks.
+public type Locale = record
+  Name: string;
+  Data: Model.Profile;
+end record;
+
+// Return the canonical selected tag for Value, including und for the root.
+public function Tag(Value: Locale): string;
+ensures (Name: string): Name <> '';
+begin
+  return Value.Name;
+end function;
+
+// Validate Requested and select the most specific installed locale allowed by Policy.
+// Return InvalidTag for malformed input or MissingData when the allowed chain ends.
+public function Resolve(Requested: string; Policy: Fallback): result of [Locale, LocaleError];
+ensures (R: result of [Locale, LocaleError]): not R.IsOk() or (Tag(R.Unwrap()) <> '');
+begin
+  const Normal: option of [string] := Tags.Canonical(Requested);
+  if Normal is None then
+    return Error(LocaleError.InvalidTag);
+  end if;
+  var Candidate: string := Normal.Unwrap();
+  while Candidate <> '' do
+    if Candidate = 'und' then
+      return Ok(Locale(Name := Candidate, Data := Model.Profile()));
+    end if;
+
+    for Item: Model.Profile in Catalog.Entries do
+      if (Candidate = Item.Language) or (Candidate = Item.Language + '-' + Item.Region) then
+        return Ok(Locale(Name := Candidate, Data := Item));
+      end if;
+    end for;
+
+    if Policy = Fallback.Exact then
+      break;
+    end if;
+
+    Candidate := Tags.Parent(Candidate);
+  end while;
+
+  if Policy = Fallback.Root then
+    return Ok(Locale(Name := 'und', Data := Model.Profile()));
+  end if;
+
+  return Error(LocaleError.MissingData(Normal.Unwrap()));
+end function;
+
+// Integer cardinal categories used by the installed profiles.
+public type Cardinal = enum
+  // Singular.
+  One;
+  // Polish counts ending in 2 through 4 except 12 through 14.
+  Few;
+  // Remaining Polish integers.
+  Many;
+  // Remaining integers in the other profiles.
+  Other;
+end enum;
+
+// Return the cardinal category of nonnegative integer Count in Place.
+public function Plural(Place: Locale; Count: uint64): Cardinal;
+begin
+  if Place.Name = 'und' then
+    return Cardinal.Other;
+  elsif Count = 1 then
+    return Cardinal.One;
+  elsif Place.Data.PolishCardinals then
+    const Digit: uint64 := Count mod 10;
+    const Last: uint64 := Count mod 100;
+    if (Digit >= 2) and (Digit <= 4) and ((Last < 12) or (Last > 14)) then
+      return Cardinal.Few;
+    end if;
+
+    return Cardinal.Many;
+  end if;
+
+  return Cardinal.Other;
+end function;
+
+// Localize the exact fixed-point spelling only after rounding.
+function Display(Data: Model.Profile; Fixed: string; Code: string): string;
+begin
+  const Negative: boolean := Strings.StartsWith(Fixed, '-');
+  const Start: int64 := if Negative then
+    1
+  else
+    0
+  end if;
+  const Point: int64 := case Strings.IndexOf(Fixed, '.') of
+    when None: Fixed.Length();
+    when Some(const At: int64): At;
+  end case;
+
+  var Out: Builder.Buffer := Builder.Empty();
+  if Negative then
+    Builder.Append(var Out, '-');
+  end if;
+
+  if (Code <> '') and Data.Prefix then
+    Builder.Append(var Out, Code + #160);
+  end if;
+  var I: int64 := Start;
+  if (Data.Group <> '') and (Point - Start >= 3 + Data.Minimum) then
+    var Width: int64 := (Point - Start - 1) mod 3 + 1;
+    while Point - I > 3 do
+      Builder.Append(var Out, Strings.Slice(Fixed, I, Width));
+      Builder.Append(var Out, Data.Group);
+      I := I + Width;
+      Width := 3;
+    end while;
+  end if;
+
+  Builder.Append(var Out, Strings.Slice(Fixed, I, Point - I));
+  if Point < Fixed.Length() then
+    Builder.Append(
+      var Out,
+      Data.Point + Strings.Slice(Fixed, Point + 1, Fixed.Length() - Point - 1)
+    );
+  end if;
+
+  if (Code <> '') and not Data.Prefix then
+    Builder.Append(var Out, #160 + Code);
+  end if;
+
+  return Builder.Finish(Out);
+end function;
+
+// Format decimal Value in Place with Places fractional digits, rounding ties to even.
+public function FormatDecimal(Place: Locale; Value: decimal; Places: Format.Precision): string;
+ensures (Text: string): Text <> '';
+begin
+  return Display(Place.Data, Format.Decimal(Value, Format.RealStyle.Fixed(Places)), '');
+end function;
+
+// Format finite binary Value in Place with Places fractional digits.
+public function FormatFloat(Place: Locale; Value: float64; Places: Format.Precision): string;
+requires Numbers.IsFinite(Value);
+ensures (Text: string): Text <> '';
+begin
+  return Display(Place.Data, Format.Float64(Value, Format.RealStyle.Fixed(Places)), '');
+end function;
+
+// Format decimal Value in Place with the caller's Places and three-letter Code.
+// Return InvalidCurrency for an invalid code shape.
+public function FormatCurrency(
+  Place: Locale;
+  Value: decimal;
+  Code: string;
+  Places: Format.Precision
+): result of [string, LocaleError];
+ensures (R: result of [string, LocaleError]): not R.IsOk() or (R.Unwrap() <> '');
+begin
+  if not Tags.CurrencyCode(Code) then
+    return Error(LocaleError.InvalidCurrency);
+  end if;
+
+  return Ok(Display(Place.Data, Format.Decimal(Value, Format.RealStyle.Fixed(Places)), Code));
+end function;
+
+// Format Gregorian Value with the medium date layout for Place.
+public function FormatDate(Place: Locale; Value: Calendar.Date): string;
+ensures (Text: string): Text <> '';
+begin
+  const D: Calendar.DateParts := Calendar.Parts(Value);
+  return case Place.Data.Style of
+    when Model.DateStyle.Iso: Calendar.FormatDate(Value);
+    when Model.DateStyle.Dotted: $'{D.Day:D2}.{D.Month:D2}.{D.Year}';
+    when Model.DateStyle.MonthFirst: $'{Place.Data.Months[D.Month-1]} {D.Day}, {D.Year}';
+    when Model.DateStyle.DayFirst: $'{D.Day} {Place.Data.Months[D.Month-1]} {D.Year}';
+  end case;
+end function;
+
+// Format civil Value in Place at whole-second precision, omitting fractions.
+public function FormatTime(Place: Locale; Value: Calendar.TimeOfDay): string;
+ensures (Text: string): Text <> '';
+begin
+  const C: Calendar.ClockParts := Calendar.Clock(Value);
+  if Place.Data.Twelve then
+    const Hour: int64 := (C.Hour + 11) mod 12 + 1;
+    const Period: string := if C.Hour < 12 then
+      'AM'
+    else
+      'PM'
+    end if;
+    return $'{Hour}:{C.Minute:D2}:{C.Second:D2} {Period}';
+  end if;
+
+  return $'{C.Hour:D2}:{C.Minute:D2}:{C.Second:D2}';
+end function;
+
+// Format Moment in the supplied Zone and Place. Preserve the zone conversion error.
+public function FormatInstant(
+  Place: Locale;
+  Moment: Time.Instant;
+  Zone: Zones.TimeZone
+): result of [string, Zones.ZoneError];
+ensures (R: result of [string, Zones.ZoneError]): not R.IsOk() or (R.Unwrap() <> '');
+begin
+  const Local: Zones.ZonedDateTime := try Zones.At(Zone, Moment);
+  return Ok(
+    FormatDate(Place, Local.Civil.Day) + Place.Data.Joiner + FormatTime(Place, Local.Civil.Clock)
+  );
+end function;
+
+// Letter order selected by a formatting profile.
+public type Alphabet = Model.Alphabet;
+
+// Return the case and sorting rules for Place.
+public function LetterOrder(Place: Locale): Alphabet;
+begin
+  return Place.Data.Alphabet;
+end function;
+
+end unit;
+

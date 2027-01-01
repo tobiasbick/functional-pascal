@@ -1,0 +1,160 @@
+// [Documentation](../../../../../docs/pascal/std/globalization/messages.md#source)
+
+unit Std.Globalization.Messages.Templates;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Unicode.Tables as Tables;
+
+// Failures that prevent a catalogue from loading or a message from rendering.
+public type MessageError = error
+  // Invalid UTF-8 or JSON at byte Offset.
+  InvalidJson(Offset: int64);
+  // Invalid structure or unsupported field at Key.
+  InvalidEntry(Key: string);
+  // Unsupported or noncanonical locale Tag at Key.
+  InvalidLocale(Key: string; Tag: string);
+  // Invalid braces or placeholder spelling in Key.
+  InvalidTemplate(Key: string);
+  // Name in Key has no declaration.
+  UnknownPlaceholder(Key: string; Name: string);
+  // The catalogue has no entry for Key.
+  MissingKey(Key: string);
+  // No permitted translation for Key and Tag.
+  MissingTranslation(Key: string; Tag: string);
+  // An argument required by Key is absent.
+  MissingArgument(Key: string; Name: string);
+  // Key has no parameter with this Name.
+  UnexpectedArgument(Key: string; Name: string);
+  // Value of Name conflicts with the declared type in Key.
+  WrongType(Key: string; Name: string);
+  // A catalogue, message or rendered result exceeds a bound.
+  LimitExceeded;
+end error;
+
+// Argument kind shared by all translations of one message.
+public type Kind = enum
+  // Literal user text.
+  Text;
+  // Integer that selects the plural form.
+  Count;
+end enum;
+
+// A validated template fragment.
+public type Part = enum
+  // Fixed output text.
+  Literal(Value: string);
+  // Reference to a declared argument.
+  Slot(Name: string);
+end enum;
+
+// Return whether Name is a bounded ASCII identifier. Keys also allow dotted paths.
+public function ValidName(Name: string; Key: boolean): boolean;
+begin
+  if (Name.Length() = 0) or (Name.Length() > 128) then
+    return false;
+  end if;
+  var First: boolean := true;
+  for B: uint8 in Name.ToUtf8Bytes() do
+    if Key and (B = 46) and not First then
+      First := true;
+    elsif ((B >= 65) and (B <= 90)) or ((B >= 97) and (B <= 122)) or (B = 95)
+      or (not First and (B >= 48) and (B <= 57))
+    then
+      First := false;
+    else
+      return false;
+    end if;
+  end for;
+
+  return not First;
+end function;
+
+// Compile Source for Key against Params. Reject unknown names before the catalogue can be used.
+public function Compile(
+  Key: string;
+  Params: dict of string to Kind;
+  Source: string
+): result of [array of Part, MessageError];
+requires Key <> '';
+begin
+  if Source.Length() > 4096 then
+    return Error(MessageError.LimitExceeded);
+  end if;
+  const Codes: array of int64 := Tables.Points(Source);
+  var Pieces: List.Buffer of [Part] := List.Empty();
+  var Literal: Builder.Buffer := Builder.Empty();
+  var I: int64 := 0;
+  while I < Codes.Length() do
+    const Code: int64 := Codes[I];
+    I := I + 1;
+    if ((Code = 123) or (Code = 125)) and (I < Codes.Length()) and (Codes[I] = Code) then
+      Builder.Append(var Literal, string.FromCodePoint(Code));
+      I := I + 1;
+    elsif Code = 125 then
+      return Error(MessageError.InvalidTemplate(Key));
+    elsif Code = 123 then
+      const First: int64 := I;
+      while (I < Codes.Length()) and (Codes[I] <> 125) do
+        I := I + 1;
+      end while;
+
+      if (I = Codes.Length()) or (I = First) then
+        return Error(MessageError.InvalidTemplate(Key));
+      end if;
+      const Name: string := Tables.Encode(Codes[First..I - 1]);
+      if not ValidName(Name, false) then
+        return Error(MessageError.InvalidTemplate(Key));
+      end if;
+
+      if Dict.TryGet(Params, Name) is None then
+        return Error(MessageError.UnknownPlaceholder(Key, Name));
+      end if;
+      const Prefix: string := Builder.Finish(Literal);
+      if Prefix <> '' then
+        List.Append(var Pieces, Part.Literal(Prefix));
+        Literal := Builder.Empty();
+      end if;
+
+      List.Append(var Pieces, Part.Slot(Name));
+      I := I + 1;
+    else
+      Builder.Append(var Literal, string.FromCodePoint(Code));
+    end if;
+  end while;
+  const Tail: string := Builder.Finish(Literal);
+  if Tail <> '' then
+    List.Append(var Pieces, Part.Literal(Tail));
+  end if;
+
+  return Ok(List.Finish(Pieces));
+end function;
+
+// Expand Parts with already checked Values. Limit output before each append.
+public function Expand(
+  Parts: array of Part;
+  Values: dict of string to string
+): result of [string, MessageError];
+ensures (R: result of [string, MessageError]): not R.IsOk() or (R.Unwrap().Length() <= 65536);
+begin
+  var Remaining: int64 := 65536;
+  var Output: Builder.Buffer := Builder.Empty();
+  for Piece: Part in Parts do
+    const Value: string := case Piece of
+      when Part.Literal(const Text: string): Text;
+      when Part.Slot(const Name: string): Values[Name];
+    end case;
+    if Value.Length() > Remaining then
+      return Error(MessageError.LimitExceeded);
+    end if;
+
+    Remaining := Remaining - Value.Length();
+    Builder.Append(var Output, Value);
+  end for;
+
+  return Ok(Builder.Finish(Output));
+end function;
+
+end unit;
+

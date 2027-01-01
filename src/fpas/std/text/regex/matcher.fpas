@@ -5,8 +5,10 @@ unit Std.Text.Regex.Matcher;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Text.Regex.Charset as Set;
 uses Std.Text.Regex.Model as Model;
+uses Std.Text.Regex.Words as Words;
 uses Std.Text.Unicode.Data.Casing as Casing;
 uses Std.Text.Unicode.Data.Properties as Properties;
+uses Std.Text.Unicode.Data.Search as Scripts;
 uses Std.Text.Unicode.Tables as Tables;
 uses Std.Text.Utf8 as Utf8;
 
@@ -101,7 +103,9 @@ end function;
 
 function Passes(Input: Subject; Term: Model.Term; Code: int64): boolean;
 begin
-  if Term.Category = '' then
+  if Term.Script >= 0 then
+    return Tables.Range(Scripts.ScriptsWords, Code) = Term.Script;
+  elsif Term.Category = '' then
     return (Code >= Term.Low) and (Code <= Term.High);
   elsif Term.Category = 'digit' then
     return (Code >= 48) and (Code <= 57);
@@ -135,7 +139,7 @@ begin
   const Equivalents: Tables.Span := Tables.MappingRange(Input.EquivIndex, Key);
   for Term: Model.Term in Allowed.Terms do
     var Matches: boolean := Passes(Input, Term, Code);
-    if not Matches then
+    if not Matches and (Term.Script < 0) then
       for I: int64 := Equivalents.First to Equivalents.First + Equivalents.Count - 1 do
         if Passes(Input, Term, cast Input.EquivValues[I] as int64) then
           Matches := true;
@@ -152,7 +156,27 @@ begin
   return Allowed.Invert;
 end function;
 
-function Satisfies(Rule: Model.Assertion; Points: array of int64; At: int64): boolean;
+function Breaks(Code: Model.Program; Points: array of int64): array of boolean;
+begin
+  if Code.Rules.UnicodeText then
+    for Step: Model.Instruction in Code.Code do
+      if (Step is Model.Instruction.AssertAt(Model.Assertion.WordBoundary, _))
+        or (Step is Model.Instruction.AssertAt(Model.Assertion.NotWordBoundary, _))
+      then
+        return Words.Boundaries(Points);
+      end if;
+    end for;
+  end if;
+
+  return [];
+end function;
+
+function Satisfies(
+  Rule: Model.Assertion;
+  Points: array of int64;
+  Flags: array of boolean;
+  At: int64
+): boolean;
 begin
   const Before: int64 := if At > 0 then
     Points[At - 1]
@@ -164,13 +188,18 @@ begin
   else
     -1
   end if;
+  const Boundary: boolean := if Flags.Length() > 0 then
+    Flags[At]
+  else
+    Set.Word(Before) <> Set.Word(After)
+  end if;
   return case Rule of
     when Model.Assertion.BeginText: At = 0;
     when Model.Assertion.EndText: At = Points.Length();
     when Model.Assertion.BeginLine: (At = 0) or (Before = 10);
     when Model.Assertion.EndLine: (At = Points.Length()) or (After = 10);
-    when Model.Assertion.WordBoundary: Set.Word(Before) <> Set.Word(After);
-    when Model.Assertion.NotWordBoundary: Set.Word(Before) = Set.Word(After);
+    when Model.Assertion.WordBoundary: Boundary;
+    when Model.Assertion.NotWordBoundary: not Boundary;
   end case;
 end function;
 
@@ -219,6 +248,7 @@ begin
   end if;
 
   var Matches: ArrayList.Buffer of [Model.Match] := ArrayList.Empty();
+  const Flags: array of boolean := Breaks(Shape, Input.Points);
   var Generation: int64 := 0;
   var Start: int64 := First;
 
@@ -284,7 +314,7 @@ begin
 
               break;
             when Model.Instruction.AssertAt(const Rule: Model.Assertion, const Next: int64):
-              if not Satisfies(Rule, Input.Points, At) then
+              if not Satisfies(Rule, Input.Points, Flags, At) then
                 break;
               end if;
 

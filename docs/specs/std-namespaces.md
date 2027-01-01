@@ -1,11 +1,9 @@
 # Standard-library namespaces
 
-This page is the naming and placement policy for `Std.*` units. The
-[standard-library handbook](../pascal/std/README.md) documents the available
-units. The reserved table assigns names for possible additions.
+This page defines names and placement for `Std.*` units.
+The [handbook](../pascal/std/README.md) lists available units. The reserved table covers possible additions.
 
-Read this page before adding, moving, splitting, or renaming a public `Std.*`
-unit. Update this page in the same change when a placement decision changes.
+Check this policy before changing a public unit and update its entry in the same change.
 
 ## Naming rules
 
@@ -117,6 +115,10 @@ The public catalogue is the `exports` list in
 | [`Std.Game.Ui`](../pascal/std/game/ui.md) | Lay out and draw game controls, route input and turn accepted signals into ordered actions |
 | [`Std.Geography`](../pascal/std/geography.md) | Typed geographic coordinates, spherical great-circle solvers, Karney (2013) ellipsoidal geodesics, and ECEF conversions |
 | [`Std.Geography.Transforms`](../pascal/std/geography/transforms.md) | Geographic coordinate transformations |
+| [`Std.Globalization`](../pascal/std/globalization.md) | Select explicit locales and format numbers, currency and civil time |
+| [`Std.Globalization.Collation`](../pascal/std/globalization.md#comparison-and-casing) | Compare text, build sort keys and convert case |
+| [`Std.Globalization.Host`](../pascal/std/globalization.md#host-discovery) | Read the preferred language tag from the host |
+| [`Std.Globalization.Messages`](../pascal/std/globalization/messages.md) | Validate message catalogues and select translations and plural forms |
 | [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
 | [`Std.Graphics.Jpeg`](../pascal/std/graphics/jpeg.md) | Decode JPEG bytes without a window or device |
 | [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
@@ -192,6 +194,7 @@ The public catalogue is the `exports` list in
 | [`Std.Test.Simulation`](../pascal/std/test/simulation.md) | Deterministic virtual clocks, randomness, files, paired network links, and cooperative scheduling |
 | `Std.Test.Terminal` | Pseudoterminal input and screen assertions |
 | `Std.Text.Builder` | Assemble a string in parts |
+| [`Std.Text.Codecs`](../pascal/std/text/codecs.md) | Convert UTF-16, UTF-32, Latin-1 and Windows-1252 in blocks |
 | `Std.Text.Format` | Format indexed messages, integers, binary floats, and decimal values |
 | `Std.Text.Json` | Parse, query, and serialize JSON |
 | [`Std.Text.Json.Codec`](../pascal/std/text/json/codec.md) | Typed JSON codec helpers and build-time record codec runtime |
@@ -298,6 +301,8 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Game.Scene2D.Acoustics`, `Std.Game.Scene2D.Placement` | `Std.Game.Scene2D` |
 | `Std.Game.Ui.*` | `Std.Game.Ui` |
 | `Std.Geography.Model`, `Std.Geography.Spherical`, `Std.Geography.Geodesic` | `Std.Geography` |
+| `Std.Globalization.Catalog`, `Std.Globalization.Model`, `Std.Globalization.Tags` | `Std.Globalization` and its children |
+| `Std.Globalization.Messages.Reader`, `Std.Globalization.Messages.Templates` | `Std.Globalization.Messages` |
 | `Std.Graphics.Geometry`, `Std.Graphics.Model` | `Std.Graphics` |
 | `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
@@ -326,11 +331,12 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Test.Property.Choices`, `Std.Test.Property.Process`, `Std.Test.Property.Record`, `Std.Test.Property.Shrink` | `Std.Test.Property` |
 | `Std.Test.Simulation.Clock`, `Std.Test.Simulation.Files`, `Std.Test.Simulation.Network`, `Std.Test.Simulation.Random`, `Std.Test.Simulation.Scheduler` | `Std.Test.Simulation` |
 | `Std.Test.Terminal.Ansi`, `Std.Test.Terminal.Input`, `Std.Test.Terminal.Screen`, `Std.Test.Terminal.Style` | `Std.Test.Terminal` |
+| `Std.Text.Codecs.Units` | `Std.Text.Codecs`, `Std.Process` and `Std.Ui.Window` |
 | `Std.Text.Format.Integers`, `Std.Text.Format.Real`, `Std.Text.Format.Scale` | `Std.Text.Format` |
 | `Std.Text.Json.Model`, `Std.Text.Json.Reader`, `Std.Text.Json.Tokens` | `Std.Text.Json` |
 | `Std.Text.Json.Schema.Builder.Encode`, `Std.Text.Json.Schema.Compiler`, `Std.Text.Json.Schema.Compiler.Core`, `Std.Text.Json.Schema.Compiler.Keywords`, `Std.Text.Json.Schema.Compiler.Scalars`, `Std.Text.Json.Schema.Compiler.State`, `Std.Text.Json.Schema.Decimal`, `Std.Text.Json.Schema.Equal`, `Std.Text.Json.Schema.Format`, `Std.Text.Json.Schema.Model`, `Std.Text.Json.Schema.Pointer`, `Std.Text.Json.Schema.Resolve`, `Std.Text.Json.Schema.Validate`, `Std.Text.Json.Schema.Validate.Containers`, `Std.Text.Json.Schema.Validate.Scalars`, `Std.Text.Json.Schema.Validate.State` | `Std.Text.Json.Schema` |
 | `Std.Text.Parse.Input`, `Std.Text.Parse.Magnitude`, `Std.Text.Parse.Real` | `Std.Text.Parse` |
-| `Std.Text.Regex.Charset`, `Std.Text.Regex.Compiler`, `Std.Text.Regex.Matcher`, `Std.Text.Regex.Model`, `Std.Text.Regex.Parser`, `Std.Text.Regex.Replacement` | `Std.Text.Regex` |
+| `Std.Text.Regex.Charset`, `Std.Text.Regex.Compiler`, `Std.Text.Regex.Matcher`, `Std.Text.Regex.Model`, `Std.Text.Regex.Parser`, `Std.Text.Regex.Replacement`, `Std.Text.Regex.Words` | `Std.Text.Regex` |
 | `Std.Text.Strings.Scan` | `Std.Text.Strings` |
 | `Std.Ui.Gui.Actions.Native`, `Std.Ui.Gui.Actions.Widgets` | `Std.Ui.Gui` |
 | `Std.Ui.Gui.Ai.Composer`, `Std.Ui.Gui.Ai.Native`, `Std.Ui.Gui.Ai.Widgets` | `Std.Ui.Gui` |
@@ -473,27 +479,21 @@ available APIs. Deliver only the units that a concrete interface needs.
 | Process and host | `Std.Process.Hardware`, `Std.Process.Users` | Hardware observations, and account inventories. Arguments and child processes already have homes |
 | Platform access | `Std.Platform.Windows`, `Std.Platform.Unix` | Facilities that cannot keep a portable contract |
 | Data formats | `Std.Encoding`, `Std.Encoding.Cbor` | Codecs for arbitrary bytes or structured formats other than JSON. JSON remains `Std.Text.Json` |
-| Localization | `Std.Globalization` | Locale-sensitive comparison and messages |
 | Algorithms | `Std.Algorithms` | Reusable algorithms that have no closer domain owner |
 | Concurrency | `Std.Execution` and a justified child | Mailboxes and other task tools |
 | Cryptography | `Std.Crypto` and a justified child | Cryptographic capabilities with a distinct interface |
 | Databases | `Std.Db` and one child per database | Connections and statements for that database |
 
-An optional child must have one home. It must not repeat its parent's
-operations.
+Each optional child has one home. Keep the parent's operations there.
 
 ## Adding a capability that is not listed
 
-1. State the caller's task, the inputs and results, and which values own
-   resources. Name the public units the caller already uses.
-2. Use an existing domain when it describes the task. Add a child when callers
-   use that interface on its own.
+1. State the task, inputs, results, resource owners and public units the caller uses.
+2. Use an existing domain when it describes the task. Add a child when callers use that interface on its own.
 3. Propose a new root only when no existing domain fits. State the overlap and
    the dependency direction. A vendor name or one source file is not enough.
-4. Record the canonical path and the boundary in this page. Update the
-   handbook only when the API is implemented.
-5. Keep the naming decision separate from the feature. A reserved home does
-   not settle signatures, limits, or platform coverage.
+4. Record the canonical path and the boundary here. Update the handbook when the API is available.
+5. A reserved home leaves signatures, limits and platform coverage open.
 
 Before delivering a new or moved unit, update `exports` for a public unit, its
 `Documentation` link, the handbook page, and this catalogue.

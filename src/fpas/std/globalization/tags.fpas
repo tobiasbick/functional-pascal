@@ -1,0 +1,110 @@
+// [Documentation](../../../../docs/pascal/std/globalization.md)
+
+unit Std.Globalization.Tags;
+
+uses Std.Text.Strings as Strings;
+
+function Letters(Part: string): boolean;
+begin
+  for B: uint8 in Part.ToUtf8Bytes() do
+    if not (((B >= 65) and (B <= 90)) or ((B >= 97) and (B <= 122))) then
+      return false;
+    end if;
+  end for;
+
+  return Part <> '';
+end function;
+
+function Digits(Part: string): boolean;
+begin
+  for B: uint8 in Part.ToUtf8Bytes() do
+    if (B < 48) or (B > 57) then
+      return false;
+    end if;
+  end for;
+
+  return Part <> '';
+end function;
+
+function Variant(Part: string): boolean;
+begin
+  if (Part.Length() < 4) or (Part.Length() > 8) or ((Part.Length() = 4) and not Digits(
+    Strings.Slice(Part, 0, 1)
+  ))
+  then
+    return false;
+  end if;
+
+  for B: uint8 in Part.ToUtf8Bytes() do
+    if not (((B >= 48) and (B <= 57)) or ((B >= 97) and (B <= 122))) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Normalize Tag within the supported language-script-region-variant profile.
+// Return None on invalid syntax, duplicate variants or unsupported extensions.
+public function Canonical(Tag: string): option of [string];
+begin
+  if (Tag.Length() < 2) or (Tag.Length() > 85) then
+    return None;
+  end if;
+  var Parts: array of string := Strings.Split(Strings.LowerAscii(Tag), '-');
+  if (Parts[0].Length() < 2) or (Parts[0].Length() > 3) or not Letters(Parts[0]) then
+    return None;
+  end if;
+  var I: int64 := 1;
+  if (I < Parts.Length()) and (Parts[I].Length() = 4) and Letters(Parts[I]) then
+    Parts[I] := Strings.UpperAscii(Strings.Slice(Parts[I], 0, 1)) + Strings.Slice(Parts[I], 1, 3);
+    I := I + 1;
+  end if;
+
+  if (I < Parts.Length()) and (((Parts[I].Length() = 2) and Letters(
+    Parts[I]
+  )) or ((Parts[I].Length() = 3) and Digits(Parts[I])))
+  then
+    Parts[I] := Strings.UpperAscii(Parts[I]);
+    I := I + 1;
+  end if;
+  const First: int64 := I;
+  while I < Parts.Length() do
+    if not Variant(Parts[I]) then
+      return None;
+    end if;
+
+    for J: int64 := First to I - 1 do
+      if Parts[J] = Parts[I] then
+        return None;
+      end if;
+    end for;
+
+    I := I + 1;
+  end while;
+
+  return Some(Strings.Join(Parts, '-'));
+end function;
+
+// Return the strictly shorter parent of canonical Tag or the empty string.
+public function Parent(Tag: string): string;
+requires Tag <> '';
+ensures (Shorter: string): Shorter.Length() < Tag.Length();
+begin
+  for I: int64 := Tag.Length() - 1 downto 0 do
+    if Tag[I] = '-' then
+      return Strings.Slice(Tag, 0, I);
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Return whether Code is three uppercase ASCII letters.
+public function CurrencyCode(Code: string): boolean;
+begin
+  return (Code.Length() = 3) and Letters(Code) and (Code = Strings.UpperAscii(Code));
+end function;
+
+end unit;
+

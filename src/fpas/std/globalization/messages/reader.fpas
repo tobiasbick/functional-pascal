@@ -1,0 +1,139 @@
+// [Documentation](../../../../../docs/pascal/std/globalization/messages.md#source)
+
+unit Std.Globalization.Messages.Reader;
+
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Globalization as G;
+uses Std.Globalization.Messages.Templates as T;
+uses Std.Text.Json as Json;
+
+type Failure = T.MessageError;
+
+type Fields = dict of string to int64;
+
+// Compiled alternatives indexed by canonical plural name.
+public type Forms = dict of string to array of T.Part;
+
+// One checked argument schema and its available translations.
+public type Entry = record
+  // Named argument types.
+  public Params: dict of string to T.Kind;
+  // Forms indexed by exact locale tag.
+  public Translations: dict of string to Forms;
+end record;
+
+function ObjectFields(
+  Doc: Json.JsonDocument;
+  At: int64;
+  Key: string;
+  Limit: int64
+): result of [Fields, Failure];
+begin
+  case Doc.GetNode(At).Value of
+    when Json.JsonValue.ObjectValue(const Names: array of string, const Nodes: array of int64):
+      if Names.Length() > Limit then
+        return Error(Failure.LimitExceeded);
+      end if;
+      var Output: Fields := [:];
+      for I: int64 := 0 to Names.Length() - 1 do
+        Output[Names[I]] := Nodes[I];
+      end for;
+
+      return Ok(Output);
+    when Json.JsonValue.StringValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.BoolValue(_), Json.JsonValue.NullValue, Json.JsonValue.ArrayValue(_):
+      return Error(Failure.InvalidEntry(Key));
+  end case;
+end function;
+
+function ReadString(Doc: Json.JsonDocument; At: int64; Key: string): result of [string, Failure];
+begin
+  case Doc.GetNode(At).Value of
+    when Json.JsonValue.StringValue(const Value: string):
+      return Ok(Value);
+    when Json.JsonValue.ObjectValue(_, _), Json.JsonValue.NumberValue(_), Json.JsonValue.BoolValue(_), Json.JsonValue.NullValue, Json.JsonValue.ArrayValue(_):
+      return Error(Failure.InvalidEntry(Key));
+  end case;
+end function;
+
+function ReadEntry(Doc: Json.JsonDocument; At: int64; Key: string): result of [Entry, Failure];
+begin
+  const Row: Fields := try ObjectFields(Doc, At, Key, 2);
+  if (Dict.TryGet(Row, 'args') is None) or (Dict.TryGet(Row, 'translations') is None) then
+    return Error(Failure.InvalidEntry(Key));
+  end if;
+  const Args: Fields := try ObjectFields(Doc, Row['args'], Key, 32);
+  var Params: dict of string to T.Kind := [:];
+  var HasCount: boolean := false;
+  for Name: string in Args do
+    if not T.ValidName(Name, false) then
+      return Error(Failure.InvalidEntry(Key));
+    end if;
+    const Kind: string := try ReadString(Doc, Args[Name], Key);
+    if Kind = 'text' then
+      Params[Name] := T.Kind.Text;
+    elsif (Kind = 'count') and not HasCount then
+      Params[Name] := T.Kind.Count;
+      HasCount := true;
+    else
+      return Error(Failure.InvalidEntry(Key));
+    end if;
+  end for;
+
+  const Locales: Fields := try ObjectFields(Doc, Row['translations'], Key, 32);
+  if Locales.Length() = 0 then
+    return Error(Failure.InvalidEntry(Key));
+  end if;
+  var Translations: dict of string to Forms := [:];
+  for Tag: string in Locales do
+    const Found: result of [G.Locale, G.LocaleError] := G.Resolve(Tag, G.Fallback.Exact);
+    if not Found.IsOk() or (G.Tag(Found.Unwrap()) <> Tag) then
+      return Error(Failure.InvalidLocale(Key, Tag));
+    end if;
+    const Choices: Fields := try ObjectFields(Doc, Locales[Tag], Key, 4);
+    if Dict.TryGet(Choices, 'other') is None then
+      return Error(Failure.InvalidEntry(Key));
+    end if;
+    var Variants: Forms := [:];
+    for Name: string in Choices do
+      if (Name <> 'other') and (not HasCount or not (Name in ['one', 'few', 'many'])) then
+        return Error(Failure.InvalidEntry(Key));
+      end if;
+      const Source: string := try ReadString(Doc, Choices[Name], Key);
+      Variants[Name] := try T.Compile(Key, Params, Source);
+    end for;
+
+    Translations[Tag] := Variants;
+  end for;
+
+  return Ok(Entry(Params := Params, Translations := Translations));
+end function;
+
+// Parse bounded UTF-8 Bytes. Return the complete checked catalogue or the first failure.
+public function Read(Bytes: array of uint8): result of [dict of string to Entry, Failure];
+ensures (R: result of [dict of string to Entry, Failure]): not R.IsOk() or (R.Unwrap().Length() <=
+  1024);
+begin
+  if Bytes.Length() > 1048576 then
+    return Error(Failure.LimitExceeded);
+  end if;
+
+  case Json.Parse(Bytes) of
+    when Error(Json.ParseError.Invalid(const Offset: int64, _)):
+      return Error(Failure.InvalidJson(Offset));
+    when Ok(const Doc: Json.JsonDocument):
+      const Rows: Fields := try ObjectFields(Doc, Doc.Root, '', 1024);
+      var Output: dict of string to Entry := [:];
+      for Key: string in Rows do
+        if not T.ValidName(Key, true) then
+          return Error(Failure.InvalidEntry(Key));
+        end if;
+
+        Output[Key] := try ReadEntry(Doc, Rows[Key], Key);
+      end for;
+
+      return Ok(Output);
+  end case;
+end function;
+
+end unit;
+

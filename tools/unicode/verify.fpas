@@ -9,6 +9,7 @@ uses Std.Process as Process;
 uses Std.Text.Builder as Text;
 uses Std.Text.Format as Number;
 uses Std.Text.Parse as Parse;
+uses Std.Text.Regex as Regex;
 uses Std.Text.Strings as Strings;
 uses Std.Text.Unicode as Unicode;
 
@@ -133,8 +134,12 @@ begin
   Report('Normalization', Count, Path);
 end procedure;
 
-procedure Graphemes(Path: string);
+procedure Segmentation(Path: string; Words: boolean);
 begin
+  const Pattern: Regex.Pattern := Regex.CompileWith(
+    '\b',
+    Regex.Options(UnicodeText := true)
+  ).Unwrap();
   var Count: int64 := 0;
   var LineNumber: int64 := 0;
   for Line: string in Lines(Path) do
@@ -172,6 +177,21 @@ begin
 
     const Input: string := Text.Finish(Output);
     const Expected: array of int64 := ArrayList.Finish(Breaks);
+    if Words then
+      const Matches: array of Regex.Match := Regex.FindAll(Pattern, Input, At + 1);
+      if Matches.Length() <> Expected.Length() then
+        panic('Word break count mismatch at data line ' + Decimal(LineNumber));
+      end if;
+
+      for I: int64 := 0 to Matches.Length() - 1 do
+        if (Matches[I].Whole.Start <> Expected[I]) or (Matches[I].Whole.Count <> 0) then
+          panic('Word break mismatch at data line ' + Decimal(LineNumber));
+        end if;
+      end for;
+
+      Count := Count + 1;
+      continue;
+    end if;
     const Clusters: array of string := Unicode.Graphemes(Input);
     if (Unicode.GraphemeBoundaries(Input) <> Expected)
       or (Unicode.GraphemeCount(Input) <> Expected.Length() - 1)
@@ -193,7 +213,57 @@ begin
     Count := Count + 1;
   end for;
 
-  Report('Grapheme', Count, Path);
+  Report(
+    if Words then
+      'Word'
+    else
+      'Grapheme'
+    end if, Count, Path
+  );
+end procedure;
+
+procedure Scripts(Path: string);
+begin
+  var Count: int64 := 0;
+  var LineNumber: int64 := 0;
+  var Name: string := '';
+  var Pattern: Regex.Pattern := Regex.Compile('').Unwrap();
+  for Line: string in Lines(Path) do
+    LineNumber := LineNumber + 1;
+    const Content: string := Payload(Line);
+    if Content = '' then
+      continue;
+    end if;
+    const Fields: array of string := Columns(Content, 2, LineNumber);
+    const Bounds: array of string := Strings.Split(Strings.Trim(Fields[0]), '..');
+    const First: int64 := Hex(Bounds[0]);
+    const Last: int64 := Hex(Bounds[Bounds.Length() - 1]);
+    if (Bounds.Length() > 2) or (First < 0) or (First > Last) or (Last > $10FFFF)
+      or ((First <= $DFFF) and (Last >= $D800))
+    then
+      panic('Invalid data at line ' + Decimal(LineNumber));
+    end if;
+
+    if Name <> Strings.Trim(Fields[1]) then
+      Name := Strings.Trim(Fields[1]);
+      Pattern := Regex.CompileWith(
+        '\p{' + Name + '}+',
+        Regex.Options(UnicodeText := true)
+      ).Unwrap();
+    end if;
+    var Output: Text.Buffer := Text.Empty();
+    for Code: int64 := First to Last do
+      Text.Append(var Output, string.FromCodePoint(Code));
+    end for;
+
+    if Regex.FullMatch(Pattern, Text.Finish(Output)) is None then
+      panic('Script mismatch at data line ' + Decimal(LineNumber));
+    end if;
+
+    Count := Count + 1;
+  end for;
+
+  Report('Script', Count, Path);
 end procedure;
 
 procedure Folding(Path: string);
@@ -224,14 +294,18 @@ end procedure;
 begin
   const Args: array of string := Process.Arguments();
   if Args.Length() <> 2 then
-    panic('Expected Unicode data directory and normalization, graphemes, or folding');
+    panic('Expected Unicode data directory and normalization, graphemes, words, scripts, or folding');
   end if;
 
   case Args[1] of
     when 'normalization':
       Normalization(Args[0] + '/NormalizationTest.txt');
     when 'graphemes':
-      Graphemes(Args[0] + '/auxiliary/GraphemeBreakTest.txt');
+      Segmentation(Args[0] + '/auxiliary/GraphemeBreakTest.txt', false);
+    when 'words':
+      Segmentation(Args[0] + '/auxiliary/WordBreakTest.txt', true);
+    when 'scripts':
+      Scripts(Args[0] + '/Scripts.txt');
     when 'folding':
       Folding(Args[0] + '/CaseFolding.txt');
     else

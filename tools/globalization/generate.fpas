@@ -1,0 +1,174 @@
+// [Documentation](../../docs/pascal/std/globalization.md#rebuild-the-catalogue)
+
+program GenerateLocales;
+
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+function Load(Path: string): Json.JsonDocument;
+begin
+  return Json.Parse(File.ReadBytes(Path).Unwrap()).Unwrap();
+end function;
+
+function Read(Doc: Json.JsonDocument; Path: string): string;
+begin
+  var Index: int64 := Doc.Root;
+  for Name: string in Strings.Split(Path, '/') do
+    Index := Json.Field(Doc, Index, Name).Unwrap();
+  end for;
+
+  case Doc.GetNode(Index).Value of
+    when Json.JsonValue.StringValue(const Value: string):
+      return Value;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected CLDR string at ' + Path);
+  end case;
+end function;
+
+function Quote(Value: string): string;
+begin
+  if (#10 in Value) or (#13 in Value) then
+    panic('Unexpected line break in CLDR field');
+  end if;
+
+  return #39 + Strings.Replace(Value, #39, #39 + #39) + #39;
+end function;
+
+function Entry(
+  Base: string;
+  Rules: Json.JsonDocument;
+  Language: string;
+  Region: string;
+  Alphabet: string
+): string;
+begin
+  const Numbers: Json.JsonDocument := Load(Base + '/' + Language + '-numbers.json');
+  const Dates: Json.JsonDocument := Load(Base + '/' + Language + '-ca-gregorian.json');
+  const N: string := 'main/' + Language + '/numbers/';
+  const D: string := 'main/' + Language + '/dates/calendars/gregorian/';
+  const Symbols: string := N + 'symbols-numberSystem-latn/';
+  const Currency: string := Read(Numbers, N + 'currencyFormats-numberSystem-latn/standard');
+  const Min: string := Read(Numbers, N + 'minimumGroupingDigits');
+  const Date: string := Read(Dates, D + 'dateFormats/medium');
+  const Clock: string := Read(Dates, D + 'timeFormats/medium');
+  const Both: string := Read(Dates, D + 'dateTimeFormats/medium');
+  const Rule: string := 'supplemental/plurals-type-cardinal/' + Language + '/pluralRule-count-';
+  const One: string := Strings.Trim(Strings.Split(Read(Rules, Rule + 'one'), '@')[0]);
+  const Polish: boolean := Language = 'pl';
+
+  if (Read(Numbers, N + 'defaultNumberingSystem') <> 'latn') or not (Min in ['1', '2'])
+    or (Read(Numbers, N + 'decimalFormats-numberSystem-latn/standard') <> '#,##0.###')
+    or (Read(
+    Numbers,
+    Symbols + 'minusSign'
+  ) <> '-') or (Read(Numbers, Symbols + 'timeSeparator') <> ':')
+    or not (Currency in ['¤#,##0.00', '#,##0.00 ¤']) or not (Date in [
+    'dd.MM.y',
+    'MMM d, y',
+    'd MMM y'
+  ])
+    or not (Clock in ['HH:mm:ss', 'h:mm:ss a']) or not (Both in ['{1}, {0}', '{1} {0}'])
+    or not (One in ['i = 1 and v = 0', 'n = 1'])
+  then
+    panic('Review the CLDR profile for ' + Language);
+  end if;
+
+  if Polish and ((Strings.Trim(
+    Strings.Split(Read(Rules, Rule + 'few'), '@')[0]
+  ) <> 'v = 0 and i % 10 = 2..4 and i % 100 != 12..14')
+    or (Strings.Trim(
+    Strings.Split(Read(Rules, Rule + 'many'), '@')[0]
+  ) <>
+    'v = 0 and i != 1 and i % 10 = 0..1 or v = 0 and i % 10 = 5..9 or v = 0 and i % 100 = 12..14'))
+  then
+    panic('Review Polish cardinal rules');
+  end if;
+
+  if (Clock = 'h:mm:ss a') and ((Read(Dates, D + 'dayPeriods/format/abbreviated/am') <> 'AM')
+    or (Read(Dates, D + 'dayPeriods/format/abbreviated/pm') <> 'PM'))
+  then
+    panic('Review day periods');
+  end if;
+
+  var Months: array of string := [];
+  if Date <> 'dd.MM.y' then
+    for I: int64 := 1 to 12 do
+      Months := Months + [Quote(Read(Dates, D + $'months/format/abbreviated/{I}'))];
+    end for;
+  end if;
+  const Style: string := if Date = 'dd.MM.y' then
+    'Dotted'
+  elsif Date = 'MMM d, y' then
+    'MonthFirst'
+  else
+    'DayFirst'
+  end if;
+  const Joiner: string := if Both = '{1}, {0}' then
+    ', '
+  else
+    ' '
+  end if;
+  return 'Model.Profile(Language := ' + Quote(Language) + ', Region := ' + Quote(Region) +
+    ', Point := ' + Quote(
+    Read(Numbers, Symbols + 'decimal')
+  ) + ', Group := ' + Quote(Read(Numbers, Symbols + 'group')) +
+    ', Minimum := ' + Min + ', Prefix := ' + (if Strings.StartsWith(Currency, '¤') then
+    'true'
+  else
+    'false'
+  end if) +
+    ', Style := Model.DateStyle.' + Style + ', Months := [' + Strings.Join(Months, ', ') + ']' +
+    ', Twelve := ' + (if Clock = 'HH:mm:ss' then
+    'false'
+  else
+    'true'
+  end if) +
+    ', Joiner := ' + Quote(Joiner) + ', Alphabet := Model.Alphabet.' + Alphabet +
+    ', PolishCardinals := ' + (if Polish then
+    'true'
+  else
+    'false'
+  end if) + ')';
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() <> 2 then
+    panic('Expected CLDR input directory and output file');
+  end if;
+  const Base: string := Args[0];
+  const Rules: Json.JsonDocument := Load(Base + '/plurals.json');
+  if Read(Rules, 'supplemental/version/_cldrVersion') <> '48' then
+    panic('Expected CLDR 48');
+  end if;
+
+  const Rows: array of string := [
+    Entry(Base, Rules, 'de', 'DE', 'Default'),
+    Entry(Base, Rules, 'en', 'US', 'Default'),
+    Entry(Base, Rules, 'tr', 'TR', 'Turkish'),
+    Entry(Base, Rules, 'pl', 'PL', 'Polish')
+  ];
+  const Lines: array of string := [
+    '// [Documentation](../../../../docs/pascal/std/globalization.md#rebuild-the-catalogue)',
+    '',
+    'unit Std.Globalization.Catalog;',
+    '',
+    'uses Std.Globalization.Model as Model;',
+    '',
+    '// Generated by tools/globalization/generate.fpas from Unicode CLDR JSON 48.0.0.',
+    '// Source data release for these profiles.',
+    'public const Version: string := ''CLDR-48.0.0'';',
+    '',
+    '// Installed language profiles with their default regions.',
+    'public const Entries: array of Model.Profile := [',
+    Strings.Join(Rows, ',' + #10),
+    '];',
+    '',
+    'end unit;',
+    ''
+  ];
+  discard File.WriteText(Args[1], Strings.Join(Lines, #10)).Unwrap();
+end program;
+

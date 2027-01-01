@@ -1,0 +1,226 @@
+// [Documentation](../../../docs/pascal/std/text/codecs.md#compressed-input)
+
+unit Tests.Native.Io.TextStreams;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Gzip as Gzip;
+uses Std.Compress.Streams as Streams;
+uses Std.Compress.Streams.Records as Records;
+uses Std.Encoding.Csv as Csv;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Io.Pipes as Pipes;
+uses Std.Io.Streams.Delimited as Fields;
+uses Std.Io.Streams.Memory as Memory;
+uses Std.Io.Streams.Readers as Readers;
+uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Net.Http as Http;
+uses Std.Net.Sockets as Net;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Codecs as Codecs;
+
+const Settings: Codecs.Options := Codecs.Options(
+  Format := Codecs.Encoding.Utf16Le,
+  Mark := Codecs.Bom.Required
+);
+
+function NeverCancelled(): boolean;
+begin
+  return false;
+end function;
+
+function Deadline(): Transfer.Deadline;
+begin
+  return Transfer.Start(10000, NeverCancelled).Unwrap();
+end function;
+
+function Loopback(Port: uint16): Net.Endpoint;
+begin
+  return Net.Endpoint(Address := '127.0.0.1', Port := Port);
+end function;
+
+@Test.Fact
+procedure TextBudgetAppliesAfterDecompression();
+begin
+  const Wire: array of uint8 := Gzip.Compress([$80, $80]).Unwrap();
+  const Text: Codecs.Options := Codecs.Options(
+    Format := Codecs.Encoding.Windows1252,
+    MaxBytes := 5
+  );
+  const Limits: Streams.Options := Streams.Options(
+    BlockBytes := 1,
+    MaxDecodedBytes := 2,
+    Text := Some(Text)
+  );
+  var State: Streams.Stream := Streams.Create(
+    Streams.Format.Gzip,
+    Streams.Direction.Decode,
+    Limits
+  ).Unwrap();
+  const Input: Memory.Source := Memory.Open(Wire, 0, Wire.Length()).Unwrap();
+  const Output: Memory.Sink := Memory.Create(6).Unwrap();
+  Assert.IsTrue(
+    Streams.Copy(var State, Input, Output, Deadline(), Memory.Pull, Memory.Push) is
+    Error(Streams.CopyFailure.ReadFailed(Streams.ReadFailure.TransformFailed(Streams.Failure.TextFailed(Codecs.CodecError.OutputLimit(1)))))
+  );
+
+  const Exact: Streams.Options := Limits with (Text := Some(Text with (MaxBytes := 6)));
+  State := Streams.Create(Streams.Format.Gzip, Streams.Direction.Decode, Exact).Unwrap();
+  const All: Memory.Sink := Memory.Create(6).Unwrap();
+  const Fresh: Memory.Source := Memory.Open(Wire, 0, Wire.Length()).Unwrap();
+  Assert.IsTrue(Streams.Copy(var State, Fresh, All, Deadline(), Memory.Pull, Memory.Push).Unwrap());
+  Assert.Equal('€€'.ToUtf8Bytes(), Memory.Snapshot(All).Unwrap());
+end procedure;
+
+function Serve(
+  Channel: Net.ListenerChannel;
+  Wire: array of uint8
+): result of [boolean, Net.SocketError];
+begin
+  using const Peer: Net.TcpStream := try Channel.Accept(5000);
+  const Limit: Transfer.Deadline := Deadline();
+  var State: Readers.Reader of [Net.TcpStream, Net.SocketError] := Readers.Create(
+    31,
+    None,
+    Net.PullTcp
+  ).Unwrap();
+  var Head: Fields.Scanner := Fields.Create([13, 10, 13, 10], 4096).Unwrap();
+  Assert.IsTrue(Fields.Next(var Head, var State, Peer, Limit) is Ok(Fields.Step.Field(_, true)));
+  const Reply: array of uint8 := ('HTTP/1.1 200 OK' + #13 + #10 +
+    $'Content-Length: {Wire.Length()}' + #13 + #10 + #13 + #10).ToUtf8Bytes();
+  discard Transfer.WriteAll(Peer, Reply, 0, Reply.Length(), Limit, Net.PushTcp).Unwrap();
+  discard Transfer.WriteAll(Peer, Wire, 0, Wire.Length(), Limit, Net.PushTcp).Unwrap();
+  return Ok(true);
+end function;
+
+function Send(
+  Output: Pipes.StreamChannel;
+  Data: array of uint8;
+  Offset: int64;
+  Count: int64;
+  WaitMs: uint64
+): result of [int64, Fs.IoError];
+begin
+  const N: uint64 := try Output.Write(Arrays.Slice(Data, Offset, Count), WaitMs);
+  return Ok(cast N as int64);
+end function;
+
+function Download(Port: uint16; Output: Pipes.StreamChannel): result of [boolean, Fs.IoError];
+begin
+  const Source: Memory.Source := try Memory.Open([], 0, 0);
+  const Reply: result of [Http.ResponseHead, Http.StreamError of [Fs.IoError, Fs.IoError]] := Http.ExchangeStreams(
+    Http.Request(Url := $'http://127.0.0.1:{Port}/'),
+    Http.BodyMode.NoBody,
+    Source,
+    Memory.Pull,
+    Output,
+    Send,
+    Http.Options(),
+    Deadline()
+  );
+  discard try Output.Close();
+  return Ok(Reply.Unwrap().Status = 200);
+end function;
+
+function ReadRows(Input: File.Reader; Size: int64): int64;
+begin
+  var State: Streams.Stream := Streams.Create(
+    Streams.Format.Gzip,
+    Streams.Direction.Decode,
+    Streams.Options(BlockBytes := Size, Text := Some(Settings))
+  ).Unwrap();
+  var Parser: Csv.Reader := Csv.NewReader(Csv.ReadOptions()).Unwrap();
+  const Seen: Atomics.I64 := Atomics.NewI64(0);
+  case Records.CsvRows(
+    var State, Input, var Parser, Deadline(), File.Pull, function(Row: array of string): boolean;
+    begin
+      if Atomics.FetchAddI64(Seen, 1) = 0 then
+        return Row = ['1', 'März'];
+      end if;
+
+      return Row = ['2', '😀'];
+    end function
+  ) of
+    when Ok(const Done: boolean):
+      Assert.IsTrue(Done);
+      Assert.Equal(2, Atomics.LoadI64(Seen));
+      return -1;
+    when Error(Records.Failure.ReadFailed(Streams.ReadFailure.TransformFailed(Streams.Failure.TextFailed(Codecs.CodecError.Incomplete(const At: int64))))):
+      return At;
+    when Error(_):
+      panic('Unexpected import error');
+  end case;
+end function;
+
+function Compare(
+  Scope: Tasks.Scope;
+  Wire: array of uint8;
+  Size: int64;
+  Expected: int64
+): result of [boolean, Net.SocketError];
+begin
+  using const TempFile: Temp.Entry := Temp.CreateFile('', 'import-').Unwrap();
+  const Name: string := Temp.Path(TempFile).Unwrap();
+  discard File.WriteBytes(Name, Wire).Unwrap();
+  using const Input: File.Reader := File.OpenRead(Name).Unwrap();
+  Assert.Equal(Expected, ReadRows(Input, Size));
+
+  using const Listener: Net.TcpListener := try Net.ListenTcp(Loopback(0));
+  const Channel: Net.ListenerChannel := try Net.ShareListener(Listener);
+  const Port: uint16 := try Net.LocalPort(Listener);
+  using const Pair: Pipes.StreamPipe := Pipes.OpenStream().Unwrap();
+  const Output: Pipes.StreamChannel := Pipes.ShareStream(Pair.Write).Unwrap();
+  const Server: Tasks.Handle of [boolean, Net.SocketError] := Tasks.Start(
+    Scope, function(): result of [boolean, Net.SocketError];
+    begin
+      return Serve(Channel, Wire);
+    end function
+  );
+  const Client: Tasks.Handle of [boolean, Fs.IoError] := Tasks.Start(
+    Scope, function(): result of [boolean, Fs.IoError];
+    begin
+      return Download(Port, Output);
+    end function
+  );
+  Assert.Equal(Expected, ReadRows(Pair.Read, Size));
+  Assert.IsTrue(Tasks.Join(Client).Unwrap().Unwrap());
+  return Tasks.Join(Server).Unwrap();
+end function;
+
+@Test.Theory
+@Test.InlineData(1)
+@Test.InlineData(3)
+@Test.InlineData(4096)
+procedure CompressedCsvFromDiskAndHttp(Size: int64);
+begin
+  const Data: array of uint8 := Codecs.Encode('1,März' + #13 + #10 + '2,😀', Settings).Unwrap();
+  for Truncated: boolean in [false, true] do
+    const Wire: array of uint8 := Gzip.Compress(
+      if Truncated then
+        Data + [cast 65 as uint8]
+      else
+        Data
+      end if
+    ).Unwrap();
+    const Expected: int64 := if Truncated then
+      Data.Length()
+    else
+      -1
+    end if;
+    Assert.IsTrue(
+      Tasks.Run(
+        function(Scope: Tasks.Scope): result of [boolean, Net.SocketError];
+        begin
+          return Compare(Scope, Wire, Size, Expected);
+        end function, 2
+      ).Unwrap()
+    );
+  end for;
+end procedure;
+
+end unit;
+

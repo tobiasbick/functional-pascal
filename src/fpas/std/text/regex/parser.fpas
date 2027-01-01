@@ -239,7 +239,10 @@ begin
   if Pattern.Length() > 4096 then
     return Error(Model.RegexError.Limit(4096, 'Pattern exceeds 4096 scalars'));
   end if;
-  var Reader: State := State(Input := Set.Cursor(Points := Tables.Points(Pattern)), Rules := Rules);
+  var Reader: State := State(
+    Input := Set.Cursor(Points := Tables.Points(Pattern), UnicodeText := Rules.UnicodeText),
+    Rules := Rules
+  );
   ArrayList.Append(var Reader.Names, '');
   const Root: int64 := try Choice(var Reader, 0);
   if Set.Peek(Reader.Input) <> -1 then

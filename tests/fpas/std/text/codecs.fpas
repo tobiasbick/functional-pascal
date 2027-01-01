@@ -1,0 +1,203 @@
+// [Documentation](../../../../docs/pascal/std/text/codecs.md)
+
+unit Tests.Fpas.Std.Text.Codecs;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Codecs as C;
+
+procedure Check(Kind: C.Encoding; Data: array of uint8; Text: string);
+begin
+  const Config: C.Options := C.Options(Format := Kind, Mark := C.Bom.Required);
+  Assert.Equal(Text, C.Decode(Data, Config).Unwrap());
+  Assert.Equal(Data, C.Encode(Text, Config).Unwrap());
+  for I: int64 := 0 to Data.Length() do
+    var S: C.Decoder := C.StartDecoder(Config).Unwrap();
+    const A: string := C.DecodeChunk(var S, Arrays.Slice(Data, 0, I)).Unwrap();
+    const B: string := C.DecodeChunk(var S, Arrays.Slice(Data, I, Data.Length() - I)).Unwrap();
+    Assert.IsTrue(C.FinishDecoder(var S).Unwrap());
+    Assert.Equal(Text, A + B);
+    Assert.IsTrue(C.DecodeChunk(var S, []) is Error(C.CodecError.Closed));
+  end for;
+  var One: C.Decoder := C.StartDecoder(Config).Unwrap();
+  var Out: string := '';
+  for B: uint8 in Data do
+    Out := Out + C.DecodeChunk(var One, [B]).Unwrap();
+  end for;
+
+  discard C.FinishDecoder(var One).Unwrap();
+  Assert.Equal(Text, Out);
+end procedure;
+
+@Test.Fact
+procedure UnicodeWireOrderAndBoundaries();
+begin
+  const Text: string := 'A' + #0 + '😀';
+  Check(C.Encoding.Utf16Le, [$FF, $FE, 65, 0, 0, 0, $3D, $D8, 0, $DE], Text);
+  Check(C.Encoding.Utf16Be, [$FE, $FF, 0, 65, 0, 0, $D8, $3D, $DE, 0], Text);
+  Check(C.Encoding.Utf32Le, [$FF, $FE, 0, 0, 65, 0, 0, 0, 0, 0, 0, 0, 0, $F6, 1, 0], Text);
+  Check(C.Encoding.Utf32Be, [0, 0, $FE, $FF, 0, 0, 0, 65, 0, 0, 0, 0, 0, 1, $F6, 0], Text);
+  const Edges: string := string.FromCodePoint($D7FF) + string.FromCodePoint($E000) +
+    string.FromCodePoint($10000) + string.FromCodePoint($10FFFF);
+  Check(
+    C.Encoding.Utf16Be,
+    [$FE, $FF, $D7, $FF, $E0, 0, $D8, 0, $DC, 0, $DB, $FF, $DF, $FF],
+    Edges
+  );
+end procedure;
+
+@Test.Fact
+procedure MarkPoliciesAndEmptyStream();
+begin
+  const Config: C.Options := C.Options(Format := C.Encoding.Utf16Le);
+  const Need: C.Options := Config with (Mark := C.Bom.Required);
+  const Optional: C.Options := Config with (Mark := C.Bom.Optional);
+  const Block: C.Options := Config with (Mark := C.Bom.Forbidden);
+  const Mark: string := string.FromCodePoint($FEFF);
+  Assert.Equal(Mark, C.Decode([$FF, $FE], Config).Unwrap());
+  Assert.Equal(Mark, C.Decode([$FF, $FE, $FF, $FE], Optional).Unwrap());
+  Assert.Equal('a', C.Decode([97, 0], Optional).Unwrap());
+  Assert.IsTrue(C.Decode([], Need) is Error(C.CodecError.InvalidMark(0)));
+  Assert.IsTrue(C.Decode([65, 0], Need) is Error(C.CodecError.InvalidMark(0)));
+  Assert.IsTrue(C.Decode([$FE, $FF], Optional) is Error(C.CodecError.InvalidMark(0)));
+  Assert.IsTrue(C.Decode([$FF, $FE], Block) is Error(C.CodecError.InvalidMark(0)));
+  Assert.IsTrue(C.Encode(Mark, Block) is Error(C.CodecError.InvalidMark(0)));
+  Assert.IsTrue(
+    C.Decode(
+      [0, 0, $FE, $FF],
+      Optional with (Format := C.Encoding.Utf32Le)
+    ) is Error(C.CodecError.InvalidMark(0))
+  );
+  Assert.IsTrue(
+    C.StartDecoder(Need with (Format := C.Encoding.Latin1)) is Error(C.CodecError.InvalidOptions)
+  );
+  Assert.IsTrue(C.StartEncoder(Config with (MaxBytes := -1)) is Error(C.CodecError.InvalidOptions));
+  var E: C.Encoder := C.StartEncoder(Need).Unwrap();
+  Assert.Equal([cast $FF as uint8, $FE], C.FinishEncoder(var E).Unwrap());
+  Assert.IsTrue(C.FinishEncoder(var E) is Error(C.CodecError.Closed));
+  E := C.StartEncoder(Need).Unwrap();
+  Assert.Equal([cast $FF as uint8, $FE], C.EncodeChunk(var E, '').Unwrap());
+  Assert.Equal([cast 65 as uint8, 0], C.EncodeChunk(var E, 'A').Unwrap());
+  Assert.Equal(0, C.FinishEncoder(var E).Unwrap().Length());
+end procedure;
+
+function Split(
+  Data: array of uint8;
+  Config: C.Options;
+  At: int64
+): result of [boolean, C.CodecError];
+begin
+  var State: C.Decoder := try C.StartDecoder(Config);
+  discard try C.DecodeChunk(var State, Arrays.Slice(Data, 0, At));
+  discard try C.DecodeChunk(var State, Arrays.Slice(Data, At, Data.Length() - At));
+  return C.FinishDecoder(var State);
+end function;
+
+@Test.Fact
+procedure OffsetsIncludeEarlierChunksAndMark();
+begin
+  const Wide: C.Options := C.Options(Format := C.Encoding.Utf16Be, Mark := C.Bom.Required);
+  for At: int64 := 0 to 8 do
+    Assert.IsTrue(
+      Split([$FE, $FF, 0, 1, $D8, 0, 0, 2], Wide, At) is Error(C.CodecError.InvalidScalar(4))
+    );
+    Assert.IsTrue(
+      Split([$FE, $FF, 0, 1, $DC, 0, 0, 2], Wide, At) is Error(C.CodecError.InvalidScalar(4))
+    );
+    Assert.IsTrue(
+      Split(
+        [$FE, $FF, 0, 1, $D8, 0, $DC, 0],
+        Wide with (MaxBytes := 4),
+        At
+      ) is Error(C.CodecError.OutputLimit(4))
+    );
+  end for;
+
+  for At: int64 := 0 to 7 do
+    Assert.IsTrue(
+      Split([$FE, $FF, 0, 1, $D8, 0, $DC], Wide, At) is Error(C.CodecError.Incomplete(4))
+    );
+  end for;
+
+  Assert.IsTrue(C.Decode([$FE, $FF, 0], Wide) is Error(C.CodecError.Incomplete(2)));
+  Assert.IsTrue(C.Decode([$FE, $FF, $D8, 0], Wide) is Error(C.CodecError.Incomplete(2)));
+  const Full: C.Options := C.Options(Format := C.Encoding.Utf32Le);
+  for At: int64 := 0 to 8 do
+    Assert.IsTrue(
+      Split([1, 0, 0, 0, 0, 0, $11, 0], Full, At) is Error(C.CodecError.InvalidScalar(4))
+    );
+    Assert.IsTrue(
+      Split([1, 0, 0, 0, 0, $D8, 0, 0], Full, At) is Error(C.CodecError.InvalidScalar(4))
+    );
+  end for;
+
+  for N: int64 := 1 to 3 do
+    Assert.IsTrue(
+      C.Decode(array.CreateFilled(N, cast 0 as uint8), Full) is Error(C.CodecError.Incomplete(0))
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SingleByteRepertoire();
+begin
+  const Latin: C.Options := C.Options(Format := C.Encoding.Latin1);
+  const Win: C.Options := C.Options(Format := C.Encoding.Windows1252);
+  const Replace: C.Options := Win with (Fallback := C.Loss.Replace);
+  for I: int64 := 0 to 255 do
+    const Data: array of uint8 := [cast I as uint8];
+    const Text: string := string.FromCodePoint(I);
+    Assert.Equal(Text, C.Decode(Data, Latin).Unwrap());
+    Assert.Equal(Data, C.Encode(Text, Latin).Unwrap());
+    if I in [$81, $8D, $8F, $90, $9D] then
+      Assert.IsTrue(C.Decode(Data, Win) is Error(C.CodecError.UndefinedByte(0)));
+      Assert.Equal('�', C.Decode(Data, Replace).Unwrap());
+    else
+      const Decoded: string := C.Decode(Data, Win).Unwrap();
+      Assert.Equal(Data, C.Encode(Decoded, Win).Unwrap());
+      if (I < $80) or (I >= $A0) then
+        Assert.Equal(Text, Decoded);
+      end if;
+    end if;
+  end for;
+
+  Assert.Equal(
+    '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ', C.Decode(
+      [
+        $80, $82, $83, $84, $85, $86, $87, $88, $89, $8A, $8B, $8C, $8E, $91, $92, $93,
+        $94, $95, $96, $97, $98, $99, $9A, $9B, $9C, $9E, $9F
+      ], Win
+    ).Unwrap()
+  );
+  Assert.IsTrue(C.Encode(string.FromCodePoint($80), Win) is Error(C.CodecError.Unrepresentable(0)));
+  Assert.IsTrue(C.Encode('é€', Latin) is Error(C.CodecError.Unrepresentable(1)));
+  Assert.Equal('??'.ToUtf8Bytes(), C.Encode('😀界', Replace).Unwrap());
+  var D: C.Decoder := C.StartDecoder(Win).Unwrap();
+  discard C.DecodeChunk(var D, [$80]).Unwrap();
+  Assert.IsTrue(C.DecodeChunk(var D, [65, $81]) is Error(C.CodecError.UndefinedByte(2)));
+  Assert.IsTrue(C.FinishDecoder(var D) is Error(C.CodecError.Closed));
+end procedure;
+
+@Test.Fact
+procedure LimitsCountWholeScalars();
+begin
+  const Config: C.Options := C.Options(
+    Format := C.Encoding.Utf16Be,
+    Mark := C.Bom.Required,
+    MaxBytes := 6
+  );
+  Assert.Equal(6, C.Encode('😀', Config).Unwrap().Length());
+  Assert.IsTrue(C.Encode('😀', Config with (MaxBytes := 5)) is Error(C.CodecError.OutputLimit(0)));
+  Assert.IsTrue(C.Encode('', Config with (MaxBytes := 1)) is Error(C.CodecError.OutputLimit(0)));
+  var E: C.Encoder := C.StartEncoder(Config).Unwrap();
+  discard C.EncodeChunk(var E, '😀').Unwrap();
+  Assert.IsTrue(C.EncodeChunk(var E, 'x') is Error(C.CodecError.OutputLimit(1)));
+  Assert.IsTrue(C.FinishEncoder(var E) is Error(C.CodecError.Closed));
+  E := C.StartEncoder(C.Options(Format := C.Encoding.Windows1252)).Unwrap();
+  discard C.EncodeChunk(var E, '€').Unwrap();
+  Assert.IsTrue(C.EncodeChunk(var E, 'x界') is Error(C.CodecError.Unrepresentable(2)));
+end procedure;
+
+end unit;
+

@@ -7,6 +7,7 @@ uses Std.Compress.Gzip as Gzip;
 uses Std.Compress.Zlib as Zlib;
 uses Std.Compress.Zstd as Zstd;
 uses Std.Compress.Zstd.Decode as ZDecode;
+uses Std.Text.Codecs as TextCodec;
 
 // Wire format for a transformation.
 public type Format = enum
@@ -40,6 +41,8 @@ public type Options = record
   public MaxWorkingBytes: int64 := 25165824;
   // Optional prepared dictionary for Zstandard decoding only.
   public Dictionary: option of [Zstd.Dictionary] := None;
+  // Convert decompressed blocks to UTF-8 before delivery. None preserves raw bytes.
+  public Text: option of [TextCodec.Options] := None;
 end record;
 
 // A configuration, limit or data error.
@@ -64,6 +67,8 @@ public type Failure = error
   ZlibFailed(Cause: Zlib.ZlibError);
   // Original Zstd failure.
   ZstdFailed(Cause: Zstd.ZstdError);
+  // Conversion failure with an offset in the decompressed byte stream.
+  TextFailed(Cause: TextCodec.CodecError);
 end error;
 
 // Incremental state of the selected codec.
@@ -99,6 +104,15 @@ begin
     return Error(Failure.InvalidOption);
   end if;
   var Reserved: int64 := 3 * Config.BlockBytes;
+  if Config.Text is Some(_) then
+    if Mode <> Direction.Decode then
+      return Error(Failure.InvalidOption);
+    end if;
+
+    // Up to 3 UTF-8 bytes per input byte plus space for buffer growth and the result.
+    Reserved := Reserved + 1048576;
+  end if;
+
   case Config.Dictionary of
     when Some(const Item: Zstd.Dictionary):
       if (Kind <> Format.Zstd) or (Mode <> Direction.Decode) then

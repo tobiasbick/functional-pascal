@@ -400,6 +400,67 @@ begin
   Save(var GraphemeData, Destination, 'graphemes');
 end procedure;
 
+procedure GenerateSearch(Root: string; Destination: string);
+begin
+  const WordClasses: array of string := [
+    'CR',
+    'LF',
+    'Newline',
+    'Extend',
+    'ZWJ',
+    'Format',
+    'Regional_Indicator',
+    'Katakana',
+    'Hebrew_Letter',
+    'ALetter',
+    'Single_Quote',
+    'Double_Quote',
+    'MidNumLet',
+    'MidLetter',
+    'MidNum',
+    'Numeric',
+    'ExtendNumLet',
+    'WSegSpace'
+  ];
+  var Output: Text.Buffer := Header('Search');
+  for I: int64 := 0 to WordClasses.Length() - 1 do
+    Text.Append(
+      var Output, '// Word_Break value for ' + WordClasses[I] + '.' + #10 +
+        'public const W' + WordClasses[I] + ': int64 := ' + $'{I+1}' + ';' + #10 + #10
+    );
+  end for;
+
+  Text.Append(var Output, '// Packed Word_Break ranges.' + #10);
+  WriteTable(
+    var Output, 'Boundaries', SpanBytes(
+      NamedRanges(
+        Root + '/auxiliary/WordBreakProperty.txt', WordClasses, 1, ''
+      )
+    )
+  );
+
+  var Names: array of string := [];
+  const Path: string := Root + '/Scripts.txt';
+  for Line: string in Rows(Path) do
+    const Fields: array of string := Columns(Line);
+    if (Fields.Length() >= 2) and (IndexOf(Names, Fields[1]) < 0) then
+      Names := Names + [Fields[1]];
+    end if;
+  end for;
+
+  Text.Append(
+    var Output,
+    '// Canonical Script names indexed by range value. Missing scalars use Unknown.' + #10 +
+    'public const Names: array of string := [''Unknown'', ''' + Strings.Join(
+      Names,
+      ''', '''
+    ) + '''];' + #10 + #10 +
+    '// Packed Script ranges.' + #10
+  );
+  WriteTable(var Output, 'Scripts', SpanBytes(NamedRanges(Path, Names, 1, '')));
+  Save(var Output, Destination, 'search');
+end procedure;
+
 procedure GenerateCellWidths(Root: string; Destination: string);
 begin
   var WidthData: Text.Buffer := Header('CellWidths');
@@ -423,5 +484,6 @@ begin
   GenerateCore(Args[0], Args[1]);
   GenerateGraphemes(Args[0], Args[1]);
   GenerateCellWidths(Args[0], Args[1]);
+  GenerateSearch(Args[0], Args[1]);
 end program;
 

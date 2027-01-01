@@ -88,6 +88,7 @@ end program;
 
 Run `bin/fpas test --filter Zones tests/fpas/std/time-tests.fpasproj`.
 The tests use TZif fixtures for historic and future transitions and local-time errors.
+They check [localized clock readings](../globalization.md) across the spring gap and autumn overlap in Berlin.
 They also check that two zone types can share an abbreviation and have different offsets.
 [Time-zone tests](../../../../tests/fpas/std/time/zones.fpas)
 

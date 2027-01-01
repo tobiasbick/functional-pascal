@@ -1,0 +1,115 @@
+// [Documentation](../../../../../docs/pascal/std/text/codecs.md#host-strings)
+
+unit Std.Text.Codecs.Units;
+
+uses Std.Bytes as Bytes;
+uses Std.Text.Utf8 as Utf8;
+
+// Need another UTF-16 code unit before a scalar is available.
+public const Pending: int64 := -1;
+// The current sequence contains an unpaired surrogate.
+public const Invalid: int64 := -2;
+
+// Consume Unit and update High. Return a scalar, Pending or Invalid.
+// SkipUnpaired preserves a valid successor after an unmatched high surrogate.
+public function Next(var High: int64; Unit: int64; SkipUnpaired: boolean): int64;
+requires (Unit >= 0) and (Unit <= $FFFF);
+ensures (High = 0) or ((High >= $D800) and (High <= $DBFF));
+begin
+  const Previous: int64 := High;
+  High := 0;
+  if (Unit >= $DC00) and (Unit <= $DFFF) then
+    if Previous = 0 then
+      return Invalid;
+    end if;
+
+    return $10000 + ((Previous - $D800) shl 10) + (Unit - $DC00);
+  elsif (Previous <> 0) and not SkipUnpaired then
+    return Invalid;
+  elsif (Unit >= $D800) and (Unit <= $DBFF) then
+    High := Unit;
+    return Pending;
+  end if;
+
+  return Unit;
+end function;
+
+// Return the first UTF-16 code unit for a valid supplementary Scalar.
+public function Lead(Scalar: int64): int64;
+requires (Scalar >= $10000) and (Scalar <= $10FFFF);
+begin
+  return $D800 + ((Scalar - $10000) shr 10);
+end function;
+
+// Return the second UTF-16 code unit for a valid supplementary Scalar.
+public function Trail(Scalar: int64): int64;
+requires (Scalar >= $10000) and (Scalar <= $10FFFF);
+begin
+  return $DC00 + (Scalar and $3FF);
+end function;
+
+function Utf8Width(Scalar: int64): int64;
+begin
+  if Scalar < $80 then
+    return 1;
+  elsif Scalar < $800 then
+    return 2;
+  elsif Scalar < $10000 then
+    return 3;
+  else
+    return 4;
+  end if;
+end function;
+
+// Append Scalar as UTF-8 to Out if the entire representation fits within Limit.
+public function Append(var Out: Bytes.Buffer; Scalar: int64; Limit: int64): boolean;
+requires (Scalar >= 0) and (Scalar <= $10FFFF) and ((Scalar < $D800) or (Scalar > $DFFF))
+  and (Limit >= 0) and (Limit <= Bytes.MaxLength);
+begin
+  if Utf8Width(Scalar) > Limit - Bytes.Length(Out) then
+    return false;
+  end if;
+
+  if Scalar < $80 then
+    Bytes.Append(var Out, cast Scalar as uint8);
+  elsif Scalar < $800 then
+    Bytes.Append(var Out, cast ($C0 or (Scalar shr 6)) as uint8);
+    Bytes.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
+  elsif Scalar < $10000 then
+    Bytes.Append(var Out, cast ($E0 or (Scalar shr 12)) as uint8);
+    Bytes.Append(var Out, cast ($80 or ((Scalar shr 6) and $3F)) as uint8);
+    Bytes.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
+  else
+    Bytes.Append(var Out, cast ($F0 or (Scalar shr 18)) as uint8);
+    Bytes.Append(var Out, cast ($80 or ((Scalar shr 12) and $3F)) as uint8);
+    Bytes.Append(var Out, cast ($80 or ((Scalar shr 6) and $3F)) as uint8);
+    Bytes.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
+  end if;
+
+  return true;
+end function;
+
+// Decode the full sequence of UTF-16 Units. Return None for invalid input.
+public function Decode(Units: array of int64): option of [string];
+begin
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var High: int64 := 0;
+  for Unit: int64 in Units do
+    if (Unit < 0) or (Unit > $FFFF) then
+      return None;
+    end if;
+    const Scalar: int64 := Next(var High, Unit, false);
+    if (Scalar = Invalid) or ((Scalar >= 0) and not Append(var Out, Scalar, Bytes.MaxLength)) then
+      return None;
+    end if;
+  end for;
+
+  if High <> 0 then
+    return None;
+  end if;
+
+  return Some(Utf8.Decode(Bytes.Finish(Out)).Unwrap());
+end function;
+
+end unit;
+

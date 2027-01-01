@@ -1,0 +1,193 @@
+// [Documentation](../../../../docs/pascal/std/globalization/messages.md#source)
+
+unit Tests.Fpas.Std.Globalization.Messages;
+
+uses Std.Globalization as G;
+uses Std.Globalization.Messages as M;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+const Sample: string := '{"app.files":{"args":{"n":"count","user":"text"},"translations":{' +
+  '"und":{"other":"root {n}"},' +
+  '"de":{"one":"eine Datei","other":"{n} Dateien"},' +
+  '"de-DE":{"other":"{{{user}}} {n} / {n}"},' +
+  '"pl":{"one":"plik","few":"{n} pliki","many":"{n} plików","other":"?"}}},' +
+  '"title":{"args":{},"translations":{"en":{"other":"Files"}}}}';
+
+function Place(Name: string): G.Locale;
+begin
+  return G.Resolve(Name, G.Fallback.Exact).Unwrap();
+end function;
+
+function Show(Book: M.Catalogue; Tag: string; Count: uint64): M.Rendered;
+begin
+  return M.Render(
+    Book, 'app.files', Place(Tag), G.Fallback.Root,
+    ['user': M.Argument.Text('{n}'), 'n': M.Argument.Count(Count)]
+  ).Unwrap();
+end function;
+
+@Test.Fact
+procedure MessagesSelectTranslationBeforePluralAndNeverReparseValues();
+begin
+  const Book: M.Catalogue := M.Load(Sample.ToUtf8Bytes()).Unwrap();
+  const Exact: M.Rendered := Show(Book, 'de-DE', 1);
+  Assert.Equal('de-DE', Exact.Tag);
+  Assert.Equal(G.Cardinal.Other, Exact.Form);
+  Assert.Equal('{{n}} 1 / 1', Exact.Text);
+  Assert.Equal('eine Datei', Show(Book, 'de', 1).Text);
+  Assert.Equal('1.234 Dateien', Show(Book, 'de', 1234).Text);
+  Assert.Equal(
+    'Files',
+    M.Render(Book, 'title', Place('en-US'), G.Fallback.Parents, [:]).Unwrap().Text
+  );
+  const Root: M.Rendered := Show(Book, 'en-US', 1);
+  Assert.Equal('und', Root.Tag);
+  Assert.Equal(G.Cardinal.Other, Root.Form);
+  Assert.Equal('root 1', Root.Text);
+  Assert.Equal('root 18446744073709551615', Show(Book, 'tr', 18446744073709551615).Text);
+end procedure;
+
+@Test.Fact
+procedure MessagesUsePolishIntegerForms();
+begin
+  const Book: M.Catalogue := M.Load(Sample.ToUtf8Bytes()).Unwrap();
+  Assert.Equal('plik', Show(Book, 'pl-PL', 1).Text);
+  Assert.Equal('pl', Show(Book, 'pl-PL', 2).Tag);
+  Assert.Equal('22 pliki', Show(Book, 'pl-PL', 22).Text);
+  Assert.Equal('12 plików', Show(Book, 'pl-PL', 12).Text);
+  Assert.Equal('0 plików', Show(Book, 'pl-PL', 0).Text);
+end procedure;
+
+@Test.Fact
+procedure MessagesReportMissingKeysAndTypedArguments();
+begin
+  const Book: M.Catalogue := M.Load(Sample.ToUtf8Bytes()).Unwrap();
+  const En: G.Locale := Place('en-US');
+  const De: G.Locale := Place('de');
+  Assert.IsTrue(
+    M.Render(Book, 'absent', En, G.Fallback.Root, [:]) is Error(M.MessageError.MissingKey('absent'))
+  );
+  Assert.IsTrue(
+    M.Render(
+      Book,
+      'title',
+      En,
+      G.Fallback.Exact,
+      [:]
+    ) is Error(M.MessageError.MissingTranslation('title', 'en-US'))
+  );
+  Assert.IsTrue(
+    M.Render(
+      Book,
+      'app.files',
+      En,
+      G.Fallback.Parents,
+      [:]
+    ) is Error(M.MessageError.MissingTranslation('app.files', 'en-US'))
+  );
+  Assert.IsTrue(
+    M.Render(
+      Book,
+      'title',
+      De,
+      G.Fallback.Root,
+      [:]
+    ) is Error(M.MessageError.MissingTranslation('title', 'de'))
+  );
+  Assert.IsTrue(
+    M.Render(Book, 'app.files', De, G.Fallback.Exact, ['n': M.Argument.Count(1)]) is
+    Error(M.MessageError.MissingArgument('app.files', 'user'))
+  );
+  Assert.IsTrue(
+    M.Render(
+      Book,
+      'app.files',
+      De,
+      G.Fallback.Exact,
+      ['n': M.Argument.Text('1'), 'user': M.Argument.Text('a')]
+    ) is
+    Error(M.MessageError.WrongType('app.files', 'n'))
+  );
+  Assert.IsTrue(
+    M.Render(
+      Book,
+      'app.files',
+      De,
+      G.Fallback.Exact,
+      ['n': M.Argument.Count(2), 'user': M.Argument.Count(3)]
+    ) is
+    Error(M.MessageError.WrongType('app.files', 'user'))
+  );
+  Assert.IsTrue(
+    M.Render(Book, 'title', En, G.Fallback.Parents, ['extra': M.Argument.Text('x')]) is
+    Error(M.MessageError.UnexpectedArgument('title', 'extra'))
+  );
+end procedure;
+
+function Single(Source: string): result of [M.Catalogue, M.MessageError];
+begin
+  return M.Load(
+    ('{"greet":{"args":{"who":"text"},"translations":{"und":{"other":"' + Source +
+      '"}}}}').ToUtf8Bytes()
+  );
+end function;
+
+@Test.Fact
+procedure MessagesRejectInvalidCataloguesBeforeRendering();
+begin
+  Assert.IsTrue(Single('{wrong}') is Error(M.MessageError.UnknownPlaceholder('greet', 'wrong')));
+  for Bad: string in ['{', 'a}', '{}', '{a b}', '{who', '{{a}'] do
+    Assert.IsTrue(Single(Bad) is Error(M.MessageError.InvalidTemplate('greet')));
+  end for;
+
+  Assert.IsTrue(M.Load([cast 255 as uint8]) is Error(M.MessageError.InvalidJson(_)));
+  for Bad: string in [
+    '[]', '{"a":1,"a":2}', '{"bad..key":{"args":{},"translations":{"und":{"other":""}}}}',
+    '{"a":{"args":{"x":"text","x":"count"},"translations":{"und":{"other":""}}}}',
+    '{"a":{"args":{"x":"count","y":"count"},"translations":{"und":{"other":""}}}}',
+    '{"a":{"args":{},"translations":{"fr":{"other":"a"}}}}',
+    '{"a":{"args":{},"translations":{"DE":{"other":"a"}}}}',
+    '{"a":{"args":{},"translations":{"und":{"one":"a","other":"b"}}}}',
+    '{"a":{"args":{"n":"count"},"translations":{"pl":{"one":"a"}}}}',
+    '{"a":{"args":{},"translations":{"und":{"other":3}}}}'
+  ] do
+    Assert.IsError(M.Load(Bad.ToUtf8Bytes()));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MessagesEnforceInputTemplateAndExpansionLimits();
+begin
+  Assert.IsTrue(
+    M.Load(array.CreateFilled(1048577, cast 32 as uint8)) is Error(M.MessageError.LimitExceeded)
+  );
+  const Chunk: string := Strings.Join(array.CreateFilled(4096, 'ü'), '');
+  Assert.IsOk(Single(Chunk));
+  Assert.IsTrue(Single(Chunk + 'x') is Error(M.MessageError.LimitExceeded));
+  const Repeated: M.Catalogue := Single(Strings.Join(array.CreateFilled(16, '{who}'), '')).Unwrap();
+  const Root: G.Locale := Place('und');
+  Assert.Equal(
+    65536,
+    M.Render(
+      Repeated,
+      'greet',
+      Root,
+      G.Fallback.Exact,
+      ['who': M.Argument.Text(Chunk)]
+    ).Unwrap().Text.Length()
+  );
+  Assert.IsTrue(
+    M.Render(
+      Repeated,
+      'greet',
+      Root,
+      G.Fallback.Exact,
+      ['who': M.Argument.Text(Chunk + 'x')]
+    ) is Error(M.MessageError.LimitExceeded)
+  );
+end procedure;
+
+end unit;
+

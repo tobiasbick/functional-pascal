@@ -34,6 +34,7 @@ Use `CompileWith(Source, Options(...))` to set pattern-wide flags.
 - `IgnoreCase` uses Unicode simple case folding for character tests.
 - `Multiline` also lets `^` and `$` match at line feed boundaries.
 - `DotAll` lets dot match a line feed.
+- `UnicodeText` enables script names and Unicode word boundaries.
 
 The matcher uses ordered Thompson states. Equal states at the same input
 position share work. State visits in one search grow at most with the input length times the compiled program size.
@@ -41,6 +42,28 @@ Unsupported syntax includes backreferences, lookaround, and inline flags.
 Patterns can contain up to 4096 scalars and 128 nested groups. Each explicit
 repetition bound can be at most 1000. The compiled program can have up to
 16,384 instructions.
+
+## Unicode text mode
+
+Use `CompileWith(Source, Options(UnicodeText := true))` to select Unicode 17 text rules.
+The default keeps ASCII word boundaries and accepts only general categories in property tests.
+Both modes use the same ASCII classes for `\w`, `\d` and `\s` and their complements.
+`IgnoreCase` still considers simple case equivalents. For example, Kelvin sign folds to ASCII `k`.
+
+Use the exact long [Script](https://www.unicode.org/reports/tr24/) value in a property test.
+For example, `\p{Greek}` accepts a Greek scalar and `\P{Greek}` accepts all other scalars.
+Use `[\p{Latin}\p{Han}]` to combine scripts. A script test checks the original scalar even with `IgnoreCase`.
+The test uses `Scripts.txt`. It does not expand `Script_Extensions`.
+Shared punctuation can have `Common`. A combining mark can have `Inherited`.
+
+`\b` uses the [default Unicode word boundaries](https://www.unicode.org/reports/tr29/tr29-47.html#Word_Boundaries).
+`\B` matches the remaining scalar offsets.
+For example, `\bcan\b` does not match inside `can't`. The boundary test keeps a base and its combining marks together.
+It also recognizes boundaries around punctuation. An empty input has no Unicode word boundary.
+Use a language-specific segmenter when words require dictionary lookup.
+
+For patterns with a Unicode boundary assertion, the matcher computes one flag per scalar offset in a linear pass.
+The Thompson program keeps the same instruction limit. Script tests use a range lookup in one consuming instruction.
 
 ## Searching and editing
 
@@ -96,6 +119,7 @@ end program;
 | [parser.fpas](../../../../src/fpas/std/text/regex/parser.fpas) | Pattern grammar and capture names |
 | [compiler.fpas](../../../../src/fpas/std/text/regex/compiler.fpas) | Ordered Thompson program |
 | [matcher.fpas](../../../../src/fpas/std/text/regex/matcher.fpas) | Matching, captures, and input spans |
+| [words.fpas](../../../../src/fpas/std/text/regex/words.fpas) | Unicode word boundary rules |
 | [model.fpas](../../../../src/fpas/std/text/regex/model.fpas) | Shared types |
 | [replacement.fpas](../../../../src/fpas/std/text/regex/replacement.fpas) | Replacement templates |
 | [regex.fpas](../../../../tests/fpas/std/text/regex.fpas) | SDK behavior tests |

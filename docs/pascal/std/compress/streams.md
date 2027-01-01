@@ -42,6 +42,7 @@ An existing destination stays intact.
 | `MaxDecodedBytes` | 16 MiB | Plaintext bytes across all members or frames |
 | `MaxWorkingBytes` | 24 MiB | Transfer buffers and codec workspace |
 | `Dictionary` | `None` | Prepared dictionary for Zstandard decoding only |
+| `Text` | `None` | Optional [text decoder](../text/codecs.md#compressed-input) after decompression |
 
 The input limit permits one probe byte to detect excess input at the boundary.
 The stream rejects excess output before forwarding it.
@@ -52,6 +53,8 @@ For Zstandard, replace 512 KiB with 8 MiB for encoding or 2 MiB for decoding.
 A prepared dictionary adds 256 KiB for tables and three times the history length for its source and growing buffers.
 The Zstandard decoder uses half the remaining budget for the window, up to 8 MiB.
 This leaves space to grow the history buffer. `WorkingLimit` indicates insufficient space.
+Text conversion reserves another 1 MiB. `MaxDecodedBytes` counts bytes before conversion.
+Use `Text.MaxBytes` in the selected options to bound the UTF-8 output.
 These limits cover byte buffers and codec data. Runtime overhead, host buffers and downstream storage have separate costs.
 
 ## Records
@@ -62,6 +65,7 @@ Import `Std.Compress.Streams.Records`. Pass a decoding stream, a borrowed input,
 - `JsonLines(var State, Input, var Parser, Limit, Pull, Visit)` passes each document from a [JSON Lines reader](../text/json/lines.md) to `Visit`.
 
 Set the parser limits separately. Both readers accept UTF-8 across block boundaries.
+Set `Options.Text` for a different source encoding. The decoder carries incomplete units across decompressed blocks.
 They finish the last record only after the stream ends successfully.
 On `Ok(false)`, keep both states and wait for input. A visitor that returns `false` stops the operation with `Rejected`.
 On any error, discard both states. Commit provisional records only on `Ok(true)`.

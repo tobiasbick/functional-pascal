@@ -1,0 +1,56 @@
+// [Documentation](../../../../docs/pascal/std/globalization.md#host-discovery)
+
+unit Std.Globalization.Host;
+
+uses Std.Globalization.Tags as Tags;
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+function UserLocale(
+  Buffer: cpointer of C.WChar;
+  Size: int32
+): int32 external Kernel32 name 'GetUserDefaultLocaleName';
+#else
+uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
+#endif
+// Return the preferred canonical language tag or None when absent or unsupported.
+// This operation never changes the process locale or selects a formatting profile.
+public function Discover(): option of [string];
+ensures (Found: option of [string]): (Found is None) or (Found.Unwrap() <> '');
+begin
+#if target.os = 'windows'
+  using const Buffer: C.Block of [C.WChar] := C.Allocate(85);
+  const Count: int32 := UserLocale(Buffer.Address(), 85);
+  if (Count < 2) or (Count > 85) then
+    return None;
+  end if;
+
+  return Tags.Canonical(C.CopyWideText(Buffer.Address()));
+#else
+  for Name: string in ['LC_ALL', 'LC_MESSAGES', 'LANG'] do
+    case Process.Environment(Name) of
+      when Ok(const Value: string):
+        if Value <> '' then
+          const Tag: string := Strings.Split(Value, '.')[0];
+          if (Tag = 'C') or (Tag = 'POSIX') then
+            return Some('und');
+          end if;
+
+          return Tags.Canonical(Strings.Replace(Tag, '_', '-'));
+        end if;
+      when Error(_):
+        null;
+    end case;
+  end for;
+
+  return None;
+#endif
+end function;
+
+end unit;
+

@@ -3,9 +3,11 @@
 unit Std.Ui.Window.Windows.Text;
 
 #if target.os = 'windows'
+uses Std.Bytes as ByteBuf;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
 uses Std.Math as Math;
+uses Std.Text.Codecs.Units as Wide;
 uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Model as Model;
@@ -68,38 +70,6 @@ function ImmSetCandidateWindow(
   var Form: CandidateForm
 ): int32 external Imm name 'ImmSetCandidateWindow';
 
-function Utf8Width(Scalar: int64): int64;
-begin
-  if Scalar < $80 then
-    return 1;
-  elsif Scalar < $800 then
-    return 2;
-  elsif Scalar < $10000 then
-    return 3;
-  else
-    return 4;
-  end if;
-end function;
-
-procedure AppendUtf8(var Out: ArrayList.Buffer of [uint8]; Scalar: int64);
-begin
-  if Scalar < $80 then
-    ArrayList.Append(var Out, cast Scalar as uint8);
-  elsif Scalar < $800 then
-    ArrayList.Append(var Out, cast ($C0 or (Scalar shr 6)) as uint8);
-    ArrayList.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
-  elsif Scalar < $10000 then
-    ArrayList.Append(var Out, cast ($E0 or (Scalar shr 12)) as uint8);
-    ArrayList.Append(var Out, cast ($80 or ((Scalar shr 6) and $3F)) as uint8);
-    ArrayList.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
-  else
-    ArrayList.Append(var Out, cast ($F0 or (Scalar shr 18)) as uint8);
-    ArrayList.Append(var Out, cast ($80 or ((Scalar shr 12) and $3F)) as uint8);
-    ArrayList.Append(var Out, cast ($80 or ((Scalar shr 6) and $3F)) as uint8);
-    ArrayList.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
-  end if;
-end procedure;
-
 function RoundPx(Value: float32): int32;
 begin
   const Raw: float64 := cast Value as float64;
@@ -140,81 +110,44 @@ public function DecodeUtf16(
 requires (Count >= 0) and (MaxBytes >= 0);
 begin
   Exceeded := false;
-  if Count = 0 then
-    return '';
+  const Limit: int64 := if (MaxBytes > 0) and (MaxBytes < ByteBuf.MaxLength) then
+    MaxBytes
+  else
+    ByteBuf.MaxLength
   end if;
-
-  var Out: ArrayList.Buffer of [uint8] := ArrayList.Empty();
-  var Written: int64 := 0;
-  var I: int64 := 0;
-  while I < Count do
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  var High: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
     const Unit: int64 := cast C.Load(C.Offset(Units, I)) as int64;
     if StopAtNul and (Unit = 0) then
       break;
     end if;
-
-    var Scalar: int64 := -1;
-    if (Unit >= $D800) and (Unit <= $DBFF) then
-      if I + 1 < Count then
-        const Low: int64 := cast C.Load(C.Offset(Units, I + 1)) as int64;
-        if (Low >= $DC00) and (Low <= $DFFF) then
-          Scalar := $10000 + ((Unit - $D800) shl 10) + (Low - $DC00);
-          I := I + 2;
-        else
-          I := I + 1;
-        end if;
-      else
-        I := I + 1;
-      end if;
-    elsif (Unit >= $DC00) and (Unit <= $DFFF) then
-      I := I + 1;
-    else
-      Scalar := Unit;
-      I := I + 1;
-    end if;
-
-    if Scalar >= 0 then
-      const Width: int64 := Utf8Width(Scalar);
-      if (MaxBytes > 0) and (Written + Width > MaxBytes) then
-        Exceeded := true;
-        return '';
-      end if;
-
-      AppendUtf8(var Out, Scalar);
-      Written := Written + Width;
-    end if;
-  end while;
-
-  const Raw: array of uint8 := ArrayList.Finish(Out);
-  if Raw.Length() = 0 then
-    return '';
-  end if;
-
-  case Utf8.Decode(Raw) of
-    when Ok(const ResultText: string):
-      return ResultText;
-    when Error(_):
+    const Scalar: int64 := Wide.Next(var High, Unit, true);
+    if (Scalar >= 0) and not Wide.Append(var Out, Scalar, Limit) then
+      Exceeded := true;
       return '';
-  end case;
+    end if;
+  end for;
+
+  return Utf8.Decode(ByteBuf.Finish(Out)).Unwrap();
 end function;
 
 // Encode UTF-8 Text into a NUL-terminated UTF-16 code unit array including surrogate pairs.
 public function EncodeUtf16(Text: string): array of uint16;
 ensures (Units: array of uint16): (Units.Length() >= 1) and (Units[Units.Length() - 1] = 0);
 begin
-  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
   var Units: ArrayList.Buffer of [uint16] := ArrayList.Empty();
-  ArrayList.Reserve(var Units, Bytes.Length() + 1);
+  ArrayList.Reserve(var Units, Raw.Length() + 1);
   var Offset: int64 := 0;
-  while Offset < Bytes.Length() do
-    case Utf8.DecodeAt(Bytes, Offset) of
+  while Offset < Raw.Length() do
+    case Utf8.DecodeAt(Raw, Offset) of
       when Ok(const Decoded: Utf8.Scalar):
         if Decoded.CodePoint <= $FFFF then
           ArrayList.Append(var Units, cast Decoded.CodePoint as uint16);
         else
-          const Adjusted: int64 := Decoded.CodePoint - $10000;
-          ArrayList.Append(var Units, cast ($D800 + (Adjusted shr 10)) as uint16);
-          ArrayList.Append(var Units, cast ($DC00 + (Adjusted and $3FF)) as uint16);
+          ArrayList.Append(var Units, cast Wide.Lead(Decoded.CodePoint) as uint16);
+          ArrayList.Append(var Units, cast Wide.Trail(Decoded.CodePoint) as uint16);
         end if;
 
         Offset := Decoded.NextOffset;
@@ -285,26 +218,12 @@ end function;
 public procedure OnChar(Data: Storage.View; Key: uint64);
 begin
   const Unit: int64 := cast (Key and $FFFF) as int64;
-  const High: int64 := cast C.Load(Data.HighSurrogate) as int64;
-  if (Unit >= $D800) and (Unit <= $DBFF) then
-    C.Store(Data.HighSurrogate, cast Unit as uint16);
-    return;
+  var High: int64 := cast C.Load(Data.HighSurrogate) as int64;
+  const Scalar: int64 := Wide.Next(var High, Unit, true);
+  C.Store(Data.HighSurrogate, cast High as uint16);
+  if Scalar >= 0 then
+    PushScalar(Data, Scalar);
   end if;
-
-  if (Unit >= $DC00) and (Unit <= $DFFF) then
-    C.Store(Data.HighSurrogate, cast 0 as uint16);
-    if (High >= $D800) and (High <= $DBFF) then
-      PushScalar(Data, $10000 + ((High - $D800) shl 10) + (Unit - $DC00));
-    end if;
-
-    return;
-  end if;
-
-  if High <> 0 then
-    C.Store(Data.HighSurrogate, cast 0 as uint16);
-  end if;
-
-  PushScalar(Data, Unit);
 end procedure;
 
 // Handle Win32 WM_UNICHAR with UTF-32 code point Key for Data.

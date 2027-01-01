@@ -1,0 +1,56 @@
+// [Documentation](../../../../docs/pascal/std/globalization.md)
+
+unit Std.Globalization.Model;
+
+// Layout of the Gregorian date.
+public type DateStyle = enum
+  // ISO year, month and day.
+  Iso;
+  // Day, month and year with dots.
+  Dotted;
+  // Abbreviated month before the day.
+  MonthFirst;
+  // Day before the abbreviated month.
+  DayFirst;
+end enum;
+
+// Language-specific letter order and case behavior.
+public type Alphabet = enum
+  // Default Unicode case conversion and base letter order.
+  Default;
+  // Dotted and dotless I and Turkish letter order.
+  Turkish;
+  // Polish letter order.
+  Polish;
+end enum;
+
+// Resolved formatting and language data. Defaults describe the invariant root.
+public type Profile = record
+  // Language subtag of the profile.
+  public Language: string := 'und';
+  // Supported region subtag, empty for root.
+  public Region: string := '';
+  // Decimal separator.
+  public Point: string := '.';
+  // Thousands separator.
+  public Group: string := '';
+  // Minimum digits before the first thousands group.
+  public Minimum: int64 := 1;
+  // Put the currency code before the amount.
+  public Prefix: boolean := true;
+  // Medium Gregorian date layout.
+  public Style: DateStyle := DateStyle.Iso;
+  // Abbreviated month names in calendar order for named layouts.
+  public Months: array of string := [];
+  // Show a twelve-hour clock with AM and PM.
+  public Twelve: boolean := false;
+  // Separator between date and time.
+  public Joiner: string := ' ';
+  // Text tailoring for this language.
+  public Alphabet: Alphabet := Alphabet.Default;
+  // Use Polish integer cardinal rules.
+  public PolishCardinals: boolean := false;
+end record;
+
+end unit;
+

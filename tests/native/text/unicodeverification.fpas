@@ -49,6 +49,14 @@ begin
     '÷ 0041 × 030A ÷', 'Grapheme'
   );
   Verify(
+    Home, 'words', 'auxiliary/WordBreakTest.txt', '# Header' + #10, '÷',
+    '÷ 0061 × 0027 × 0062 ÷', 'Word'
+  );
+  Verify(
+    Home, 'scripts', 'Scripts.txt', '# Header' + #10, '0042..0041 ; Latin',
+    '0041..005A ; Latin', 'Script'
+  );
+  Verify(
     Home, 'folding', 'CaseFolding.txt', '0049; T; 0131;' + #10, '0041; C;',
     '00DF; F; 0073 0073;', 'Full case fold'
   );

@@ -1,0 +1,224 @@
+// [Documentation](../../../../docs/pascal/std/globalization.md#comparison-and-casing)
+
+unit Std.Globalization.Collation;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Globalization as G;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Unicode as Unicode;
+uses Std.Text.Unicode.Data.Normalization as Data;
+uses Std.Text.Unicode.Tables as Tables;
+
+// Apply the Turkish Before_Dot and After_I contexts before default lowercasing.
+function TurkishLower(Input: string): string;
+begin
+  const Codes: array of int64 := Tables.Points(Input);
+  const Classes: array of uint32 := Data.CombiningClassesWords;
+  var Skip: int64 := -1;
+  var Out: List.Buffer of [int64] := List.Empty();
+  for I: int64 := 0 to Codes.Length() - 1 do
+    if Codes[I] = 73 then
+      var J: int64 := I + 1;
+      while J < Codes.Length() do
+        if Codes[J] = 775 then
+          Skip := J;
+          break;
+        end if;
+        const Rank: int64 := Tables.Range(Classes, Codes[J]);
+        if (Rank = 0) or (Rank = 230) then
+          break;
+        end if;
+
+        J := J + 1;
+      end while;
+
+      List.Append(
+        var Out, if Skip > I then
+          105
+        else
+          305
+        end if
+      );
+    elsif Codes[I] = 304 then
+      List.Append(var Out, 105);
+    elsif I <> Skip then
+      List.Append(var Out, Codes[I]);
+    end if;
+  end for;
+
+  return Unicode.Lower(Tables.Encode(List.Finish(Out)));
+end function;
+
+// Return lowercase Input with the special casing of Place.
+public function Lower(Place: G.Locale; Input: string): string;
+begin
+  if G.LetterOrder(Place) = G.Alphabet.Turkish then
+    return TurkishLower(Input);
+  end if;
+
+  return Unicode.Lower(Input);
+end function;
+
+// Return uppercase Input with the special casing of Place.
+public function Upper(Place: G.Locale; Input: string): string;
+begin
+  if G.LetterOrder(Place) = G.Alphabet.Turkish then
+    return Unicode.Upper(Strings.Replace(Input, 'i', 'İ'));
+  end if;
+
+  return Unicode.Upper(Input);
+end function;
+
+// Leave room between adjacent scalar values for distinct alphabet letters.
+function Primary(Order: G.Alphabet; Code: int64): int64;
+begin
+  if (Order = G.Alphabet.Turkish) and (Code = 305) then
+    return (105 + 1) * 4 - 1; // ı before i
+  elsif (Order = G.Alphabet.Polish) and (Code = 322) then
+    return (108 + 1) * 4 + 1; // ł after l
+  end if;
+
+  return (Code + 1) * 4;
+end function;
+
+// Return the primary increment if the decomposed pair is a distinct letter.
+function Tailor(Order: G.Alphabet; Base: int64; Mark: int64): int64;
+begin
+  if Order = G.Alphabet.Turkish then
+    // ç ğ ö ş ü
+    if ((Mark = 807) and (Base in [99, 115])) or ((Mark = 774) and (Base = 103))
+      or ((Mark = 776) and (Base in [111, 117]))
+    then
+      return 1;
+    end if;
+  elsif Order = G.Alphabet.Polish then
+    // ą ć ę ń ó ś ź ż
+    if ((Mark = 808) and (Base in [97, 101])) or ((Mark = 769) and (Base in [
+      99,
+      110,
+      111,
+      115,
+      122
+    ]))
+    then
+      return 1;
+    elsif (Base = 122) and (Mark = 775) then
+      return 2;
+    end if;
+  end if;
+
+  return 0;
+end function;
+
+// Return caseless primary weights followed by position-sensitive accent weights for Input in Order.
+function BuildWeights(Order: G.Alphabet; Input: string): array of int64;
+ensures (Values: array of int64): Values.Length() > 0;
+begin
+  const Text: string := if Order = G.Alphabet.Turkish then
+    TurkishLower(Unicode.Normalize(Input, Unicode.Form.NFD))
+  else
+    Input
+  end if;
+  const Codes: array of int64 := Tables.Points(
+    Unicode.Normalize(Unicode.CaseFold(Text), Unicode.Form.NFD)
+  );
+  const Classes: array of uint32 := Data.CombiningClassesWords;
+  var Letters: List.Buffer of [int64] := List.Empty();
+  var Accents: List.Buffer of [int64] := List.Empty();
+  var I: int64 := 0;
+  while I < Codes.Length() do
+    const Code: int64 := Codes[I];
+    I := I + 1;
+    if Tables.Range(Classes, Code) <> 0 then
+      List.Append(var Accents, Code + 2);
+    else
+      var Weight: int64 := Primary(Order, Code);
+      if I < Codes.Length() then
+        const Delta: int64 := Tailor(Order, Code, Codes[I]);
+        if Delta <> 0 then
+          Weight := Weight + Delta;
+          I := I + 1;
+        end if;
+      end if;
+
+      List.Append(var Letters, Weight);
+      List.Append(var Accents, 1);
+    end if;
+  end while;
+
+  List.Append(var Letters, 0);
+  return List.Finish(Letters) + List.Finish(Accents);
+end function;
+
+// Compare Left and Right lexicographically. Return -1, 0 or 1.
+function CompareWeights(Left: array of int64; Right: array of int64): int64;
+ensures (Order: int64): (Order >= -1) and (Order <= 1);
+begin
+  for I: int64 := 0 to Left.Length() - 1 do
+    if I >= Right.Length() then
+      return 1;
+    elsif Left[I] < Right[I] then
+      return -1;
+    elsif Left[I] > Right[I] then
+      return 1;
+    end if;
+  end for;
+
+  return if Left.Length() < Right.Length() then
+    -1
+  else
+    0
+  end if;
+end function;
+
+// Locale, data versions and weights to store together for repeated comparisons.
+public type SortKey = record
+  // Selected locale tag.
+  public LocaleTag: string;
+  // Catalogue, Unicode and ordering algorithm versions.
+  public Version: string;
+  // Primary and secondary weights in comparison order.
+  public Weights: array of int64;
+end record;
+
+function KeyVersion(): string;
+begin
+  return G.DataVersion + '/Unicode-' + Unicode.DataVersion + '/1';
+end function;
+
+// Build a caseless sort key for Input in Place.
+public function MakeKey(Place: G.Locale; Input: string): SortKey;
+ensures (Key: SortKey): (Key.LocaleTag = G.Tag(Place)) and (Key.Weights.Length() > 0);
+begin
+  return SortKey(
+    LocaleTag := G.Tag(Place),
+    Version := KeyVersion(),
+    Weights := BuildWeights(G.LetterOrder(Place), Input)
+  );
+end function;
+
+// Return -1, 0 or 1 for Left and Right or IncompatibleKeys for different locales or stale versions.
+public function CompareKeys(Left: SortKey; Right: SortKey): result of [int64, G.LocaleError];
+ensures (R: result of [int64, G.LocaleError]): not R.IsOk() or (R.Unwrap() in [-1, 0, 1]);
+begin
+  if (Left.LocaleTag <> Right.LocaleTag) or (Left.Version <> Right.Version) or (Left.Version <>
+    KeyVersion())
+  then
+    return Error(G.LocaleError.IncompatibleKeys);
+  end if;
+
+  return Ok(CompareWeights(Left.Weights, Right.Weights));
+end function;
+
+// Compare Left and Right without case distinctions in Place. Return -1, 0 or 1.
+public function Compare(Place: G.Locale; Left: string; Right: string): int64;
+ensures (Order: int64): (Order >= -1) and (Order <= 1);
+begin
+  return CompareWeights(
+    BuildWeights(G.LetterOrder(Place), Left),
+    BuildWeights(G.LetterOrder(Place), Right)
+  );
+end function;
+
+end unit;
+

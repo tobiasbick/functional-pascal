@@ -1,0 +1,399 @@
+// [Documentation](../../../../docs/pascal/std/text/codecs.md)
+
+unit Std.Text.Codecs;
+
+uses Std.Bytes as Bytes;
+uses Std.Text.Codecs.Units as Units;
+uses Std.Text.Utf8 as Utf8;
+
+// External character encoding. The byte order is fixed for the entire stream.
+public type Encoding = enum
+  // UTF-16, least significant byte first.
+  Utf16Le;
+  // UTF-16, most significant byte first.
+  Utf16Be;
+  // UTF-32, least significant byte first.
+  Utf32Le;
+  // UTF-32, most significant byte first.
+  Utf32Be;
+  // ISO 8859-1, including C1 control characters.
+  Latin1;
+  // Windows code page 1252 with five undefined byte values.
+  Windows1252;
+end enum;
+
+// Treatment of a leading byte order mark in UTF-16 and UTF-32.
+public type Bom = enum
+  // Treat every scalar as data. Add no mark.
+  Preserve;
+  // Consume a matching mark if present. Add no mark.
+  Optional;
+  // Require a matching mark on input and emit one on output.
+  Required;
+  // Reject a leading mark on input and a leading U+FEFF on output.
+  Forbidden;
+end enum;
+
+// Handling of undefined bytes and unrepresentable scalars in single-byte encodings.
+public type Loss = enum
+  // Stop at the first conversion error.
+  Strict;
+  // Decode to U+FFFD or encode as ASCII question mark.
+  Replace;
+end enum;
+
+// Immutable settings for one conversion.
+public type Options = record
+  // Wire representation and byte order.
+  public Format: Encoding;
+  // Only Preserve applies to single-byte encodings.
+  public Mark: Bom := Bom.Preserve;
+  // Unicode sequences always require valid scalars.
+  public Fallback: Loss := Loss.Strict;
+  // Cumulative output limit, in UTF-8 bytes for decoding or wire bytes for encoding.
+  public MaxBytes: int64 := Bytes.MaxLength;
+end record;
+
+// Positions count input bytes for decoding and input scalars for encoding, from zero.
+public type CodecError = error
+  // Unsupported policy combination or output limit.
+  InvalidOptions;
+  // A conversion already ended or failed.
+  Closed;
+  // A required mark is absent or a forbidden or reversed mark is present.
+  InvalidMark(Offset: int64);
+  // Invalid surrogate sequence or UTF-32 scalar.
+  InvalidScalar(Offset: int64);
+  // A code unit or surrogate pair ended early.
+  Incomplete(Offset: int64);
+  // No character corresponds to this byte.
+  UndefinedByte(Offset: int64);
+  // The target character set cannot represent the scalar.
+  Unrepresentable(Offset: int64);
+  // The next complete scalar or mark would exceed the output budget.
+  OutputLimit(Offset: int64);
+end error;
+
+// State for a single stream of external bytes.
+public type Decoder = record
+  Config: Options;
+  Offset: int64 := 0;
+  Left: int64;
+  Partial: int64 := 0;
+  Have: int64 := 0;
+  High: int64 := 0;
+  Closed: boolean := false;
+end record;
+
+// State for a single stream of FPAS strings.
+public type Encoder = record
+  Config: Options;
+  Offset: int64 := 0;
+  Left: int64;
+  Started: boolean := false;
+  Closed: boolean := false;
+end record;
+
+// Windows-1252 differs from the Latin-1 identity mapping only in this range.
+// A negative entry indicates an undefined byte.
+const Extension: array of int64 := [
+  $20AC, -1, $201A, $0192, $201E, $2026, $2020, $2021,
+  $02C6, $2030, $0160, $2039, $0152, -1, $017D, -1,
+  -1, $2018, $2019, $201C, $201D, $2022, $2013, $2014,
+  $02DC, $2122, $0161, $203A, $0153, -1, $017E, $0178
+];
+
+function Width(Format: Encoding): int64;
+begin
+  return case Format of
+    when Encoding.Latin1, Encoding.Windows1252: 1;
+    when Encoding.Utf16Le, Encoding.Utf16Be: 2;
+    when Encoding.Utf32Le, Encoding.Utf32Be: 4;
+  end case;
+end function;
+
+function Little(Format: Encoding): boolean;
+begin
+  return (Format = Encoding.Utf16Le) or (Format = Encoding.Utf32Le);
+end function;
+
+function Valid(Config: Options): boolean;
+begin
+  return (Config.MaxBytes >= 0) and (Config.MaxBytes <= Bytes.MaxLength)
+    and ((Config.Mark = Bom.Preserve) or (Width(Config.Format) > 1));
+end function;
+
+// Validate Config and return an empty decoder or InvalidOptions.
+public function StartDecoder(Config: Options): result of [Decoder, CodecError];
+ensures (R: result of [Decoder, CodecError]): R.IsOk() = Valid(Config);
+begin
+  if not Valid(Config) then
+    return Error(CodecError.InvalidOptions);
+  end if;
+
+  return Ok(Decoder(Config := Config, Left := Config.MaxBytes));
+end function;
+
+function Convert(var S: Decoder; Data: array of uint8): result of [array of uint8, CodecError];
+begin
+  const Size: int64 := Width(S.Config.Format);
+  const Le: boolean := Little(S.Config.Format);
+  var Out: Bytes.Buffer := Bytes.Empty();
+  for Byte: uint8 in Data do
+    const Value: int64 := cast Byte as int64;
+    S.Offset := S.Offset + 1;
+    if Le then
+      S.Partial := S.Partial or (Value shl (8 * S.Have));
+    else
+      S.Partial := (S.Partial shl 8) or Value;
+    end if;
+
+    S.Have := S.Have + 1;
+    if S.Have < Size then
+      continue;
+    end if;
+
+    var Scalar: int64 := S.Partial;
+    S.Partial := 0;
+    S.Have := 0;
+    var At: int64 := S.Offset - Size;
+    if (At = 0) and (S.Config.Mark <> Bom.Preserve) then
+      if Scalar = $FEFF then
+        if S.Config.Mark = Bom.Forbidden then
+          return Error(CodecError.InvalidMark(0));
+        end if;
+
+        continue;
+      elsif (S.Config.Mark = Bom.Required) or ((Size = 2) and (Scalar = $FFFE))
+        or ((Size = 4) and (Scalar = $FFFE0000))
+      then
+        return Error(CodecError.InvalidMark(0));
+      end if;
+    end if;
+
+    if Size = 2 then
+      if S.High <> 0 then
+        At := At - 2;
+      end if;
+
+      Scalar := Units.Next(var S.High, Scalar, false);
+      if Scalar = Units.Pending then
+        continue;
+      elsif Scalar = Units.Invalid then
+        return Error(CodecError.InvalidScalar(At));
+      end if;
+    elsif Size = 4 then
+      if (Scalar > $10FFFF) or ((Scalar >= $D800) and (Scalar <= $DFFF)) then
+        return Error(CodecError.InvalidScalar(At));
+      end if;
+    elsif (S.Config.Format = Encoding.Windows1252) and (Scalar >= $80) and (Scalar <= $9F) then
+      Scalar := Extension[Scalar - $80];
+      if Scalar < 0 then
+        if S.Config.Fallback = Loss.Strict then
+          return Error(CodecError.UndefinedByte(At));
+        end if;
+
+        Scalar := $FFFD;
+      end if;
+    end if;
+
+    if not Units.Append(var Out, Scalar, S.Left) then
+      return Error(CodecError.OutputLimit(At));
+    end if;
+  end for;
+
+  S.Left := S.Left - Bytes.Length(Out);
+  return Ok(Bytes.Finish(Out));
+end function;
+
+// Decode Data through S into complete UTF-8 bytes for a downstream parser. Retain any partial unit.
+// An error closes S and identifies the first offending input byte.
+public function DecodeBytes(
+  var S: Decoder;
+  Data: array of uint8
+): result of [array of uint8, CodecError];
+ensures (R: result of [array of uint8, CodecError]): R.IsOk() or S.Closed;
+begin
+  if S.Closed then
+    return Error(CodecError.Closed);
+  end if;
+
+  S.Closed := true;
+  const Out: array of uint8 := try Convert(var S, Data);
+  S.Closed := false;
+  return Ok(Out);
+end function;
+
+// Decode Data through S and return the complete text available so far.
+public function DecodeChunk(var S: Decoder; Data: array of uint8): result of [string, CodecError];
+ensures (R: result of [string, CodecError]): R.IsOk() or S.Closed;
+begin
+  const Raw: array of uint8 := try DecodeBytes(var S, Data);
+  return Ok(Utf8.Decode(Raw).Unwrap());
+end function;
+
+// Close S on normal end. Return true for a complete stream or the first unfinished byte position.
+public function FinishDecoder(var S: Decoder): result of [boolean, CodecError];
+ensures S.Closed;
+begin
+  if S.Closed then
+    return Error(CodecError.Closed);
+  end if;
+
+  S.Closed := true;
+  if S.High <> 0 then
+    return Error(CodecError.Incomplete(S.Offset - S.Have - 2));
+  elsif S.Have <> 0 then
+    return Error(CodecError.Incomplete(S.Offset - S.Have));
+  elsif (S.Offset = 0) and (S.Config.Mark = Bom.Required) then
+    return Error(CodecError.InvalidMark(0));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Decode all Data under Config. Return text or the first conversion error.
+public function Decode(Data: array of uint8; Config: Options): result of [string, CodecError];
+begin
+  var S: Decoder := try StartDecoder(Config);
+  const Text: string := try DecodeChunk(var S, Data);
+  discard try FinishDecoder(var S);
+  return Ok(Text);
+end function;
+
+// Validate Config and return an empty encoder or InvalidOptions.
+public function StartEncoder(Config: Options): result of [Encoder, CodecError];
+ensures (R: result of [Encoder, CodecError]): R.IsOk() = Valid(Config);
+begin
+  if not Valid(Config) then
+    return Error(CodecError.InvalidOptions);
+  end if;
+
+  return Ok(Encoder(Config := Config, Left := Config.MaxBytes));
+end function;
+
+function Single(Format: Encoding; Scalar: int64): int64;
+begin
+  if (Scalar < $80) or ((Scalar >= $A0) and (Scalar <= $FF)) then
+    return Scalar;
+  end if;
+
+  if Format = Encoding.Latin1 then
+    if Scalar <= $FF then
+      return Scalar;
+    end if;
+  else
+    for I: int64 := 0 to Extension.Length() - 1 do
+      if Extension[I] = Scalar then
+        return I + $80;
+      end if;
+    end for;
+  end if;
+
+  return -1;
+end function;
+
+procedure WriteUnit(var Out: Bytes.Buffer; Unit: int64; Size: int64; Le: boolean);
+begin
+  for I: int64 := 0 to Size - 1 do
+    const Index: int64 := if Le then
+      I
+    else
+      Size - 1 - I
+    end if;
+    Bytes.Append(var Out, cast ((Unit shr (8 * Index)) and $FF) as uint8);
+  end for;
+end procedure;
+
+// Encode Text through S and return wire bytes. Write a required mark exactly once.
+// A failure closes S and reports the absolute input scalar position.
+public function EncodeChunk(var S: Encoder; Text: string): result of [array of uint8, CodecError];
+ensures (R: result of [array of uint8, CodecError]): R.IsOk() or S.Closed;
+begin
+  if S.Closed then
+    return Error(CodecError.Closed);
+  end if;
+
+  S.Closed := true;
+  const Size: int64 := Width(S.Config.Format);
+  const Le: boolean := Little(S.Config.Format);
+  var Out: Bytes.Buffer := Bytes.Empty();
+  if not S.Started and (S.Config.Mark = Bom.Required) then
+    if Size > S.Left then
+      return Error(CodecError.OutputLimit(0));
+    end if;
+
+    WriteUnit(var Out, $FEFF, Size, Le);
+  end if;
+
+  S.Started := true;
+
+  const Data: array of uint8 := Text.ToUtf8Bytes();
+  var Pos: int64 := 0;
+  while Pos < Data.Length() do
+    const Item: Utf8.Scalar := Utf8.DecodeAt(Data, Pos).Unwrap();
+    const Scalar: int64 := Item.CodePoint;
+    if (S.Offset = 0) and ((S.Config.Mark = Bom.Forbidden) or (S.Config.Mark = Bom.Optional))
+      and ((Scalar = $FEFF) or ((Size = 2) and (Scalar = $FFFE)))
+    then
+      return Error(CodecError.InvalidMark(0));
+    end if;
+    const Pair: boolean := (Size = 2) and (Scalar > $FFFF);
+    const Needed: int64 := if Pair then
+      4
+    else
+      Size
+    end if;
+    if Needed > S.Left - Bytes.Length(Out) then
+      return Error(CodecError.OutputLimit(S.Offset));
+    end if;
+
+    if Size = 1 then
+      var Value: int64 := Single(S.Config.Format, Scalar);
+      if Value < 0 then
+        if S.Config.Fallback = Loss.Strict then
+          return Error(CodecError.Unrepresentable(S.Offset));
+        end if;
+
+        Value := $3F;
+      end if;
+
+      Bytes.Append(var Out, cast Value as uint8);
+    elsif Pair then
+      WriteUnit(var Out, Units.Lead(Scalar), 2, Le);
+      WriteUnit(var Out, Units.Trail(Scalar), 2, Le);
+    else
+      WriteUnit(var Out, Scalar, Size, Le);
+    end if;
+
+    S.Offset := S.Offset + 1;
+    Pos := Item.NextOffset;
+  end while;
+
+  S.Left := S.Left - Bytes.Length(Out);
+  S.Closed := false;
+  return Ok(Bytes.Finish(Out));
+end function;
+
+// Close S and return any remaining bytes, including the required mark for empty input.
+public function FinishEncoder(var S: Encoder): result of [array of uint8, CodecError];
+ensures S.Closed;
+begin
+  const Tail: array of uint8 := try EncodeChunk(var S, '');
+  S.Closed := true;
+  return Ok(Tail);
+end function;
+
+// Encode all Text under Config. Return wire bytes or the first conversion error.
+public function Encode(Text: string; Config: Options): result of [array of uint8, CodecError];
+ensures (R: result of [array of uint8, CodecError]): not R.IsOk() or (R.Unwrap().Length() <=
+  Config.MaxBytes);
+begin
+  var S: Encoder := try StartEncoder(Config);
+  const Data: array of uint8 := try EncodeChunk(var S, Text);
+  discard try FinishEncoder(var S);
+  return Ok(Data);
+end function;
+
+end unit;
+

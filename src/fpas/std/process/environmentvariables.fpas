@@ -5,6 +5,9 @@ unit Std.Process.EnvironmentVariables;
 uses Std.Collections.ArrayList as Lists;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Interop.C as C;
+#if target.os = 'windows'
+uses Std.Text.Codecs.Units as Wide;
+#endif
 uses Std.Text.Utf8 as Utf8;
 
 // Platform rules for matching environment variable names.
@@ -149,59 +152,6 @@ type EnvBlockGuard = record
   end procedure;
 end record;
 
-function DecodeUtf16Units(Units: array of int64): option of [string];
-begin
-  const Count: int64 := Units.Length();
-  if Count = 0 then
-    return Some('');
-  end if;
-
-  var Out: array of uint8 := array.CreateFilled(Count * 3, cast 0 as uint8);
-  var Pos: int64 := 0;
-  var Index: int64 := 0;
-  while Index < Count do
-    const CodeUnit: int64 := Units[Index];
-    if CodeUnit < $80 then
-      Out[Pos] := cast CodeUnit as uint8;
-      Pos := Pos + 1;
-      Index := Index + 1;
-    elsif CodeUnit < $800 then
-      Out[Pos] := cast ($C0 or (CodeUnit shr 6)) as uint8;
-      Out[Pos + 1] := cast ($80 or (CodeUnit and $3F)) as uint8;
-      Pos := Pos + 2;
-      Index := Index + 1;
-    elsif (CodeUnit >= $D800) and (CodeUnit <= $DBFF) then
-      if Index + 1 >= Count then
-        return None;
-      end if;
-      const Low: int64 := Units[Index + 1];
-      if (Low < $DC00) or (Low > $DFFF) then
-        return None;
-      end if;
-      const CodePoint: int64 := $10000 + ((CodeUnit - $D800) shl 10) + (Low - $DC00);
-      Out[Pos] := cast ($F0 or (CodePoint shr 18)) as uint8;
-      Out[Pos + 1] := cast ($80 or ((CodePoint shr 12) and $3F)) as uint8;
-      Out[Pos + 2] := cast ($80 or ((CodePoint shr 6) and $3F)) as uint8;
-      Out[Pos + 3] := cast ($80 or (CodePoint and $3F)) as uint8;
-      Pos := Pos + 4;
-      Index := Index + 2;
-    elsif (CodeUnit >= $DC00) and (CodeUnit <= $DFFF) then
-      return None;
-    else
-      Out[Pos] := cast ($E0 or (CodeUnit shr 12)) as uint8;
-      Out[Pos + 1] := cast ($80 or ((CodeUnit shr 6) and $3F)) as uint8;
-      Out[Pos + 2] := cast ($80 or (CodeUnit and $3F)) as uint8;
-      Pos := Pos + 3;
-      Index := Index + 1;
-    end if;
-  end while;
-
-  return case Utf8.DecodeSlice(Out, 0, Pos) of
-    when Ok(const Text: string): Some(Text);
-    when Error(_): None;
-  end case;
-end function;
-
 function CaptureHost(): result of [Snapshot, SnapshotError];
 begin
   var BlockPtrOpt: option of [cpointer of C.WChar] := GetEnvironmentStringsW();
@@ -227,7 +177,7 @@ begin
           break;
         end if;
 
-        case DecodeUtf16Units(Lists.Finish(Units)) of
+        case Wide.Decode(Lists.Finish(Units)) of
           when Some(const Text: string):
             Lists.Append(var RawEntries, Text);
           when None:

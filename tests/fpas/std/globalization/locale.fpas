@@ -1,0 +1,225 @@
+// [Documentation](../../../../docs/pascal/std/globalization.md#tests)
+
+unit Tests.Fpas.Std.Globalization.Locale;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Globalization as G;
+uses Std.Globalization.Collation as Collation;
+uses Std.Globalization.Host as Host;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Time as Time;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zone;
+
+function SelectTag(Name: string): G.Locale;
+begin
+  return G.Resolve(Name, G.Fallback.Exact).Unwrap();
+end function;
+
+@Test.Fact
+procedure ResolvesOnlyPermittedParents();
+begin
+  Assert.Equal('de-DE', G.Tag(SelectTag('DE-de')));
+  Assert.IsTrue(G.Resolve('de-at', G.Fallback.Exact) is Error(G.LocaleError.MissingData('de-AT')));
+  Assert.Equal('de', G.Tag(G.Resolve('de-Latn-AT-1901', G.Fallback.Parents).Unwrap()));
+  Assert.Equal('de-DE', G.Tag(G.Resolve('de-DE-1901', G.Fallback.Parents).Unwrap()));
+  Assert.IsTrue(
+    G.Resolve('fr-LATN-001', G.Fallback.Parents) is Error(G.LocaleError.MissingData('fr-Latn-001'))
+  );
+  Assert.Equal('und', G.Tag(G.Resolve('fr-FR', G.Fallback.Root).Unwrap()));
+  Assert.Equal('und', G.Tag(SelectTag('und')));
+
+  for Bad: string in [
+    '',
+    'x',
+    '-de',
+    'de-',
+    'en--US',
+    'DE_DE',
+    ' de',
+    'pl-Łódź',
+    'de-1901-1901',
+    'es-u-ca',
+    'en-US-GB',
+    'de-DE-abcde-ABCDE'
+  ] do
+    Assert.IsTrue(G.Resolve(Bad, G.Fallback.Root) is Error(G.LocaleError.InvalidTag));
+  end for;
+  const Preferred: option of [string] := Host.Discover();
+  if Preferred is Some(_) then
+    Assert.IsOk(G.Resolve(Preferred.Unwrap(), G.Fallback.Root));
+  end if;
+end procedure;
+
+@Test.Fact
+procedure RoundsBeforeGroupingAndPreservesSigns();
+begin
+  const De: G.Locale := SelectTag('de');
+  const Pl: G.Locale := SelectTag('pl');
+  Assert.Equal('1.000,00', G.FormatDecimal(De, Parse.Decimal('999.995').Unwrap(), 2));
+  Assert.Equal('-1.234.567,56', G.FormatDecimal(De, Parse.Decimal('-1234567.565').Unwrap(), 2));
+  Assert.Equal('1234,50', G.FormatFloat(Pl, 1234.5, 2));
+  Assert.Equal('12' + #160 + '345,50', G.FormatFloat(Pl, 12345.5, 2));
+  Assert.Equal('12345.50', G.FormatFloat(SelectTag('und'), 12345.5, 2));
+  Assert.Equal('-0,00', G.FormatFloat(De, -0.0, 2));
+  Assert.Equal('2', G.FormatFloat(De, 2.5, 0));
+  Assert.Equal('2,67', G.FormatFloat(De, 2.675, 2));
+  Assert.Equal('2,68', G.FormatDecimal(De, Parse.Decimal('2.675').Unwrap(), 2));
+end procedure;
+
+@Test.Fact
+procedure CurrencyUsesExplicitCodeAndPrecision();
+begin
+  const Amount: decimal := Parse.Decimal('-1234.5').Unwrap();
+  const En: G.Locale := SelectTag('en');
+  Assert.Equal(
+    '-1.234,50' + #160 + 'EUR',
+    G.FormatCurrency(SelectTag('de'), Amount, 'EUR', 2).Unwrap()
+  );
+  Assert.Equal('-USD' + #160 + '1,234.500', G.FormatCurrency(En, Amount, 'USD', 3).Unwrap());
+  for Bad: string in ['', 'eur', 'EU', 'eUr', 'EU1', 'ÉUR', 'EURO'] do
+    Assert.IsTrue(G.FormatCurrency(En, Amount, Bad, 2) is Error(G.LocaleError.InvalidCurrency));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure FormatsCivilTimesAndPropagatesZoneErrors();
+begin
+  const En: G.Locale := SelectTag('en-US');
+  const Date: Calendar.LocalDateTime := Calendar.ParseLocal('2026-10-04T00:02:03.9').Unwrap();
+  Assert.Equal('Oct 4, 2026', G.FormatDate(En, Date.Day));
+  Assert.Equal('4 paź 2026', G.FormatDate(SelectTag('pl'), Date.Day));
+  Assert.Equal('4 Eki 2026', G.FormatDate(SelectTag('tr'), Date.Day));
+  Assert.Equal('2026-10-04', G.FormatDate(SelectTag('und'), Date.Day));
+  Assert.Equal('12:02:03 AM', G.FormatTime(En, Date.Clock));
+  Assert.Equal(
+    '12:00:00 PM',
+    G.FormatTime(En, Calendar.ParseLocal('2026-01-01T12:00:00').Unwrap().Clock)
+  );
+
+  const West: Zone.TimeZone := Zone.Fixed('West', Zone.MakeOffset(-3600).Unwrap());
+  Assert.Equal(
+    'Oct 3, 2026, 11:02:03 PM',
+    G.FormatInstant(En, Calendar.ToUtc(Date), West).Unwrap()
+  );
+  const First: Time.Instant := Calendar.ToUtc(Calendar.ParseLocal('0001-01-01T00:00:00').Unwrap());
+  Assert.IsTrue(G.FormatInstant(En, First, West) is Error(Zone.ZoneError.OutOfRange));
+end procedure;
+
+@Test.Fact
+procedure SelectsIntegerCardinals();
+begin
+  const Pl: G.Locale := SelectTag('pl-PL');
+  Assert.Equal(G.Cardinal.One, G.Plural(Pl, 1));
+  for N: uint64 in [2, 3, 4, 22, 104] do
+    Assert.Equal(G.Cardinal.Few, G.Plural(Pl, N));
+  end for;
+
+  for N: uint64 in [0, 5, 11, 12, 13, 14, 21, 112, 114] do
+    Assert.Equal(G.Cardinal.Many, G.Plural(Pl, N));
+  end for;
+
+  Assert.Equal(G.Cardinal.One, G.Plural(SelectTag('tr'), 1));
+  Assert.Equal(G.Cardinal.Other, G.Plural(SelectTag('und'), 1));
+  Assert.Equal(G.Cardinal.Other, G.Plural(SelectTag('en'), 2));
+end procedure;
+
+@Test.Fact
+procedure TurkishCasingDoesNotChangeDictionaryEquality();
+begin
+  const Tr: G.Locale := SelectTag('tr-TR');
+  Assert.Equal('ıiıii', Collation.Lower(Tr, 'Iİıiİ'));
+  Assert.Equal('ị', Collation.Lower(Tr, 'Ị̇'));
+  Assert.Equal('IİIİ', Collation.Upper(Tr, 'ıiIİ'));
+  Assert.Equal('i', Collation.Lower(SelectTag('en'), 'I'));
+  Assert.Equal(0, Collation.Compare(Tr, 'I', 'ı'));
+  Assert.Equal(0, Collation.Compare(Tr, 'i', 'İ'));
+  Assert.Equal(-1, Collation.Compare(Tr, 'ı', 'i'));
+  Assert.Equal(-1, Collation.Compare(Tr, 'cz', 'ç'));
+
+  var Values: dict of string to int64 := [:];
+  Values['ı'] := 1;
+  Values['I'] := 2;
+  Assert.Equal(1, Values['ı']);
+  Assert.Equal(2, Values['I']);
+end procedure;
+
+@Test.Fact
+procedure OrdersLettersAndRejectsIncompatibleKeys();
+begin
+  const De: G.Locale := SelectTag('de');
+  const Pl: G.Locale := SelectTag('pl');
+  Assert.Equal(0, Collation.Compare(De, 'Straße', 'STRASSE'));
+  Assert.Equal(0, Collation.Compare(De, 'Ä', 'ä'));
+  Assert.Equal(-1, Collation.Compare(De, 'a', 'ä'));
+  Assert.Equal(-1, Collation.Compare(De, 'ä', 'b'));
+  Assert.Equal(1, Collation.Compare(De, 'ab', 'a'));
+  Assert.Equal(0, Collation.Compare(De, '', ''));
+  Assert.Equal(-1, Collation.Compare(Pl, 'az', 'ą'));
+  Assert.Equal(-1, Collation.Compare(Pl, 'ł', 'm'));
+  const A: Collation.SortKey := Collation.MakeKey(Pl, 'Ź');
+  const B: Collation.SortKey := Collation.MakeKey(Pl, 'Ż');
+  Assert.IsTrue(Strings.StartsWith(A.Version, G.DataVersion));
+  Assert.Equal(-1, Collation.CompareKeys(A, B).Unwrap());
+  Assert.Equal(Collation.Compare(Pl, 'Ż', 'Ź'), Collation.CompareKeys(B, A).Unwrap());
+  Assert.IsTrue(
+    Collation.CompareKeys(A, Collation.MakeKey(De, 'Ż')) is Error(G.LocaleError.IncompatibleKeys)
+  );
+  const Old: Collation.SortKey := Collation.SortKey(
+    LocaleTag := A.LocaleTag,
+    Version := 'old',
+    Weights := A.Weights
+  );
+  Assert.IsTrue(Collation.CompareKeys(Old, Old) is Error(G.LocaleError.IncompatibleKeys));
+end procedure;
+
+function Render(
+  Place: G.Locale;
+  Moment: Time.Instant;
+  Amount: decimal
+): result of [string, Zone.ZoneError];
+begin
+  const Local: string := try G.FormatInstant(Place, Moment, Zone.Utc());
+  return Ok(Local + ' ' + G.FormatDecimal(Place, Amount, 2));
+end function;
+
+@Test.Fact
+procedure ConcurrentDisplaysKeepProtocolTextInvariant();
+begin
+  const Wire: string := '2026-01-02T13:04:05Z';
+  const Stamp: Zone.OffsetDateTime := Zone.ParseRfc3339(Wire).Unwrap();
+  const Amount: decimal := Parse.Decimal('1234.565').Unwrap();
+  const German: G.Locale := SelectTag('de-DE');
+  const English: G.Locale := SelectTag('en-US');
+  Assert.IsTrue(
+    Tasks.Run(
+      function(Scope: Tasks.Scope): result of [boolean, Zone.ZoneError];
+      begin
+        const A: Tasks.Handle of [string, Zone.ZoneError] := Tasks.Start(
+          Scope, function(): result of [string, Zone.ZoneError];
+          begin
+            return Render(German, Stamp.Moment, Amount);
+          end function
+        );
+        const B: Tasks.Handle of [string, Zone.ZoneError] := Tasks.Start(
+          Scope, function(): result of [string, Zone.ZoneError];
+          begin
+            return Render(English, Stamp.Moment, Amount);
+          end function
+        );
+        Assert.Equal('1234.56', Format.Decimal(Amount, Format.RealStyle.Fixed(2)));
+        Assert.Equal(Wire, Zone.FormatRfc3339(Stamp).Unwrap());
+        Assert.Equal('02.01.2026, 13:04:05 1.234,56', Tasks.Join(A).Unwrap().Unwrap());
+        Assert.Equal('Jan 2, 2026, 1:04:05 PM 1,234.56', Tasks.Join(B).Unwrap().Unwrap());
+        return Ok(true);
+      end function, 2
+    ).Unwrap()
+  );
+end procedure;
+
+end unit;
+

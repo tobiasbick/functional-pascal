@@ -10,7 +10,12 @@ Phase 2 is complete on both hosts. See the [SDK results](02-functional.md#phase-
 and [snapshot measurements](02-snapshots.md).
 Phase 3 is complete on both native hosts. See the [stream verification results](03-streams.md#step-33-verification)
 and [gzip measurements](03-streams.md#measure-gzip-decoding).
-Continue with [step 4.1. Consolidate text codecs](04-text.md#41-consolidate-text-codecs).
+[Step 4.1](04-text.md#41-consolidate-text-codecs) is complete on both native hosts.
+See the [codec verification results](04-text.md#step-41-verification).
+[Step 4.2](04-text.md#42-introduce-explicit-locale-data) passed [focused tests](04-text.md#step-42-verification) on both hosts.
+See the [locale data measurements](04-text.md#locale-data-cost).
+[Step 4.3](04-text.md#43-translate-messages-and-extend-text-search) passed [focused tests and Unicode checks](04-text.md#step-43-verification) on both hosts.
+Continue with [step 5.1. Share a checked type description](05-serialization.md#51-share-a-checked-type-description).
 Names for proposed units and routines describe design candidates.
 Use the [handbook](../../pascal/std/README.md) for supported behavior and the [gap list](../std-gap.md) for known issues.
 The [export manifest](../../../src/fpas/std/core.fpasproj) lists source units.

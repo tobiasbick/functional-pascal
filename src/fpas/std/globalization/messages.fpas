@@ -1,0 +1,137 @@
+// [Documentation](../../../../docs/pascal/std/globalization/messages.md#source)
+
+unit Std.Globalization.Messages;
+
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Globalization as G;
+uses Std.Globalization.Messages.Reader as Reader;
+uses Std.Globalization.Messages.Templates as Templates;
+uses Std.Globalization.Tags as Tags;
+
+// A checked immutable catalogue indexed by stable message keys.
+public type Catalogue = record
+  Entries: dict of string to Reader.Entry;
+end record;
+
+// A catalogue, selection or substitution failure.
+public type MessageError = Templates.MessageError;
+
+// A named argument supplied to Render.
+public type Argument = enum
+  // Insert Value as literal text.
+  Text(Value: string);
+  // Select an integer plural form and display Value in the translation locale.
+  Count(Value: uint64);
+end enum;
+
+// The actual translation and its output.
+public type Rendered = record
+  // Expanded message.
+  public Text: string;
+  // Canonical tag of the selected translation.
+  public Tag: string;
+  // Selected plural form, including Other when a specific form is missing.
+  public Form: G.Cardinal;
+end record;
+
+// Validate every entry in UTF-8 JSON Bytes. Return the complete catalogue or the first error.
+public function Load(Bytes: array of uint8): result of [Catalogue, MessageError];
+ensures (R: result of [Catalogue, MessageError]): not R.IsOk() or (Bytes.Length() <= 1048576);
+begin
+  const Entries: dict of string to Reader.Entry := try Reader.Read(Bytes);
+  return Ok(Catalogue(Entries := Entries));
+end function;
+
+function SelectLocale(
+  Row: Reader.Entry;
+  Key: string;
+  Place: G.Locale;
+  Policy: G.Fallback
+): result of [G.Locale, MessageError];
+begin
+  var Tag: string := G.Tag(Place);
+  while Tag <> '' do
+    if Dict.TryGet(Row.Translations, Tag) is Some(_) then
+      return Ok(G.Resolve(Tag, G.Fallback.Exact).Unwrap());
+    end if;
+
+    if Policy = G.Fallback.Exact then
+      break;
+    end if;
+
+    Tag := Tags.Parent(Tag);
+  end while;
+
+  if (Policy = G.Fallback.Root) and (Dict.TryGet(Row.Translations, 'und') is Some(_)) then
+    return Ok(G.Resolve('und', G.Fallback.Exact).Unwrap());
+  end if;
+
+  return Error(MessageError.MissingTranslation(Key, G.Tag(Place)));
+end function;
+
+function FormName(Form: G.Cardinal): string;
+begin
+  return case Form of
+    when G.Cardinal.One: 'one';
+    when G.Cardinal.Few: 'few';
+    when G.Cardinal.Many: 'many';
+    when G.Cardinal.Other: 'other';
+  end case;
+end function;
+
+// Select Key from Book for Place under Policy. Validate Args and expand the chosen translation.
+// Return the text, actual locale and form or a lookup, type or size error.
+public function Render(
+  Book: Catalogue;
+  Key: string;
+  Place: G.Locale;
+  Policy: G.Fallback;
+  Args: dict of string to Argument
+): result of [Rendered, MessageError];
+ensures (R: result of [Rendered, MessageError]): not R.IsOk() or ((R.Unwrap().Tag <> '')
+  and (R.Unwrap().Text.Length() <= 65536));
+begin
+  const Found: option of [Reader.Entry] := Dict.TryGet(Book.Entries, Key);
+  if Found is None then
+    return Error(MessageError.MissingKey(Key));
+  end if;
+  const Row: Reader.Entry := Found.Unwrap();
+  const Selected: G.Locale := try SelectLocale(Row, Key, Place, Policy);
+  const Variants: Reader.Forms := Row.Translations[G.Tag(Selected)];
+  for Name: string in Args do
+    if Dict.TryGet(Row.Params, Name) is None then
+      return Error(MessageError.UnexpectedArgument(Key, Name));
+    end if;
+  end for;
+
+  var Values: dict of string to string := [:];
+  var Form: G.Cardinal := G.Cardinal.Other;
+  for Name: string in Row.Params do
+    case Dict.TryGet(Args, Name) of
+      when None:
+        return Error(MessageError.MissingArgument(Key, Name));
+      when Some(Argument.Text(const Value: string)):
+        if Row.Params[Name] <> Templates.Kind.Text then
+          return Error(MessageError.WrongType(Key, Name));
+        end if;
+
+        Values[Name] := Value;
+      when Some(Argument.Count(const Count: uint64)):
+        if Row.Params[Name] <> Templates.Kind.Count then
+          return Error(MessageError.WrongType(Key, Name));
+        end if;
+
+        Form := G.Plural(Selected, Count);
+        Values[Name] := G.FormatDecimal(Selected, cast Count as decimal, 0);
+    end case;
+  end for;
+
+  if Dict.TryGet(Variants, FormName(Form)) is None then
+    Form := G.Cardinal.Other;
+  end if;
+  const Text: string := try Templates.Expand(Variants[FormName(Form)], Values);
+  return Ok(Rendered(Text := Text, Tag := G.Tag(Selected), Form := Form));
+end function;
+
+end unit;
+

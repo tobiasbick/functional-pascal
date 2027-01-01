@@ -1,0 +1,119 @@
+// [Documentation](../../../../../docs/pascal/std/text/regex.md#source)
+
+unit Std.Text.Regex.Words;
+
+uses Std.Text.Unicode.Data.Graphemes as Emoji;
+uses Std.Text.Unicode.Data.Search as W;
+uses Std.Text.Unicode.Tables as Tables;
+
+function Ignored(Kind: int64): boolean;
+begin
+  return Kind in [W.WExtend, W.WFormat, W.WZWJ];
+end function;
+
+function Letter(Kind: int64): boolean;
+begin
+  return (Kind = W.WALetter) or (Kind = W.WHebrew_Letter);
+end function;
+
+function BetweenLetters(Kind: int64): boolean;
+begin
+  return Kind in [W.WMidLetter, W.WMidNumLet, W.WSingle_Quote];
+end function;
+
+function BetweenDigits(Kind: int64): boolean;
+begin
+  return Kind in [W.WMidNum, W.WMidNumLet, W.WSingle_Quote];
+end function;
+
+// UAX #29 WB5 through WB16 use adjacent significant classes after WB4.
+function Joins(Earlier: int64; Left: int64; Right: int64; Later: int64; Regional: int64): boolean;
+begin
+  if Letter(Left) and (Letter(Right) or (Right = W.WNumeric)) then
+    return true;
+  elsif Letter(Left) and BetweenLetters(Right) and Letter(Later) then
+    return true;
+  elsif Letter(Earlier) and BetweenLetters(Left) and Letter(Right) then
+    return true;
+  elsif Left = W.WHebrew_Letter then
+    if (Right = W.WSingle_Quote) or ((Right = W.WDouble_Quote) and (Later = W.WHebrew_Letter)) then
+      return true;
+    end if;
+  elsif (Earlier = W.WHebrew_Letter) and (Left = W.WDouble_Quote) and (Right =
+    W.WHebrew_Letter)
+  then
+    return true;
+  end if;
+
+  if (Left = W.WNumeric) and (Letter(Right) or (Right = W.WNumeric)) then
+    return true;
+  elsif (Earlier = W.WNumeric) and BetweenDigits(Left) and (Right = W.WNumeric) then
+    return true;
+  elsif (Left = W.WNumeric) and BetweenDigits(Right) and (Later = W.WNumeric) then
+    return true;
+  elsif (Left = W.WKatakana) and (Right = W.WKatakana) then
+    return true;
+  elsif Right = W.WExtendNumLet then
+    return Letter(Left) or (Left in [W.WNumeric, W.WKatakana, W.WExtendNumLet]);
+  elsif Left = W.WExtendNumLet then
+    return Letter(Right) or (Right in [W.WNumeric, W.WKatakana]);
+  end if;
+
+  return (Right = W.WRegional_Indicator) and (Regional mod 2 = 1);
+end function;
+
+// Return the default Unicode word break flag at each scalar offset in Points.
+// Look ahead only from significant characters. Each ignored run is scanned at most once.
+public function Boundaries(Points: array of int64): array of boolean;
+ensures (Flags: array of boolean): Flags.Length() = Points.Length() + 1;
+begin
+  const Classes: array of uint32 := W.BoundariesWords;
+  var Flags: array of boolean := array.CreateFilled(Points.Length() + 1, false);
+  var Raw: int64 := -1;
+  var Earlier: int64 := -1;
+  var Left: int64 := -1;
+  var Regional: int64 := 0;
+  for I: int64 := 0 to Points.Length() - 1 do
+    const Right: int64 := Tables.Range(Classes, Points[I]);
+    if I = 0 then
+      Flags[I] := true;
+    elsif (Raw = W.WCR) and (Right = W.WLF) then
+      Flags[I] := false;
+    elsif (Raw in [W.WCR, W.WLF, W.WNewline]) or (Right in [W.WCR, W.WLF, W.WNewline]) then
+      Flags[I] := true;
+    elsif (Raw = W.WZWJ) and (Tables.Range(Emoji.PictographicWords, Points[I]) <> 0) then
+      Flags[I] := false;
+    elsif (Raw = W.WWSegSpace) and (Right = W.WWSegSpace) then
+      Flags[I] := false;
+    elsif not Ignored(Right) then
+      var Later: int64 := -1;
+      if BetweenLetters(Right) or BetweenDigits(Right) or (Right = W.WDouble_Quote) then
+        for J: int64 := I + 1 to Points.Length() - 1 do
+          Later := Tables.Range(Classes, Points[J]);
+          if not Ignored(Later) then
+            break;
+          end if;
+        end for;
+      end if;
+
+      Flags[I] := not Joins(Earlier, Left, Right, Later, Regional);
+    end if;
+
+    Raw := Right;
+    if not Ignored(Right) then
+      Earlier := Left;
+      Left := Right;
+      Regional := if Right = W.WRegional_Indicator then
+        Regional + 1
+      else
+        0
+      end if;
+    end if;
+  end for;
+
+  Flags[Points.Length()] := Points.Length() > 0;
+  return Flags;
+end function;
+
+end unit;
+

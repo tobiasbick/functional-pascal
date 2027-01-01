@@ -4,6 +4,7 @@ unit Std.Text.Regex.Charset;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Text.Regex.Model as Model;
+uses Std.Text.Unicode.Data.Search as Search;
 
 // Input cursor shared by the pattern reader and character-class reader.
 public type Cursor = record
@@ -11,6 +12,8 @@ public type Cursor = record
   public Points: array of int64;
   // Next unread scalar.
   public At: int64 := 0;
+  // Allow long Unicode Script property names.
+  public UnicodeText: boolean := false;
 end record;
 
 // Return the next scalar or -1 at the end of the pattern.
@@ -108,18 +111,22 @@ begin
   return Ok(Code);
 end function;
 
-function Category(var Input: Cursor): result of [string, Model.RegexError];
+function PropertyTerm(var Input: Cursor; Invert: boolean): result of [Model.Term, Model.RegexError];
 begin
   const First: int64 := Input.At;
   if not Take(var Input, 123) then
-    return Error(Model.RegexError.Invalid(First, 'Expected a braced Unicode category'));
+    return Error(Model.RegexError.Invalid(First, 'Expected a braced Unicode property'));
   end if;
   var Name: string := '';
-  while (Peek(Input) >= 0) and (Peek(Input) <> 125) and (Name.Length() < 3) do
+  while (Peek(Input) >= 0) and (Peek(Input) <> 125) and (Name.Length() < 32) do
     Name := Name + string.FromCodePoint(Next(var Input));
   end while;
 
-  if not Take(var Input, 125) or not (Name in [
+  if not Take(var Input, 125) then
+    return Error(Model.RegexError.Invalid(First, 'Invalid Unicode property'));
+  end if;
+
+  if Name in [
     'L',
     'Lu',
     'Ll',
@@ -157,12 +164,20 @@ begin
     'Cs',
     'Co',
     'Cn'
-  ])
+  ]
   then
-    return Error(Model.RegexError.Invalid(First, 'Unknown Unicode general category'));
+    return Ok(Model.Term(Category := Name, Invert := Invert));
   end if;
 
-  return Ok(Name);
+  if Input.UnicodeText then
+    for I: int64 := 0 to Search.Names.Length() - 1 do
+      if Search.Names[I] = Name then
+        return Ok(Model.Term(Script := I, Invert := Invert));
+      end if;
+    end for;
+  end if;
+
+  return Error(Model.RegexError.Invalid(First, 'Unknown Unicode property'));
 end function;
 
 function Predefined(Code: int64): Model.CharacterSet;
@@ -193,8 +208,8 @@ begin
   end if;
 
   if Code in [80, 112] then
-    const Name: string := try Category(var Input);
-    return Ok(Model.CharacterSet(Terms := [Model.Term(Category := Name, Invert := Code = 80)]));
+    const Term: Model.Term := try PropertyTerm(var Input, Code = 80);
+    return Ok(Model.CharacterSet(Terms := [Term]));
   end if;
 
   if Code in [120, 117] then
@@ -245,7 +260,7 @@ function Single(Test: Model.CharacterSet): boolean;
 begin
   return (Test.Terms.Length() = 1) and not Test.Invert
     and (Test.Terms[0].Low = Test.Terms[0].High)
-    and (Test.Terms[0].Category = '') and not Test.Terms[0].Invert;
+    and (Test.Terms[0].Script < 0) and (Test.Terms[0].Category = '') and not Test.Terms[0].Invert;
 end function;
 
 // Read a character class after the left bracket.

@@ -3,6 +3,7 @@
 unit Tests.Fpas.Std.Time.Zones;
 
 uses Std.Collections.Arrays as Arrays;
+uses Std.Globalization as G;
 uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Path as Path;
 uses Std.Io.Fs.Temp as Temp;
@@ -82,6 +83,22 @@ begin
     ]
   );
 end function;
+
+@Test.Fact
+procedure LocalizedClockCrossesBerlinTransitions();
+begin
+  const Berlin: Zone.TimeZone := Zone.FromTzif('Europe/Berlin', BerlinBytes()).Unwrap();
+  const Place: G.Locale := G.Resolve('de', G.Fallback.Exact).Unwrap();
+  const Before: Time.Instant := Calendar.ToUtc(Calendar.ParseLocal('2026-03-29T00:59:59').Unwrap());
+  const After: Time.Instant := Calendar.ToUtc(Calendar.ParseLocal('2026-03-29T01:00:00').Unwrap());
+  Assert.Equal('29.03.2026, 01:59:59', G.FormatInstant(Place, Before, Berlin).Unwrap());
+  Assert.Equal('29.03.2026, 03:00:00', G.FormatInstant(Place, After, Berlin).Unwrap());
+
+  const Early: Time.Instant := Calendar.ToUtc(Calendar.ParseLocal('2026-10-25T00:30:00').Unwrap());
+  const Late: Time.Instant := Calendar.ToUtc(Calendar.ParseLocal('2026-10-25T01:30:00').Unwrap());
+  Assert.Equal('25.10.2026, 02:30:00', G.FormatInstant(Place, Early, Berlin).Unwrap());
+  Assert.Equal(G.FormatInstant(Place, Early, Berlin), G.FormatInstant(Place, Late, Berlin));
+end procedure;
 
 @Test.Fact
 procedure UsesExplicitTransitionsAndFutureRecurrence();

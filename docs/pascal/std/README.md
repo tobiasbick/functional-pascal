@@ -15,6 +15,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Stop a transformation at the first absence or failure | [Options](functional/options.md), [results](functional/results.md) |
 | Mix sound effects or stream a WAV, MP3 or FLAC file | [Device playback](audio/device.md), [WAV decoder](audio/wav.md), [MP3 decoder](audio/mp3.md), [FLAC decoder](audio/flac.md), [file streaming](audio/session.md#stream-an-audio-file) |
 | Read a file and parse its contents | [File](io/fs/file.md), [JSON](text/json.md), [numeric parsing](text/parse.md) |
+| Convert UTF-16, UTF-32, Latin-1 or Windows-1252 to and from strings | [Text codecs](text/codecs.md) |
 | Process a compressed download | [Stream transformations](compress/streams.md), [CSV rows and JSON Lines](compress/streams.md#records) |
 | Connect programs with a pipeline | [Anonymous streams](io/pipes.md#anonymous-streams), [child stream redirection](process/child.md#stream-redirection) |
 | Fetch data from a web server | [HTTP](net/http.md), [URI references](net/uri.md) |
@@ -31,6 +32,11 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Look up elements or isotopes, parse formulas, calculate molar mass or dilutions, or balance equations | [Std.Chemistry](chemistry.md), [Std.Chemistry.Stoichiometry](chemistry/stoichiometry.md) |
 | Compute spherical great-circle or ellipsoidal geodesic distances, bearings, and ECEF positions | [Std.Geography](geography.md) |
 | Transform datums or interpolate a shift grid | [Std.Geography.Transforms](geography/transforms.md) |
+| Format numbers and dates for a language | [Std.Globalization](globalization.md) |
+| Compare text and change case for a language | [Std.Globalization.Collation](globalization.md#comparison-and-casing) |
+| Read the preferred language tag | [Std.Globalization.Host](globalization.md#host-discovery) |
+| Translate a message with an integer count | [Std.Globalization.Messages](globalization/messages.md) |
+| Match Unicode scripts and word boundaries | [Std.Text.Regex](text/regex.md#unicode-text-mode) |
 | Convert astronomical time scales, rotate celestial frames, or propagate two-body orbits | [Std.Astronomy](astronomy.md) |
 | Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
 | Drive a native window and present a color | [Window events](ui/window/events.md), [Vulkan example](graphics/vulkan/example.md) |
@@ -115,6 +121,10 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Game.Ui](game/ui.md) | Draw game controls and route input through the displayed layout before the world |
 | [Std.Geography](geography.md) | Geographic coordinates, spherical great-circle solvers, Karney (2013) geodesics, and ECEF positions |
 | [Std.Geography.Transforms](geography/transforms.md) | Explicit Helmert transformations and angular grid shifts |
+| [Std.Globalization](globalization.md) | Locale selection, numbers, currency, date, time and integer plurals |
+| [Std.Globalization.Collation](globalization.md#comparison-and-casing) | Locale-specific comparison, versioned sort keys and casing |
+| [Std.Globalization.Host](globalization.md#host-discovery) | Explicit host locale discovery |
+| [Std.Globalization.Messages](globalization/messages.md) | Checked translations, named arguments and integer plural forms |
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
 | [Std.Graphics.Jpeg](graphics/jpeg.md) | Decode baseline and progressive JPEG files into opaque RGBA8 images |
 | [Std.Graphics.Png](graphics/png.md) | Decode sequential and Adam7 static PNG files into bounded RGBA8 images |
@@ -190,6 +200,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Test.Simulation](test/simulation.md) | Model virtual clocks, randomness, files, paired networks, and cooperative scheduling |
 | [Std.Test.Terminal](../program-structure/cli/terminal-testing.md) | Drive a child in a pseudoterminal and assert its screen |
 | [Std.Text.Builder](text/builder.md) | Incremental string assembly |
+| [Std.Text.Codecs](text/codecs.md) | Encode and decode text in blocks with explicit byte order and size limits |
 | [Std.Text.Format](text/format.md) | Format indexed messages, integers, binary floats, and decimal values |
 | [Std.Text.Json](text/json.md) | Parse, query, and write UTF-8 JSON |
 | [Std.Text.Json.Codec](text/json/codec.md) | Typed JSON codec helpers and `fpas codec json` runtime |

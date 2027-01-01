@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-globalization-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-globalization-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Globalization"]
+}

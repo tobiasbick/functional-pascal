@@ -161,5 +161,54 @@ begin
   Assert.IsError(Regex.Compile('[^]'));
 end procedure;
 
+@Test.Fact
+procedure UnicodeScriptNamesRequireExplicitMode();
+begin
+  const Mode: Regex.Options := Regex.Options(UnicodeText := true);
+  Assert.IsError(Regex.Compile('\p{Greek}'));
+  Assert.IsError(Regex.CompileWith('\p{greek}', Mode));
+  Assert.IsError(Regex.CompileWith('\p{NoSuchScript}', Mode));
+  Assert.IsError(Regex.CompileWith('[\p{Latin}-z]', Mode));
+  Assert.IsSome(Regex.FullMatch(Regex.CompileWith('\p{Greek}+\P{Greek}', Mode).Unwrap(), 'Ωα!'));
+  Assert.IsSome(Regex.FullMatch(Regex.CompileWith('[\p{Latin}\p{Han}]+', Mode).Unwrap(), 'É漢'));
+  Assert.IsSome(Regex.FullMatch(Regex.CompileWith('\p{Old_Italic}', Mode).Unwrap(), '𐌀'));
+  Assert.IsSome(Regex.FullMatch(Regex.CompileWith('\p{Yi}', Mode).Unwrap(), 'ꀀ'));
+  Assert.IsSome(
+    Regex.FullMatch(Regex.CompileWith('\p{Common}\p{Inherited}', Mode).Unwrap(), '!' + #769)
+  );
+  Assert.IsSome(
+    Regex.FullMatch(Regex.CompileWith('\p{Unknown}', Mode).Unwrap(), string.FromCodePoint($0378))
+  );
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('\p{Latin}', Mode).Unwrap(), 'Ж'));
+  Assert.IsSome(Regex.FullMatch(Regex.CompileWith('\p{Lu}\p{M}', Mode).Unwrap(), 'A' + #769));
+  Assert.IsError(Regex.CompileWith('(?:\p{Greek}{1000}){1000}', Mode));
+end procedure;
+
+@Test.Fact
+procedure UnicodeWordBoundariesKeepAsciiShorthands();
+begin
+  const Mode: Regex.Options := Regex.Options(UnicodeText := true);
+  const Word: Regex.Pattern := Regex.CompileWith('\b\p{L}+\p{M}*\b', Mode).Unwrap();
+  const Input: string := 'Ωα e' + #769 + '!';
+  Assert.Equal(Regex.Span(Start := 0, Count := 2), Required(Regex.Find(Word, Input)).Whole);
+  Assert.Equal(Regex.Span(Start := 3, Count := 2), Required(Regex.FindFrom(Word, Input, 1)).Whole);
+  Assert.Equal('<Ωα> <e' + #769 + '>!', Regex.Replace(Word, Input, '<$0>', 2).Unwrap());
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('e\B\p{M}', Mode).Unwrap(), 'e' + #769));
+  Assert.IsFalse(Regex.IsMatch(Regex.Compile('\bΩ\b').Unwrap(), 'Ω'));
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('\bcan\b', Mode).Unwrap(), 'can''t'));
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('\b', Mode).Unwrap(), ''));
+  Assert.Equal(2, Regex.FindAll(Regex.CompileWith('\b', Mode).Unwrap(), '3,456.78', 12).Length());
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('\w|\d|\s', Mode).Unwrap(), 'Ω٣' + #160));
+  const Fold: Regex.Options := Regex.Options(UnicodeText := true, IgnoreCase := true);
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('\w', Fold).Unwrap(), 'K'));
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('k', Fold).Unwrap(), 'K'));
+  Assert.IsNone(
+    Regex.Find(
+      Regex.CompileWith('\b(?:\p{Greek}+)+!\b', Mode).Unwrap(),
+      Strings.Join(array.CreateFilled(1000, 'α'), '')
+    )
+  );
+end procedure;
+
 end unit;
 

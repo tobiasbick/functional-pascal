@@ -9,6 +9,7 @@ uses Std.Io.Fs.Path as Paths;
 uses Std.Io.Fs.Temp as Temp;
 uses Std.Io.Streams.Ranges as Ranges;
 uses Std.Io.Streams.Transfer as Transfer;
+uses Std.Text.Codecs as TextCodec;
 
 // Compressed representation of the wire bytes.
 public type Format = Codecs.Format;
@@ -25,6 +26,7 @@ public type Failure = Codecs.Failure;
 // State of one transformation. Keep it with the same input and destination.
 public type Stream = record
   Codec: Codecs.State;
+  Text: option of [TextCodec.Decoder] := None;
   Mode: Direction;
   InputLeft: uint64;
   OutputLeft: uint64;
@@ -63,10 +65,22 @@ end error;
 public function Create(Kind: Format; Mode: Direction; Config: Options): result of [Stream, Failure];
 begin
   const Codec: Codecs.State := try Codecs.Start(Kind, Mode, Config);
+  var Text: option of [TextCodec.Decoder] := None;
+  case Config.Text of
+    when Some(const Settings: TextCodec.Options):
+      case TextCodec.StartDecoder(Settings) of
+        when Ok(const Decoder: TextCodec.Decoder):
+          Text := Some(Decoder);
+        when Error(const Cause: TextCodec.CodecError):
+          return Error(Failure.TextFailed(Cause));
+      end case;
+    when None:
+      null;
+  end case;
   const Decode: boolean := Mode = Direction.Decode;
   return Ok(
     Stream(
-      Codec := Codec, Mode := Mode,
+      Codec := Codec, Text := Text, Mode := Mode,
       InputLeft := if Decode then
         Config.MaxEncodedBytes
       else
@@ -116,9 +130,32 @@ begin
   S.Drain := Step.Drain;
   S.Finished := Final;
   S.OutputLeft := S.OutputLeft - N;
-  S.Pending := Step.Data;
+  case S.Text of
+    when None:
+      S.Pending := Step.Data;
+    when Some(const Current: TextCodec.Decoder):
+      var Decoder: TextCodec.Decoder := Current;
+      case TextCodec.DecodeBytes(var Decoder, Step.Data) of
+        when Error(const Cause: TextCodec.CodecError):
+          return Error(Failure.TextFailed(Cause));
+        when Ok(const Data: array of uint8):
+          S.Pending := Data;
+      end case;
+
+      if Final then
+        case TextCodec.FinishDecoder(var Decoder) of
+          when Error(const Cause: TextCodec.CodecError):
+            return Error(Failure.TextFailed(Cause));
+          when Ok(_):
+            null;
+        end case;
+      end if;
+
+      S.Text := Some(Decoder);
+  end case;
+
   S.Sent := 0;
-  return Ok(Step.Data.Length());
+  return Ok(S.Pending.Length());
 end function;
 
 // Fill S through Pull on borrowed Input of type H under Limit. Return the pending byte count,

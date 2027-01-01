@@ -66,7 +66,8 @@ Download the [Unicode 17.0.0 character database](https://www.unicode.org/Public/
 Keep its subdirectories. The generator reads `UnicodeData.txt`,
 `SpecialCasing.txt`, `CaseFolding.txt`, `DerivedNormalizationProps.txt`,
 `DerivedCoreProperties.txt`, `PropList.txt`, `auxiliary/GraphemeBreakProperty.txt`,
-`EastAsianWidth.txt`, and `emoji/emoji-data.txt`. From the repository root, build and run it
+`Scripts.txt`, `auxiliary/WordBreakProperty.txt`, `EastAsianWidth.txt` and `emoji/emoji-data.txt`.
+From the repository root, build and run it
 with the extracted database and the existing destination directory.
 
 ```sh
@@ -93,12 +94,16 @@ the same database directory.
 bin/fpas build tools/unicode/verify.fpas .temp-data/verify-unicode
 .temp-data/verify-unicode .temp-data/ucd normalization
 .temp-data/verify-unicode .temp-data/ucd graphemes
+.temp-data/verify-unicode .temp-data/ucd words
+.temp-data/verify-unicode .temp-data/ucd scripts
 .temp-data/verify-unicode .temp-data/ucd folding
 ```
 
 The normalization suite checks the relations in `NormalizationTest.txt` for
 all four forms. The grapheme suite checks the cluster count, boundaries and text of each cluster
 against `auxiliary/GraphemeBreakTest.txt`.
+The word suite compares all [Unicode regex boundaries](regex.md#unicode-text-mode) with `auxiliary/WordBreakTest.txt`.
+The script suite matches every listed scalar against its long Script name in `Scripts.txt`.
 The folding suite checks the common and full mappings in `CaseFolding.txt`.
 Each suite must check at least one row. The verifier reports the line number
 for missing fields, unknown folding statuses and misplaced grapheme markers.
@@ -118,6 +123,7 @@ use small input files and run without the Unicode database.
 | [cellwidths.fpas](../../../../src/fpas/std/text/unicode/data/cellwidths.fpas) | Generated East Asian Width and emoji presentation ranges |
 | [graphemes.fpas](../../../../src/fpas/std/text/unicode/data/graphemes.fpas) | Generated grapheme properties |
 | [properties.fpas](../../../../src/fpas/std/text/unicode/data/properties.fpas) | Generated character categories and properties |
+| [search.fpas](../../../../src/fpas/std/text/unicode/data/search.fpas) | Generated Script and Word_Break tables |
 | [generate.fpas](../../../../tools/unicode/generate.fpas) | Regenerate data from the Unicode database |
 | [verify.fpas](../../../../tools/unicode/verify.fpas) | Run the Unicode reference suites |
 | [unicode.fpas](../../../../tests/fpas/std/text/unicode.fpas) | SDK behavior tests |

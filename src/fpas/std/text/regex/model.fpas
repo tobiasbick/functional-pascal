@@ -20,6 +20,8 @@ public type Options = record
   public Multiline: boolean := false;
   // Let dot match a line feed.
   public DotAll: boolean := false;
+  // Enable Unicode Script names and default Unicode word boundaries.
+  public UnicodeText: boolean := false;
 end record;
 
 // A consuming test for a scalar or an inclusive scalar range.
@@ -30,6 +32,8 @@ public type Term = record
   public High: int64 := 0;
   // Unicode general category, or empty for a scalar range.
   public Category: string := '';
+  // Unicode Script table index, or -1 for other terms.
+  public Script: int64 := -1;
   // Invert this term before combining the terms in the class.
   public Invert: boolean := false;
 end record;

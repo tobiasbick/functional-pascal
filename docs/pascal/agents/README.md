@@ -139,9 +139,15 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Parse formulas, calculate molar masses or dilutions, or balance equations | [`Std.Chemistry`](../std/chemistry.md) and [`Std.Chemistry.Stoichiometry`](../std/chemistry/stoichiometry.md) |
 | Calculate geodesic distances, bearings or ECEF positions | [`Std.Geography`](../std/geography.md) |
 | Apply a datum transformation or a grid shift | [`Std.Geography.Transforms`](../std/geography/transforms.md) |
+| Select a locale or format numbers, currencies and times | [`Std.Globalization`](../std/globalization.md) |
+| Compare text or change case for a locale | [`Std.Globalization.Collation`](../std/globalization.md#comparison-and-casing) |
+| Read the preferred language tag | [`Std.Globalization.Host`](../std/globalization.md#host-discovery) |
+| Translate messages with named arguments and plural forms | [`Std.Globalization.Messages`](../std/globalization/messages.md) |
+| Search by Unicode script or word boundary | [`Std.Text.Regex`](../std/text/regex.md#unicode-text-mode) |
 | Convert time scales, rotate celestial frames or propagate orbits | [`Std.Astronomy`](../std/astronomy.md) |
 | Read planetary states, Earth orientation data or IAU rotations | [`Std.Astronomy.Ephemeris`](../std/astronomy/data.md), [`Std.Astronomy.Tables`](../std/astronomy/data.md), [`Std.Astronomy.Orientation`](../std/astronomy/data.md) |
 | Parse numbers or JSON, normalize Unicode, or match a pattern | [`Std.Text`](../std/README.md) |
+| Convert UTF-16, UTF-32, Latin-1 or Windows-1252 incrementally | [`Std.Text.Codecs`](../std/text/codecs.md) |
 | Write routines, borrow with `var`, capture values, or add contracts | [Functions](functions.md) |
 | Define types, including recursive types, or organize them in units | [Types and units](types.md) |
 | Declare a constraint, satisfy it with a record, or iterate over your own type | [User-defined constraints](../language/types/constraints.md) |

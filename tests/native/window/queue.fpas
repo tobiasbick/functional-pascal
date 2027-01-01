@@ -242,6 +242,26 @@ begin
   );
   Require((C.Load(Data.Anchor) = 7) and (C.Load(Data.CursorByte) = 6), 'UTF-8 offsets');
 #if target.os = 'windows'
+  using const Wide: C.Block of [uint16] := C.Allocate(8);
+  Wide.Store(0, $D800);
+  Wide.Store(1, 65);
+  Wide.Store(2, $DC00);
+  Wide.Store(3, 0);
+  Wide.Store(4, $D800);
+  Wide.Store(5, $D83D);
+  Wide.Store(6, $DE00);
+  Wide.Store(7, $D800);
+  var Exceeded: boolean := false;
+  Require(Ime.DecodeUtf16(Wide.Address(), 8, true, 1, var Exceeded) = 'A', 'stop at NUL');
+  Require(not Exceeded, 'NUL ends input before the budget');
+  Require(
+    Ime.DecodeUtf16(Wide.Address(), 8, false, 6, var Exceeded) = 'A' + #0 + '😀',
+    'skip unmatched surrogates'
+  );
+  Require(not Exceeded, 'exact UTF-8 budget');
+  Require(Ime.DecodeUtf16(Wide.Address(), 8, false, 5, var Exceeded) = '', 'reject partial scalar');
+  Require(Exceeded, 'report UTF-8 limit');
+  Require(Ime.EncodeUtf16('😀') = [cast $D83D as uint16, $DE00, 0], 'terminated UTF-16 pair');
   Require(Ime.DocumentFeed(Data, None) = 44, 'document byte count');
   using const Feed: C.Block of [uint32] := C.Allocate(11);
   Feed.Store(0, 40);
